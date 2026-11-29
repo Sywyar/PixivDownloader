@@ -52,6 +52,18 @@ jobs:
       - run: echo "Application and library tests succeeded."
 
   java-app-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: general
+            filter: '-DexcludedGroups=plugin-boot | process'
+          - shard: plugin-boot
+            filter: '-Dgroups=plugin-boot & !boot-lifecycle'
+          - shard: plugin-boot-lifecycle
+            filter: '-Dgroups=plugin-boot & boot-lifecycle'
+          - shard: process
+            filter: '-Dgroups=process & !plugin-boot'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -78,8 +90,12 @@ jobs:
         run: mvn -B -ntp -T 2 -pl pixivdownload-official-plugins -am compile -Dexec.skip=true
       - name: Run Java tests
         env:
+          JUNIT_FILTER: ${{ matrix.filter }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl pixivdownload-app -am test -DforkCount=2 -Dexec.skip=true -Duser.language=en -Duser.country=US
+        run: mvn -B -ntp -T 2 -pl pixivdownload-app -am -Pci-app-tests process-test-classes "$JUNIT_FILTER" -DfailIfNoTests=true -DforkCount=2 -Dexec.skip=true -Duser.language=en -Duser.country=US
+      - name: Summarize app test results
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports
 
   java-library-tests:
     runs-on: ubuntu-latest

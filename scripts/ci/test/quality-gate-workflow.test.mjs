@@ -276,7 +276,25 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     assert.deepEqual(tests.sort(), ['java-app-tests', 'java-library-tests']);
     const appCommand = executionSteps(jobs['java-app-tests']).find(step => /\bmvn\b.*\btest\b/u.test(step.run || '')).run;
     const libraryCommand = executionSteps(jobs['java-library-tests']).find(step => /\bmvn\b.*\btest\b/u.test(step.run || '')).run;
-    assert.match(appCommand, /-pl pixivdownload-app -am test/u);
+    const app = jobs['java-app-tests'];
+    assert.equal(app.strategy['fail-fast'], false);
+    assert.deepEqual(app.strategy.matrix.include, [
+        { shard: 'general', filter: '-DexcludedGroups=plugin-boot | process' },
+        { shard: 'plugin-boot', filter: '-Dgroups=plugin-boot & !boot-lifecycle' },
+        { shard: 'plugin-boot-lifecycle', filter: '-Dgroups=plugin-boot & boot-lifecycle' },
+        { shard: 'process', filter: '-Dgroups=process & !plugin-boot' },
+    ]);
+    const testStep = app.steps.find(step => step.run === appCommand);
+    assert.equal(testStep.env.JUNIT_FILTER, '${{ matrix.filter }}');
+    assert.match(appCommand, /-pl pixivdownload-app -am -Pci-app-tests process-test-classes/u);
+    for (const {filter} of app.strategy.matrix.include) {
+        const args = execFileSync('bash', ['-eu', '-c', `mvn() { printf '%s\n' "$@"; }; ${appCommand}`],
+            { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter } }).trim().split('\n');
+        assert.deepEqual(args.filter(arg => /^-D(?:excludedGroups|groups)=/u.test(arg)), [filter]);
+        assert.ok(args.includes('-DfailIfNoTests=true'));
+    }
+    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports'));
+    assert.deepEqual(jobs['java-unit-tests'].needs, ['java-app-tests', 'java-library-tests']);
     assert.match(libraryCommand, /-pl '!pixivdownload-app' test/u);
     assert.match(appCommand, /-DforkCount=2(?:\s|$)/u);
     assert.match(libraryCommand, /-DforkCount=1(?:\s|$)/u);
@@ -326,6 +344,28 @@ test('Java tests and ProGuard run independently and both gate the required Java 
         assert.ok(Number.isInteger(jobs[id]['timeout-minutes']) && jobs[id]['timeout-minutes'] > 0);
         assert.ok(jobs[id]['continue-on-error'] === undefined || jobs[id]['continue-on-error'] === false);
     }
+});
+
+test('app shard summaries reject missing and skipped-only reports, and warn without failing', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-shard-summary-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const summary = path.join(dir, 'summary.md');
+    const run = () => execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+        [path.join(ROOT, 'scripts/ci/summarize-surefire.py'), dir],
+        { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
+    const report = (name, time, cases) => fs.writeFileSync(path.join(dir, `TEST-${name}.xml`),
+        `<testsuite time="${time}">${cases}</testsuite>`, 'utf8');
+    assert.throws(run, /zero test cases/u);
+    report('Skipped', 0, '<testcase><skipped/></testcase>');
+    assert.throws(run, /zero test cases/u);
+    fs.writeFileSync(summary, '', 'utf8');
+    for (let i = 0; i < 22; i++) report(`Suite${i}`, 100 + i, '<testcase/>');
+    assert.equal(run().trim(), '::warning::Suite21 took 121.00s (over 120s)');
+    const text = fs.readFileSync(summary, 'utf8');
+    assert.match(text, /22 executed, 1 skipped/u);
+    assert.equal((text.match(/<code>/gu) || []).length, 20);
+    assert.ok(text.indexOf('Suite21') < text.indexOf('Suite20'));
+    assert.ok(!text.includes('<code>Suite1</code>'));
 });
 
 test('宿主和 SDK 验收使用交付运行时并准备 ProGuard 模块', () => {
