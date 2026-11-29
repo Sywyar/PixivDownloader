@@ -15,7 +15,7 @@ The main repository ships the `pixivdownloader` skill in [Agent Skills](https://
 1. Install the skill (requires Node.js). The command asks which agents to install it for; `-g` makes it available in every project:
 
    ```bash
-   npx skills add Sywyar/PixivDownloader --skill pixivdownloader -g
+   npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g
    ```
 
    Run `npx skills update -g` later to get new versions.
@@ -242,6 +242,7 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
   - **Persistent scheduled tasks**: require the specific action under `core:schedule.*` + `<plugin>:schedule.manage` for the source plugin (account-policy actions require the policy owner's matching permission; schedules are installation-wide persistent configuration, so revoking the key that created a schedule does not delete or disable it).
   - **Plugin lifecycle and security policies**: require the specific `core:plugins.*` action + `<plugin>:plugins.manage` for the target plugin (plus consumer authorization when reverse dependencies exist; `core:plugins.install` and `plugin-market:install` allow server-side code execution, and `core:hooks.publish` modifies global operation protection policies—grant with care).
   - **Acquisition credentials**: `core:credentials.read` returns credential names and statuses without secrets; referencing stored shared credentials via `X-Acquisition-Credentials` requires `core:credentials.use` in addition to the business permission (supplying a one-off credential directly still uses `X-Acquisition-Credential`).
+  - **Omitting the credential headers**: `x-acquisition-when-omitted` in the API catalog states what happens when both headers are left out. `default` means a key holding `core:credentials.use` gets the library's default credential: the entry named by `defaultId`, or the only enabled entry when no default is set. Other requests are anonymous. `none` means no credential is used, and `required` means one of the headers must be sent. Instances whose catalog does not have this field have no default credential, so omitting the headers means anonymous access. Anonymous Pixiv results may leave out restricted works or replace them with all-ages results without an error. Check the `X-Acquisition-Source` response header (`anonymous`, `default`, `selected` or `supplied`). Requests that use the default credential count toward that Pixiv account's traffic. Send `X-Acquisition-Credentials: _anonymous` for anonymous access. Set the default through `defaultId` in `PUT /api/acquisition/credentials`.
 - **Data isolation vs. installation-wide scope**: download tasks and manual batches are isolated per key identity (a key can query, cancel and manage only its own tasks and batches, while administrators retain global visibility; all keys still share the single per-process manual batch slot). Gallery, novel library, collections, translation, inbox, archives, page editor, settings, logs, updates, maintenance, database migration and environment archives operate directly on the shared installation rather than per-key copies; local-only maintenance and recovery endpoints still enforce local loopback origin checks.
 - **Dedicated program endpoints**: identity setup, key management, GUI tokens, CAPTCHA challenges, browser collection tickets, anonymous quotas and page assembly retain their dedicated flows, and legacy browser-compatibility routes do not grant program-key access. Use `/api/download/tasks` (downloads and progress), `/api/tools/file-import` (record-file import), `/api/library/artworks/{id}` (artwork management), `/api/page-editor` (page editing) and `/api/admin/notifications/test` or `/test-all` (inbox notification tests).
 
@@ -281,7 +282,7 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 | `core:control-center.directory` | Open control center directories on the server | POST `/api/admin/control-center/directory` |
 | `core:control-center.read` | View control center status | GET `/api/admin/control-center` |
 | `core:credentials.read` | Read acquisition credential metadata (no secrets) | GET `/api/acquisition/credentials` |
-| `core:credentials.use` | Use shared acquisition credentials in authorized requests | HEADER `X-Acquisition-Credentials` |
+| `core:credentials.use` | Use shared acquisition credentials in authorized requests, including the default credential when the headers are omitted | HEADER `X-Acquisition-Credentials` |
 | `core:credentials.write` | Edit the shared acquisition credential library | PUT `/api/acquisition/credentials` |
 | `core:database.check` | Check database connections | POST `/api/settings/database/check` |
 | `core:database.migrate` | Migrate databases for the installation | POST `/api/settings/database/migrations` |

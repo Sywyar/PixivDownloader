@@ -1,0 +1,14 @@
+{
+  "skills": [
+    {
+      "name": "pixivdownloader",
+      "description": "Use when the user wants to work with Pixiv through their own PixivDownloader instance - search or browse Pixiv artworks, novels, rankings, creators and bookmarks, fetch images, download works into their library, or look up works they already downloaded - by calling the instance's HTTP API with a program key. Not for modifying PixivDownloader's source code.",
+      "files": [
+        "SKILL.md",
+        "references/browse-pixiv.md",
+        "references/downloads.md",
+        "references/library.md"
+      ]
+    }
+  ]
+}

@@ -15,7 +15,7 @@ PixivDownloader는 대화형 OpenAPI 문서와 세분화된 **프로그램 액�
 1. 스킬을 설치합니다(Node.js 필요). 명령이 설치할 에이전트를 묻습니다. `-g`를 붙이면 모든 프로젝트에서 사용할 수 있습니다:
 
    ```bash
-   npx skills add Sywyar/PixivDownloader --skill pixivdownloader -g
+   npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g
    ```
 
    나중에 `npx skills update -g`로 새 버전을 받습니다.
@@ -242,6 +242,7 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
   - **영구 예약 작업**: `core:schedule.*`의 해당 동작 권한 + 수집원 플러그인의 `<plugin>:schedule.manage`가 필요합니다(계정 정책 동작에는 정책 owner의 같은 권한 필요. 예약 작업은 설치 전체의 영구 설정이므로 생성한 키를 폐기해도 예약 작업이 삭제되거나 비활성화되지 않음).
   - **플러그인 수명 주기 및 보안 정책**: `core:plugins.*`의 해당 동작 권한 + 대상 플러그인의 `<plugin>:plugins.manage`가 필요합니다(역방향 소비자 플러그인이 있으면 해당 소비자 권한도 확인. `core:plugins.install`과 `plugin-market:install`은 서버 코드 실행을 허용하고 `core:hooks.publish`는 전역 작업 보호 정책을 변경하므로 신중히 부여).
   - **수집 자격 증명**: `core:credentials.read`는 자격 증명 이름과 상태만 반환하며 비밀 값은 반환하지 않습니다. `X-Acquisition-Credentials` 헤더로 저장된 공유 자격 증명을 참조하려면 업무 권한 외에 `core:credentials.use`가 필요합니다(해당 요청의 일회성 자격 증명을 직접 전달할 때는 `X-Acquisition-Credential` 사용).
+  - **자격 증명 헤더 생략**: 두 헤더를 모두 생략했을 때의 동작은 API 목록의 `x-acquisition-when-omitted`에 나옵니다. `default`이면 `core:credentials.use`가 있는 키에는 라이브러리의 기본 자격 증명을 사용합니다. `defaultId`로 지정한 항목이며, 지정하지 않았고 활성 항목이 하나뿐이면 그 항목입니다. 그 밖의 요청은 익명입니다. `none`은 자격 증명을 사용하지 않음을, `required`는 두 헤더 중 하나가 필요함을 뜻합니다. 목록에 이 필드가 없는 인스턴스에는 기본 자격 증명이 없으므로 헤더를 생략하면 익명으로 접근합니다. 익명으로 Pixiv에 접근하면 열람 제한 작품이 오류 없이 빠지거나 전체 연령 결과로 대체될 수 있으므로 응답 헤더 `X-Acquisition-Source`(`anonymous`, `default`, `selected`, `supplied`)로 확인하세요. 기본 자격 증명을 사용한 요청은 해당 Pixiv 계정의 접근으로 집계됩니다. 익명으로 접근하려면 `X-Acquisition-Credentials: _anonymous`를 보내세요. 기본 자격 증명은 `PUT /api/acquisition/credentials`의 `defaultId`로 설정합니다.
 - **데이터 격리와 설치 전체 범위**: 다운로드 작업과 수동 배치는 키 신원별로 격리됩니다(각 키는 자신이 만든 작업과 배치만 조회·취소·관리할 수 있으며 관리자는 전체 조회 가능. 단 프로세스당 1개인 수동 배치 슬롯은 모든 키가 공유). 갤러리, 소설 라이브러리, 컬렉션, 번역, 받은 편지함, 아카이브, 페이지 편집, 설정, 로그, 업데이트, 유지보수, 데이터베이스 이전과 환경 아카이브는 공유 설치 전체에 직접 적용되며 키별 전용 사본이 아닙니다. 로컬 전용 유지보수·복구 API는 계속 로컬 루프백 출발지를 요구합니다.
 - **프로그램 전용 진입점**: 초기 인증 설정, 키 관리, GUI token, CAPTCHA 상호작용, 브라우저 수집 티켓, 익명 할당량 및 페이지 조립은 전용 흐름을 유지하며 이전 브라우저 호환 라우트에는 프로그램 권한을 부여하지 않습니다. 프로그램에서는 `/api/download/tasks`(다운로드 및 진행 상황), `/api/tools/file-import`(기록 파일 가져오기), `/api/library/artworks/{id}`(작품 관리), `/api/page-editor`(페이지 편집) 및 `/api/admin/notifications/test` 또는 `/test-all`(받은 편지함 알림 테스트)을 사용하세요.
 
@@ -281,7 +282,7 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 | `core:control-center.directory` | 서버에서 제어 센터 폴더 열기 | POST `/api/admin/control-center/directory` |
 | `core:control-center.read` | 제어 센터 상태 보기 | GET `/api/admin/control-center` |
 | `core:credentials.read` | 수집 자격 증명 메타데이터 읽기(비밀 제외) | GET `/api/acquisition/credentials` |
-| `core:credentials.use` | 허용된 요청에서 공유 수집 자격 증명 사용 | HEADER `X-Acquisition-Credentials` |
+| `core:credentials.use` | 허용된 요청에서 공유 수집 자격 증명 사용(헤더 생략 시의 기본 자격 증명 포함) | HEADER `X-Acquisition-Credentials` |
 | `core:credentials.write` | 공유 수집 자격 증명 라이브러리 수정 | PUT `/api/acquisition/credentials` |
 | `core:database.check` | 데이터베이스 연결 확인 | POST `/api/settings/database/check` |
 | `core:database.migrate` | 설치 전체의 데이터베이스 마이그레이션 | POST `/api/settings/database/migrations` |

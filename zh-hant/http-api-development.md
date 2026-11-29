@@ -57,6 +57,7 @@ Spring MVC 提供基礎方法、路徑與參數定義；編譯期保留的 Javad
 | `x-schedule-sources` / `x-manual-batch-source` | `x-schedule-sources` 列出各來源的 `schedulePermission` 與 `batchSubmitPermission`；代為提交固定來源手動批次的外掛介面以 `x-manual-batch-source` 宣告來源類型 |
 | `x-csrf-origin` | 標示寫入請求的來源核驗策略：`origin-or-referer`（原生用戶端亦須傳送同源 `Origin` 或 `Referer`）、`origin-required` 或 `conditional`（依是否攜帶 Cookie 等瀏覽器訊號區分） |
 | `x-program-alternative` | 在不支援程式金鑰的瀏覽器介面上指向對應的程式介面（格式為 `<METHOD> <path>`，如 `POST /api/download/tasks`） |
+| `x-acquisition-when-omitted` | 主程式依處理方法對 `X-Acquisition-Credential` 的宣告產生。以 `@RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false)` 或方法級 `@Parameter` 宣告選用憑證時為 `default`：持有 `core:credentials.use` 的程式金鑰省略憑證標頭，處理方法會收到憑證庫的預設憑證。必填的憑證標頭為 `required`，不採用預設憑證。既有外掛無須修改；省略憑證在業務上有其他含義時，請改用請求本文欄位表達 |
 | `links`（`@ApiResponse`） | 有明確後續呼叫且可從回應擷取參數時宣告回應連結，供 `/openapi` 產生「相關介面」跳轉 |
 | `x-sse-data-event` / `x-sse-events` | 發布具名 JSON SSE 事件時，在 `text/event-stream` 的 content 上宣告事件 DTO schema 與 `x-sse-data-event` 事件名稱；產生文件保留字串傳輸格式並在 `x-sse-events` 中依事件名稱匯出 DTO schema |
 

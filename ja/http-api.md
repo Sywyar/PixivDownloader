@@ -15,7 +15,7 @@ PixivDownloader には対話型 OpenAPI リファレンスと細粒度の**プ�
 1. スキルをインストールします（Node.js が必要です）。コマンドはインストール先のエージェントを尋ねます。`-g` を付けるとすべてのプロジェクトで使えます：
 
    ```bash
-   npx skills add Sywyar/PixivDownloader --skill pixivdownloader -g
+   npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g
    ```
 
    新しいバージョンは後から `npx skills update -g` で取得します。
@@ -242,6 +242,7 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
   - **永続スケジュールタスク**：`core:schedule.*` の各操作権限 + 取得元プラグインの `<plugin>:schedule.manage` が必要です（アカウントポリシー操作にはポリシー owner の同名権限が必要。スケジュールはインストール全体の永続設定であり、作成元のキーを失効させても削除・無効化されません）。
   - **プラグインのライフサイクルとセキュリティポリシー**：`core:plugins.*` の各操作権限 + 対象プラグインの `<plugin>:plugins.manage` が必要です（逆依存の利用側プラグインがある場合はその権限も確認。`core:plugins.install` と `plugin-market:install` はサーバー上でのコード実行を許可し、`core:hooks.publish` はグローバル操作保護ポリシーを変更できるため慎重に付与してください）。
   - **取得用認証情報**：`core:credentials.read` は名前と状態のみを返し秘密値は返しません。`X-Acquisition-Credentials` ヘッダーで保存済み共有認証情報を参照する場合は、業務権限に加えて `core:credentials.use` が必要です（その回限りの認証情報を直接渡す場合は `X-Acquisition-Credential`）。
+  - **認証情報ヘッダーの省略**：両方のヘッダーを省略したときの動作は、API カタログの `x-acquisition-when-omitted` に示されます。`default` の場合、`core:credentials.use` を持つキーにはライブラリの既定の認証情報を使います。`defaultId` の項目、未設定で有効な項目が 1 件だけならその項目です。それ以外のリクエストは匿名です。`none` は認証情報を使わないこと、`required` はどちらかのヘッダーが必要なことを表します。カタログにこのフィールドがないインスタンスには既定の認証情報がなく、省略すると匿名になります。匿名で Pixiv にアクセスすると、閲覧制限のある作品がエラーなしに省かれたり全年齢の結果に置き換わったりすることがあるため、応答ヘッダー `X-Acquisition-Source`（`anonymous`、`default`、`selected`、`supplied`）で確認してください。既定の認証情報を使ったリクエストは、その Pixiv アカウントのアクセスとして扱われます。匿名にするには `X-Acquisition-Credentials: _anonymous` を送ります。既定の認証情報は `PUT /api/acquisition/credentials` の `defaultId` で設定します。
 - **データ分離とインストール全体のスコープ**：ダウンロードタスクと手動バッチはキーの識別情報ごとに分離されます（各キーは自身が作成したタスクとバッチのみを照会・キャンセル・管理でき、管理者は全体を参照可能。ただしプロセスあたり 1 件の手動バッチ枠は全キーで共有します）。ギャラリー、小説ライブラリ、コレクション、翻訳、受信箱、アーカイブ、ページ編集、設定、ログ、更新、保守、データベース移行、環境アーカイブは共有インストールに直接作用し、キーごとの専用コピーではありません。ローカル専用の保守・復旧 API は引き続きローカルループバック接続元を必須とします。
 - **プログラム専用エンドポイント**：初期認証設定、キー管理、GUI token、CAPTCHA 対話、ブラウザー収集チケット、匿名クォータ、ページ組み立ては専用フローを維持し、旧ブラウザー互換ルートにはプログラム権限を付与しません。プログラムからは `/api/download/tasks`（ダウンロードと進捗）、`/api/tools/file-import`（記録ファイルインポート）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（ページ編集）、`/api/admin/notifications/test` または `/test-all`（サイト内通知テスト）を使用してください。
 
@@ -281,7 +282,7 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 | `core:control-center.directory` | サーバーでコントロールセンターのフォルダーを開く | POST `/api/admin/control-center/directory` |
 | `core:control-center.read` | コントロールセンターの状態を表示 | GET `/api/admin/control-center` |
 | `core:credentials.read` | 取得認証情報のメタデータを読む（秘密を除く） | GET `/api/acquisition/credentials` |
-| `core:credentials.use` | 許可されたリクエストで共有の取得認証情報を使用 | HEADER `X-Acquisition-Credentials` |
+| `core:credentials.use` | 許可されたリクエストで共有の取得認証情報を使用（ヘッダー省略時の既定の認証情報を含む） | HEADER `X-Acquisition-Credentials` |
 | `core:credentials.write` | 共有の取得認証情報ライブラリを編集 | PUT `/api/acquisition/credentials` |
 | `core:database.check` | データベース接続を確認 | POST `/api/settings/database/check` |
 | `core:database.migrate` | インストール全体のデータベースを移行 | POST `/api/settings/database/migrations` |

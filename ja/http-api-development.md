@@ -57,6 +57,7 @@ Controller に `@HttpApiGroup("core-batch")` を付けると、そのモジュ�
 | `x-schedule-sources` / `x-manual-batch-source` | `x-schedule-sources` は各取得元の `schedulePermission` と `batchSubmitPermission` を列挙。固定取得元の手動バッチを代理送信するプラグイン API は `x-manual-batch-source` で取得元種別を宣言 |
 | `x-csrf-origin` | 書き込みリクエストのオリジン検証方針：`origin-or-referer`（ネイティブクライアントも同一オリジンの `Origin` または `Referer` が必要）、`origin-required`、`conditional`（Cookie などのブラウザー信号の有無で区別） |
 | `x-program-alternative` | プログラムキー非対応のブラウザー向け API から代替のプログラム用エンドポイント（`<METHOD> <path>` 形式、例：`POST /api/download/tasks`）を案内 |
+| `x-acquisition-when-omitted` | ハンドラーの `X-Acquisition-Credential` の宣言からホストが生成。`@RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false)` またはメソッドの `@Parameter` で任意の認証情報を宣言すると `default` になり、`core:credentials.use` を持つプログラムキーがヘッダーを省略した場合、ハンドラーにはライブラリの既定の認証情報が渡される。必須のヘッダーは `required` で、既定の認証情報は使われない。既存のプラグインは変更不要。認証情報の省略に別の意味がある場合は、リクエスト本文のフィールドで表す |
 | `links`（`@ApiResponse`） | 明確な後続呼び出しがあり応答から引数を抽出できる場合に宣言し、`/openapi` の「関連する操作」リンクを生成 |
 | `x-sse-data-event` / `x-sse-events` | 名前付き JSON SSE イベントを配信する際、`text/event-stream` の content にイベント DTO schema と `x-sse-data-event` イベント名を指定。生成仕様は文字列転送形式を維持しつつ `x-sse-events` にイベント名ごとの DTO schema を出力 |
 

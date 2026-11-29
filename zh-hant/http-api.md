@@ -15,7 +15,7 @@ PixivDownloader 內建互動式 OpenAPI 文件與細粒度**程式存取金鑰**
 1. 安裝 skill（需要 Node.js）。命令會詢問要裝到哪些 Agent；`-g` 表示對所有專案生效：
 
    ```bash
-   npx skills add Sywyar/PixivDownloader --skill pixivdownloader -g
+   npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g
    ```
 
    之後可用 `npx skills update -g` 取得新版本。
@@ -242,6 +242,7 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
   - **持久排程工作**：需 `core:schedule.*` 對應動作權限 + 來源外掛的 `<plugin>:schedule.manage`（帳號策略動作需策略 owner 的同名權限；排程屬於安裝層級持久設定，撤銷建立該排程的金鑰不會刪除或停用排程）。
   - **外掛生命週期與安全策略**：需 `core:plugins.*` 對應動作權限 + 目標外掛的 `<plugin>:plugins.manage`（有反向依賴消費者時還須具備消費者權限；`core:plugins.install` 與 `plugin-market:install` 允許在伺服器執行程式碼，`core:hooks.publish` 允許修改全域操作保護策略，請謹慎授權）。
   - **擷取憑證**：`core:credentials.read` 僅傳回憑證名稱與狀態、不傳回秘密；請求標頭透過 `X-Acquisition-Credentials` 引用已儲存共用憑證時，除業務權限外還需 `core:credentials.use`（單次直接傳入憑證仍用 `X-Acquisition-Credential`）。
+  - **省略憑證標頭**：介面目錄的 `x-acquisition-when-omitted` 說明兩個憑證標頭都省略時的行為。`default` 表示持有 `core:credentials.use` 的金鑰採用憑證庫的預設憑證：`defaultId` 指定的條目，未設定且恰有一個啟用條目時採用該條目；其他請求以匿名存取。`none` 表示不使用憑證，`required` 表示必須提供其一。目錄中沒有該欄位的執行個體不採用預設憑證，省略即匿名。以匿名存取 Pixiv 時，受限內容可能被省略或替換為全年齡結果而不報錯，請依回應標頭 `X-Acquisition-Source`（`anonymous`、`default`、`selected`、`supplied`）判斷。採用預設憑證的請求會計入該 Pixiv 帳號的存取量；需要匿名時傳送 `X-Acquisition-Credentials: _anonymous`。預設憑證透過 `PUT /api/acquisition/credentials` 的 `defaultId` 設定。
 - **資料隔離與安裝層級作用域**：下載任務與手動批次依金鑰身分隔離（每把金鑰只能查詢、取消和管理自己建立的任務與批次，管理員仍可查看全域；多把金鑰仍共用單一處理程序唯一手動批次名額）。畫廊、小說庫、收藏夾、翻譯、站內信、封存、頁面編輯、設定、日誌、更新、維護、資料庫遷移與環境封存均直接作用於共用安裝執行個體，不為每把金鑰維護私有副本；本機專屬維護與復原介面仍強制核驗本機迴路來源。
 - **程式專用入口**：身分建立、金鑰管理、GUI token、驗證碼互動、瀏覽器擷取票據、匿名配額與頁面組裝保留專用流程，舊瀏覽器相容路由不開放程式權限。程式呼叫請使用 `/api/download/tasks`（下載與進度）、`/api/tools/file-import`（記錄檔匯入）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（頁面編輯）以及 `/api/admin/notifications/test`、`/test-all`（站內信測試）。
 
@@ -281,7 +282,7 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 | `core:control-center.directory` | 在伺服器上開啟控制中心目錄 | POST `/api/admin/control-center/directory` |
 | `core:control-center.read` | 檢視控制中心狀態 | GET `/api/admin/control-center` |
 | `core:credentials.read` | 讀取擷取憑證庫資訊（不含秘密） | GET `/api/acquisition/credentials` |
-| `core:credentials.use` | 在已授權請求中使用共用擷取憑證 | HEADER `X-Acquisition-Credentials` |
+| `core:credentials.use` | 在已授權請求中使用共用擷取憑證，包括省略憑證標頭時的預設憑證 | HEADER `X-Acquisition-Credentials` |
 | `core:credentials.write` | 修改共用擷取憑證庫 | PUT `/api/acquisition/credentials` |
 | `core:database.check` | 檢查資料庫連線 | POST `/api/settings/database/check` |
 | `core:database.migrate` | 遷移整套安裝的資料庫 | POST `/api/settings/database/migrations` |

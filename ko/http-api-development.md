@@ -57,6 +57,7 @@ Controller에 `@HttpApiGroup("core-batch")`를 붙이면 해당 모듈의 `src/m
 | `x-schedule-sources` / `x-manual-batch-source` | `x-schedule-sources`는 각 수집원의 `schedulePermission`과 `batchSubmitPermission`을 나열. 고정 수집원의 수동 배치를 대신 제출하는 플러그인 API는 `x-manual-batch-source`로 수집원 유형 선언 |
 | `x-csrf-origin` | 쓰기 요청의 출처 검증 정책 표시: `origin-or-referer`(네이티브 클라이언트도 동일 출처 `Origin` 또는 `Referer` 전송 필요), `origin-required`, `conditional`(Cookie 등 브라우저 신호 유무로 구분) |
 | `x-program-alternative` | 프로그램 키를 지원하지 않는 브라우저 작업에서 대체 프로그램 키 엔드포인트(`<METHOD> <path>` 형식, 예: `POST /api/download/tasks`) 안내 |
+| `x-acquisition-when-omitted` | 핸들러의 `X-Acquisition-Credential` 선언을 바탕으로 호스트가 생성. `@RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false)` 또는 메서드의 `@Parameter`로 선택적 자격 증명을 선언하면 `default`가 되며, `core:credentials.use`가 있는 프로그램 키가 헤더를 생략하면 핸들러는 라이브러리의 기본 자격 증명을 받음. 필수 헤더는 `required`이며 기본 자격 증명을 사용하지 않음. 기존 플러그인은 수정할 필요 없음. 자격 증명 생략에 다른 의미가 있으면 요청 본문 필드로 표현 |
 | `links`(`@ApiResponse`) | 명확한 후속 호출이 있고 응답에서 매개변수를 추출할 수 있을 때 선언하여 `/openapi`의 '관련 작업' 이동 링크 생성 |
 | `x-sse-data-event` / `x-sse-events` | 이름이 지정된 JSON SSE 이벤트를 발행할 때 `text/event-stream`의 content에 이벤트 DTO schema와 `x-sse-data-event` 이벤트 이름을 선언. 생성된 명세는 문자열 전송 형식을 유지하면서 `x-sse-events`에 이벤트별 DTO schema를 내보냄 |
 
