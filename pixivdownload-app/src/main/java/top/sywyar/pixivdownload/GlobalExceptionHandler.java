@@ -5,6 +5,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import top.sywyar.pixivdownload.common.web.HttpJsonInput;
 import top.sywyar.pixivdownload.web.HttpParameterBinding;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
 import top.sywyar.pixivdownload.core.web.HttpParameterError;
 import top.sywyar.pixivdownload.core.web.HttpParameterException;
 import top.sywyar.pixivdownload.core.archive.UnsupportedArchiveFormatException;
@@ -28,6 +29,7 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.HttpStatus;
@@ -370,8 +372,8 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
      * 不再落到 {@link #handleGeneric} 的 ERROR「未处理的异常」+ 500。
      */
     @ExceptionHandler(RestClientResponseException.class)
-    public ResponseEntity<ApiErrorResponse> handleUpstream(RestClientResponseException e, Locale locale) {
-        return upstreamFailure(e.getStatusCode().value(), locale, bodySnippet(e.getResponseBodyAsString()));
+    public ResponseEntity<ApiErrorResponse> handleUpstream(RestClientResponseException e, HttpServletRequest request, Locale locale) {
+        return upstreamFailure(e.getStatusCode().value(), request, locale, bodySnippet(e.getResponseBodyAsString()));
     }
 
     @ExceptionHandler(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException.class)
@@ -385,7 +387,7 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
     }
 
     @ExceptionHandler(PixivAjaxException.class)
-    public ResponseEntity<ApiErrorResponse> handlePixivAjax(PixivAjaxException e, Locale locale) {
+    public ResponseEntity<ApiErrorResponse> handlePixivAjax(PixivAjaxException e, HttpServletRequest request, Locale locale) {
         if (e.failure() == PixivAjaxFailure.RESPONSE_TOO_LARGE) {
             String message = messages.getOrDefault(locale, "error.pixiv.response.too-large",
                     "Pixiv 响应超过安全大小上限，已拒绝处理");
@@ -396,18 +398,24 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
         if (e.failure() != PixivAjaxFailure.HTTP_STATUS) {
             return handleGeneric(e, locale);
         }
-        return upstreamFailure(e.statusCode(), locale, "<body unavailable>");
+        return upstreamFailure(e.statusCode(), request, locale, "<body unavailable>");
     }
 
-    private ResponseEntity<ApiErrorResponse> upstreamFailure(int status, Locale locale, String bodyForLog) {
+    private ResponseEntity<ApiErrorResponse> upstreamFailure(int status, HttpServletRequest request, Locale locale, String bodyForLog) {
         boolean authIssue = status == 401 || status == 403;
-        String message = authIssue
-                ? messages.getOrDefault(locale, "error.pixiv.upstream.unauthorized",
-                        "Pixiv 拒绝了请求：登录 Cookie 可能已失效或无权访问该内容，请重新获取并保存 Cookie 后重试。")
-                : messages.getOrDefault(locale, "error.pixiv.upstream.failed",
-                        "请求 Pixiv 失败（HTTP {0}），请稍后重试。", status);
-        log.warn(logMessage("error.log.pixiv.upstream", status, bodyForLog));
         String code = authIssue ? "error.pixiv.upstream.unauthorized" : "error.pixiv.upstream.failed";
+        String message;
+        // 匿名请求没有凭据可失效，错误码不变，只换成能指导调用方的原因。
+        if (authIssue && AcquisitionCredentialBinding.anonymous(request)) {
+            message = messages.getOrDefault(locale, "error.pixiv.upstream.unauthorized.anonymous",
+                    "Pixiv 拒绝了匿名请求。请指定有权访问该内容的 Cookie 后重试。");
+        } else if (authIssue) {
+            message = messages.getOrDefault(locale, code,
+                    "Pixiv 拒绝了请求：登录 Cookie 可能已失效或无权访问该内容，请重新获取并保存 Cookie 后重试。");
+        } else {
+            message = messages.getOrDefault(locale, code, "请求 Pixiv 失败（HTTP {0}），请稍后重试。", status);
+        }
+        log.warn(logMessage("error.log.pixiv.upstream", status, bodyForLog));
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(error(code, message));
     }
 

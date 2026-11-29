@@ -33,11 +33,15 @@ The response is `202 Accepted` with a `Location` header and a receipt:
 | --- | --- |
 | `400 DOWNLOAD_TASK_INVALID` | The body is not valid. Check it against the operation's schema. |
 | `400 DOWNLOAD_TASK_UNSUPPORTED_WORK_TYPE` | The type is not enabled on this instance. No task was created. |
-| `404 WORK_NOT_FOUND` | Pixiv could not find the work with the current account. The attempt appears as `FAILED` in the task list. |
+| `404 WORK_NOT_FOUND` | Pixiv could not find the work with the account used, or anonymously if none was used. Check the account before you report the work as missing. The attempt appears as `FAILED` in the task list. |
 | `409 DOWNLOAD_TASK_CONFLICT` | The `requestId` was already used with different content. |
 | `413 DOWNLOAD_TASK_INVALID` | The body is larger than 128 KiB. |
 | `422 DOWNLOAD_TASK_REJECTED` | An option is not acceptable for this work, such as an invalid page selection. The attempt appears as `FAILED` in the task list. |
 | `503 DOWNLOAD_TASK_UNAVAILABLE`, `DOWNLOAD_TASK_CAPACITY_EXCEEDED` | Downloads are unavailable or task capacity is reached. Wait, then send the identical request with the same `requestId`. |
+
+## Choose the account for a download
+
+A download uses the [Pixiv account](../SKILL.md#choose-the-pixiv-account) resolved at submission. Use an account that can view restricted works or perform the `bookmark` action. An anonymous lookup can return `404 WORK_NOT_FOUND` for a restricted work. An otherwise successful anonymous download skips `bookmark`. For an idempotent retry, keep the same explicit credential or continue using the API default if that was how the original submission selected its credential. To submit a new attempt with a different account, use a new `requestId`.
 
 ## Follow the task
 

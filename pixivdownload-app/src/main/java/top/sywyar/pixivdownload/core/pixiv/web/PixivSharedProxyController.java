@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
 import top.sywyar.pixivdownload.core.pixiv.*;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.*;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
+import jakarta.servlet.http.HttpServletResponse;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
@@ -63,6 +66,7 @@ public final class PixivSharedProxyController {
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "502", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @AcquisitionCredentialBinding.ExplicitOnly
     @PostMapping("/user/{userId}/meta/schedule")
     public ResponseEntity<?> getScheduleUserMeta(
             @PathVariable String userId,
@@ -73,14 +77,18 @@ public final class PixivSharedProxyController {
                             """)))
             @jakarta.validation.Valid @RequestBody ScheduleRequestScope.Request context,
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String credential,
-            HttpServletRequest request) throws IOException {
+            HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (!top.sywyar.pixivdownload.setup.ProgramAccess.identity(request)
                 .map(identity -> identity.permits("core", "authors.refresh"))
                 .orElseGet(() -> requestOwnerIdentityResolver.isAdminAuthenticated(request))) {
             return ResponseEntity.status(403).body(ApiErrorResponse.of("CREDENTIAL_FORBIDDEN", messages.get("auth.unauthorized")));
         }
         return scheduleRequests.read(request, context, AcquisitionCredentialResolver.resolve(credential), ScheduledNetworkRoute.inherit(),
-                cookie -> getUserMeta(userId, cookie, request));
+                cookie -> {
+                    if (context.useTaskCredential())
+                        AcquisitionCredentialsFilter.reportSource(request, response, AcquisitionCredentialsFilter.Source.TASK);
+                    return getUserMeta(userId, cookie, request);
+                });
     }
 
     @ExceptionHandler(ScheduleManagementException.class)

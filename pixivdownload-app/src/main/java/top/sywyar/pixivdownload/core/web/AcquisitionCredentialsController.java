@@ -34,7 +34,7 @@ public final class AcquisitionCredentialsController {
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = AcquisitionCredentialLibrary.Snapshot.class),
             examples = @io.swagger.v3.oas.annotations.media.ExampleObject(value = """
-                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true}]}
+                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true}],"defaultId":"primary"}
                     """)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping
@@ -46,12 +46,12 @@ public final class AcquisitionCredentialsController {
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = AcquisitionCredentialLibrary.Update.class),
             examples = @io.swagger.v3.oas.annotations.media.ExampleObject(value = """
-                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true,"secret":""}]}
+                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true,"secret":""}],"defaultId":"primary"}
                     """)))
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = AcquisitionCredentialLibrary.Snapshot.class),
             examples = @io.swagger.v3.oas.annotations.media.ExampleObject(value = """
-                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true}]}
+                    {"revision":"1111111111111111111111111111111111111111111111111111111111111111","entries":[{"id":"primary","name":"Pixiv","enabled":true}],"defaultId":"primary"}
                     """)))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
@@ -65,7 +65,7 @@ public final class AcquisitionCredentialsController {
         try {
             if (bytes.length > AcquisitionCredentialLibrary.MAX_BYTES) return failure(413, "CREDENTIAL_LIMIT");
             var saved = library.save(AcquisitionCredentialLibrary.parse(bytes));
-            LOG.info("Acquisition credential library saved: count={}", saved.entries().size());
+            LOG.info("Acquisition credential library saved: count={} defaultSet={}", saved.entries().size(), saved.defaultId() != null);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(saved);
         } catch (AcquisitionCredentialLibrary.Conflict conflict) {
             return failure(409, "CREDENTIAL_CONFLICT");

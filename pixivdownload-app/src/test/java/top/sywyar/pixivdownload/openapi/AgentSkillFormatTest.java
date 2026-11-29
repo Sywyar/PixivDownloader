@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -41,6 +43,44 @@ class AgentSkillFormatTest {
             assertThat(frontmatter.get("compatibility")).isInstanceOf(String.class);
             assertThat((String) frontmatter.get("compatibility")).hasSizeLessThanOrEqualTo(500);
         }
+    }
+
+    @Test
+    @DisplayName("产品与 README 给出的安装命令都指向静态分发站点")
+    void installCommandsUseDistributionSite() throws Exception {
+        Path root = AgentSkillDocument.load().directory().getParent().getParent();
+        Pattern command = Pattern.compile("npx skills add (\\S+)([^\\n]*?) -g");
+        List<String> outdated = new ArrayList<>();
+        Map<String, Integer> found = new java.util.TreeMap<>();
+        List<Path> roots = new ArrayList<>();
+        try (Stream<Path> modules = Files.list(root)) {
+            modules.forEach(path -> {
+                if (path.getFileName().toString().matches("README[^/]*\\.md")) roots.add(path);
+                else if (Files.isDirectory(path.resolve("src/main/resources"))) roots.add(path.resolve("src/main/resources"));
+            });
+        }
+        for (Path start : roots) {
+            try (Stream<Path> files = Files.walk(start)) {
+                for (Path file : (Iterable<Path>) files.filter(Files::isRegularFile)
+                        .filter(path -> path.toString().matches(".*\\.(properties|html|js|json|md)"))::iterator) {
+                    var matcher = command.matcher(Files.readString(file, StandardCharsets.UTF_8));
+                    while (matcher.find()) {
+                        found.merge(root.relativize(file).toString().replace('\\', '/'), 1, Integer::sum);
+                        if (!matcher.group(1).equals("https://sywyar.github.io/PixivDownloader")
+                                || !matcher.group(2).equals(" --skill " + AgentSkillDocument.NAME))
+                            outdated.add(matcher.group() + " in " + root.relativize(file));
+                    }
+                }
+            }
+        }
+
+        assertThat(outdated).isEmpty();
+        // 接口参考页与每种语言的桌面提示词（可读目录和不可读目录各一份）都要给出命令。
+        String resources = "pixivdownload-app/src/main/resources/";
+        assertThat(found).containsEntry(resources + "openapi/index.html", 1);
+        assertThat(found.entrySet().stream()
+                .filter(entry -> entry.getKey().startsWith(resources + "i18n/web/security")).map(Map.Entry::getValue))
+                .hasSizeGreaterThan(1).containsOnly(2);
     }
 
     @Test

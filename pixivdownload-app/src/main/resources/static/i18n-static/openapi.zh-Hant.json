@@ -65,6 +65,7 @@
     "page.rendering": "已取得介面目錄，正在顯示文件…",
     "page.step.agent": "交給 AI Agent",
     "page.step.agent.body": "不支援 skill 的 Agent 可以改為提供介面參考位址；桌面版的金鑰清單也能為每個金鑰複製「給 Agent 的提示詞」。從本機和區域網路以外呼叫時，建議為實例啟用 HTTPS；使用明文 HTTP 需要管理員為該金鑰覆核放行。",
+    "page.step.agent.credentials": "若要讓 Agent 使用憑證庫中的 Pixiv Cookie，請為金鑰授予 {credentialsRead} 和 {credentialsUse}。單次請求可透過 X-Acquisition-Credential 提供 Cookie。",
     "page.step.agent.env": "接著在 Agent 的執行環境中把 {keyVariable} 設為這把金鑰。實例位址不是預設的 http://localhost:6999 時，再把 {baseVariable} 設為 {base}，或在對話中告訴 Agent。不要把金鑰貼進對話。",
     "page.step.agent.skill": "安裝 PixivDownloader skill 後，支援 Agent Skills 的 Agent（如 Claude Code、Codex、Cursor）會在你要求瀏覽 Pixiv、下載作品或尋找已下載的作品時，自動依照它的說明呼叫介面。安裝命令需要 Node.js：",
     "page.step.call": "呼叫介面",

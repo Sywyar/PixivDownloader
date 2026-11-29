@@ -40,7 +40,8 @@ import java.util.Set;
 public class CorePlugin implements PixivFeaturePlugin {
 
     @Override public List<String> credentialKeys() {
-        return List.of(top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.KEY);
+        return List.of(top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.KEY,
+                top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.DEFAULT_KEY);
     }
 
     @Override

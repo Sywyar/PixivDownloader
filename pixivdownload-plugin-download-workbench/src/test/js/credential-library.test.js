@@ -48,7 +48,12 @@ function editorDocument() {
 
 function harness(options = {}) {
     const values = {pixiv_cookie: 'PHPSESSID=1_fixture', ...(options.values || {})};
-    let catalog = {revision: '0', entries: options.entries || []};
+    // 未提供 defaultId 的用例代表不支持默认条目的旧宿主。
+    const supportsDefault = 'defaultId' in options;
+    const supportsMigration = 'defaultInitialized' in options;
+    let catalog = {revision: '0', entries: options.entries || [],
+        ...(supportsDefault ? {defaultId: options.defaultId} : {}),
+        ...(supportsMigration ? {defaultInitialized: options.defaultInitialized} : {})};
     const requests = [];
     const writes = [];
     const dom = options.dom ? editorDocument() : null;
@@ -74,7 +79,11 @@ function harness(options = {}) {
                 const body = JSON.parse(init.body);
                 requests.push(body);
                 if (options.failSave) return {ok: false, status: options.failStatus || 500};
-                catalog = {revision: '1', entries: body.entries.map(({secret, ...entry}) => entry)};
+                const entries = body.entries.map(({secret, ...entry}) => entry);
+                const defaultId = body.defaultId ?? catalog.defaultId;
+                catalog = {revision: '1', entries, ...(supportsDefault
+                    ? {defaultId: entries.some(entry => entry.id === defaultId) ? defaultId : null} : {}),
+                    ...(supportsMigration ? {defaultInitialized: catalog.defaultInitialized || body.defaultId != null} : {})};
             }
             return {ok: true, json: async () => structuredClone(catalog)};
         }
@@ -383,6 +392,98 @@ test('取消后迟到的粘贴结果不能填回明文或抢走焦点', async ()
     await settle();
     assert.equal(form.querySelector('textarea').value, '');
     assert.equal(h.document.activeElement, add);
+});
+
+test('API 默认 Cookie 独立于页面选择，可设置、改设与取消', async () => {
+    const h = await mounted({defaultId: null, values: {pixiv_credential_selection: '["a"]'},
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]});
+    const rows = h.mount.querySelectorAll('.credential-entry');
+    const badge = row => row.querySelector('.credential-api-default');
+    const item = row => row.querySelector('[role="menuitem"]');
+    const note = h.mount.querySelector('.credential-default-note');
+    assert.equal(note.textContent, 'batch:credentials.api-default-none');
+    assert.ok(rows.every(row => badge(row).hidden));
+    assert.equal(item(rows[1]).textContent, 'batch:credentials.api-default-set');
+
+    item(rows[1]).click();
+    await settle();
+    assert.equal(h.requests.at(-1).defaultId, 'b');
+    assert.equal(h.document.activeElement, rows[1].querySelector('.credential-more'));
+    assert.equal(badge(rows[0]).hidden, true);
+    assert.equal(badge(rows[1]).hidden, false);
+    assert.equal(item(rows[1]).textContent, 'batch:credentials.api-default-clear');
+    assert.equal(note.textContent, '');
+    assert.deepEqual(JSON.parse(h.values.pixiv_credential_selection), ['a']);
+    assert.equal(h.writes.length, 0);
+
+    item(rows[0]).click();
+    await settle();
+    assert.equal(h.requests.at(-1).defaultId, 'a');
+    assert.equal(badge(rows[0]).hidden, false);
+    assert.equal(badge(rows[1]).hidden, true);
+
+    item(rows[0]).click();
+    await settle();
+    assert.equal(h.requests.at(-1).defaultId, '');
+    assert.equal(badge(rows[0]).hidden, true);
+    assert.equal(note.textContent, 'batch:credentials.api-default-none');
+});
+
+test('停用 API 默认 Cookie 保留设置并提示，停用的其它 Cookie 不能设为默认', async () => {
+    const h = await mounted({defaultId: 'a',
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: false}]});
+    const rows = h.mount.querySelectorAll('.credential-entry');
+    const note = h.mount.querySelector('.credential-default-note');
+    const items = row => row.querySelectorAll('[role="menuitem"]');
+    assert.equal(note.textContent, '');
+    assert.equal(items(rows[0])[0].disabled, false);
+    assert.equal(items(rows[1])[0].disabled, true);
+
+    items(rows[0])[1].click();
+    await settle();
+    assert.equal('defaultId' in h.requests.at(-1), false);
+    assert.equal(h.document.activeElement, rows[0].querySelector('.credential-more'));
+    assert.equal(rows[0].querySelector('.credential-api-default').hidden, false);
+    assert.equal(items(rows[0])[0].disabled, false);
+    assert.equal(note.textContent, 'batch:credentials.api-default-disabled');
+    assert.equal(note.dataset.tone, 'error');
+});
+
+test('没有 API 默认时提示匿名，保存失败保留原设置', async () => {
+    const h = await mounted({defaultId: null,
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: false}]});
+    assert.equal(h.mount.querySelector('.credential-default-note').textContent, 'batch:credentials.api-default-none');
+    const failing = await mounted({defaultId: 'a', failSave: true, failStatus: 409,
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]});
+    const row = failing.mount.querySelectorAll('.credential-entry')[1];
+    row.querySelector('[role="menuitem"]').click();
+    await settle();
+    assert.equal(failing.mount.querySelector('[role="status"]').textContent, 'batch:credentials.conflict');
+    assert.equal(row.querySelector('.credential-api-default').hidden, true);
+    assert.equal(failing.mount.querySelector('.credential-entry').querySelector('.credential-api-default').hidden, false);
+});
+
+test('管理员首次载入迁移浏览器保存的首选 Cookie，保留已清除的默认', async () => {
+    const options = {defaultId: null, values: {pixiv_cookie: '', pixiv_credential_selection: '["b","a"]'},
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]};
+    const fresh = harness({...options, defaultInitialized: false});
+    await fresh.api.initialize();
+    await fresh.api.initialize();
+    assert.deepEqual(fresh.requests.map(request => request.defaultId), ['b']);
+    const cleared = harness({...options, defaultInitialized: true});
+    await cleared.api.initialize();
+    assert.equal(cleared.requests.length, 0);
+});
+
+test('宿主不支持默认条目时不显示入口，也不发送 defaultId', async () => {
+    const h = await mounted({entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]});
+    const row = h.mount.querySelector('.credential-entry');
+    assert.equal(row.querySelectorAll('[role="menuitem"]').length, 2);
+    assert.equal(row.querySelector('.credential-api-default').hidden, true);
+    assert.equal(h.mount.querySelector('.credential-default-note').textContent, '');
+    row.querySelector('[role="menuitem"]').click();
+    await settle();
+    assert.equal('defaultId' in h.requests.at(-1), false);
 });
 
 test('删除 Cookie 提供完整确认文案，取消不写入，确认后清理选择并恢复焦点', async () => {

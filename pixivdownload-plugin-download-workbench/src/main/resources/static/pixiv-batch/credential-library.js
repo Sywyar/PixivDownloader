@@ -260,9 +260,10 @@ window.PixivCredentials = (() => {
             if (signal?.aborted) close();
         });
     }
-    async function save(entries) {
+    async function save(entries, defaultId) {
+        // 省略 defaultId 时服务端保留现有默认条目，空字符串清除。
         catalog = await request({method: 'PUT', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({revision: catalog.revision, entries})});
+            body: JSON.stringify({revision: catalog.revision, entries, defaultId})});
     }
     async function select(ids) {
         await persistStoreEntries({[key]: JSON.stringify(ids)});
@@ -275,6 +276,17 @@ window.PixivCredentials = (() => {
             await reload();
             const legacy = getCookie();
             if (legacy.trim()) await savePrimary(legacy, 'header');
+            // 多人模式的首选项只在当前浏览器，升级时由管理员页面补交给宿主。
+            const preferred = selection()[0];
+            if (catalog.defaultInitialized === false && catalog.entries.some(entry => entry.enabled && entry.id === preferred)) {
+                try { await save(catalog.entries, preferred); }
+                catch (failure) {
+                    if (failure.message !== 'conflict') throw failure;
+                    await reload();
+                    if (!catalog.defaultInitialized) throw failure;
+                }
+                changed();
+            }
         })().catch(failure => { initialization = null; throw failure; });
         return initialization;
     }
@@ -348,6 +360,8 @@ window.PixivCredentials = (() => {
         missing.className = 'credential-missing';
         missing.append(node('p', 'selection-unavailable'));
         button(missing, 'clear-selection', () => run(() => select([])));
+        const defaultNote = node('p');
+        defaultNote.className = 'download-profiles-status credential-default-note';
         const status = node('p');
         status.className = 'download-profiles-status';
         status.setAttribute('role', 'status');
@@ -528,7 +542,11 @@ window.PixivCredentials = (() => {
             const caption = node('span');
             const state = node('span');
             state.className = 'credential-state';
-            text.append(caption, state);
+            const apiDefault = node('span', 'api-default');
+            apiDefault.className = 'credential-state credential-api-default';
+            apiDefault.setAttribute('data-i18n-title', 'batch:credentials.api-default-help');
+            apiDefault.title = t('api-default-help');
+            text.append(caption, state, apiDefault);
             label.append(checkbox, rank, text);
             checkbox.addEventListener('change', () => {
                 const checked = checkbox.checked;
@@ -562,8 +580,20 @@ window.PixivCredentials = (() => {
             secondary.setAttribute('role', 'menu');
             secondary.setAttribute('aria-label', t('more'));
             secondary.setAttribute('data-i18n-aria-label', 'batch:credentials.more');
+            // 旧宿主不返回 defaultId，也不接受这一字段。
+            const makeDefault = 'defaultId' in catalog ? button(secondary, null, () => run(async () => {
+                secondary.hidePopover();
+                focusAfterSave = summary;
+                await save(catalog.entries, catalog.defaultId === id ? '' : id);
+            })) : null;
+            if (makeDefault) {
+                makeDefault.setAttribute('role', 'menuitem');
+                makeDefault.setAttribute('data-i18n-title', 'batch:credentials.api-default-help');
+                makeDefault.title = t('api-default-help');
+            }
             const toggle = button(secondary, null, () => run(async () => {
                 secondary.hidePopover();
+                focusAfterSave = summary;
                 await save(catalog.entries.map(entry => entry.id === id ? {...entry, enabled: !entry.enabled} : entry));
             }));
             const remove = button(secondary, 'delete', () => run(async () => {
@@ -581,7 +611,7 @@ window.PixivCredentials = (() => {
             tools.append(secondary);
             const disposePopover = attachPopover(summary, secondary);
             row.append(label, tools);
-            return {row, checkbox, rank, caption, state, moveButtons, edit, toggle, summary, disposePopover};
+            return {row, checkbox, rank, caption, state, apiDefault, moveButtons, edit, makeDefault, toggle, summary, disposePopover};
         }
         function render() {
             root.setAttribute('aria-busy', String(busy));
@@ -594,6 +624,12 @@ window.PixivCredentials = (() => {
                 (ids.includes(a.id) ? ids.indexOf(a.id) : 99) - (ids.includes(b.id) ? ids.indexOf(b.id) : 99));
             missing.hidden = !ids.some(id => !entries.some(entry => entry.id === id));
             empty.hidden = !catalog || entries.length > 0;
+            const defaultEntry = entries.find(entry => entry.id === catalog.defaultId);
+            const note = !catalog || !('defaultId' in catalog) ? ''
+                : defaultEntry ? (defaultEntry.enabled ? '' : 'api-default-disabled')
+                : entries.length > 0 ? 'api-default-none' : '';
+            defaultNote.textContent = note ? t(note) : '';
+            defaultNote.dataset.tone = note === 'api-default-disabled' ? 'error' : '';
             const focused = document.activeElement;
             for (const [id, view] of rows) {
                 if (!entries.some(entry => entry.id === id)) {
@@ -619,6 +655,8 @@ window.PixivCredentials = (() => {
                 view.rank.hidden = ids.length < 2 || index < 0;
                 view.caption.textContent = entry.name;
                 view.state.textContent = t(!entry.enabled ? 'disabled' : index === 0 ? 'preferred' : index > 0 ? 'backup' : 'unused');
+                view.apiDefault.hidden = entry !== defaultEntry;
+                if (view.makeDefault) view.makeDefault.textContent = t(entry === defaultEntry ? 'api-default-clear' : 'api-default-set');
                 view.toggle.textContent = t(entry.enabled ? 'disable' : 'enable');
                 view.summary.setAttribute('aria-label', t('more'));
                 view.summary.title = t('more');
@@ -655,6 +693,7 @@ window.PixivCredentials = (() => {
                 const index = ids.indexOf(id);
                 view.checkbox.disabled = busy || !entry.enabled && index < 0;
                 view.edit.disabled = busy || !editor.hidden;
+                if (view.makeDefault) view.makeDefault.disabled = busy || !entry.enabled && entry !== defaultEntry;
                 view.moveButtons.forEach((move, i) => {
                     move.disabled = busy || index < 0 || index + (i === 0 ? -1 : 1) < 0
                         || index + (i === 0 ? -1 : 1) >= ids.length;
@@ -738,7 +777,7 @@ window.PixivCredentials = (() => {
             });
             editorBody.append(acquisition);
         }
-        root.append(head, help, list, empty, missing, dialog, status, node('p', 'scope'));
+        root.append(head, help, list, empty, missing, defaultNote, dialog, status, node('p', 'scope'));
         for (const existing of views) if (!existing.root.isConnected || existing.root === root) views.delete(existing);
         const view = {root, render};
         views.add(view);

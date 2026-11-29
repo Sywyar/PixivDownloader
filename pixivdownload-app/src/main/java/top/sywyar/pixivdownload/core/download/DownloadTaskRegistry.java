@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.core.download;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.LoggerFactory;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
 import top.sywyar.pixivdownload.i18n.MessageBundles;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent;
@@ -333,7 +334,8 @@ public final class DownloadTaskRegistry {
                 hash(digest, entry.getKey());
                 hash(digest, entry.getValue());
             });
-            hash(digest, credential == null ? "" : credential);
+            // 采用默认凭据的提交按“默认”计入；更换默认条目后重试仍是同一请求。凭据请求头不能携带 NUL。
+            hash(digest, AcquisitionCredentialsFilter.usesDefault() ? "\0default" : credential == null ? "" : credential);
             return digest.digest();
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);

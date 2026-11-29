@@ -121,17 +121,19 @@ public final class ApiReferenceController extends OpenApiResource {
         Map<String, String> text = i18n.loadBundle("openapi", locale).getMessages();
         // The examples use the address this page was requested through, as normalized by the trusted proxy filter.
         String base = ServletUriComponentsBuilder.fromContextPath(request).build().toUriString();
-        Map<String, String> fragments = Map.of(
-                "{document}", "<code>GET " + DOCUMENT_PATH + "</code>",
-                "{header}", "<code>Authorization: Bearer &lt;key&gt;</code>",
-                "{permission}", "<code>" + HtmlUtils.htmlEscape(documentPermission()) + "</code>",
-                "{list}", "<code>--program-keys</code>",
-                "{revoke}", "<code>--program-key-revoke</code>",
-                "{base}", "<code>" + HtmlUtils.htmlEscape(base) + "</code>",
-                "{keyVariable}", "<code>PIXIV_PROGRAM_KEY</code>",
-                "{baseVariable}", "<code>PIXIV_BASE_URL</code>",
-                "{login}", "<a href=\"/login.html?redirect=%2Fopenapi\">"
-                        + HtmlUtils.htmlEscape(text.getOrDefault("page.login", "")) + "</a>");
+        Map<String, String> fragments = Map.ofEntries(
+                Map.entry("{document}", "<code>GET " + DOCUMENT_PATH + "</code>"),
+                Map.entry("{header}", "<code>Authorization: Bearer &lt;key&gt;</code>"),
+                Map.entry("{permission}", "<code>" + HtmlUtils.htmlEscape(documentPermission()) + "</code>"),
+                Map.entry("{credentialsRead}", "<code>core:credentials.read</code>"),
+                Map.entry("{credentialsUse}", "<code>core:credentials.use</code>"),
+                Map.entry("{list}", "<code>--program-keys</code>"),
+                Map.entry("{revoke}", "<code>--program-key-revoke</code>"),
+                Map.entry("{base}", "<code>" + HtmlUtils.htmlEscape(base) + "</code>"),
+                Map.entry("{keyVariable}", "<code>PIXIV_PROGRAM_KEY</code>"),
+                Map.entry("{baseVariable}", "<code>PIXIV_BASE_URL</code>"),
+                Map.entry("{login}", "<a href=\"/login.html?redirect=%2Fopenapi\">"
+                        + HtmlUtils.htmlEscape(text.getOrDefault("page.login", "")) + "</a>"));
         Map<String, String> values = Map.of(
                 "admin", Boolean.toString(admin),
                 "lang", locale.toLanguageTag(),

@@ -6,11 +6,17 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 
 该格式基于 [Keep a Changelog ZH-cn](https://keepachangelog.com/zh-CN/1.1.0/).
 
-## [Unreleased]
+## [v1.15.1] - 2026.11.29
 
 ### Bug Fixes
 
 - 桌面端关于页会自动列出已署名的提交作者和共同作者，并排除已识别的自动化账号。
+- 持有 `core:credentials.use` 的程序密钥在支持默认凭据的接口省略凭据头时，使用 API 默认 Cookie。首次添加 Cookie 时自动设置，升级时迁移已保存的首选项，手动取消后保持无默认。调用端可明确请求匿名访问，并从 `X-Acquisition-Source` 查看凭据来源。接口目录说明了账号浏览设置对搜索及榜单的影响，以及榜单保留原名次的跳号情况。
+- 接口目录为每个接受采集凭据的操作说明凭据头的用法和省略时的行为。绑定计划凭据的接口不再把单个凭据头标为必填，可按目录使用已保存的凭据。
+- Pixiv 内容 API 的响应字段、成功响应和错误码在 API 参考中均有五种语言的说明。
+- Pixiv 内容 API 缺少凭据时，小说 R-18 榜返回 `400 ACQUISITION_CREDENTIAL_REQUIRED`，Pixiv 拒绝匿名请求时不再提示凭据已失效。接口说明标出匿名搜索 R-18 可能得到全年龄结果。
+- Pixiv 拒绝匿名查询或缩略图请求时，不再提示登录 Cookie 失效。找不到作品时，会说明匿名请求看不到需要登录的作品。
+- Agent skill 改用 `npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g` 安装，不再克隆整个源码仓库，`/openapi` 页面和桌面端给 Agent 的提示词已同步，并写明使用已保存 Cookie 所需的权限。skill 说明了选择 Pixiv 账号的方法。
 
 ## [v1.15.0] - 2026.11.28
 

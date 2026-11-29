@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.gui.ToolApiRequests;
 import top.sywyar.pixivdownload.i18n.AppMessages;
@@ -149,6 +150,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @KnownErrorCodes(status = "400", value = {"schedule.error.credential-fixed", "schedule.error.credential-policy-unavailable"})
     @KnownErrorCodes(status = "409", value = {"batch.not-idle", "schedule.error.credential-policy-publication-changed"})
+    @AcquisitionCredentialBinding.ExplicitOnly
     @PutMapping(value = "/{id}/credentials", consumes = "application/json")
     public ManualBatchService.View credentials(@PathVariable UUID id, HttpServletRequest request) throws IOException {
         authorize(id, request);
