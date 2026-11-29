@@ -27,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 @DisplayName("应用完整重启交接")
+@org.junit.jupiter.api.Tag("process")
 class ApplicationRestartServiceTest {
     @TempDir Path directory;
 

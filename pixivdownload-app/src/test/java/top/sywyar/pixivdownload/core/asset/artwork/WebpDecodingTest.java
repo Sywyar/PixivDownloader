@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("WebP 解码内存与颜色准确性")
+@org.junit.jupiter.api.Tag("process")
 class WebpDecodingTest {
     @TempDir
     Path directory;

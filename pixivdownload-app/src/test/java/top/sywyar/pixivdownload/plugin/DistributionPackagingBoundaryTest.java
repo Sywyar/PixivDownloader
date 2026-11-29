@@ -90,6 +90,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 缺失时不跳过、仅不追加，故 {@code test} 阶段照常运行。
  */
 @DisplayName("插件分发打包边界：boot jar 不含外置插件类、外置插件独立产物形态")
+@org.junit.jupiter.api.Tag("process")
 class DistributionPackagingBoundaryTest {
     @TempDir Path tempDir;
 

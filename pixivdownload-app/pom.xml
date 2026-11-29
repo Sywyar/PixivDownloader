@@ -14,6 +14,7 @@
 
     <properties>
         <h2.version>2.5.252</h2.version>
+        <app.test.phase>test</app.test.phase>
         <plugin.credential.filter>${project.basedir}/src/main/filters/plugin-credential-key-open-source.properties</plugin.credential.filter>
         <pixivdownload.proguard.skip>false</pixivdownload.proguard.skip>
         <pixivdownload.proguard.additionalProgramPath>${project.build.directory}/proguard/program-dependencies</pixivdownload.proguard.additionalProgramPath>
@@ -365,7 +366,7 @@
                     </execution>
                     <execution>
                         <id>clean-proguard-program-dependencies</id>
-                        <phase>test</phase>
+                        <phase>${app.test.phase}</phase>
                         <goals>
                             <goal>run</goal>
                         </goals>
@@ -488,6 +489,12 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-test</id>
+                        <phase>${app.test.phase}</phase>
+                    </execution>
+                </executions>
                 <configuration>
                     <argLine>@{argLine} -Dfile.encoding=UTF-8 --enable-native-access=ALL-UNNAMED</argLine>
                     <environmentVariables>
@@ -535,7 +542,7 @@
                     </execution>
                     <execution>
                         <id>jacoco-report</id>
-                        <phase>test</phase>
+                        <phase>${app.test.phase}</phase>
                         <goals>
                             <goal>report</goal>
                         </goals>
@@ -546,6 +553,13 @@
     </build>
 
     <profiles>
+        <!-- 同一 reactor 编译依赖，在测试类准备好后只执行 app 的测试及报告。 -->
+        <profile>
+            <id>ci-app-tests</id>
+            <properties>
+                <app.test.phase>process-test-classes</app.test.phase>
+            </properties>
+        </profile>
         <profile>
             <id>native</id>
             <build>

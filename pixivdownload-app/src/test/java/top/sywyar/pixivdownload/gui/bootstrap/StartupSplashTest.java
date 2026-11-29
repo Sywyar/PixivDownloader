@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @DisplayName("轻量 AWT 启动画面")
+@org.junit.jupiter.api.Tag("process")
 class StartupSplashTest {
     @Test
     @DisplayName("图标随应用资源交付，具有足够的高 DPI 分辨率")

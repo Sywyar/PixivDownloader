@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @DisplayName("无 GUI 凭据经生产目录、加密归档与替代进程恢复")
+@org.junit.jupiter.api.Tag("process")
 public class GuiCredentialTransferTest {
     @TempDir Path root;
     private static final String OWNER = "headless-owner";

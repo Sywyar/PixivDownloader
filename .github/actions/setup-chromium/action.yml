@@ -1,0 +1,28 @@
+name: Prepare pinned Playwright Chromium
+description: Restore only matching Linux browser binaries; always install required system libraries
+inputs:
+  warm:
+    description: Populate the default branch browser cache
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        . /etc/os-release
+        echo "platform=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+        node -e 'console.log("version=" + require("playwright-core/package.json").version)' >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      if: inputs.warm == 'true'
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ steps.key.outputs.platform }}-${{ runner.arch }}-${{ steps.key.outputs.version }}
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      if: inputs.warm != 'true'
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ steps.key.outputs.platform }}-${{ runner.arch }}-${{ steps.key.outputs.version }}
+    - shell: bash
+      run: npx --no-install playwright install --with-deps chromium

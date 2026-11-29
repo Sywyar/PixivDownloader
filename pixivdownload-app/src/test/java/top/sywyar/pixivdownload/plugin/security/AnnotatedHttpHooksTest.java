@@ -27,6 +27,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @DisplayName("插件方法声明经管理员批准后进入同一 HTTP Hook 管线")
+@org.junit.jupiter.api.Tag("process")
 class AnnotatedHttpHooksTest {
     @TempDir java.nio.file.Path root;
     final ExternalCapabilityInvocationRegistry registry = new ExternalCapabilityInvocationRegistry();

@@ -32,6 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("单实例锁与激活监听")
+@org.junit.jupiter.api.Tag("process")
 class SingleInstanceManagerTest {
 
     @TempDir

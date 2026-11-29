@@ -358,13 +358,19 @@ class PluginScheduleContributionRegistrarLifecycleTest extends PluginScheduleCon
         PluginRegistry activeRegistry = new PluginRegistry(List.of());
         CountDownLatch adapterEntered = new CountDownLatch(1);
         CountDownLatch releaseAdapter = new CountDownLatch(1);
+        CountDownLatch removalStarted = new CountDownLatch(1);
         CountDownLatch removalFinished = new CountDownLatch(1);
+        CountDownLatch cleanupEntered = new CountDownLatch(1);
+        CountDownLatch releaseCleanup = new CountDownLatch(1);
         LegacyScheduledTaskMigrationService migrationService = (reservation, adapter) -> {
             adapter.migrate(null);
             throw new IllegalStateException("migration rejected for test");
         };
         PluginScheduleContributionRegistrar registrar = ScheduleCapabilityRegistryTestAccess.registrar(
-                registry, migrationService, activeRegistry);
+                registry, migrationService, activeRegistry, () -> {
+                    cleanupEntered.countDown();
+                    awaitLatch(releaseCleanup);
+                });
         PluginRegistry.RegisteredPlugin registered = registeredFeature(
                 "ext-failed-migrate", "ext-failed-migrate", 1L,
                 List.of(sourceDescriptor("alpha", "alpha-work", "ALPHA")));
@@ -394,6 +400,7 @@ class PluginScheduleContributionRegistrarLifecycleTest extends PluginScheduleCon
 
             Thread replacementThread = new Thread(() -> {
                 try {
+                    removalStarted.countDown();
                     activeRegistry.unregister(registered.id());
                     activeRegistry.register(replacement);
                     reusedClaimPublication.set(ScheduleCapabilityRegistryTestAccess.publish(
@@ -410,13 +417,22 @@ class PluginScheduleContributionRegistrarLifecycleTest extends PluginScheduleCon
                 }
             }, "replacement-after-migration-failure");
             replacementThread.start();
-            assertThat(removalFinished.await(150, TimeUnit.MILLISECONDS))
-                    .as("identity replacement 必须等待失败 claim 清理")
-                    .isFalse();
-
-            releaseAdapter.countDown();
-            registration.join(5000);
-            replacementThread.join(5000);
+            try {
+                assertThat(removalStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(removalFinished.await(150, TimeUnit.MILLISECONDS))
+                        .as("identity replacement 必须等待迁移结束")
+                        .isFalse();
+                releaseAdapter.countDown();
+                assertThat(cleanupEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(removalFinished.await(150, TimeUnit.MILLISECONDS))
+                        .as("identity replacement 必须等待失败 claim 清理")
+                        .isFalse();
+            } finally {
+                releaseAdapter.countDown();
+                releaseCleanup.countDown();
+                registration.join(5000);
+                replacementThread.join(5000);
+            }
             assertThat(registration.isAlive()).isFalse();
             assertThat(replacementThread.isAlive()).isFalse();
         }

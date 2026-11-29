@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("导入窗口状态与真实退出、替代进程的衔接")
+@org.junit.jupiter.api.Tag("process")
 class WindowStateTransferProcessTest {
     @TempDir Path root;
 

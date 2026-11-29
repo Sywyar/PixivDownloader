@@ -37,6 +37,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("作品删除文件失败时的原子回滚（端到端：编排 + 资产 + 原子删除）")
+@org.junit.jupiter.api.Tag("process")
 class WorkDeletionFileRollbackTest {
     @org.junit.jupiter.api.AfterEach
     void closeFileOperationTestDatabases() { top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.close(); }

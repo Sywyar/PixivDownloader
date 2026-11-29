@@ -11,6 +11,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @DisplayName("已有工具日志的只读定位")
+@org.junit.jupiter.api.Tag("process")
 class DesktopToolLogsTest {
     @TempDir Path directory;
 

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("启动语言配置与系统快照")
+@org.junit.jupiter.api.Tag("process")
 class SystemLocaleDetectorTest {
     @TempDir Path directory;
 

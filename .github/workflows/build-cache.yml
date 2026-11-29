@@ -5,6 +5,8 @@ on:
     branches: [master]
     paths:
       - '**/pom.xml'
+      - 'package-lock.json'
+      - '.github/actions/setup-chromium/**'
       - '.mvn/**'
       - '**/*.gradle.kts'
       - '**/gradle.properties'
@@ -25,8 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # setup-gradle 优先匹配 job id；与产物验收一致才能优先读取主线预热结果。
-  release-artifacts:
+  warm-dependencies:
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +47,18 @@ jobs:
           distribution: temurin
           java-package: jdk+jmods
       - uses: ./.github/actions/setup-build-cache
+        with:
+          read-only: 'false'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: runner.os == 'Linux'
+        with:
+          node-version: '24'
+      - if: runner.os == 'Linux'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/setup-chromium
+        if: runner.os == 'Linux'
+        with:
+          warm: 'true'
       - name: Resolve third-party Maven dependencies
         shell: bash
         run: mvn -B -ntp dependency:go-offline -DexcludeReactor=true -DexcludeGroupIds=io.github.sywyar.pixivdownloader,top.sywyar.lovepopup

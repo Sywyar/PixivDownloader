@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 @DisplayName("桌面宿主 FFmpeg 目录")
+@org.junit.jupiter.api.Tag("process")
 public class AppDesktopUiHostFfmpegTest {
 
     /** 在发布夹具放行前检查真实桌面宿主与排在查询之后的 Swing 事件。 */

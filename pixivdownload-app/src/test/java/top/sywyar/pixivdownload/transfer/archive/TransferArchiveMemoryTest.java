@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("大于堆容量的加密归档仍可流式写入、认证和提取")
+@org.junit.jupiter.api.Tag("process")
 class TransferArchiveMemoryTest {
     @TempDir Path directory;
 

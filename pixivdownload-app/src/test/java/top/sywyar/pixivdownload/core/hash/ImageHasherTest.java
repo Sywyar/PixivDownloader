@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 @DisplayName("ImageHasher 单元测试")
+@org.junit.jupiter.api.Tag("process")
 class ImageHasherTest {
 
     @Test

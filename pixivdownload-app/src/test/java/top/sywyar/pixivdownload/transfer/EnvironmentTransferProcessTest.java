@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("配置导入的真实进程交接")
+@org.junit.jupiter.api.Tag("process")
 class EnvironmentTransferProcessTest {
     @TempDir Path root;
     private Path config;

@@ -223,7 +223,16 @@ test('SDK 门禁必须取得固定旧插件并执行浏览器验收，入口失�
     }
     assert.ok(jobs['sdk-services'].steps.indexOf(fixtures) < jobs['sdk-services'].steps.indexOf(services));
     assert.equal(services.env.SDK_OLD_PLUGIN_JAR, 'target/sdk-legacy-original.jar');
-    assert.match(fixtures.run, /playwright install --with-deps chromium/);
+    for (const id of ['sdk-services', 'sdk-pages', 'page-bfcache']) {
+        const steps = jobs[id].steps;
+        const at = steps.findIndex(step => step.uses === './.github/actions/setup-chromium');
+        assert.ok(at > steps.findIndex(step => step.run?.startsWith('npm ci')) && at < steps.length - 1);
+        assert.equal(steps[at].if, undefined);
+    }
+    const browserSetup = load('.github/actions/setup-chromium/action.yml');
+    assert.equal(browserSetup.inputs.warm.default, 'false');
+    const install = browserSetup.runs.steps.find(step => step.run?.includes('playwright install --with-deps chromium'));
+    assert.ok(install && !install.if, 'cache hits must not skip browser or OS dependency validation');
     assert.throws(() => execFileSync('bash', ['-e', '-o', 'pipefail', '-c',
         `node() { printf '%s\\n' "$@"; return 17; }\n${browser.run}`], {cwd: ROOT, encoding: 'utf8'}),
         error => error.status === 17 && error.stdout.includes('scripts/ci/page-editor-acceptance.mjs'));
@@ -276,7 +285,25 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     assert.deepEqual(tests.sort(), ['java-app-tests', 'java-library-tests']);
     const appCommand = executionSteps(jobs['java-app-tests']).find(step => /\bmvn\b.*\btest\b/u.test(step.run || '')).run;
     const libraryCommand = executionSteps(jobs['java-library-tests']).find(step => /\bmvn\b.*\btest\b/u.test(step.run || '')).run;
-    assert.match(appCommand, /-pl pixivdownload-app -am test/u);
+    const app = jobs['java-app-tests'];
+    assert.equal(app.strategy['fail-fast'], false);
+    assert.deepEqual(app.strategy.matrix.include, [
+        { shard: 'general', filter: '-DexcludedGroups=plugin-boot | process' },
+        { shard: 'plugin-boot', filter: '-Dgroups=plugin-boot & !boot-lifecycle' },
+        { shard: 'plugin-boot-lifecycle', filter: '-Dgroups=plugin-boot & boot-lifecycle' },
+        { shard: 'process', filter: '-Dgroups=process & !plugin-boot' },
+    ]);
+    const testStep = app.steps.find(step => step.run === appCommand);
+    assert.equal(testStep.env.JUNIT_FILTER, '${{ matrix.filter }}');
+    assert.match(appCommand, /-pl pixivdownload-app -am -Pci-app-tests process-test-classes/u);
+    for (const {filter} of app.strategy.matrix.include) {
+        const args = execFileSync('bash', ['-eu', '-c', `mvn() { printf '%s\n' "$@"; }; ${appCommand}`],
+            { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter } }).trim().split('\n');
+        assert.deepEqual(args.filter(arg => /^-D(?:excludedGroups|groups)=/u.test(arg)), [filter]);
+        assert.ok(args.includes('-DfailIfNoTests=true'));
+    }
+    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports'));
+    assert.deepEqual(jobs['java-unit-tests'].needs, ['java-app-tests', 'java-library-tests']);
     assert.match(libraryCommand, /-pl '!pixivdownload-app' test/u);
     assert.match(appCommand, /-DforkCount=2(?:\s|$)/u);
     assert.match(libraryCommand, /-DforkCount=1(?:\s|$)/u);
@@ -326,6 +353,28 @@ test('Java tests and ProGuard run independently and both gate the required Java 
         assert.ok(Number.isInteger(jobs[id]['timeout-minutes']) && jobs[id]['timeout-minutes'] > 0);
         assert.ok(jobs[id]['continue-on-error'] === undefined || jobs[id]['continue-on-error'] === false);
     }
+});
+
+test('app shard summaries reject missing and skipped-only reports, and warn without failing', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-shard-summary-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const summary = path.join(dir, 'summary.md');
+    const run = () => execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+        [path.join(ROOT, 'scripts/ci/summarize-surefire.py'), dir],
+        { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
+    const report = (name, time, cases) => fs.writeFileSync(path.join(dir, `TEST-${name}.xml`),
+        `<testsuite time="${time}">${cases}</testsuite>`, 'utf8');
+    assert.throws(run, /zero test cases/u);
+    report('Skipped', 0, '<testcase><skipped/></testcase>');
+    assert.throws(run, /zero test cases/u);
+    fs.writeFileSync(summary, '', 'utf8');
+    for (let i = 0; i < 22; i++) report(`Suite${i}`, 100 + i, '<testcase/>');
+    assert.equal(run().trim(), '::warning::Suite21 took 121.00s (over 120s)');
+    const text = fs.readFileSync(summary, 'utf8');
+    assert.match(text, /22 executed, 1 skipped/u);
+    assert.equal((text.match(/<code>/gu) || []).length, 20);
+    assert.ok(text.indexOf('Suite21') < text.indexOf('Suite20'));
+    assert.ok(!text.includes('<code>Suite1</code>'));
 });
 
 test('宿主和 SDK 验收使用交付运行时并准备 ProGuard 模块', () => {
@@ -381,9 +430,34 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
     assert.equal(action.inputs.gradle.default, 'true');
     assert.equal(vm.runInNewContext(gradle.if, { inputs: { gradle: 'false' } }), false);
     assert.equal(vm.runInNewContext(gradle.if, { inputs: { gradle: 'true' } }), true);
-    assert.equal(action.runs.steps.find(step => step.uses?.startsWith('actions/cache@')).if, undefined);
+    assert.equal(action.inputs['read-only'].default, 'true');
+    const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+    const save = action.runs.steps.find(step => step.uses?.startsWith('actions/cache@'));
+    assert.deepEqual(restore.with, save.with);
+    for (const value of ['false', 'true']) {
+        const ctx = { inputs: { 'read-only': value } };
+        assert.equal(vm.runInNewContext(save.if.replace('inputs.read-only', "inputs['read-only']"), ctx), value === 'false');
+        assert.equal(vm.runInNewContext(restore.if.replace('inputs.read-only', "inputs['read-only']"), ctx), value === 'true');
+    }
+    assert.equal(gradle.with['cache-read-only'], '${{ inputs.read-only }}');
     const { jobs } = load('.github/workflows/quality-gate.yml');
     const cache = job => jobs[job].steps.find(step => step.uses === './.github/actions/setup-build-cache');
+    for (const id of Object.keys(jobs).filter(id => cache(id))) {
+        assert.equal(cache(id).with?.['read-only'] === 'false', ['sdk-build', 'release-artifacts'].includes(id));
+    }
+    const warm = load('.github/workflows/build-cache.yml').jobs['warm-dependencies'];
+    assert.deepEqual(warm.strategy.matrix.os, [jobs['sdk-build']['runs-on'], jobs['release-artifacts']['runs-on']]);
+    assert.equal(warm.steps.find(step => step.uses === './.github/actions/setup-build-cache').with['read-only'], 'false');
+    for (const [os, job] of [['Linux', 'sdk-build'], ['Windows', 'release-artifacts']]) {
+        const expr = gradle.env.GRADLE_BUILD_ACTION_CACHE_KEY_JOB.slice(3, -2);
+        assert.equal(vm.runInNewContext(expr, {runner: {os}}), job);
+    }
+    assert.ok(/^[a-z-]+$/u.test(gradle.env.GRADLE_BUILD_ACTION_CACHE_KEY_JOB_INSTANCE));
+    assert.equal(warm.steps.find(step => step.uses === './.github/actions/setup-chromium').with.warm, 'true');
+    for (const id of ['sdk-consumers', 'sdk-services', 'sdk-pages']) {
+        const depth = jobs[id].steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'] ?? 1;
+        assert.equal(depth, 1);
+    }
     assert.equal(cache('sdk-services').with.gradle, 'false');
     const expression = cache('sdk-consumers').with.gradle.replace(/^\$\{\{\s*|\s*\}\}$/gu, '');
     for (const scope of jobs['sdk-consumers'].strategy.matrix.scope) {

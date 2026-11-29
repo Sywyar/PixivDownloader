@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DisplayName("StagedFileDeletion 原子删除（暂存 + 回滚）")
+@org.junit.jupiter.api.Tag("process")
 class StagedFileDeletionTest {
     @org.junit.jupiter.api.AfterEach
     void closeFileOperationTestDatabases() { top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.close(); }
