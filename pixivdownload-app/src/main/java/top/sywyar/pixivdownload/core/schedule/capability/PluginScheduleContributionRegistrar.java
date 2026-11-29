@@ -58,6 +58,8 @@ public class PluginScheduleContributionRegistrar {
         private boolean registryAcknowledged;
         private boolean registryForgotten;
         private boolean cleanupPending;
+        // 仅注册线程使用：内层清理失败时也不在身份释放后重试，保留精确的 cleanupPending。
+        private boolean rollbackAttempted;
     }
 
     private final Map<ScheduleCapabilityOwner, PublicationSlot> publications = new LinkedHashMap<>();
@@ -160,11 +162,20 @@ public class PluginScheduleContributionRegistrar {
             LegacyScheduledTaskMigrationAdapter preparedMigrationAdapter = migrationAdapter;
             ScheduleCapabilityPublication publication = pluginRegistry.withActiveIdentityReservation(
                     registered,
-                    () -> migrateAndCommitReserved(
-                            registered, owner, slot, preparedMigrationAdapter));
+                    () -> {
+                        try {
+                            return migrateAndCommitReserved(registered, owner, slot, preparedMigrationAdapter);
+                        } catch (Throwable failure) {
+                            slot.rollbackAttempted = true;
+                            rollbackReservation(owner, slot, failure);
+                            throw failure;
+                        }
+                    });
             return Optional.of(publication);
         } catch (Throwable failure) {
-            rollbackReservation(owner, slot, failure);
+            if (!slot.rollbackAttempted) {
+                rollbackReservation(owner, slot, failure);
+            }
             rethrowUnchecked(failure);
             throw new IllegalStateException("unreachable");
         }
