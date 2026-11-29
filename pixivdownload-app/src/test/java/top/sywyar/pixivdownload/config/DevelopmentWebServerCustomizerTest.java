@@ -34,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("开发模式实际绑定端口重试")
+@org.junit.jupiter.api.Tag("process")
 class DevelopmentWebServerCustomizerTest {
     @TempDir Path tempDir;
     private final List<WebServer> servers = new ArrayList<>();

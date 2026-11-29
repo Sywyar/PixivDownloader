@@ -59,6 +59,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @DisplayName("GUI 本机监听与公开 HTTPS 入口隔离")
+@org.junit.jupiter.api.Tag("process")
 class LocalGuiWebServerCustomizerTest {
     @TempDir
     static Path temp;

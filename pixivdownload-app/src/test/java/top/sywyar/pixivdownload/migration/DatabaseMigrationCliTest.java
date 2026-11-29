@@ -19,6 +19,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("停机迁移真实命令行入口")
+@org.junit.jupiter.api.Tag("process")
 class DatabaseMigrationCliTest {
     @TempDir Path directory;
     private final ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();

@@ -27,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @DisplayName("官方插件发布脚本签名协议守卫")
+@org.junit.jupiter.api.Tag("process")
 class PluginReleaseScriptsTest {
 
     @Test

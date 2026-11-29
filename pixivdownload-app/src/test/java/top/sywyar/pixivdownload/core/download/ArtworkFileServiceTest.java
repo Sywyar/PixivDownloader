@@ -37,6 +37,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("ArtworkFileService 单元测试")
+@org.junit.jupiter.api.Tag("process")
 class ArtworkFileServiceTest {
 
     @TempDir

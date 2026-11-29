@@ -49,6 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @DisplayName("下载执行终态持久化恢复")
+@org.junit.jupiter.api.Tag("process")
 class DownloadTaskResultStoreTest {
     @TempDir Path directory;
     private final RequestOwnerIdentity admin = RequestOwnerIdentity.adminScope();

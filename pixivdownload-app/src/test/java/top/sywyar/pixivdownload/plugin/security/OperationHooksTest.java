@@ -32,6 +32,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @DisplayName("真实 MVC 分发表中的通用前置后置回调与租约")
+@org.junit.jupiter.api.Tag("process")
 class OperationHooksTest {
     static final String SCHEMA = "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}";
     @TempDir java.nio.file.Path root;

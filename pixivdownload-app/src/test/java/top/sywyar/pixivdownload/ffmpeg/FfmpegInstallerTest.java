@@ -32,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("FFmpeg 稳定版资产选择")
+@org.junit.jupiter.api.Tag("process")
 class FfmpegInstallerTest {
 
     private static final ObjectMapper MAPPER = JsonMapper.builderWithJackson2Defaults().build();

@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("桌面训练子进程隔离与退出")
+@org.junit.jupiter.api.Tag("process")
 class StartupCacheTrainingTest {
     @TempDir Path directory;
 

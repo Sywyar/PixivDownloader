@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("文件事务在进程退出后的真实 SQLite 恢复")
+@org.junit.jupiter.api.Tag("process")
 class FileOperationCrashRecoveryTest {
     @TempDir Path directory;
 

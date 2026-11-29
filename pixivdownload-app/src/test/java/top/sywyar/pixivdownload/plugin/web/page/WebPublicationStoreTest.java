@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.*;
 import static top.sywyar.pixivdownload.plugin.web.page.WebPublicationStore.*;
 
 @DisplayName("Web 正式发布独立存储与故障恢复")
+@org.junit.jupiter.api.Tag("process")
 class WebPublicationStoreTest {
     @TempDir Path root;
     Path directory() { return root.resolve("data"); }

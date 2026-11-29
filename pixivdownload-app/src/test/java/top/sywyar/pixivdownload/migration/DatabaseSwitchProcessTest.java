@@ -11,6 +11,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("设置页迁移任务跨进程交接")
+@org.junit.jupiter.api.Tag("process")
 class DatabaseSwitchProcessTest {
     @TempDir Path directory;
     private final ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();

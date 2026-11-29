@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("DeleteStagingManifest 删除暂存恢复清单与启动恢复")
+@org.junit.jupiter.api.Tag("process")
 class DeleteStagingManifestTest {
 
     @TempDir

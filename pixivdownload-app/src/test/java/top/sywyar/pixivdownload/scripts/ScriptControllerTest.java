@@ -31,6 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("ScriptController 单元测试")
+@org.junit.jupiter.api.Tag("process")
 class ScriptControllerTest {
 
     private MockMvc mockMvc;

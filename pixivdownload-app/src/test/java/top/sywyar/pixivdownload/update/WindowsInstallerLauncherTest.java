@@ -17,6 +17,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @DisplayName("Windows 安装器系统壳启动")
+@org.junit.jupiter.api.Tag("process")
 class WindowsInstallerLauncherTest {
     @TempDir
     Path temp;

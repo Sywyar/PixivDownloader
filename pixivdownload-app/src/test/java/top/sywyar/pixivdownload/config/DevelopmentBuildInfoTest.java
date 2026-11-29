@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("开发运行的源码身份")
+@org.junit.jupiter.api.Tag("process")
 class DevelopmentBuildInfoTest {
     @TempDir Path root;
 

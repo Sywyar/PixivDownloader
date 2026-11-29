@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @DisplayName("环境导出的真实停写交接与受控产物")
+@org.junit.jupiter.api.Tag("process")
 class EnvironmentExportServiceTest {
     @TempDir Path root;
 

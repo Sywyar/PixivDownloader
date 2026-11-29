@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+@org.junit.jupiter.api.Tag("process")
 class FfmpegRunnerAdapterTest {
     @Test
     @DisplayName("媒体进程启动失败保留工具路径和可判定的依赖故障")
