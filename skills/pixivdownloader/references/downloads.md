@@ -33,11 +33,15 @@ The response is `202 Accepted` with a `Location` header and a receipt:
 | --- | --- |
 | `400 DOWNLOAD_TASK_INVALID` | The body is not valid. Check it against the operation's schema. |
 | `400 DOWNLOAD_TASK_UNSUPPORTED_WORK_TYPE` | The type is not enabled on this instance. No task was created. |
-| `404 WORK_NOT_FOUND` | Pixiv could not find the work with the current account. The attempt appears as `FAILED` in the task list. |
+| `404 WORK_NOT_FOUND` | Pixiv could not find the work with the account used, or anonymously if none was used. Check the account before you report the work as missing. The attempt appears as `FAILED` in the task list. |
 | `409 DOWNLOAD_TASK_CONFLICT` | The `requestId` was already used with different content. |
 | `413 DOWNLOAD_TASK_INVALID` | The body is larger than 128 KiB. |
 | `422 DOWNLOAD_TASK_REJECTED` | An option is not acceptable for this work, such as an invalid page selection. The attempt appears as `FAILED` in the task list. |
 | `503 DOWNLOAD_TASK_UNAVAILABLE`, `DOWNLOAD_TASK_CAPACITY_EXCEEDED` | Downloads are unavailable or task capacity is reached. Wait, then send the identical request with the same `requestId`. |
+
+## Choose the account for a download
+
+A download uses the [Pixiv account](../SKILL.md#choose-the-pixiv-account) chosen when it is submitted. Send `X-Acquisition-Credentials` with the submission for R-18 works, works limited to followers and the `bookmark` option. Without an account the instance looks the work up anonymously, so restricted works return `404 WORK_NOT_FOUND` and `bookmark` is skipped while the download still completes. A retry must send the same account as the first attempt, or it returns `409 DOWNLOAD_TASK_CONFLICT`.
 
 ## Follow the task
 

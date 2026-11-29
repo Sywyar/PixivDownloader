@@ -272,11 +272,17 @@ public final class PixivContentController {
     }
 
     @GetMapping("/novels/rankings")
+    @KnownErrorCodes(status = "400", value = AcquisitionCredentialResolver.REQUIRED_CODE)
     public ResponseEntity<NovelContentModels.NovelRanking> novelRankings(@RequestParam(defaultValue = "daily") NovelRankingMode mode,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestParam(defaultValue = "1") int page,
             @RequestHeader(value = HEADER_NAME, required = false) String credential, WorkVisibilityScope scope) {
-        var result = novels.rankings(mode.name(), ContentQueries.checkDate(date, "date"), listPage(page), cookie(credential));
+        String session = cookie(credential);
+        var day = ContentQueries.checkDate(date, "date");
+        int number = listPage(page);
+        var result = mode.name().contains("r18")
+                ? personal.authenticated(session, uid -> novels.rankings(mode.name(), day, number, session))
+                : novels.rankings(mode.name(), day, number, session);
         return privateResponse(scope.enforceVisibility() ? result.filter(visible(scope, WorkType.NOVEL)) : result);
     }
 
@@ -519,15 +525,17 @@ public final class PixivContentController {
         } else {
             log.info("Pixiv content request rejected: {} code={} status={}", context, failure.code, failure.status);
         }
-        return error(failure, retryAfterMillis);
+        // 匿名请求没有凭据可失效，拒绝原因不能归到凭据上。
+        boolean anonymousDenial = failure.code.equals("PIXIV_ACCESS_DENIED") && cookie(request.getHeader(HEADER_NAME)) == null;
+        return error(failure, anonymousDenial ? "error.accessAnonymous" : failure.messageKey, retryAfterMillis);
     }
 
-    private ResponseEntity<ApiErrorResponse> error(ContentFailure failure, long retryAfterMillis) {
+    private ResponseEntity<ApiErrorResponse> error(ContentFailure failure, String messageKey, long retryAfterMillis) {
         var response = ResponseEntity.status(failure.status).contentType(MediaType.APPLICATION_JSON)
                 .cacheControl(CacheControl.noStore());
         if (failure.status == 429 && retryAfterMillis > 0)
             response.header("Retry-After", Long.toString(Math.ceilDiv(retryAfterMillis, 1000L)));
-        return response.body(ApiErrorResponse.of(failure.code, messages.get(failure.messageKey)));
+        return response.body(ApiErrorResponse.of(failure.code, messages.get(messageKey)));
     }
 
     private static int listPage(int page) {

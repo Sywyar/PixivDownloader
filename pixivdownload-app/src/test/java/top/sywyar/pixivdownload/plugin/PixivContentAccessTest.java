@@ -57,6 +57,7 @@ import java.awt.image.BufferedImage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -72,6 +73,7 @@ class PixivContentAccessTest {
     private static final String IMAGE = API + "/artworks/42/pages/0/image";
     private static final String IMAGE_TEMPLATE = API + "/artworks/{id}/pages/{pageIndex}/image";
     private static final String SELECTED = "X-Acquisition-Credentials";
+    private static final String SOURCE = "X-Acquisition-Source";
     private static final String FIXTURE_COOKIE = "PHPSESSID=21_fixture";
     private static final String MISMATCHED_COOKIE = "PHPSESSID=22_fixture";
     private static final String COLLECTION_ID = "999999999999999999999";
@@ -192,10 +194,16 @@ class PixivContentAccessTest {
             }
             case "/ajax/search/novels/cat" -> body("{\"novel\":{\"data\":[{\"isMasked\":true}," + NOVEL_CARD
                     + "],\"total\":2,\"lastPage\":1}}");
-            case "/ajax/ranking/novel" -> body("""
-                    {"date":"11/26/2026","start":null,"end":null,"display_a":{"mode":"daily","page":1,"next":null,
-                     "rank_a":[{"rank":1,"id":"88","title":"Story","user_id":"3","user_name":"Author","character_count":"12"}]}}
-                    """);
+            case "/ajax/ranking/novel" -> {
+                boolean restricted = uri.getQuery().contains("mode=daily_r18");
+                // 受限榜的匿名请求不应到达上游。
+                if (restricted) assertThat(cookie).isEqualTo(FIXTURE_COOKIE);
+                yield body("""
+                        {"date":"11/26/2026","start":null,"end":null,"display_a":{"mode":"%s","page":1,"next":null,
+                         "rank_a":[{"rank":1,"id":"88","title":"Story","user_id":"3","user_name":"Author","character_count":"12"}]}}
+                        """.formatted(restricted ? "daily_r18" : "daily"));
+            }
+            case "/ajax/user/4" -> throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, 403);
             case "/ajax/user/3/profile/all" -> body("""
                     {"novels":{"88":null},"mangaSeries":[],"novelSeries":[{"id":"24","userId":"3","title":"Series",
                      "cover":{"urls":{"240mw":"https://i.pximg.net/series.png"}}}]}
@@ -646,6 +654,58 @@ class PixivContentAccessTest {
                 .andExpect(jsonPath("$.items[1].type").value("novel"));
         mvc.perform(get(API + "/me/collections/123/works").secure(true).header("Authorization", selected).header(SELECTED, "sample"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("PIXIV_CONTENT_NOT_FOUND"));
+        verifyDefaultCredential(session, personal, selected);
+    }
+
+    /** 走真实过滤链：默认凭据只给持有使用权的程序密钥，来源由响应头标明。 */
+    private void verifyDefaultCredential(Cookie session, String withoutUse, String withUse) throws Exception {
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(21))
+                .andExpect(header().string(SOURCE, "default"));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse).header(SELECTED, "sample"))
+                .andExpect(status().isOk()).andExpect(header().string(SOURCE, "selected"));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse).header("X-Acquisition-Credential", FIXTURE_COOKIE))
+                .andExpect(status().isOk()).andExpect(header().string(SOURCE, "supplied"));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse).header(SELECTED, "_anonymous"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"))
+                .andExpect(header().string(SOURCE, "anonymous"));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withoutUse))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"))
+                .andExpect(header().string(SOURCE, "anonymous"));
+        mvc.perform(get(API + "/me").cookie(session)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"))
+                .andExpect(header().doesNotExist(SOURCE));
+        // 不读取凭据的接口不受影响。
+        mvc.perform(get(API + "/tags/suggest").param("word", "a+b & c").secure(true)
+                        .header("Authorization", issue(session, "metadata.read", "core:credentials.use")))
+                .andExpect(status().isOk()).andExpect(header().doesNotExist(SOURCE));
+
+        var first = new AcquisitionCredentialLibrary.Entry("sample", "Sample", true, FIXTURE_COOKIE);
+        var second = new AcquisitionCredentialLibrary.Entry("other", "Other", true, MISMATCHED_COOKIE);
+        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second, first)));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
+                .andExpect(status().isBadRequest()).andExpect(header().string(SOURCE, "anonymous"));
+        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second, first), "sample"));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(21)).andExpect(header().string(SOURCE, "default"));
+        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second,
+                new AcquisitionCredentialLibrary.Entry("sample", "Sample", false, null))));
+        mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIALS_UNAVAILABLE"));
+
+        String novels = issue(session, "novel.read");
+        mvc.perform(get(API + "/novels/rankings").param("mode", "daily_r18").secure(true).header("Authorization", novels))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"));
+        mvc.perform(get(API + "/novels/rankings").param("mode", "daily_r18").secure(true).header("Authorization", novels)
+                        .header("X-Acquisition-Credential", FIXTURE_COOKIE))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.mode").value("daily_r18"));
+        String users = issue(session, "metadata.read");
+        mvc.perform(get(API + "/users/4").secure(true).header("Authorization", users).header("Accept-Language", "en-US"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("PIXIV_ACCESS_DENIED"))
+                .andExpect(jsonPath("$.error").value(containsString("anonymous")));
+        mvc.perform(get(API + "/users/4").secure(true).header("Authorization", users).header("Accept-Language", "en-US")
+                        .header("X-Acquisition-Credential", FIXTURE_COOKIE))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value(not(containsString("anonymous"))));
     }
 
     private ResultMatcher matchesBadRequestSchema(JsonNode openApi, String path) {

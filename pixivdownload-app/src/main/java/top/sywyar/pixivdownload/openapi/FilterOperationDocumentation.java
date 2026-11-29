@@ -41,6 +41,8 @@ import top.sywyar.pixivdownload.plugin.web.controller.PagePublicationFilter;
 /** Describes HTTP protocols handled before MVC selects a business controller. */
 @Component
 final class FilterOperationDocumentation {
+    /** 两个凭据头都省略时的含义：default 可采用默认凭据，none 不使用凭据，required 必须提供其一。 */
+    static final String CREDENTIALS_OMITTED = "x-acquisition-when-omitted";
     private final ResourceBundleMessageResolver messages;
 
     FilterOperationDocumentation(LocaleBundlePolicy locales) {
@@ -132,12 +134,18 @@ final class FilterOperationDocumentation {
 
     private void describeParameters(OpenAPI api, Map<String, String> text) {
         var selected = new StringSchema();
-        selected.setPattern("^[a-zA-Z0-9-]{1,64}(,[a-zA-Z0-9-]{1,64}){0," + (AcquisitionCredentials.MAX_CANDIDATES - 1) + "}$");
+        selected.setPattern("^(" + AcquisitionCredentialsFilter.ANONYMOUS + "|[a-zA-Z0-9-]{1,64}(,[a-zA-Z0-9-]{1,64}){0,"
+                + (AcquisitionCredentials.MAX_CANDIDATES - 1) + "})$");
         selected.setMaxLength(AcquisitionCredentialsFilter.MAX_SELECTION_LENGTH);
         String name = AcquisitionCredentialsFilter.HEADER;
         var selection = new HeaderParameter().name(name).schema(selected).description(text.get("filter." + name));
         selection.addExtension("x-program-permission", "core:credentials.use");
         api.getComponents().addParameters(name, selection);
+        var source = new StringSchema();
+        source.setEnum(java.util.Arrays.stream(AcquisitionCredentialsFilter.Source.values())
+                .map(value -> value.name().toLowerCase(Locale.ROOT)).toList());
+        api.getComponents().addHeaders(AcquisitionCredentialsFilter.SOURCE_HEADER, new Header().schema(source)
+                .description(text.get("filter." + AcquisitionCredentialsFilter.SOURCE_HEADER)));
         var credentialErrors = Map.of("400", AcquisitionCredentialsFilter.CREDENTIAL_SELECTION_REJECTED,
                 "403", AcquisitionCredentialsFilter.CREDENTIAL_FORBIDDEN, "503", AcquisitionCredentialsFilter.ACQUISITION_CREDENTIALS_UNAVAILABLE);
         credentialErrors.forEach((status, code) -> {
@@ -153,10 +161,21 @@ final class FilterOperationDocumentation {
             if (parameters != null && parameters.stream().anyMatch(parameter ->
                     "header".equals(parameter.getIn()) && AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(parameter.getName()))
                     && parameters.stream().noneMatch(parameter -> name.equalsIgnoreCase(parameter.getName()))) {
-                parameters.stream().filter(p -> AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(p.getName()))
-                        .map(Parameter::getSchema).filter(java.util.Objects::nonNull)
-                        .forEach(schema -> schema.setMaxLength(AcquisitionCredentialResolver.MAX_LENGTH));
-                operation.addParametersItem(selection);
+                String omitted = operation.getExtensions() == null ? null
+                        : (String) operation.getExtensions().get(CREDENTIALS_OMITTED);
+                parameters.stream().filter(p -> AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(p.getName())).forEach(p -> {
+                    if (p.getSchema() != null) p.getSchema().setMaxLength(AcquisitionCredentialResolver.MAX_LENGTH);
+                    // 选择头由过滤器补成同名原始头；两者只需其一，目录不能把单个头写成必填。
+                    p.setRequired(false);
+                });
+                var described = new HeaderParameter().name(name).schema(selected).description(selection.getDescription()
+                        + (omitted == null ? "" : " " + text.get("filter.credentials.omitted." + omitted)));
+                described.addExtension("x-program-permission", "core:credentials.use");
+                operation.addParametersItem(described);
+                operation.getResponses().forEach((status, response) -> {
+                    if (status.startsWith("2")) response.addHeaderObject(AcquisitionCredentialsFilter.SOURCE_HEADER,
+                            new Header().$ref("#/components/headers/" + AcquisitionCredentialsFilter.SOURCE_HEADER));
+                });
                 credentialErrors.forEach((status, code) -> HttpBindingDocumentation.addError(operation, status,
                         "#/components/schemas/" + code, text.get("filter.credentials." + status)));
             }

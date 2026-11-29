@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.multipart.MultipartFile;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
 import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.i18n.LocaleBundlePolicy;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
@@ -62,6 +63,13 @@ final class ApiOperationDocumentation implements OperationCustomizer {
         var access = handler.getMethodAnnotation(top.sywyar.pixivdownload.plugin.api.web.HttpApiAccess.class);
         if (access == null) access = type.getAnnotation(top.sywyar.pixivdownload.plugin.api.web.HttpApiAccess.class);
         if (access != null) operation.addExtension("x-handler-access", access.value().name());
+        var credentials = AcquisitionCredentialBinding.of(handler);
+        if (credentials != AcquisitionCredentialBinding.NONE)
+            operation.addExtension(FilterOperationDocumentation.CREDENTIALS_OMITTED, switch (credentials) {
+                case DEFAULTABLE -> "default";
+                case EXPLICIT -> "none";
+                default -> "required";
+            });
         HttpApiGroup section = type.getAnnotation(HttpApiGroup.class);
         if (section == null) {
             describeTransport(operation, handler, LocaleContextHolder.getLocale());
@@ -170,7 +178,8 @@ final class ApiOperationDocumentation implements OperationCustomizer {
                 var httpStatus = HttpStatus.resolve(Integer.parseInt(status));
                 String fallback = httpStatus == null ? status : httpStatus.getReasonPhrase();
                 String description = text.getOrDefault(locale, key + "response." + status,
-                        common.getOrDefault(locale, "response." + status, fallback));
+                        text.getOrDefault(locale, type.getSimpleName() + ".response." + status,
+                                common.getOrDefault(locale, "response." + status, fallback)));
                 HttpBindingDocumentation.addError(operation, status, HttpBindingDocumentation.BASIC,
                         response == null || response.getDescription() == null ? description : null);
                 var added = operation.getResponses().get(status).getContent().get(MediaType.APPLICATION_JSON_VALUE);

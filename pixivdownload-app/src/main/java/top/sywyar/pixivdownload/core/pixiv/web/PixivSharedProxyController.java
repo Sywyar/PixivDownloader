@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
 import top.sywyar.pixivdownload.core.pixiv.*;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.*;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
@@ -63,6 +64,7 @@ public final class PixivSharedProxyController {
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "502", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @AcquisitionCredentialBinding.ExplicitOnly
     @PostMapping("/user/{userId}/meta/schedule")
     public ResponseEntity<?> getScheduleUserMeta(
             @PathVariable String userId,

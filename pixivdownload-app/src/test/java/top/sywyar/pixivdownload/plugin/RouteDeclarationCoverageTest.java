@@ -179,7 +179,7 @@ class RouteDeclarationCoverageTest {
                                 containsString("http://localhost/api/security/program-keys/self"),
                                 containsString("href=\"" + org.springframework.web.util.HtmlUtils.htmlEscape(english.get("guide.url")) + "\""),
                                 // Agent skill 的安装命令，以及按本次请求地址填写的环境变量说明。
-                                containsString("npx skills add Sywyar/PixivDownloader --skill pixivdownloader"),
+                                containsString("npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader"),
                                 containsString("<code>PIXIV_PROGRAM_KEY</code>"),
                                 containsString("<code>http://localhost</code>"),
                                 org.hamcrest.Matchers.not(containsString("Variable}")),

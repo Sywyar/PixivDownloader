@@ -110,7 +110,9 @@ class ScheduleRequestScopeTest {
                 identities, HostTestMessages.messages(), scope);
         var filter = new AcquisitionCredentialsFilter(library, identities,
                 new AppMessages(new org.springframework.context.support.StaticMessageSource()),
-                new AppLocaleResolver(LocaleCatalog.defaultCatalog()), json);
+                new AppLocaleResolver(LocaleCatalog.defaultCatalog()), json,
+                new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                        .getBeanProvider(org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class));
         return MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(TestI18nBeans.appMessages())).addFilters(filter).build();
     }

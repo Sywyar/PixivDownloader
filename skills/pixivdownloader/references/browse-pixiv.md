@@ -31,7 +31,7 @@ Images need `pixiv-content:image.read`:
 
 Ugoira animations need `pixiv-content:animation.read`. `GET /api/pixiv-content/artworks/{id}/animation` streams a looping `image/apng`. Only works whose details include `animationPath` have one.
 
-The account's own feed needs `pixiv-content:personal.read` and a Pixiv account (see the next section):
+The account's own feed needs `pixiv-content:personal.read` and a [Pixiv account](../SKILL.md#choose-the-pixiv-account):
 
 - `GET /api/pixiv-content/me` checks which account is in use.
 - `GET /api/pixiv-content/me/bookmarks` and `GET /api/pixiv-content/me/bookmark-tags` read the account's bookmarks. `rest=show` reads public bookmarks and `rest=hide` reads private ones.
@@ -41,25 +41,18 @@ The account's own feed needs `pixiv-content:personal.read` and a Pixiv account (
 ## Paging and other conventions
 
 - `page` starts at 1 for searches, rankings and lists.
-- Rankings take a `mode` such as `daily` (the default), `weekly`, `monthly`, `rookie`, `original`, `daily_ai`, `male` or `female`. Omit `date` for the latest edition. Restricted modes need an eligible account.
+- Rankings take a `mode` such as `daily` (the default), `weekly`, `monthly`, `rookie`, `original`, `daily_ai`, `male` or `female`. Omit `date` for the latest edition. Restricted modes need an eligible account and return `400 ACQUISITION_CREDENTIAL_REQUIRED` without one.
+- Searches accept `mode=r18`. Without an account, Pixiv answers it with all-ages works instead of an error, so check `xRestrict` on the results.
+- `GET /api/pixiv-content/discover`, `GET /api/pixiv-content/tags/suggest` and `GET /api/pixiv-content/tags/search` are always anonymous.
 - `xRestrict` values 0, 1 and 2 mean all ages, R-18 and R-18G.
 - Image and animation responses are binary. Save them to a file instead of printing them.
-
-## Choose the Pixiv account
-
-Operations under `/api/pixiv-content/me` need to know which Pixiv account to use. Other operations can return more with an account, for example restricted rankings. Send one of these headers:
-
-- `X-Acquisition-Credentials: <id>[,<id>...]` uses credentials saved on the instance, in order of preference. List them with `GET /api/acquisition/credentials`, which needs `core:credentials.read` and returns names and status without secrets. Using a saved credential also needs `core:credentials.use`.
-- `X-Acquisition-Credential: <value>` sends a one-off credential. Use it only when the user supplies one. Never ask the user to paste a Pixiv cookie.
-
-Without an account, these operations return `400 ACQUISITION_CREDENTIAL_REQUIRED`.
 
 ## Errors from Pixiv
 
 | Response | Meaning |
 | --- | --- |
 | `404 PIXIV_CONTENT_NOT_FOUND` | The work, creator or series does not exist or is not visible. |
-| `403 PIXIV_ACCESS_DENIED` | The Pixiv credential has expired or does not grant access to the resource. |
+| `403 PIXIV_ACCESS_DENIED` | Pixiv refused the request. If no account was sent, send one that can see the resource. Otherwise the account has expired or lacks access. |
 | `403 PIXIV_PREMIUM_REQUIRED` | Filtering by bookmark count needs a Pixiv Premium account. |
 | `422 PIXIV_TAG_SEARCH_TOO_BROAD` | A tag filter on a creator's works matches too many works. Use a narrower tag or one tag at a time. |
 | `410 PIXIV_RECOMMENDATION_EXPIRED` | The recommendation cursor expired. Start again from the first batch. |

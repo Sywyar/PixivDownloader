@@ -14,6 +14,8 @@ import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
 import top.sywyar.pixivdownload.plugin.PluginTestProvenance;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.install.verify.PluginPackageReader;
@@ -61,6 +63,7 @@ class AgentSkillCatalogTest {
 
     private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-agent-skill");
     private static final boolean STAGED = stagePlugins();
+    private static final List<String> LANGUAGES = List.of("zh-CN", "en-US", "zh-Hant", "ja-JP", "ko-KR");
 
     static {
         if (STAGED) {
@@ -95,9 +98,7 @@ class AgentSkillCatalogTest {
     @DisplayName("skill 引用的操作、路径、接口组与权限都能在装入相关插件后的目录中找到")
     void referencesResolveInCatalog() throws Exception {
         AgentSkillDocument skill = AgentSkillDocument.load();
-        JsonNode catalog = JsonMapper.shared().readTree(MockMvcBuilders.webAppContextSetup(context).build()
-                .perform(get("/api/openapi.json").param("lang", "en-US"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        JsonNode catalog = catalog("en-US");
         Map<String, Set<String>> operations = operations(catalog.path("paths"));
         Set<String> permissions = new HashSet<>();
         collectPermissions(catalog, false, permissions);
@@ -122,6 +123,65 @@ class AgentSkillCatalogTest {
         assertThat(skill.apiReferences()).isNotEmpty();
         assertThat(skill.permissions()).isNotEmpty();
         assertThat(unresolved).as("Agent skill references missing from /api/openapi.json").isEmpty();
+    }
+
+    @Test
+    @DisplayName("响应、模型和字段在每种语言都有说明，不以状态短语代替")
+    void documentsResponsesAndModels() throws Exception {
+        List<String> undocumented = new ArrayList<>();
+        for (String language : LANGUAGES) {
+            JsonNode catalog = catalog(language);
+            for (var schema : catalog.path("components").path("schemas").properties()) for (var field : schema.getValue().path("properties").properties()) {
+                // 引用其它模型的字段由该模型的字段说明承接。
+                boolean reference = List.of("$ref", "allOf", "anyOf", "oneOf").stream().anyMatch(field.getValue()::has);
+                if (!reference && field.getValue().path("description").asString("").isBlank())
+                    undocumented.add(language + " " + schema.getKey() + "." + field.getKey());
+            }
+            for (var path : catalog.path("paths").properties()) for (var operation : path.getValue().properties())
+                for (var response : operation.getValue().path("responses").properties()) {
+                    String description = response.getValue().path("description").asString("");
+                    var status = org.springframework.http.HttpStatus.resolve(Integer.parseInt(response.getKey()));
+                    if (description.isBlank() || status != null && description.equalsIgnoreCase(status.getReasonPhrase()))
+                        undocumented.add(language + " " + operation.getKey() + " " + path.getKey() + " " + response.getKey());
+                }
+        }
+        assertThat(undocumented).isEmpty();
+    }
+
+    private JsonNode catalog(String language) throws Exception {
+        return JsonMapper.shared().readTree(MockMvcBuilders.webAppContextSetup(context).build()
+                .perform(get("/api/openapi.json").param("lang", language))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    @DisplayName("每个接受采集凭据的操作都说明两个凭据头、省略时的行为和实际来源")
+    void documentsAcquisitionCredentials() throws Exception {
+        List<String> undocumented = new ArrayList<>();
+        int accepting = 0;
+        for (String language : LANGUAGES) {
+            JsonNode catalog = catalog(language);
+            for (var path : catalog.path("paths").properties()) for (var operation : path.getValue().properties()) {
+                var headers = new HashMap<String, JsonNode>();
+                operation.getValue().path("parameters").forEach(parameter -> {
+                    if (parameter.path("name").asString("").startsWith("X-Acquisition-Credential"))
+                        headers.put(parameter.path("name").asString(), parameter);
+                });
+                if (headers.isEmpty()) continue;
+                accepting++;
+                boolean described = headers.keySet().equals(Set.of(AcquisitionCredentialResolver.HEADER_NAME, AcquisitionCredentialsFilter.HEADER))
+                        && headers.values().stream().allMatch(header -> !header.path("description").asString("").isBlank()
+                                // 两个头只需其一，任何一个都不能单独标成必填。
+                                && !header.path("required").asBoolean(false))
+                        && headers.get(AcquisitionCredentialsFilter.HEADER).path("description").asString("").contains("/api/acquisition/credentials")
+                        && Set.of("default", "none", "required").contains(operation.getValue().path("x-acquisition-when-omitted").asString(""))
+                        && operation.getValue().path("responses").properties().stream().filter(response -> response.getKey().startsWith("2"))
+                                .allMatch(response -> response.getValue().path("headers").has(AcquisitionCredentialsFilter.SOURCE_HEADER));
+                if (!described) undocumented.add(language + " " + operation.getKey() + " " + path.getKey());
+            }
+        }
+        assertThat(accepting).isPositive();
+        assertThat(undocumented).isEmpty();
     }
 
     /** 规范化路径 → 该路径声明的 HTTP 方法（小写）。 */
