@@ -1,6 +1,9 @@
 name: Cache build dependencies
 description: Reuse third-party Maven dependencies and input-validated Gradle build outputs
 inputs:
+  read-only:
+    description: Restore dependencies without saving runner state
+    default: 'true'
   gradle:
     description: Restore and save Gradle state for jobs that use Gradle
     default: 'true'
@@ -8,7 +11,20 @@ runs:
   using: composite
   steps:
     - name: Cache third-party Maven artifacts
+      if: inputs.read-only == 'false'
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: |
+          ~/.m2/repository
+          !~/.m2/repository/io/github/sywyar/pixivdownloader/**
+          !~/.m2/repository/top/sywyar/lovepopup/**
+          ~/.m2/wrapper
+        key: maven-dependencies-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+        restore-keys: |
+          maven-dependencies-v1-${{ runner.os }}-${{ runner.arch }}-
+    - name: Restore third-party Maven artifacts
+      if: inputs.read-only != 'false'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
           ~/.m2/repository
@@ -21,8 +37,12 @@ runs:
     - name: Cache Gradle dependencies and build outputs
       if: inputs.gradle == 'true'
       uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      env:
+        # 优先读取同平台的产物构建或主线预热，不让旧 workflow/matrix 的精确前缀压过预热。
+        GRADLE_BUILD_ACTION_CACHE_KEY_JOB: ${{ runner.os == 'Windows' && 'release-artifacts' || 'sdk-build' }}
+        GRADLE_BUILD_ACTION_CACHE_KEY_JOB_INSTANCE: compose-build
       with:
-        cache-read-only: false
+        cache-read-only: ${{ inputs.read-only }}
         # Test task 禁止输出缓存；配置缓存仅在同一 job 内复用，无需向 PR 注入密钥。
         dependency-graph: disabled
         build-scan-publish: false
