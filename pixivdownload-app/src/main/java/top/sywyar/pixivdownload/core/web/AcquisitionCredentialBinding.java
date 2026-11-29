@@ -2,9 +2,11 @@ package top.sywyar.pixivdownload.core.web;
 
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.MethodParameter;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
@@ -50,5 +52,18 @@ public enum AcquisitionCredentialBinding {
         }
         if (!declared) return NONE;
         return handler.hasMethodAnnotation(ExplicitOnly.class) ? EXPLICIT : DEFAULTABLE;
+    }
+
+    /**
+     * 判断请求是否确定以匿名身份访问上游。账号不由凭据头决定的接口可能使用服务端保存的凭据，不能据此判断。
+     *
+     * @param request MVC 已选定处理方法的请求
+     * @return 凭据头决定账号而请求没有携带时为 {@code true}
+     */
+    public static boolean anonymous(HttpServletRequest request) {
+        String credential = request.getHeader(AcquisitionCredentialResolver.HEADER_NAME);
+        return (credential == null || credential.isBlank())
+                && request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler
+                && of(handler) == DEFAULTABLE;
     }
 }

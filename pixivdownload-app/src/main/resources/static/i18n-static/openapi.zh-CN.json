@@ -65,6 +65,7 @@
     "page.rendering": "已取得接口目录，正在显示文档…",
     "page.step.agent": "交给 AI Agent",
     "page.step.agent.body": "不支持 skill 的 Agent 可以改为提供接口参考地址；桌面版的密钥列表也能为每个密钥复制「给 Agent 的提示词」。从本机和局域网以外调用时，建议为实例启用 HTTPS；使用明文 HTTP 需要管理员为该密钥复核放行。",
+    "page.step.agent.credentials": "要让 Agent 使用已保存的 Pixiv Cookie，请为密钥授予 {credentialsRead} 和 {credentialsUse}。缺少 {credentialsUse} 时，它只能匿名访问 Pixiv，看不到需要登录的内容。",
     "page.step.agent.env": "然后在 Agent 的运行环境中把 {keyVariable} 设为这把密钥。实例地址不是默认的 http://localhost:6999 时，再把 {baseVariable} 设为 {base}，或在对话中告诉 Agent。不要把密钥粘贴进对话。",
     "page.step.agent.skill": "安装 PixivDownloader skill 后，支持 Agent Skills 的 Agent（如 Claude Code、Codex、Cursor）会在你要求浏览 Pixiv、下载作品或查找已下载的作品时自动按它的说明调用接口。安装命令需要 Node.js：",
     "page.step.call": "调用接口",

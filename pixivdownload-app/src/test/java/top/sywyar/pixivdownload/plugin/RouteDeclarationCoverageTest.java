@@ -181,6 +181,10 @@ class RouteDeclarationCoverageTest {
                                 // Agent skill 的安装命令，以及按本次请求地址填写的环境变量说明。
                                 containsString("npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader"),
                                 containsString("<code>PIXIV_PROGRAM_KEY</code>"),
+                                // 使用已保存账号所需的权限。
+                                containsString("<code>core:credentials.read</code>"),
+                                containsString("<code>core:credentials.use</code>"),
+                                org.hamcrest.Matchers.not(containsString("{credentials")),
                                 containsString("<code>http://localhost</code>"),
                                 org.hamcrest.Matchers.not(containsString("Variable}")),
                                 org.hamcrest.Matchers.not(containsString("{base}")),

@@ -82,7 +82,7 @@ Requests that reach Pixiv run either with a Pixiv account saved on the instance 
 
 In the catalog, `x-acquisition-when-omitted` on an operation tells what leaving out both headers means:
 
-- `default`: a key with `core:credentials.use` gets the default account, which is `defaultId`, or the only enabled account when no default is set. Other requests are anonymous.
+- `default`: a key with `core:credentials.use` gets the default account, which is `defaultId`, or the only enabled account when no default is set. Other requests are anonymous. The user can set the default in the cookie list on the download page.
 - `none`: no account is used.
 - `required`: one of the headers must be sent.
 

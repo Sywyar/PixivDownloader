@@ -430,7 +430,7 @@ class GlobalExceptionHandlerTest {
     void shouldMapPixivAjaxHttpFailureToLocalizedBadGateway() {
         ResponseEntity<ApiErrorResponse> response = handler.handlePixivAjax(
                 new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, 403),
-                Locale.SIMPLIFIED_CHINESE);
+                new org.springframework.mock.web.MockHttpServletRequest(), Locale.SIMPLIFIED_CHINESE);
 
         assertThat(response.getStatusCode().value()).isEqualTo(502);
         assertThat(response.getBody()).isNotNull();
@@ -441,11 +441,69 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("只有凭据头决定账号且未携带时，上游拒绝才归因于匿名请求")
+    void attributesUpstreamDenialToAnonymousAccessOnlyWhenKnown() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new PixivDenialController()).setControllerAdvice(handler).build();
+        String header = top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME;
+        String denied = "error.pixiv.upstream.unauthorized";
+        String anonymous = "error.pixiv.upstream.unauthorized.anonymous";
+        for (Locale locale : new Locale[]{Locale.US, Locale.SIMPLIFIED_CHINESE}) {
+            for (int upstream : new int[]{401, 403}) {
+                for (String kind : new String[]{"ajax", "rest"}) {
+                    var optional = get("/fixture/pixiv/optional").param("kind", kind)
+                            .param("status", Integer.toString(upstream)).locale(locale);
+                    mvc.perform(optional).andExpect(status().isBadGateway())
+                            .andExpect(jsonPath("$.code").value(denied))
+                            .andExpect(jsonPath("$.error").value(TestI18nBeans.appMessages().get(locale, anonymous)));
+                    mvc.perform(get("/fixture/pixiv/optional").param("kind", kind).param("status", Integer.toString(upstream))
+                                    .locale(locale).header(header, "PHPSESSID=1_fixture"))
+                            .andExpect(jsonPath("$.code").value(denied))
+                            .andExpect(jsonPath("$.error").value(TestI18nBeans.appMessages().get(locale, denied)));
+                }
+            }
+            // 省略凭据头有业务含义或不读取凭据头的接口，账号来源未知。
+            for (String path : new String[]{"/fixture/pixiv/explicit", "/fixture/pixiv/internal"}) {
+                mvc.perform(get(path).param("status", "403").locale(locale))
+                        .andExpect(jsonPath("$.code").value(denied))
+                        .andExpect(jsonPath("$.error").value(TestI18nBeans.appMessages().get(locale, denied)));
+            }
+            mvc.perform(get("/fixture/pixiv/optional").param("kind", "ajax").param("status", "500").locale(locale))
+                    .andExpect(jsonPath("$.code").value("error.pixiv.upstream.failed"));
+        }
+    }
+
+    @RestController
+    static class PixivDenialController {
+        private static final String HEADER = top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME;
+
+        @GetMapping("/fixture/pixiv/optional")
+        String optional(@org.springframework.web.bind.annotation.RequestHeader(value = HEADER, required = false) String cookie,
+                        @RequestParam("kind") String kind, @RequestParam("status") int status) {
+            if (kind.equals("ajax")) throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, status);
+            throw org.springframework.web.client.HttpClientErrorException.create(
+                    org.springframework.http.HttpStatusCode.valueOf(status), "", new org.springframework.http.HttpHeaders(),
+                    new byte[0], null);
+        }
+
+        @top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding.ExplicitOnly
+        @GetMapping("/fixture/pixiv/explicit")
+        String explicit(@org.springframework.web.bind.annotation.RequestHeader(value = HEADER, required = false) String cookie,
+                        @RequestParam("status") int status) {
+            throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, status);
+        }
+
+        @GetMapping("/fixture/pixiv/internal")
+        String internal(@RequestParam("status") int status) {
+            throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, status);
+        }
+    }
+
+    @Test
     @DisplayName("Pixiv 响应超过安全上限时应返回明确的本地化 502")
     void shouldMapOversizedPixivResponseToLocalizedBadGateway() {
         ResponseEntity<ApiErrorResponse> response = handler.handlePixivAjax(
                 new PixivAjaxException(PixivAjaxFailure.RESPONSE_TOO_LARGE, 0),
-                Locale.US);
+                new org.springframework.mock.web.MockHttpServletRequest(), Locale.US);
 
         assertThat(response.getStatusCode().value()).isEqualTo(502);
         assertThat(response.getBody()).isNotNull();
