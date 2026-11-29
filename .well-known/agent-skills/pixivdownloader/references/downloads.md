@@ -41,7 +41,7 @@ The response is `202 Accepted` with a `Location` header and a receipt:
 
 ## Choose the account for a download
 
-A download uses the [Pixiv account](../SKILL.md#choose-the-pixiv-account) chosen when it is submitted. Send `X-Acquisition-Credentials` with the submission for R-18 works, works limited to followers and the `bookmark` option. Without an account the instance looks the work up anonymously, so restricted works return `404 WORK_NOT_FOUND` and `bookmark` is skipped while the download still completes. A retry must send the same account as the first attempt, or it returns `409 DOWNLOAD_TASK_CONFLICT`.
+A download uses the [Pixiv account](../SKILL.md#choose-the-pixiv-account) resolved at submission. Use an account that can view restricted works or perform the `bookmark` action. An anonymous lookup can return `404 WORK_NOT_FOUND` for a restricted work. An otherwise successful anonymous download skips `bookmark`. For an idempotent retry, keep the same explicit credential or continue using the API default if that was how the original submission selected its credential. To submit a new attempt with a different account, use a new `requestId`.
 
 ## Follow the task
 

@@ -20,7 +20,7 @@ PixivDownloader 內建互動式 OpenAPI 文件與細粒度**程式存取金鑰**
 
    之後可用 `npx skills update -g` 取得新版本。
 2. 在 Agent 的執行環境中把 `PIXIV_PROGRAM_KEY` 設為程式存取金鑰。執行個體不在 `http://localhost:6999` 時，再把 `PIXIV_BASE_URL` 設為執行個體位址，或在對話中告訴 Agent。不要把金鑰貼進對話。
-3. 依任務為金鑰勾選權限。Agent 會先呼叫 `/self` 查看已授予的權限；建議同時勾選 `core:api-reference.read`，讓它能查閱完整介面目錄。
+3. 依任務為金鑰勾選權限。Agent 會先呼叫 `/self` 查看已授予的權限；建議同時勾選 `core:api-reference.read`，讓它能查閱完整介面目錄。要使用已儲存的 Pixiv Cookie，還需勾選 `core:credentials.read` 和 `core:credentials.use`；單次呼叫也可透過 `X-Acquisition-Credential` 提供 Cookie。
 
 ?> skill 只寫長期不變的約定和常用介面，欄位、參數和取值以執行個體的 `GET /api/openapi.json` 為準。瀏覽 Pixiv 的介面由 `pixiv-content` 外掛提供；外掛未安裝或已停用時，Agent 會提示你安裝或啟用。
 
@@ -242,7 +242,7 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
   - **持久排程工作**：需 `core:schedule.*` 對應動作權限 + 來源外掛的 `<plugin>:schedule.manage`（帳號策略動作需策略 owner 的同名權限；排程屬於安裝層級持久設定，撤銷建立該排程的金鑰不會刪除或停用排程）。
   - **外掛生命週期與安全策略**：需 `core:plugins.*` 對應動作權限 + 目標外掛的 `<plugin>:plugins.manage`（有反向依賴消費者時還須具備消費者權限；`core:plugins.install` 與 `plugin-market:install` 允許在伺服器執行程式碼，`core:hooks.publish` 允許修改全域操作保護策略，請謹慎授權）。
   - **擷取憑證**：`core:credentials.read` 僅傳回憑證名稱與狀態、不傳回秘密；請求標頭透過 `X-Acquisition-Credentials` 引用已儲存共用憑證時，除業務權限外還需 `core:credentials.use`（單次直接傳入憑證仍用 `X-Acquisition-Credential`）。
-  - **省略憑證標頭**：介面目錄的 `x-acquisition-when-omitted` 說明兩個憑證標頭都省略時的行為。`default` 表示持有 `core:credentials.use` 的金鑰採用憑證庫的預設憑證：`defaultId` 指定的條目，未設定且恰有一個啟用條目時採用該條目；其他請求以匿名存取。`none` 表示不使用憑證，`required` 表示必須提供其一。目錄中沒有該欄位的執行個體不採用預設憑證，省略即匿名。以匿名存取 Pixiv 時，受限內容可能被省略或替換為全年齡結果而不報錯，請依回應標頭 `X-Acquisition-Source`（`anonymous`、`default`、`selected`、`supplied`）判斷。採用預設憑證的請求會計入該 Pixiv 帳號的存取量；需要匿名時傳送 `X-Acquisition-Credentials: _anonymous`。預設憑證透過 `PUT /api/acquisition/credentials` 的 `defaultId` 設定。
+  - **省略憑證標頭**：介面目錄按操作宣告 `x-acquisition-when-omitted`。`default` 代表持有 `core:credentials.use` 的金鑰採用 `defaultId`。沒有預設或權限時以匿名存取。`none` 代表略過 API 預設，請查看操作說明以確認使用匿名或工作憑證。`required` 代表必須提供其中一個標頭。若欄位缺失，請查閱操作的參數和說明。`X-Acquisition-Source` 顯示憑證來源。帳號的瀏覽與顯示設定仍可能隱藏作品。可在下載頁的 [Cookie 清單](/zh-hant/batch-download)或 `PUT /api/acquisition/credentials` 的 `defaultId` 設定預設。
 - **資料隔離與安裝層級作用域**：下載任務與手動批次依金鑰身分隔離（每把金鑰只能查詢、取消和管理自己建立的任務與批次，管理員仍可查看全域；多把金鑰仍共用單一處理程序唯一手動批次名額）。畫廊、小說庫、收藏夾、翻譯、站內信、封存、頁面編輯、設定、日誌、更新、維護、資料庫遷移與環境封存均直接作用於共用安裝執行個體，不為每把金鑰維護私有副本；本機專屬維護與復原介面仍強制核驗本機迴路來源。
 - **程式專用入口**：身分建立、金鑰管理、GUI token、驗證碼互動、瀏覽器擷取票據、匿名配額與頁面組裝保留專用流程，舊瀏覽器相容路由不開放程式權限。程式呼叫請使用 `/api/download/tasks`（下載與進度）、`/api/tools/file-import`（記錄檔匯入）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（頁面編輯）以及 `/api/admin/notifications/test`、`/test-all`（站內信測試）。
 

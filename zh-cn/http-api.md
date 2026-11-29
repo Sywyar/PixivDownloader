@@ -20,7 +20,7 @@ PixivDownloader 内置交互式 OpenAPI 文档与细粒度**程序访问密钥**
 
    之后可用 `npx skills update -g` 获取新版本。
 2. 在 Agent 的运行环境中把 `PIXIV_PROGRAM_KEY` 设为程序访问密钥。实例不在 `http://localhost:6999` 时，再把 `PIXIV_BASE_URL` 设为实例地址，或在对话中告诉 Agent。不要把密钥粘贴进对话。
-3. 按任务为密钥勾选权限。Agent 会先调用 `/self` 查看已授予的权限；建议同时勾选 `core:api-reference.read`，让它能查阅完整接口目录。
+3. 按任务为密钥勾选权限。Agent 会先调用 `/self` 查看已授予的权限；建议同时勾选 `core:api-reference.read`，让它能查阅完整接口目录。要使用已保存的 Pixiv Cookie，还需勾选 `core:credentials.read` 和 `core:credentials.use`；单次调用也可通过 `X-Acquisition-Credential` 提供 Cookie。
 
 ?> skill 只写长期不变的约定和常用接口，字段、参数和取值以实例的 `GET /api/openapi.json` 为准。浏览 Pixiv 的接口由 `pixiv-content` 插件提供；插件未安装或已停用时，Agent 会提示你安装或启用。
 
@@ -242,7 +242,7 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
   - **持久计划任务**：需 `core:schedule.*` 对应动作权限 + 来源插件的 `<plugin>:schedule.manage`（账号策略动作需策略 owner 的同名权限；计划属于安装级持久配置，撤销创建该计划的密钥不会删除或停用计划）。
   - **插件生命周期与安全策略**：需 `core:plugins.*` 对应动作权限 + 目标插件的 `<plugin>:plugins.manage`（有反向依赖消费者时还须具备消费者权限；`core:plugins.install` 与 `plugin-market:install` 允许在服务器执行代码，`core:hooks.publish` 允许修改全局操作保护策略，请谨慎授权）。
   - **采集凭据**：`core:credentials.read` 仅返回凭据名称与状态、不返回秘密；请求头通过 `X-Acquisition-Credentials` 引用已保存共享凭据时，除业务权限外还需 `core:credentials.use`（单次直接传入凭据仍用 `X-Acquisition-Credential`）。
-  - **省略凭据头**：接口目录的 `x-acquisition-when-omitted` 说明两个凭据头都省略时的行为。`default` 表示持有 `core:credentials.use` 的密钥采用凭据库的默认凭据：`defaultId` 指定的条目，未设置且恰有一个启用条目时采用该条目；其他请求匿名访问。`none` 表示不使用凭据，`required` 表示必须提供其一。目录中没有该字段的实例不采用默认凭据，省略即匿名。匿名访问 Pixiv 时，受限内容可能被省略或替换为全年龄结果而不报错，请按响应头 `X-Acquisition-Source`（`anonymous`、`default`、`selected`、`supplied`）判断。采用默认凭据的请求会计入该 Pixiv 账号的访问量；需要匿名时传 `X-Acquisition-Credentials: _anonymous`。默认凭据通过 `PUT /api/acquisition/credentials` 的 `defaultId` 设置。
+  - **省略凭据头**：接口目录按操作声明 `x-acquisition-when-omitted`。`default` 表示持有 `core:credentials.use` 的密钥使用 `defaultId`，无默认或无该权限时匿名访问。`none` 表示此操作跳过 API 默认，具体使用匿名还是任务凭据请查看操作说明。`required` 表示必须提供一个凭据头。字段缺失时查看该操作的参数和说明。`X-Acquisition-Source` 记录凭据来源，账号的浏览与显示设置仍可能隐藏作品。可在下载页的 [Cookie 列表](/zh-cn/batch-download)设置默认，也可通过 `PUT /api/acquisition/credentials` 的 `defaultId` 设置。
 - **数据隔离与安装级作用域**：下载任务与手动批次按密钥身份隔离（每把密钥只能查询、取消和管理自己创建的任务与批次，管理员仍可查看全局；多把密钥仍共享单进程唯一手动批次槽位）。画廊、小说库、收藏夹、翻译、站内信、归档、页面编辑、设置、日志、更新、维护、数据库迁移与环境归档均直接作用于共享安装实例，不为每把密钥维护私有副本；本机专属维护与恢复接口仍强制校验本机回环来源。
 - **程序专用入口**：身份建立、密钥管理、GUI token、验证码交互、浏览器采集票据、匿名配额与页面装配保留专用流程，旧浏览器兼容路由不开放程序权限。程序调用请使用 `/api/download/tasks`（下载与进度）、`/api/tools/file-import`（记录文件导入）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（页面编辑）以及 `/api/admin/notifications/test`、`/test-all`（站内信测试）。
 

@@ -74,7 +74,7 @@ For anything else, such as settings, plugins, schedules, translation, maintenanc
 
 ## Choose the Pixiv account
 
-Requests that reach Pixiv run either with a Pixiv account saved on the instance or anonymously. Anonymous access fails quietly: a search with `mode=r18` returns all-ages works, restricted works are missing from lists, and a download of a restricted work fails as not found. Decide which account to use before the first request to Pixiv:
+Decide which Pixiv account the task needs before making requests. Anonymous access and accounts that hide age-restricted works can both return fewer items or all-ages results. For restricted content, use an account whose Pixiv browsing and display settings permit it.
 
 1. Check the key's permissions. `core:credentials.use` is needed to use a saved account and `core:credentials.read` to list them. If `core:credentials.use` is missing and the task needs an account, ask the user to grant it.
 2. Call `GET /api/acquisition/credentials`. It returns each account's `id`, `name` and `enabled` flag, and `defaultId` on instances that support a default account. Secrets are never returned.
@@ -82,13 +82,13 @@ Requests that reach Pixiv run either with a Pixiv account saved on the instance 
 
 In the catalog, `x-acquisition-when-omitted` on an operation tells what leaving out both headers means:
 
-- `default`: a key with `core:credentials.use` gets the default account, which is `defaultId`, or the only enabled account when no default is set. Other requests are anonymous.
-- `none`: no account is used.
-- `required`: one of the headers must be sent.
+- `default`: a key with `core:credentials.use` uses the API default account identified by `defaultId`. Requests without that permission or a configured default run anonymously. The user can manage the default in the download page's Cookie list.
+- `none`: the operation skips the API default. Check its description for fixed anonymous access or another account source.
+- `required`: send one of the two headers.
 
-Instances whose catalog does not have `x-acquisition-when-omitted` have no default account. Requests without a header are anonymous there, so always send the header.
+If an operation has no marker, read its description and parameters. Send a credential header only if the operation accepts it.
 
-When the response has `X-Acquisition-Source`, check it: `anonymous`, `default`, `selected` or `supplied`. If it says `anonymous` and the task needs an account, do not present the results as complete. Send `X-Acquisition-Credentials: _anonymous` when the user wants anonymous access on an instance that has a default account.
+`X-Acquisition-Source` reports how the request got its credential. The operation's response header schema lists the values. Result visibility still depends on the account, the operation, and Pixiv's filters. Use `X-Acquisition-Credentials: _anonymous` to request anonymous access on an operation that accepts a credential selection.
 
 `X-Acquisition-Credential: <value>` sends a one-off Pixiv cookie. Use it only when the user supplies one, never together with `X-Acquisition-Credentials`. Never ask the user to paste a Pixiv cookie.
 
