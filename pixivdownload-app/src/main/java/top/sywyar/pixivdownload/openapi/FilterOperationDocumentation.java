@@ -144,8 +144,9 @@ final class FilterOperationDocumentation {
         var source = new StringSchema();
         source.setEnum(java.util.Arrays.stream(AcquisitionCredentialsFilter.Source.values())
                 .map(value -> value.name().toLowerCase(Locale.ROOT)).toList());
-        api.getComponents().addHeaders(AcquisitionCredentialsFilter.SOURCE_HEADER, new Header().schema(source)
-                .description(text.get("filter." + AcquisitionCredentialsFilter.SOURCE_HEADER)));
+        var sourceHeader = new Header().schema(source)
+                .description(text.get("filter." + AcquisitionCredentialsFilter.SOURCE_HEADER));
+        api.getComponents().addHeaders(AcquisitionCredentialsFilter.SOURCE_HEADER, sourceHeader);
         var credentialErrors = Map.of("400", AcquisitionCredentialsFilter.CREDENTIAL_SELECTION_REJECTED,
                 "403", AcquisitionCredentialsFilter.CREDENTIAL_FORBIDDEN, "503", AcquisitionCredentialsFilter.ACQUISITION_CREDENTIALS_UNAVAILABLE);
         credentialErrors.forEach((status, code) -> {
@@ -158,11 +159,11 @@ final class FilterOperationDocumentation {
         });
         api.getPaths().values().forEach(path -> path.readOperations().forEach(operation -> {
             var parameters = operation.getParameters();
+            String omitted = operation.getExtensions() == null ? null
+                    : (String) operation.getExtensions().get(CREDENTIALS_OMITTED);
             if (parameters != null && parameters.stream().anyMatch(parameter ->
                     "header".equals(parameter.getIn()) && AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(parameter.getName()))
                     && parameters.stream().noneMatch(parameter -> name.equalsIgnoreCase(parameter.getName()))) {
-                String omitted = operation.getExtensions() == null ? null
-                        : (String) operation.getExtensions().get(CREDENTIALS_OMITTED);
                 parameters.stream().filter(p -> AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(p.getName())).forEach(p -> {
                     if (p.getSchema() != null) p.getSchema().setMaxLength(AcquisitionCredentialResolver.MAX_LENGTH);
                     // 选择头由过滤器补成同名原始头；两者只需其一，目录不能把单个头写成必填。
@@ -172,12 +173,12 @@ final class FilterOperationDocumentation {
                         + (omitted == null ? "" : " " + text.get("filter.credentials.omitted." + omitted)));
                 described.addExtension("x-program-permission", "core:credentials.use");
                 operation.addParametersItem(described);
-                operation.getResponses().forEach((status, response) -> {
-                    if (status.startsWith("2")) response.addHeaderObject(AcquisitionCredentialsFilter.SOURCE_HEADER,
-                            new Header().$ref("#/components/headers/" + AcquisitionCredentialsFilter.SOURCE_HEADER));
-                });
                 credentialErrors.forEach((status, code) -> HttpBindingDocumentation.addError(operation, status,
                         "#/components/schemas/" + code, text.get("filter.credentials." + status)));
+            }
+            if (omitted != null) {
+                operation.getResponses().values().forEach(response ->
+                        response.addHeaderObject(AcquisitionCredentialsFilter.SOURCE_HEADER, sourceHeader));
             }
         }));
         // Publication and proof tokens apply only in the matching runtime context. A static route cannot grant them.

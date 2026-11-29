@@ -67,7 +67,7 @@ final class ApiOperationDocumentation implements OperationCustomizer {
         if (credentials != AcquisitionCredentialBinding.NONE)
             operation.addExtension(FilterOperationDocumentation.CREDENTIALS_OMITTED, switch (credentials) {
                 case DEFAULTABLE -> "default";
-                case EXPLICIT -> "none";
+                case EXPLICIT, FIXED_ANONYMOUS -> "none";
                 default -> "required";
             });
         HttpApiGroup section = type.getAnnotation(HttpApiGroup.class);

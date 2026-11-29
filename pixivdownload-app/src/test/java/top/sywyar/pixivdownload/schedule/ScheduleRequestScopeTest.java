@@ -108,13 +108,15 @@ class ScheduleRequestScopeTest {
         when(access.evaluate(eq("admin"), anyBoolean())).thenReturn(new PixivProxyAccessDecision(PixivProxyAccessOutcome.ALLOWED, null, 0, 0));
         var controller = new PixivSharedProxyController(json, client, mock(PixivThumbnailFetcher.class), access,
                 identities, HostTestMessages.messages(), scope);
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        var mapping = org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class;
         var filter = new AcquisitionCredentialsFilter(library, identities,
                 new AppMessages(new org.springframework.context.support.StaticMessageSource()),
-                new AppLocaleResolver(LocaleCatalog.defaultCatalog()), json,
-                new org.springframework.beans.factory.support.StaticListableBeanFactory()
-                        .getBeanProvider(org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class));
-        return MockMvcBuilders.standaloneSetup(controller)
+                new AppLocaleResolver(LocaleCatalog.defaultCatalog()), json, beans.getBeanProvider(mapping));
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(TestI18nBeans.appMessages())).addFilters(filter).build();
+        beans.addBean("requestMappingHandlerMapping", mvc.getDispatcherServlet().getWebApplicationContext().getBean(mapping));
+        return mvc;
     }
 
     @AfterEach void clearRoute() { OutboundProxyOverride.clear(); }
@@ -243,9 +245,16 @@ class ScheduleRequestScopeTest {
         when(ajax.get(any(URI.class), eq("bound-first"))).thenReturn("{\"body\":{\"name\":\"Bound\"}}");
         mvc.perform(lookup.requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, granted)
                         .content(json.writeValueAsString(context(true, null))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Bound"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Bound"))
+                .andExpect(result -> assertThat(result.getResponse().getHeader(AcquisitionCredentialsFilter.SOURCE_HEADER)).isEqualTo("task"));
 
-        clearInvocations(store);
+        clearInvocations(store, ajax);
+        mvc.perform(post("/api/pixiv/user/8/meta/schedule").contentType(MediaType.APPLICATION_JSON)
+                        .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, granted)
+                        .header(AcquisitionCredentialsFilter.HEADER, AcquisitionCredentialsFilter.ANONYMOUS)
+                        .content(json.writeValueAsString(context(true, null))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("error.request.param.invalid"));
+        verifyNoInteractions(store, ajax);
         when(ajax.get(any(URI.class), isNull())).thenReturn("{\"body\":{\"name\":\"Public\"}}");
         var plainLookup = new ProgramIdentity(key, Set.of("core:authors.refresh"));
         mvc.perform(lookup.requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, plainLookup)

@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.pixivcontent;
 
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.method.HandlerMethod;
 import java.time.LocalDate;
 import java.util.function.LongPredicate;
 import org.slf4j.Logger;
@@ -136,6 +139,7 @@ public final class PixivContentController {
         return privateResponse(scope.enforceVisibility() ? result.filter(visible(scope, WorkType.ARTWORK)) : result);
     }
 
+    @Parameter(name = HEADER_NAME, in = ParameterIn.HEADER, hidden = true)
     @GetMapping("/tags/suggest")
     public ResponseEntity<ContentModels.TagSuggestions> suggestTags(@RequestParam String word) {
         return privateResponse(discovery.suggestions(requiredWord(word)));
@@ -350,6 +354,7 @@ public final class PixivContentController {
         return privateResponse(browse.users(requiredWord(word), listPage(page), exact, cookie(credential)));
     }
 
+    @Parameter(name = HEADER_NAME, in = ParameterIn.HEADER, hidden = true)
     @GetMapping("/tags/search")
     public ResponseEntity<ContentModels.TagPage> searchTags(@RequestParam String word, @RequestParam(defaultValue = "1") int page) {
         return privateResponse(tagPage(requiredWord(word), listPage(page)));
@@ -456,6 +461,7 @@ public final class PixivContentController {
                 ? result.filter(visible(scope, WorkType.ARTWORK), visible(scope, WorkType.NOVEL)) : result);
     }
 
+    @Parameter(name = HEADER_NAME, in = ParameterIn.HEADER, hidden = true)
     @GetMapping("/discover")
     public ResponseEntity<ContentModels.WorkFeed> discover(@RequestParam(defaultValue = "artwork") PersonalType type,
             WorkVisibilityScope scope) {
@@ -506,16 +512,16 @@ public final class PixivContentController {
     }
 
     @ExceptionHandler(PixivAjaxException.class)
-    public ResponseEntity<ApiErrorResponse> ajaxFailure(PixivAjaxException failure, HttpServletRequest request) {
-        return error(request, ContentFailure.from(failure), failure.retryAfterMillis());
+    public ResponseEntity<ApiErrorResponse> ajaxFailure(PixivAjaxException failure, HttpServletRequest request, HandlerMethod handler) {
+        return error(request, handler, ContentFailure.from(failure), failure.retryAfterMillis());
     }
 
     @ExceptionHandler(ContentFailure.class)
-    public ResponseEntity<ApiErrorResponse> contentFailure(ContentFailure failure, HttpServletRequest request) {
-        return error(request, failure, 0);
+    public ResponseEntity<ApiErrorResponse> contentFailure(ContentFailure failure, HttpServletRequest request, HandlerMethod handler) {
+        return error(request, handler, failure, 0);
     }
 
-    private ResponseEntity<ApiErrorResponse> error(HttpServletRequest request, ContentFailure failure, long retryAfterMillis) {
+    private ResponseEntity<ApiErrorResponse> error(HttpServletRequest request, HandlerMethod handler, ContentFailure failure, long retryAfterMillis) {
         // 只记录路由模板、路径中的数字 ID、耗时、稳定错误码、状态与源码位置；
         // 不记录查询参数、凭据、上游地址或响应正文。
         String context = RequestDiagnostics.of(request).fields();
@@ -525,9 +531,16 @@ public final class PixivContentController {
         } else {
             log.info("Pixiv content request rejected: {} code={} status={}", context, failure.code, failure.status);
         }
-        // 匿名请求没有凭据可失效，拒绝原因不能归到凭据上。
-        boolean anonymousDenial = failure.code.equals("PIXIV_ACCESS_DENIED") && cookie(request.getHeader(HEADER_NAME)) == null;
-        return error(failure, anonymousDenial ? "error.accessAnonymous" : failure.messageKey, retryAfterMillis);
+        String messageKey = failure.messageKey;
+        if (failure.code.equals("PIXIV_ACCESS_DENIED")) {
+            var credential = handler.getMethodAnnotation(Parameter.class);
+            if (credential != null && credential.hidden() && HEADER_NAME.equals(credential.name())) {
+                messageKey = "error.accessFixedAnonymous";
+            } else if (cookie(request.getHeader(HEADER_NAME)) == null) {
+                messageKey = "error.accessAnonymous";
+            }
+        }
+        return error(failure, messageKey, retryAfterMillis);
     }
 
     private ResponseEntity<ApiErrorResponse> error(ContentFailure failure, String messageKey, long retryAfterMillis) {

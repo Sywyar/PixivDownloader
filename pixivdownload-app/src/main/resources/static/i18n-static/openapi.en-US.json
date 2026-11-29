@@ -65,7 +65,7 @@
     "page.rendering": "Catalog received. Opening the reference…",
     "page.step.agent": "Hand it to an AI agent",
     "page.step.agent.body": "For an agent without skill support, give it the API reference address instead. On the desktop, the key list can also copy an agent prompt for each key. For calls from outside this computer and the local network, enable HTTPS for the instance. Plain HTTP requires an administrator to review and allow it for the key.",
-    "page.step.agent.credentials": "To let the agent use a saved Pixiv cookie, grant the key {credentialsRead} and {credentialsUse}. Without {credentialsUse} it can only access Pixiv anonymously and cannot see content that requires signing in.",
+    "page.step.agent.credentials": "To use a Pixiv cookie from the library, grant the key {credentialsRead} and {credentialsUse}. An individual request can supply a cookie in X-Acquisition-Credential.",
     "page.step.agent.env": "Then set {keyVariable} to the key in the agent’s environment. If the instance is not at the default http://localhost:6999, also set {baseVariable} to {base}, or tell the agent the address in the chat. Never paste the key into the chat.",
     "page.step.agent.skill": "Install the PixivDownloader skill, and agents that support Agent Skills, such as Claude Code, Codex and Cursor, follow it automatically when you ask them to browse Pixiv, download works or find downloaded works. The install command needs Node.js:",
     "page.step.call": "Call the API",

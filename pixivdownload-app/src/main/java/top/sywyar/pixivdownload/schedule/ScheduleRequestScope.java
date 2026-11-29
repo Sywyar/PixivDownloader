@@ -41,6 +41,7 @@ public final class ScheduleRequestScope {
                       Query<T> query) throws IOException {
         if (request == null || (request.taskId() == null) != (request.expectedStateVersion() == null)
                 || request.useTaskCredential() && (request.taskId() == null || suppliedCredential != null
+                || httpRequest.getHeader(top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter.HEADER) != null
                 || AcquisitionCredentials.current() != null)) {
             throw ScheduleManagementException.badRequest("error.request.param.invalid", "Invalid schedule request context");
         }

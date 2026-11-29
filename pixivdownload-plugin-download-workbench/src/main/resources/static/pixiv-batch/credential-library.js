@@ -276,6 +276,17 @@ window.PixivCredentials = (() => {
             await reload();
             const legacy = getCookie();
             if (legacy.trim()) await savePrimary(legacy, 'header');
+            // 多人模式的首选项只在当前浏览器，升级时由管理员页面补交给宿主。
+            const preferred = selection()[0];
+            if (catalog.defaultInitialized === false && catalog.entries.some(entry => entry.enabled && entry.id === preferred)) {
+                try { await save(catalog.entries, preferred); }
+                catch (failure) {
+                    if (failure.message !== 'conflict') throw failure;
+                    await reload();
+                    if (!catalog.defaultInitialized) throw failure;
+                }
+                changed();
+            }
         })().catch(failure => { initialization = null; throw failure; });
         return initialization;
     }
@@ -616,7 +627,7 @@ window.PixivCredentials = (() => {
             const defaultEntry = entries.find(entry => entry.id === catalog.defaultId);
             const note = !catalog || !('defaultId' in catalog) ? ''
                 : defaultEntry ? (defaultEntry.enabled ? '' : 'api-default-disabled')
-                : entries.filter(entry => entry.enabled).length > 1 ? 'api-default-none' : '';
+                : entries.length > 0 ? 'api-default-none' : '';
             defaultNote.textContent = note ? t(note) : '';
             defaultNote.dataset.tone = note === 'api-default-disabled' ? 'error' : '';
             const focused = document.activeElement;

@@ -372,8 +372,10 @@ public class DownloadWorkbenchPluginConfiguration {
     @Bean
     public BatchStateController batchStateController(BatchStateFiles batchStateFiles,
                                                      ApplicationModeProvider applicationModeProvider,
-                                                     @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
-        return new BatchStateController(batchStateFiles, applicationModeProvider, messages);
+                                                     @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
+                                                     @Qualifier("initializeAcquisitionDefault")
+                                                     org.springframework.beans.factory.ObjectProvider<java.util.function.Consumer<String>> initializer) {
+        return new BatchStateController(batchStateFiles, applicationModeProvider, messages, initializer.getIfAvailable());
     }
 
     @Bean

@@ -17,6 +17,8 @@ import java.lang.annotation.Target;
 public enum AcquisitionCredentialBinding {
     /** 接口不读取采集凭据。 */
     NONE,
+    /** 接口明确以匿名身份访问上游。 */
+    FIXED_ANONYMOUS,
     /** 凭据可选，省略时可以采用默认凭据。 */
     DEFAULTABLE,
     /** 凭据可选，省略本身有业务含义，不采用默认凭据。 */
@@ -47,6 +49,8 @@ public enum AcquisitionCredentialBinding {
         for (Parameter parameter : handler.getMethod().getAnnotationsByType(Parameter.class)) {
             if (parameter.in() != ParameterIn.HEADER
                     || !AcquisitionCredentialResolver.HEADER_NAME.equalsIgnoreCase(parameter.name())) continue;
+            // 隐藏的凭据声明表示操作不接收凭据，并且固定匿名访问上游。
+            if (parameter.hidden()) return FIXED_ANONYMOUS;
             if (parameter.required()) return REQUIRED;
             declared = true;
         }
@@ -62,8 +66,8 @@ public enum AcquisitionCredentialBinding {
      */
     public static boolean anonymous(HttpServletRequest request) {
         String credential = request.getHeader(AcquisitionCredentialResolver.HEADER_NAME);
-        return (credential == null || credential.isBlank())
-                && request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler
-                && of(handler) == DEFAULTABLE;
+        if (!(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler)) return false;
+        var binding = of(handler);
+        return binding == FIXED_ANONYMOUS || binding == DEFAULTABLE && (credential == null || credential.isBlank());
     }
 }

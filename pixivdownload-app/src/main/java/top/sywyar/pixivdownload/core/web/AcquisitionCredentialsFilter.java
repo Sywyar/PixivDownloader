@@ -52,7 +52,7 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
     private static final ScopedValue<Source> SOURCE = ScopedValue.newInstance();
 
     /** 本次请求的凭据来源；响应头使用小写名称。 */
-    public enum Source { ANONYMOUS, DEFAULT, SELECTED, SUPPLIED }
+    public enum Source { ANONYMOUS, DEFAULT, SELECTED, SUPPLIED, TASK }
 
     /** {@return 当前请求是否采用了凭据库的默认凭据} */
     public static boolean usesDefault() { return SOURCE.isBound() && SOURCE.get() == Source.DEFAULT; }
@@ -77,8 +77,12 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String selection = request.getHeader(HEADER);
         var program = ProgramAccess.identity(request);
-        // 只有程序调用需要知道接口声明；浏览器页面自行携带选择，保持原有语义。
-        var binding = program.isPresent() ? binding(request) : AcquisitionCredentialBinding.NONE;
+        var declared = program.isPresent() || selection != null ? binding(request) : AcquisitionCredentialBinding.NONE;
+        var binding = program.isPresent() ? declared : AcquisitionCredentialBinding.NONE;
+        if (declared == AcquisitionCredentialBinding.FIXED_ANONYMOUS) {
+            proceed(request, response, chain, binding, Source.ANONYMOUS);
+            return;
+        }
         if (selection == null) {
             String supplied = request.getHeader(AcquisitionCredentialResolver.HEADER_NAME);
             if (supplied != null && !supplied.isBlank()) {
@@ -147,6 +151,12 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
         } catch (Exception unmatched) {
             return AcquisitionCredentialBinding.NONE;
         }
+    }
+
+    /** 由业务端在任务凭据完成鉴权和解析后报告实际来源。 */
+    public static void reportSource(HttpServletRequest request, HttpServletResponse response, Source source) {
+        if (ProgramAccess.identity(request).isPresent())
+            response.setHeader(SOURCE_HEADER, source.name().toLowerCase(Locale.ROOT));
     }
 
     private static void proceed(HttpServletRequest request, HttpServletResponse response, FilterChain chain,

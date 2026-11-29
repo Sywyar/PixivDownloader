@@ -256,12 +256,22 @@ class PixivContentAccessTest {
                     """.formatted(ARTWORK_CARD, NOVEL_CARD));
             case "/rpc/cps.php" -> {
                 assertThat(cookie).isNull();
+                if (uri.getQuery().contains("keyword=blocked")) throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, 403);
                 assertThat(uri.getRawQuery()).matches(".*keyword=(a%2Bb%20%26%20c|Cat%20Artist)(&.*)?");
                 yield "{\"candidates\":[{\"tag_name\":\"ink\",\"tag_translation\":\"Ink\"}]}";
             }
             case "/ranking.php" -> {
                 assertThat(uri.getQuery()).contains("format=json");
                 if (uri.getQuery().contains("date=")) throw new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, 429);
+                if (uri.getQuery().contains("p=2")) {
+                    String artwork = """
+                            {"rank":20,"illust_id":42,"title":"Work","user_id":3,"user_name":"Author",
+                             "illust_type":0,"illust_page_count":1}
+                            """;
+                    yield "{\"date\":\"20240102\",\"mode\":\"daily\",\"page\":2,\"contents\":["
+                            + (MISMATCHED_COOKIE.equals(cookie) ? "{\"rank\":19,\"is_masked\":true}," : artwork.replace("20", "19") + ",")
+                            + artwork + "],\"next\":3}";
+                }
                 if (uri.getQuery().contains("mode=daily_r18")) {
                     assertThat(cookie).isEqualTo(FIXTURE_COOKIE);
                     yield "{\"date\":\"20261001\",\"mode\":\"daily_r18\",\"page\":1,\"contents\":[],\"next\":false}";
@@ -675,17 +685,31 @@ class PixivContentAccessTest {
         mvc.perform(get(API + "/me").cookie(session)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"))
                 .andExpect(header().doesNotExist(SOURCE));
-        // 不读取凭据的接口不受影响。
+        String metadata = issue(session, "metadata.read", "core:credentials.use");
+        mvc.perform(get(API + "/rankings").param("page", "2").secure(true).header("Authorization", metadata))
+                .andExpect(status().isOk()).andExpect(header().string(SOURCE, "default"))
+                .andExpect(jsonPath("$.items[0].rank").value(19));
+        String tags = issue(session, "metadata.read");
         mvc.perform(get(API + "/tags/suggest").param("word", "a+b & c").secure(true)
-                        .header("Authorization", issue(session, "metadata.read", "core:credentials.use")))
-                .andExpect(status().isOk()).andExpect(header().doesNotExist(SOURCE));
+                        .header("Authorization", tags).header(SELECTED, "sample"))
+                .andExpect(status().isOk()).andExpect(header().string(SOURCE, "anonymous"));
+
+        mvc.perform(get(API + "/tags/suggest").param("word", "blocked").secure(true)
+                        .header("Authorization", tags).header("Accept-Language", "en-US")
+                        .header("X-Acquisition-Credential", FIXTURE_COOKIE))
+                .andExpect(status().isForbidden()).andExpect(header().string(SOURCE, "anonymous"))
+                .andExpect(jsonPath("$.error").value(containsString("always uses anonymous access")));
 
         var first = new AcquisitionCredentialLibrary.Entry("sample", "Sample", true, FIXTURE_COOKIE);
         var second = new AcquisitionCredentialLibrary.Entry("other", "Other", true, MISMATCHED_COOKIE);
-        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second, first)));
+        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(first), ""));
         mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
                 .andExpect(status().isBadRequest()).andExpect(header().string(SOURCE, "anonymous"));
         library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second, first), "sample"));
+        mvc.perform(get(API + "/rankings").param("page", "2").secure(true).header("Authorization", metadata).header(SELECTED, "other"))
+                .andExpect(status().isOk()).andExpect(header().string(SOURCE, "selected"))
+                .andExpect(jsonPath("$.items.length()").value(1)).andExpect(jsonPath("$.items[0].rank").value(20))
+                .andExpect(jsonPath("$.hasNext").value(true));
         mvc.perform(get(API + "/me").secure(true).header("Authorization", withUse))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(21)).andExpect(header().string(SOURCE, "default"));
         library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(second,

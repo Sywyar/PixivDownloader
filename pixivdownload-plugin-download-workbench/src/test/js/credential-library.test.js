@@ -50,7 +50,10 @@ function harness(options = {}) {
     const values = {pixiv_cookie: 'PHPSESSID=1_fixture', ...(options.values || {})};
     // 未提供 defaultId 的用例代表不支持默认条目的旧宿主。
     const supportsDefault = 'defaultId' in options;
-    let catalog = {revision: '0', entries: options.entries || [], ...(supportsDefault ? {defaultId: options.defaultId} : {})};
+    const supportsMigration = 'defaultInitialized' in options;
+    let catalog = {revision: '0', entries: options.entries || [],
+        ...(supportsDefault ? {defaultId: options.defaultId} : {}),
+        ...(supportsMigration ? {defaultInitialized: options.defaultInitialized} : {})};
     const requests = [];
     const writes = [];
     const dom = options.dom ? editorDocument() : null;
@@ -79,7 +82,8 @@ function harness(options = {}) {
                 const entries = body.entries.map(({secret, ...entry}) => entry);
                 const defaultId = body.defaultId ?? catalog.defaultId;
                 catalog = {revision: '1', entries, ...(supportsDefault
-                    ? {defaultId: entries.some(entry => entry.id === defaultId) ? defaultId : null} : {})};
+                    ? {defaultId: entries.some(entry => entry.id === defaultId) ? defaultId : null} : {}),
+                    ...(supportsMigration ? {defaultInitialized: catalog.defaultInitialized || body.defaultId != null} : {})};
             }
             return {ok: true, json: async () => structuredClone(catalog)};
         }
@@ -445,10 +449,10 @@ test('停用 API 默认 Cookie 保留设置并提示，停用的其它 Cookie �
     assert.equal(note.dataset.tone, 'error');
 });
 
-test('只有一个启用的 Cookie 时不提示设置 API 默认，保存失败保留原设置', async () => {
+test('没有 API 默认时提示匿名，保存失败保留原设置', async () => {
     const h = await mounted({defaultId: null,
         entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: false}]});
-    assert.equal(h.mount.querySelector('.credential-default-note').textContent, '');
+    assert.equal(h.mount.querySelector('.credential-default-note').textContent, 'batch:credentials.api-default-none');
     const failing = await mounted({defaultId: 'a', failSave: true, failStatus: 409,
         entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]});
     const row = failing.mount.querySelectorAll('.credential-entry')[1];
@@ -457,6 +461,18 @@ test('只有一个启用的 Cookie 时不提示设置 API 默认，保存失败�
     assert.equal(failing.mount.querySelector('[role="status"]').textContent, 'batch:credentials.conflict');
     assert.equal(row.querySelector('.credential-api-default').hidden, true);
     assert.equal(failing.mount.querySelector('.credential-entry').querySelector('.credential-api-default').hidden, false);
+});
+
+test('管理员首次载入迁移浏览器保存的首选 Cookie，保留已清除的默认', async () => {
+    const options = {defaultId: null, values: {pixiv_cookie: '', pixiv_credential_selection: '["b","a"]'},
+        entries: [{id: 'a', name: 'A', enabled: true}, {id: 'b', name: 'B', enabled: true}]};
+    const fresh = harness({...options, defaultInitialized: false});
+    await fresh.api.initialize();
+    await fresh.api.initialize();
+    assert.deepEqual(fresh.requests.map(request => request.defaultId), ['b']);
+    const cleared = harness({...options, defaultInitialized: true});
+    await cleared.api.initialize();
+    assert.equal(cleared.requests.length, 0);
 });
 
 test('宿主不支持默认条目时不显示入口，也不发送 defaultId', async () => {

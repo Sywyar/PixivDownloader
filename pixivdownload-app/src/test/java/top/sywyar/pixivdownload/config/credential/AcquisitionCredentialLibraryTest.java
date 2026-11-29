@@ -52,16 +52,18 @@ class AcquisitionCredentialLibraryTest {
                 .isInstanceOf(AcquisitionCredentialLibrary.Conflict.class);
         assertThat(library.read()).isEqualTo(second);
     }
-    @Test @DisplayName("默认凭据：唯一启用条目自动采用，多个条目须明确设置，停用后不换成其它账号")
+    @Test @DisplayName("首次添加保存默认设置，停用后不换成其它账号")
     void defaultCredential() throws Exception {
         assertThat(library.resolveDefault()).isEmpty();
         var a = new AcquisitionCredentialLibrary.Entry("a", "A", true, "PHPSESSID=1_a");
         var b = new AcquisitionCredentialLibrary.Entry("b", "B", true, "PHPSESSID=2_b");
         var disabledA = new AcquisitionCredentialLibrary.Entry("a", "A", false, null);
-        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a)));
+        var first = library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a)));
+        assertThat(first.defaultId()).isEqualTo("a");
+        assertThat(first.defaultInitialized()).isTrue();
         assertThat(library.resolveDefault().orElseThrow().primary()).isEqualTo("PHPSESSID=1_a");
-        library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a, b)));
-        assertThat(library.resolveDefault()).isEmpty();
+        assertThat(library.save(new AcquisitionCredentialLibrary.Update(first.revision(), List.of(a, b))).defaultId())
+                .isEqualTo("a");
 
         var before = library.read().revision();
         var saved = library.save(new AcquisitionCredentialLibrary.Update(before, List.of(a, b), "b"));
@@ -80,7 +82,39 @@ class AcquisitionCredentialLibraryTest {
                 .isInstanceOf(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException.class);
         assertThat(library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a))).defaultId()).isNull();
         library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a, b), "a"));
-        assertThat(library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a, b), "")).defaultId()).isNull();
+        var cleared = library.save(new AcquisitionCredentialLibrary.Update(library.read().revision(), List.of(a), ""));
+        assertThat(cleared.defaultId()).isNull();
+        assertThat(cleared.defaultInitialized()).isTrue();
+        var restarted = new AcquisitionCredentialLibrary(store);
+        restarted.migrateDefault("a");
+        assertThat(restarted.read()).isEqualTo(cleared);
+        assertThat(restarted.resolveDefault()).isEmpty();
+        restarted.save(new AcquisitionCredentialLibrary.Update(cleared.revision(), List.of()));
+        assertThat(restarted.save(new AcquisitionCredentialLibrary.Update(restarted.read().revision(), List.of(b))).defaultId()).isNull();
+    }
+    @Test @DisplayName("升级只迁移已启用的首选项一次")
+    void migratesPreferredEntryOnce() throws Exception {
+        var a = new AcquisitionCredentialLibrary.Entry("a", "A", true, "PHPSESSID=1_a");
+        var b = new AcquisitionCredentialLibrary.Entry("b", "B", true, "PHPSESSID=2_b");
+        store.update("core", java.util.Map.of(AcquisitionCredentialLibrary.KEY, JsonMapper.shared()
+                .writeValueAsString(new AcquisitionCredentialLibrary.Document(1, List.of(a, b)))));
+        var before = library.read();
+        assertThat(before.defaultInitialized()).isFalse();
+        library.migrateDefault("b");
+        var migrated = library.read();
+        assertThat(migrated.defaultInitialized()).isTrue();
+        assertThat(migrated.defaultId()).isEqualTo("b");
+        assertThatThrownBy(() -> library.save(new AcquisitionCredentialLibrary.Update(before.revision(), List.of(a, b), "a")))
+                .isInstanceOf(AcquisitionCredentialLibrary.Conflict.class);
+        var restarted = new AcquisitionCredentialLibrary(store);
+        restarted.migrateDefault("a");
+        assertThat(restarted.read()).isEqualTo(migrated);
+
+        store.update("core", java.util.Map.of(AcquisitionCredentialLibrary.DEFAULT_KEY, ""));
+        restarted.migrateDefault("missing");
+        restarted.migrateDefault("a");
+        assertThat(restarted.read().defaultInitialized()).isTrue();
+        assertThat(restarted.resolveDefault()).isEmpty();
     }
     @Test @DisplayName("默认设置不改变已保存的库文档结构")
     void keepsStoredDocumentShape() throws Exception {

@@ -16,7 +16,12 @@ import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.function.Consumer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -33,10 +38,13 @@ public class BatchStateController {
     private volatile String cachedState = "{}";
     private final ApplicationModeProvider applicationModeProvider;
     private final MessageResolver messages;
+    private final Consumer<String> initializeAcquisitionDefault;
 
     public BatchStateController(BatchStateFiles batchStateFiles,
                                 ApplicationModeProvider applicationModeProvider,
-                                MessageResolver messages) {
+                                MessageResolver messages,
+                                Consumer<String> initializeAcquisitionDefault) {
+        this.initializeAcquisitionDefault = initializeAcquisitionDefault;
         this.applicationModeProvider = applicationModeProvider;
         this.messages = messages;
         this.stateFile = batchStateFiles.stateFile();
@@ -47,6 +55,27 @@ public class BatchStateController {
         if (Files.exists(stateFile)) {
             cachedState = Files.readString(stateFile, StandardCharsets.UTF_8);
             log.info("Loaded batch state from {}", stateFile);
+        }
+        migrateAcquisitionDefault();
+    }
+
+    private void migrateAcquisitionDefault() {
+        if (initializeAcquisitionDefault == null || !"solo".equals(applicationModeProvider.getMode())) return;
+        String preferred = null;
+        try {
+            var json = JsonMapper.shared();
+            var preference = json.readTree(cachedState).path("pixiv_credential_selection");
+            if (preference.isString()) {
+                var ids = json.readTree(preference.asString());
+                if (ids.isArray() && ids.path(0).isString()) preferred = ids.path(0).asString();
+            }
+        } catch (JacksonException failure) {
+            log.warn("Could not read the saved acquisition preference: {}", failure.getClass().getSimpleName());
+        }
+        try {
+            initializeAcquisitionDefault.accept(preferred);
+        } catch (UncheckedIOException failure) {
+            log.warn("Could not migrate the saved API acquisition default: {}", failure.getClass().getSimpleName());
         }
     }
 

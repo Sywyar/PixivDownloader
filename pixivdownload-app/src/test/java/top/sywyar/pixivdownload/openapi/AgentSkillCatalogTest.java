@@ -161,6 +161,19 @@ class AgentSkillCatalogTest {
         int accepting = 0;
         for (String language : LANGUAGES) {
             JsonNode catalog = catalog(language);
+            String source = AcquisitionCredentialsFilter.SOURCE_HEADER;
+            for (String route : List.of("/tags/suggest", "/tags/search", "/discover")) {
+                var operation = catalog.path("paths").path("/api/pixiv-content" + route).path("get");
+                assertThat(operation.path("x-acquisition-when-omitted").asString()).isEqualTo("none");
+                assertThat(operation.path("parameters").valueStream().map(p -> p.path("name").asString()))
+                        .doesNotContain(AcquisitionCredentialResolver.HEADER_NAME, AcquisitionCredentialsFilter.HEADER);
+                assertThat(operation.at("/responses/200/headers").path(source).path("description").asString()).contains("supplied");
+            }
+            var sourceOnMissingCredential = catalog.path("paths").path("/api/pixiv-content/me")
+                    .at("/get/responses/400/headers").path(source);
+            assertThat(sourceOnMissingCredential.path("description").asString()).contains("supplied");
+            assertThat(sourceOnMissingCredential.at("/schema/enum").valueStream().map(JsonNode::asString))
+                    .containsExactly("anonymous", "default", "selected", "supplied", "task");
             for (var path : catalog.path("paths").properties()) for (var operation : path.getValue().properties()) {
                 var headers = new HashMap<String, JsonNode>();
                 operation.getValue().path("parameters").forEach(parameter -> {

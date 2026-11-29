@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.config.credential;
 
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Bean;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -8,6 +11,8 @@ import tools.jackson.databind.json.JsonMapper;
 import top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.function.Consumer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,6 +24,9 @@ public final class AcquisitionCredentialLibrary {
     public static final String KEY = "core.acquisition-library";
     /** 默认条目 ID 单独存放，库文档结构与既有版本一致。 */
     public static final String DEFAULT_KEY = "core.acquisition-default";
+    // 空白值会被凭据存储删除，因此用不属于 ID 字符范围的值记录已清除的设置。
+    private static final String NO_DEFAULT = "_none";
+    private static final Logger LOG = LoggerFactory.getLogger(AcquisitionCredentialLibrary.class);
     public static final int MAX_BYTES = 256 * 1024;
     private static final JsonMapper JSON = JsonMapper.builderWithJackson2Defaults()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -30,8 +38,8 @@ public final class AcquisitionCredentialLibrary {
         @Override public String toString() { return "Entry[redacted]"; }
     }
     public record View(String id, String name, boolean enabled) {}
-    public record Snapshot(String revision, List<View> entries, @HttpApiNullable String defaultId) {}
-    /** {@code defaultId} 省略时保留仍在清单内的默认条目，空字符串清除默认条目。 */
+    public record Snapshot(String revision, List<View> entries, @HttpApiNullable String defaultId, boolean defaultInitialized) {}
+    /** 省略时保留已保存的选择，首次添加时设为默认。空字符串持久清除默认。 */
     public record Update(String revision, List<Entry> entries, @HttpApiNullable String defaultId) {
         public Update(String revision, List<Entry> entries) { this(revision, entries, null); }
         @Override public String toString() { return "Update[redacted]"; }
@@ -39,12 +47,33 @@ public final class AcquisitionCredentialLibrary {
     public record Document(int schemaVersion, List<Entry> entries) {
         @Override public String toString() { return "Document[redacted]"; }
     }
-    private record Stored(Document document, String defaultId) {
+    private record Stored(Document document, String defaultSetting) {
+        String defaultId() { return listed(document, defaultSetting) ? defaultSetting : null; }
         @Override public String toString() { return "Stored[redacted]"; }
     }
 
     public Snapshot read() throws IOException {
         return snapshot(load());
+    }
+
+    /** 首选顺序归其界面 owner。宿主只消费已保存的首选 ID。 */
+    @Bean("initializeAcquisitionDefault")
+    Consumer<String> initializeAcquisitionDefault() {
+        return preferred -> {
+            try { migrateDefault(preferred); }
+            catch (IOException failure) { throw new UncheckedIOException(failure); }
+        };
+    }
+
+    void migrateDefault(String preferred) throws IOException {
+        store.withOwnerLocks(List.of("core"), () -> {
+            Stored stored = load();
+            if (stored.defaultSetting() != null || stored.document().entries().isEmpty()) return;
+            boolean available = stored.document().entries().stream()
+                    .anyMatch(entry -> entry.enabled() && entry.id().equals(preferred));
+            store.update("core", Map.of(DEFAULT_KEY, available ? preferred : NO_DEFAULT));
+            LOG.info("Initialized API acquisition default from saved preference: defaultSet={}", available);
+        });
     }
 
     public Snapshot save(Update update) throws IOException {
@@ -68,11 +97,11 @@ public final class AcquisitionCredentialLibrary {
                 entries.add(new Entry(input.id(), input.name().strip(), input.enabled(), secret.strip()));
             }
             Document document = new Document(1, List.copyOf(entries));
-            Stored next = new Stored(document, nextDefault(document, update.defaultId(), stored.defaultId()));
+            Stored next = new Stored(document, nextDefault(document, update.defaultId(), stored));
             String encoded = JSON.writeValueAsString(document);
             if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES)
                 throw new IllegalArgumentException("Credential library exceeds limit");
-            store.update("core", Map.of(KEY, encoded, DEFAULT_KEY, next.defaultId() == null ? "" : next.defaultId()));
+            store.update("core", Map.of(KEY, encoded, DEFAULT_KEY, Objects.toString(next.defaultSetting(), "")));
             Stored verified = load();
             if (!verified.equals(next)) throw new IOException("Credential library verification failed");
             result.set(snapshot(verified));
@@ -85,7 +114,10 @@ public final class AcquisitionCredentialLibrary {
         if (ids == null || ids.isEmpty() || ids.size() > AcquisitionCredentials.MAX_CANDIDATES
                 || new HashSet<>(ids).size() != ids.size()
                 || ids.stream().anyMatch(id -> id == null || !id.matches("[a-zA-Z0-9-]{1,64}"))) throw new IllegalArgumentException("Invalid credential selection");
-        Document document = load().document();
+        return resolve(load().document(), ids);
+    }
+
+    private static AcquisitionCredentials resolve(Document document, List<String> ids) {
         List<String> values = new ArrayList<>();
         for (String id : ids) values.add(document.entries().stream()
                 .filter(entry -> entry.enabled() && entry.id().equals(id)).findFirst()
@@ -94,23 +126,29 @@ public final class AcquisitionCredentialLibrary {
     }
 
     /**
-     * 调用方未指定凭据时的默认候选。未设置默认条目且恰有一个启用条目时使用该条目；有多个启用条目时不代为选择。
-     * 已设置的默认条目停用后抛出不可用，不换成其它账号。
+     * 调用方未指定凭据时仅使用保存的 API 默认条目。该条目停用时报告不可用。
      */
     public Optional<AcquisitionCredentials> resolveDefault() throws IOException {
         Stored stored = load();
-        if (stored.defaultId() != null) return Optional.of(resolve(List.of(stored.defaultId())));
-        List<Entry> enabled = stored.document().entries().stream().filter(Entry::enabled).toList();
-        return enabled.size() == 1 ? Optional.of(new AcquisitionCredentials(List.of(enabled.getFirst().secret()))) : Optional.empty();
+        String id = stored.defaultId();
+        return id == null ? Optional.empty() : Optional.of(resolve(stored.document(), List.of(id)));
     }
 
     private static boolean listed(Document document, String id) {
         return document.entries().stream().anyMatch(entry -> entry.id().equals(id));
     }
 
-    private static String nextDefault(Document document, String requested, String current) {
-        if (requested == null) return listed(document, current) ? current : null;
-        if (requested.isEmpty()) return null;
+    private static String nextDefault(Document document, String requested, Stored stored) {
+        if (requested == null) {
+            if (stored.defaultSetting() != null)
+                return listed(document, stored.defaultId()) ? stored.defaultId() : NO_DEFAULT;
+            if (stored.document().entries().isEmpty() && !document.entries().isEmpty()) {
+                Entry first = document.entries().getFirst();
+                return first.enabled() ? first.id() : NO_DEFAULT;
+            }
+            return null;
+        }
+        if (requested.isEmpty()) return NO_DEFAULT;
         if (document.entries().stream().noneMatch(entry -> entry.enabled() && entry.id().equals(requested)))
             throw new IllegalArgumentException("Invalid default credential");
         return requested;
@@ -119,9 +157,7 @@ public final class AcquisitionCredentialLibrary {
     private Stored load() throws IOException {
         Map<String, String> values = store.readAll("core");
         Document document = parse(values.get(KEY));
-        String defaultId = values.get(DEFAULT_KEY);
-        // 迁移或外部恢复可能只带回其中一项；指向不存在条目的默认项视为未设置。
-        return new Stored(document, listed(document, defaultId) ? defaultId : null);
+        return new Stored(document, values.get(DEFAULT_KEY));
     }
 
     private static Document parse(String raw) throws IOException {
@@ -147,7 +183,7 @@ public final class AcquisitionCredentialLibrary {
             String revision = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(JSON.writeValueAsBytes(stored)));
             return new Snapshot(revision, stored.document().entries().stream()
-                    .map(entry -> new View(entry.id(), entry.name(), entry.enabled())).toList(), stored.defaultId());
+                    .map(entry -> new View(entry.id(), entry.name(), entry.enabled())).toList(), stored.defaultId(), stored.defaultSetting() != null);
         } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
     public static Update parse(byte[] input) {

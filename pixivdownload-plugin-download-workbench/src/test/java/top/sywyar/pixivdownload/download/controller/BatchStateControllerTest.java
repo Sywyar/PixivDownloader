@@ -172,12 +172,26 @@ class BatchStateControllerTest {
         assertThat(file).doesNotExist();
     }
 
+    @Test
+    @DisplayName("单人模式在启动时交接已保存的首选 Cookie ID")
+    void loadsPreferredCookieForMigration() throws Exception {
+        Path file = directory.resolve("batch_state.json");
+        Files.writeString(file, JSON.writeValueAsString(java.util.Map.of(
+                "pixiv_credential_selection", "[\"preferred\",\"backup\"]")), StandardCharsets.UTF_8);
+        BatchStateFiles files = mock(BatchStateFiles.class);
+        when(files.stateFile()).thenReturn(file);
+        var ids = new java.util.ArrayList<String>();
+        new BatchStateController(files, () -> "solo", mock(MessageResolver.class), ids::add).loadState();
+        new BatchStateController(files, () -> "multi", mock(MessageResolver.class), ids::add).loadState();
+        assertThat(ids).containsExactly("preferred");
+    }
+
     private BatchStateController controller(Path file, String mode) {
         BatchStateFiles files = mock(BatchStateFiles.class);
         when(files.stateFile()).thenReturn(file);
         MessageResolver messages = mock(MessageResolver.class);
         when(messages.get("error.request.param.invalid")).thenReturn("Invalid request parameters");
-        return new BatchStateController(files, () -> mode, messages);
+        return new BatchStateController(files, () -> mode, messages, null);
     }
 
     private static BatchStateRequest request(String state) throws IOException {
