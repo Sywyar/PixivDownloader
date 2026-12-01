@@ -28,7 +28,10 @@ image/
 docs/
 .idea/
 .vscode/
-.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/docs-pages.yml
 CHANGELOG.md
 LICENSE
 cors-js-runner.html

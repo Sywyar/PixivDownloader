@@ -1,0 +1,45 @@
+name: Deploy documentation
+
+on:
+  push:
+    tags:
+      - 'docs-v*'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+
+jobs:
+  deploy:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out tagged documentation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify the tag points to gh-pages history
+        run: |
+          git fetch --no-tags origin refs/heads/gh-pages
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo '::error::The documentation tag must point to a commit in the gh-pages branch.'
+            exit 1
+          fi
+
+      - name: Upload documentation
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: .
+          include-hidden-files: true
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
