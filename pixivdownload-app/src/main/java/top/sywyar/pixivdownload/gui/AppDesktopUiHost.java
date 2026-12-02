@@ -180,9 +180,12 @@ final class AppDesktopUiHost implements DesktopUiHost {
     @Override public ConfigFile applicationConfig(){return applicationConfig;}
     private top.sywyar.pixivdownload.plugin.api.gui.DesktopEnvironmentTransfer environmentTransfer;
 
-    void configureEnvironmentTransfer(java.util.function.Supplier<List<top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot>> plugins) {
+    void configureEnvironmentTransfer(
+            java.util.function.Supplier<List<top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot>> plugins,
+            boolean structuredCredentialPreview) {
         environmentTransfer = new top.sywyar.pixivdownload.transfer.EnvironmentTransferService(this, plugins,
-                () -> top.sywyar.pixivdownload.gui.bootstrap.ApplicationRestartService.forBootstrap().requestRestart(), pluginSession, startupArguments);
+                () -> top.sywyar.pixivdownload.gui.bootstrap.ApplicationRestartService.forBootstrap().requestRestart(),
+                pluginSession, startupArguments, structuredCredentialPreview);
     }
 
     @Override public Optional<top.sywyar.pixivdownload.plugin.api.gui.DesktopEnvironmentTransfer> environmentTransfer() {

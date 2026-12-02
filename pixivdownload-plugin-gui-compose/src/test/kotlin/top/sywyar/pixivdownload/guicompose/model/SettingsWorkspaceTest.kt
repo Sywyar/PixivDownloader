@@ -271,11 +271,11 @@ class SettingsWorkspaceTest {
     }
 
     @Test
-    @DisplayName("浅色设置密码框可辨认，草稿可测试且显式清除后重置")
+    @DisplayName("浅色设置密码框可辨认，清除时重置输入，保存时才更新凭据")
     fun lightCredentialInput() = credentialInput("light")
 
     @Test
-    @DisplayName("深色设置密码框可辨认，草稿可测试且显式清除后重置")
+    @DisplayName("深色设置密码框可辨认，清除时重置输入，保存时才更新凭据")
     fun darkCredentialInput() = credentialInput("dark")
 
     private fun credentialInput(theme: String) = runComposeUiTest {
@@ -283,9 +283,12 @@ class SettingsWorkspaceTest {
             "sample.secret",
             "sample",
             "sample.secret.label",
+            "",
             GuiConfigFieldType.PASSWORD,
             "",
             1,
+            true,
+            GuiConfigEffect.HOT_RELOAD,
         )
         val action = GuiConfigActionContribution(
             "probe",
@@ -337,6 +340,10 @@ class SettingsWorkspaceTest {
             mutableMapOf(),
             mapOf(
                 "pluginConfig" to Function { config },
+                "readCredentials" to Function {
+                    if (cleared.get() == null) mapOf("sample.secret" to "fixture-saved") else emptyMap<String, String>()
+                },
+                "snapshotCredentials" to Function { DesktopUiHost.CredentialSnapshot(false, null) },
                 "updateCredentials" to Function { args ->
                     cleared.set(args[1] as Map<*, *>)
                     null
@@ -379,9 +386,12 @@ class SettingsWorkspaceTest {
             waitUntil(timeoutMillis = 5000) { request.get() != null && !model.busy() }
             assertEquals("test-draft-secret", request.get()["secret"])
             onNodeWithText(resolve(TextToken.key("desktop.ui.config.clear-secret"))).performClick()
+            editor.assertTextEquals("")
+            assertNull(cleared.get())
+            onNodeWithText(resolve(TextToken.key("gui.credential.status.clear-pending"))).assertIsDisplayed()
+            onNodeWithTag("config.save").performClick()
             waitUntil(timeoutMillis = 5000) { cleared.get() != null && !model.busy() }
             assertEquals(mapOf("sample.secret" to ""), cleared.get())
-            editor.assertTextEquals("")
         } finally { subscription.close(); model.close() }
     }
 

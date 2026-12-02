@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.gui.panel.configtab;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSpec;
 import top.sywyar.pixivdownload.gui.config.FieldRenderer;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
 
 import javax.swing.JLabel;
@@ -37,8 +38,8 @@ public interface ConfigSectionContext {
     String currentFieldValue(String key);
 
     /** 取动作载荷字段值；宿主可为未回显的已保存凭证提供实际值。 */
-    default String actionFieldValue(String key) throws IOException {
-        return currentFieldValue(key);
+    default String actionFieldValue(GuiConfigActionPayloadField mapping) throws IOException {
+        return currentFieldValue(mapping.fieldKey());
     }
 
     /** 设置某字段控件值（用于预设回填）。 */

@@ -26,6 +26,7 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
     private final DesktopUiHost host;
     private final BooleanSupplier restart;
     private final DatabaseTransfer databases;
+    private final boolean structuredCredentialPreview;
     private final top.sywyar.pixivdownload.plugin.runtime.bootstrap.PluginBootstrapSession session;
     private PendingPreview prepared;
     private final Supplier<List<DesktopUiPluginSnapshot>> plugins;
@@ -52,7 +53,14 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
 
     public EnvironmentTransferService(DesktopUiHost host, Supplier<List<DesktopUiPluginSnapshot>> plugins, BooleanSupplier restart,
             top.sywyar.pixivdownload.plugin.runtime.bootstrap.PluginBootstrapSession session, String[] arguments) {
+        this(host, plugins, restart, session, arguments, true);
+    }
+
+    public EnvironmentTransferService(DesktopUiHost host, Supplier<List<DesktopUiPluginSnapshot>> plugins, BooleanSupplier restart,
+            top.sywyar.pixivdownload.plugin.runtime.bootstrap.PluginBootstrapSession session, String[] arguments,
+            boolean structuredCredentialPreview) {
         this.host = host;
+        this.structuredCredentialPreview = structuredCredentialPreview;
         this.plugins = plugins;
         this.configuration = new ConfigurationTransfer(host, plugins, new PluginCredentialStore(),
                 new top.sywyar.pixivdownload.plugin.PluginRuntimeConfiguration().requiredPluginPolicy(
@@ -108,9 +116,15 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
                 String databaseFailure = "";
                 try { data = databases.preview(preview, contents); }
                 catch (Exception unavailable) { databaseFailure = "transfer.database-unavailable"; }
+                Set<ConfigurationTransfer.Key> requiredAddresses = new HashSet<>();
+                if (!structuredCredentialPreview) {
+                    for (var change : config.changes()) {
+                        change.requiredOriginKeys().forEach(address ->
+                                requiredAddresses.add(new ConfigurationTransfer.Key(change.key().owner(), address)));
+                    }
+                }
                 var display = new Preview(UUID.randomUUID().toString(), preview.manifest().applicationVersion(), preview.encrypted(),
-                        config.changes().stream().map(change -> new Change(key(change.key()), change.sensitive(),
-                                change.path(), change.before(), change.after())).toList(),
+                        config.changes().stream().map(change -> displayChange(change, requiredAddresses)).toList(),
                         config.unavailable().stream().map(EnvironmentTransferService::key).collect(java.util.stream.Collectors.toSet()),
                         data == null ? List.of() : data.stores().stream().map(store -> new DatabaseStore(store.owner(), store.rows(),
                                 !store.replacementRevision().isEmpty())).toList(), databaseFailure, fileGroups(files, preview), files.unavailable(),
@@ -121,6 +135,18 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
                 return display;
             }
         }
+    }
+
+    private Change displayChange(ConfigurationTransfer.Change change, Set<ConfigurationTransfer.Key> requiredAddresses) {
+        String after = change.after();
+        if (requiredAddresses.contains(change.key())) {
+            after = host.message("transfer.legacy-scoped-credential-needs-address", after);
+        } else if (!structuredCredentialPreview && !change.retiredCredentialKeys().isEmpty()) {
+            // Old providers render this read-only value, but do not render the structured warning.
+            after = host.message("transfer.legacy-scoped-credentials-retired", after);
+        }
+        return new Change(key(change.key()), change.sensitive(), change.path(), change.before(), after,
+                change.retiredCredentialKeys(), change.requiredOriginKeys());
     }
 
     @Override public void importConfiguration(String token, Set<FieldKey> selected, Map<FieldKey, String> paths, char[] password,
@@ -134,6 +160,9 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
             if (!includeDatabases && !databasePaths.isEmpty()) throw new IOException("transfer.config-selection-invalid");
             Map<ConfigurationTransfer.Key, String> mapped = new LinkedHashMap<>();
             paths.forEach((key, value) -> mapped.put(key(key), value));
+            Set<ConfigurationTransfer.Key> selectedKeys = selected.stream().map(EnvironmentTransferService::key)
+                    .collect(java.util.stream.Collectors.toSet());
+            pending.config().checkSelection(selectedKeys, mapped.keySet());
             try (var contents = archive.readSelected(pending.path(), password, pending.archive(), indices(pending.archive()))) {
                 if (!pending.config().equals(configuration.preview(pending.archive(), contents))) throw new IOException("transfer.target-changed");
                 var fileCatalog = new EnvironmentFiles(session);
@@ -152,7 +181,7 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
                     MigrationFiles.makePrivate(staging);
                     var rendered = configuration.render(pending.archive(), contents,
                             includeDatabases ? configuration.preview(pending.archive(), contents) : pending.config(),
-                            selected.stream().map(EnvironmentTransferService::key).collect(java.util.stream.Collectors.toSet()), mapped, staging);
+                            selectedKeys, mapped, staging);
                     var targets = new LinkedHashMap<>(rendered.targets());
                     var replacements = new ArrayList<>(rendered.replacements());
                     fileCatalog.render(pending.files(), fileGroups, includeDatabases, run.resolve("archive"), staging, targets, replacements);

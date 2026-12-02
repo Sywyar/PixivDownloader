@@ -717,7 +717,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
             }
             String value = field.fieldKey() == null
                     ? field.literalValue()
-                    : ctx.actionFieldValue(field.fieldKey());
+                    : ctx.actionFieldValue(field);
             putPayload(root, field.payloadPath(), value, field.valueType());
         }
         return root;
@@ -737,7 +737,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
         switch (type) {
             case INT -> current.put(leaf, parseIntOrZero(value));
             case BOOLEAN -> current.put(leaf, Boolean.parseBoolean(value));
-            case STRING -> current.put(leaf, value == null ? "" : value);
+            case STRING, ORIGIN_SCOPED_CREDENTIAL -> current.put(leaf, value == null ? "" : value);
         }
     }
 

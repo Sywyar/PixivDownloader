@@ -29,7 +29,7 @@ mvn -f plugin-templates/pom.xml clean verify "-Dpixivdownload.sdk.tools=/absolut
 | `com.example.pixivdownload.minimal` | 你的 Java 包名及对应源码/测试目录层级 |
 | `ExampleMinimal` | 你的 Java 类名前缀 |
 | `0.1.0` | 插件 artifact 版本与 `plugin.version` |
-| `<pixivdownload.sdk.version>2.0.0</pixivdownload.sdk.version>` 与 `plugin.requires=2.0` | 目标 SDK 版本；稳定 SDK 填 `major.minor`，预发布 SDK 填 `=完整SDK版本`（如 `plugin.requires==7.2.3-rc.4`） |
+| `<pixivdownload.sdk.version>2.1.0</pixivdownload.sdk.version>` 与 `plugin.requires=2.1` | 目标 SDK 版本；稳定 SDK 填 `major.minor`，预发布 SDK 填 `=完整SDK版本`（如 `plugin.requires==7.2.3-rc.4`） |
 | `plugin.provider=Example Developer` | 你的发布者名称 |
 
 ## 3. 依赖与公共契约边界
@@ -39,18 +39,18 @@ mvn -f plugin-templates/pom.xml clean verify "-Dpixivdownload.sdk.tools=/absolut
 ```kotlin
 // Gradle
 dependencies {
-    compileOnly("io.github.sywyar.pixivdownloader:pixivdownload-sdk:2.0.0")
+    compileOnly("io.github.sywyar.pixivdownloader:pixivdownload-sdk:2.1.0")
 }
 ```
 
 ```scala
 // sbt
-libraryDependencies += "io.github.sywyar.pixivdownloader" % "pixivdownload-sdk" % "2.0.0" % Provided
+libraryDependencies += "io.github.sywyar.pixivdownloader" % "pixivdownload-sdk" % "2.1.0" % Provided
 ```
 
 ```xml
 <!-- Ivy（仅映射编译配置，勿加入 runtime 配置） -->
-<dependency org="io.github.sywyar.pixivdownloader" name="pixivdownload-sdk" rev="2.0.0" conf="compile->default"/>
+<dependency org="io.github.sywyar.pixivdownloader" name="pixivdownload-sdk" rev="2.1.0" conf="compile->default"/>
 ```
 
 跨构建工具（Maven / Gradle / sbt）编译与作用域检查命令：

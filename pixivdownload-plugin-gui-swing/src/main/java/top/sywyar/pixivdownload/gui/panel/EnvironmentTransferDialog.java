@@ -171,6 +171,13 @@ final class EnvironmentTransferDialog {
             value.setEditable(change.path());
             value.getAccessibleContext().setAccessibleName(name);
             row.add(value, BorderLayout.CENTER);
+            if (!change.retiredCredentialKeys().isEmpty()) {
+                row.add(description("transfer.scoped-credentials-retired", String.join(", ", change.retiredCredentialKeys())),
+                        BorderLayout.SOUTH);
+            } else if (!change.requiredOriginKeys().isEmpty()) {
+                row.add(description("transfer.scoped-credential-needs-address", String.join(", ", change.requiredOriginKeys())),
+                        BorderLayout.SOUTH);
+            }
             if (change.path()) paths.put(change.field(), value);
             row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
             content.add(row);
@@ -234,7 +241,10 @@ final class EnvironmentTransferDialog {
                 progress.dispose();
                 try { completed.accept(get()); }
                 catch (Exception failed) {
-                    JOptionPane.showMessageDialog(parent, host.message("transfer.failed"), host.message("transfer.title"), JOptionPane.ERROR_MESSAGE);
+                    String key = failed.getCause() instanceof java.io.IOException cause
+                            && "transfer.credential-origin-mismatch".equals(cause.getMessage())
+                            ? "transfer.credential-origin-mismatch" : "transfer.failed";
+                    JOptionPane.showMessageDialog(parent, host.message(key), host.message("transfer.title"), JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();

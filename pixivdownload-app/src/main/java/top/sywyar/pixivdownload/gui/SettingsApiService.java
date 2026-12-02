@@ -46,7 +46,13 @@ public final class SettingsApiService {
     }
 
     public enum Action { KEEP, SET, CLEAR }
-    public record Change(@HttpApiNullable String owner, @HttpApiNullable String packageId, long generation, String key, @HttpApiNullable Action action, @HttpApiNullable String value) {
+    public record Change(@HttpApiNullable String owner, @HttpApiNullable String packageId, long generation, String key,
+                         @HttpApiNullable Action action, @HttpApiNullable String value,
+                         @HttpApiNullable Map<String, String> expectedOrigins) {
+        public Change(String owner, String packageId, long generation, String key, Action action, String value) {
+            this(owner, packageId, generation, key, action, value, null);
+        }
+
         @Override public String toString() { return "Change[redacted]"; }
     }
     public record Field(@HttpApiNullable String owner, @HttpApiNullable String packageId, long generation, String key, String groupId, String labelKey, String helpKey,
@@ -54,7 +60,7 @@ public final class SettingsApiService {
                         @HttpApiNullable Integer minValue, @HttpApiNullable Integer maxValue, List<GuiConfigCondition> requiredWhen,
                         List<GuiConfigCondition> enabledWhen, List<GuiConfigCondition> visibleWhen,
                         boolean sensitive, @HttpApiNullable String value, boolean stored, @HttpApiNullable String defaultValue,
-                        Map<String, String> enumValueLabelKeys) {}
+                        Map<String, String> enumValueLabelKeys, Map<String, String> credentialOrigins) {}
     public record Preset(@HttpApiNullable String owner, @HttpApiNullable String packageId, long generation, String sectionId,
                          String id, @HttpApiNullable String namespace, String labelKey, String helpKey, Map<String, String> values) {}
 
@@ -108,7 +114,18 @@ public final class SettingsApiService {
         }
     }
     private record Owner(String id, String packageId, long generation, String namespace,
-                         Map<String, GuiConfigFieldContribution> fields, ConfigFile file) {}
+                         Map<String, GuiConfigFieldContribution> fields, ConfigFile file,
+                         Map<String, Set<String>> credentialScopes) {}
+    private record CredentialUpdate(Change change, String path) {}
+
+    private static Map<String, String> credentialOrigins(Owner owner, Map<String, Set<String>> scopes,
+                                                         Map<String, String> saved, String credential) {
+        var result = new LinkedHashMap<String, String>();
+        scopes.forEach((address, keys) -> {
+            if (keys.contains(credential)) result.put(address, saved.getOrDefault(address, owner.fields().get(address).defaultValue()));
+        });
+        return Map.copyOf(result);
+    }
 
     public List<Field> fields(Predicate<String> canRead) throws IOException {
         var result = new ArrayList<Field>();
@@ -131,7 +148,10 @@ public final class SettingsApiService {
                                 field.effect(), field.enumValues(), field.minValue(), field.maxValue(), field.requiredWhen(),
                                 field.enabledWhen(), field.visibleWhen(), field.sensitive(), value,
                                 field.sensitive() && !secrets.getOrDefault(field.key(), "").isBlank(),
-                                field.sensitive() ? null : field.defaultValue(), field.enumValueLabelKeys()));
+                                field.sensitive() ? null : field.defaultValue(), field.enumValueLabelKeys(),
+                                field.sensitive() && owner.id() != null
+                                        ? credentialOrigins(owner, owner.credentialScopes(), normal, field.key())
+                                        : Map.of()));
                     }
                 }
             });
@@ -160,6 +180,7 @@ public final class SettingsApiService {
                 if (requested.contains(identity.id())) registered.put(identity.id(), identity);
             var owners = catalog(requested::contains);
             var updates = new LinkedHashMap<Owner, Map<String, String>>();
+            var credentialUpdates = new LinkedHashMap<Owner, List<CredentialUpdate>>();
             var seen = new HashSet<List<String>>();
             for (int i = 0; i < changes.size(); i++) {
                 var change = changes.get(i);
@@ -190,6 +211,10 @@ public final class SettingsApiService {
                     throw missingChange(change, path + "/value");
                 String value = action == Action.CLEAR ? "" : change.value();
                 updates.computeIfAbsent(owner, ignored -> new LinkedHashMap<>()).put(change.key(), value);
+                if (owner.id() != null && field.sensitive()) {
+                    credentialUpdates.computeIfAbsent(owner, ignored -> new ArrayList<>())
+                            .add(new CredentialUpdate(change, path + "/expectedOrigins"));
+                }
                 saved.add(new Saved(owner.id(), field.key(), field.effect()));
             }
             try {
@@ -199,7 +224,7 @@ public final class SettingsApiService {
                         validateUpdate(owner, owner.fields().get(update.getKey()), update.getValue());
                 }
                 registry.withActiveIdentityReservations(registered.values(), () -> {
-                    persist(updates, validateOnly);
+                    persist(updates, credentialUpdates, validateOnly);
                     return null;
                 });
             } catch (PluginRegistry.InactiveIdentityException stale) {
@@ -208,6 +233,7 @@ public final class SettingsApiService {
                         throw invalidChange(changes.get(i), "/changes/" + i + "/owner", "SETTINGS_OWNER_CHANGED");
                 throw stale;
             } catch (InvalidField invalid) {
+                if (invalid.field != null) throw invalid;
                 for (int i = 0; i < changes.size(); i++) {
                     Change change = changes.get(i);
                     if (Objects.equals(change.owner(), invalid.owner) && Objects.equals(change.key(), invalid.key))
@@ -222,28 +248,67 @@ public final class SettingsApiService {
         return List.copyOf(saved);
     }
 
-    private void persist(Map<Owner, Map<String, String>> updates, boolean validateOnly) throws IOException {
+    private void persist(Map<Owner, Map<String, String>> updates, Map<Owner, List<CredentialUpdate>> credentialUpdates,
+                         boolean validateOnly) throws IOException {
+        var activePlugins = plugins.get();
+        var retired = new LinkedHashMap<String, Set<String>>();
         var drafts = new LinkedHashMap<Owner, Map<String, String>>();
         var readOwners = new LinkedHashSet<String>();
+        var originOwners = new LinkedHashSet<String>();
         var writeOwners = new LinkedHashSet<String>();
         for (var entry : updates.entrySet()) {
             var owner = entry.getKey();
             var changes = entry.getValue();
             var values = new LinkedHashMap<String, String>();
             owner.fields().forEach((key, field) -> values.put(key, field.defaultValue()));
-            values.putAll(owner.file().readAll(owner.fields().keySet()));
+            var saved = owner.file().readAll(owner.fields().keySet());
+            values.putAll(saved);
+            var scopes = owner.credentialScopes();
+            var retiredKeys = GuiConfigCredentialOrigins.retiredFields(scopes, values, changes);
+            retired.put(owner.id(), retiredKeys);
             values.putAll(changes);
             drafts.put(owner, values);
             if (owner.id() == null) continue;
+            if (credentialUpdates.containsKey(owner) && !scopes.isEmpty()) originOwners.add(owner.id());
+            retiredKeys.stream().filter(key -> !changes.containsKey(key)).forEach(key -> values.put(key, ""));
             if (needsStoredCredential(owner, changes, values)) readOwners.add(owner.id());
-            if (!validateOnly && changes.keySet().stream().anyMatch(key -> owner.fields().get(key).sensitive()))
+            if (!validateOnly && changes.keySet().stream().anyMatch(key -> owner.fields().get(key).sensitive()
+                    || scopes.containsKey(key))) {
                 writeOwners.add(owner.id());
+            }
         }
-        DesktopUiHost.IoOperation operation = () -> applyDrafts(updates, drafts, readOwners, validateOnly);
-        if (writeOwners.isEmpty()) credentials.withReadLocks(readOwners, operation::run);
+        DesktopUiHost.IoOperation operation = () -> {
+            verifyCredentialOrigins(credentialUpdates);
+            applyDrafts(updates, drafts, readOwners, retired, activePlugins, validateOnly);
+        };
+        originOwners.addAll(readOwners);
+        if (writeOwners.isEmpty()) credentials.withReadLocks(originOwners, operation::run);
         else {
-            writeOwners.addAll(readOwners);
+            writeOwners.addAll(originOwners);
             host.withCredentialLocks(writeOwners, operation);
+        }
+    }
+
+    private static void verifyCredentialOrigins(Map<Owner, List<CredentialUpdate>> updates) throws IOException {
+        for (var entry : updates.entrySet()) {
+            var owner = entry.getKey();
+            var scopes = owner.credentialScopes();
+            if (scopes.isEmpty()) continue;
+            var saved = owner.file().readAll(scopes.keySet());
+            for (var update : entry.getValue()) {
+                var current = credentialOrigins(owner, scopes, saved, update.change().key());
+                if (current.isEmpty()) continue;
+                var expected = update.change().expectedOrigins();
+                if (expected == null) throw missingChange(update.change(), update.path());
+                if (!current.keySet().equals(expected.keySet()) || expected.values().stream().anyMatch(Objects::isNull)) {
+                    throw invalidChange(update.change(), update.path(), "INVALID_TOOL_REQUEST");
+                }
+                for (var address : current.entrySet()) {
+                    if (GuiConfigCredentialOrigins.originChanged(address.getValue(), expected.get(address.getKey()))) {
+                        throw invalidChange(update.change(), update.path(), "SETTINGS_CREDENTIAL_ORIGIN_CHANGED");
+                    }
+                }
+            }
         }
     }
 
@@ -261,7 +326,9 @@ public final class SettingsApiService {
     }
 
     private void applyDrafts(Map<Owner, Map<String, String>> updates, Map<Owner, Map<String, String>> drafts,
-                             Set<String> readOwners, boolean validateOnly) throws IOException {
+                             Set<String> readOwners, Map<String, Set<String>> retired,
+                             List<DesktopUiPluginSnapshot> activePlugins,
+                             boolean validateOnly) throws IOException {
         var normal = new LinkedHashMap<Owner, Map<String, String>>();
         var secrets = new LinkedHashMap<String, Map<String, String>>();
         for (var entry : updates.entrySet()) {
@@ -269,9 +336,11 @@ public final class SettingsApiService {
             var values = drafts.get(owner);
             if (readOwners.contains(owner.id())) {
                 values = new LinkedHashMap<>(values);
+                var retiredKeys = retired.get(owner.id());
                 for (var secret : credentials.readForTransfer(owner.id()).entrySet()) {
                     var field = owner.fields().get(secret.getKey());
-                    if (field != null && field.sensitive() && !entry.getValue().containsKey(field.key()))
+                    if (field != null && field.sensitive() && !entry.getValue().containsKey(field.key())
+                            && !retiredKeys.contains(field.key()))
                         values.put(field.key(), secret.getValue());
                 }
             }
@@ -288,6 +357,16 @@ public final class SettingsApiService {
         for (var entry : normal.entrySet()) if (entry.getKey().id() == null)
             entry.setValue(database.prepareForApi(entry.getValue()));
         if (validateOnly) return;
+        var pluginValues = new LinkedHashMap<String, Map<String, String>>();
+        normal.forEach((owner, values) -> {
+            if (owner.id() != null) pluginValues.put(owner.id(), values);
+        });
+        GuiConfigCredentialOrigins.save(host, activePlugins, pluginValues, secrets.keySet(),
+                () -> writeDrafts(normal, secrets));
+    }
+
+    private void writeDrafts(Map<Owner, Map<String, String>> normal,
+                             Map<String, Map<String, String>> secrets) throws IOException {
         var snapshots = new LinkedHashMap<Owner, DesktopUiHost.ConfigSnapshot>();
         var credentialSnapshots = new LinkedHashMap<String, DesktopUiHost.CredentialSnapshot>();
         for (var owner : normal.keySet()) snapshots.put(owner, owner.file().snapshot());
@@ -370,14 +449,15 @@ public final class SettingsApiService {
             core.add(new GuiConfigFieldContribution("local-import.presets", "tools", "local-import.presets",
                     "local-import.presets-save-direct-help", null, GuiConfigFieldType.PATH_TEMPLATES, "[]", 0,
                     false, GuiConfigEffect.HOT_RELOAD, List.of(), List.of(), List.of(), null, null, true, Map.of()));
-        if (includeOwner.test(null)) owners.put(null, new Owner(null, null, 0, null, fields(core), host.applicationConfig()));
+        if (includeOwner.test(null)) owners.put(null, new Owner(null, null, 0, null, fields(core), host.applicationConfig(), Map.of()));
         for (var plugin : snapshots) {
             if (!includeOwner.test(plugin.id())) continue;
             var declarations = plugin.configContributions().stream().flatMap(value -> value.fields().stream()).toList();
             if (declarations.isEmpty()) continue;
             try {
                 owners.put(plugin.id(), new Owner(plugin.id(), plugin.packageId(), plugin.generation(), plugin.displayNamespace(),
-                        fields(declarations), host.pluginConfig(plugin.id())));
+                        fields(declarations), host.pluginConfig(plugin.id()),
+                        GuiConfigCredentialOrigins.fields(plugin.configContributions())));
             } catch (IllegalArgumentException | IOException invalid) {
                 LOG.warn("Settings schema rejected owner={} failureType={}", plugin.id(), invalid.getClass().getName());
             }

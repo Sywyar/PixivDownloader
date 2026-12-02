@@ -42,6 +42,7 @@ import top.sywyar.pixivdownload.plugin.api.http.websocket.OutboundWebSocketClien
 import top.sywyar.pixivdownload.plugin.api.http.websocket.OutboundWebSocketClientFactory;
 import top.sywyar.pixivdownload.plugin.api.notification.ImmutableNotificationTemplateCatalog;
 import top.sywyar.pixivdownload.plugin.api.notification.NotificationTemplateCatalog;
+import top.sywyar.pixivdownload.plugin.api.plugin.AtomicConfigurationProperties;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivPluginProvider;
@@ -1376,8 +1377,16 @@ class PluginCredentialMigrationServiceTest {
                                             + owner + "/" + key));
             String relativeKey =
                     key.substring(target.prefix().length() + 1);
+            Object bean = target.bean();
+            if (bean instanceof AtomicConfigurationProperties<?>) {
+                try {
+                    bean = bean.getClass().getMethod("snapshot").invoke(bean);
+                } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError("Cannot read real configuration snapshot for " + owner, failure);
+                }
+            }
             Object boundValue = PropertyAccessorFactory
-                    .forBeanPropertyAccess(target.bean())
+                    .forBeanPropertyAccess(bean)
                     .getPropertyValue(beanPropertyPath(relativeKey));
             assertThat(boundValue)
                     .as("real configuration bean value %s/%s", owner, key)

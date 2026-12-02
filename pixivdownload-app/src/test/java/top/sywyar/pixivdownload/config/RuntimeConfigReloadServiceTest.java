@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,6 +55,9 @@ import java.util.function.Consumer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -204,10 +208,13 @@ class RuntimeConfigReloadServiceTest {
             serveContext(lifecycleService, "second", second);
             when(lifecycleService.servingPluginIds()).thenReturn(
                     new java.util.LinkedHashSet<>(List.of("first", "second")));
+            var visits = new java.util.concurrent.atomic.AtomicInteger();
             doAnswer(invocation -> {
                 Consumer<ConfigurableApplicationContext> operation = invocation.getArgument(1);
                 operation.accept(first);
-                Files.writeString(properties, "fixture.endpoint=second\n", StandardCharsets.UTF_8);
+                if (visits.incrementAndGet() % 2 == 0) {
+                    Files.writeString(properties, "fixture.endpoint=second\n", StandardCharsets.UTF_8);
+                }
                 return true;
             }).when(lifecycleService).withServingContext(eq("first"), any());
 
@@ -229,6 +236,59 @@ class RuntimeConfigReloadServiceTest {
             assertThat(environment.getProperty("fixture.endpoint")).isNull();
             assertThat(first.getEnvironment().getProperty("fixture.endpoint")).isNull();
             assertThat(second.getEnvironment().getProperty("fixture.endpoint")).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("只读受影响的凭据，一个 owner 失败时继续重载其它 owner 并报告双方结果")
+    void isolatesCredentialReadFailuresByAffectedOwner() throws IOException {
+        Path configDir = useTempConfigDir();
+        Path pluginDirectory = Files.createDirectories(configDir.resolve(RuntimeFiles.PLUGIN_CONFIG_DIR));
+        Files.writeString(configDir.resolve(RuntimeFiles.CONFIG_YAML), "download.user-flat-folder: false\n");
+        Path properties = pluginDirectory.resolve("fixture.properties");
+        Files.writeString(properties, "fixture.endpoint=first\n");
+        var lifecycle = mock(PluginLifecycleService.class);
+        var credentials = credentialPropertySourceProvider();
+        doThrow(new IllegalStateException("synthetic unreadable credential envelope")).when(credentials).snapshotFor("other");
+        var service = newService(provider(lifecycle), new StandardEnvironment(), new ProxyConfig(), new SslConfig(), credentials);
+        try (var healthy = new AnnotationConfigApplicationContext(); var broken = new AnnotationConfigApplicationContext()) {
+            healthy.register(FixturePluginConfiguration.class);
+            broken.registerBean(OtherPluginConfig.class);
+            healthy.refresh();
+            broken.refresh();
+            serveContext(lifecycle, "fixture", healthy);
+            serveContext(lifecycle, "other", broken);
+            when(lifecycle.servingPluginIds()).thenReturn(new LinkedHashSet<>(List.of("other", "fixture")));
+
+            var first = service.reloadHotConfig(List.of("fixture.endpoint"));
+            assertThat(first.appliedKeys()).contains("fixture.endpoint");
+            assertThat(first.failedKeys()).isEmpty();
+            verify(credentials, never()).snapshotFor("other");
+            assertThat(healthy.getBean(FixturePluginConfig.class).getEndpoint()).isEqualTo("first");
+
+            Files.writeString(properties, "fixture.endpoint=second\nother.endpoint=configured\n");
+            var mixed = service.reloadHotConfig(List.of("other.endpoint", "fixture.endpoint"));
+            assertThat(mixed.appliedKeys()).contains("fixture.endpoint").doesNotContain("other.endpoint");
+            assertThat(mixed.failedKeys()).containsExactly("other.endpoint");
+            assertThat(healthy.getBean(FixturePluginConfig.class).getEndpoint()).isEqualTo("second");
+            assertThat(broken.getBean(OtherPluginConfig.class).getEndpoint()).isEqualTo("original");
+
+            doReturn(new PluginContextPropertySnapshot(Map.of(), Set.of())).when(credentials).snapshotFor("other");
+            assertThat(service.reloadHotConfig(List.of("other.endpoint")).appliedKeys()).containsExactly("other.endpoint");
+            assertThat(broken.getBean(OtherPluginConfig.class).getEndpoint()).isEqualTo("configured");
+        }
+    }
+
+    @ConfigurationProperties("other")
+    static class OtherPluginConfig {
+        private String endpoint = "original";
+
+        public String getEndpoint() {
+            return endpoint;
+        }
+
+        public void setEndpoint(String endpoint) {
+            this.endpoint = endpoint;
         }
     }
 
@@ -444,6 +504,12 @@ class RuntimeConfigReloadServiceTest {
                                                   ConfigurableEnvironment environment,
                                                   ProxyConfig proxyConfig,
                                                   SslConfig sslConfig) {
+        return newService(lifecycleService, environment, proxyConfig, sslConfig, credentialPropertySourceProvider());
+    }
+
+    private RuntimeConfigReloadService newService(ObjectProvider<PluginLifecycleService> lifecycleService,
+                                                  ConfigurableEnvironment environment, ProxyConfig proxyConfig,
+                                                  SslConfig sslConfig, PluginCredentialPropertySourceService credentials) {
         return new RuntimeConfigReloadService(
                 new MultiModeConfig(),
                 new GuestInviteConfig(),
@@ -457,7 +523,7 @@ class RuntimeConfigReloadServiceTest {
                 scheduleConfig,
                 lifecycleService,
                 environment,
-                credentialPropertySourceProvider());
+                credentials);
     }
 
     private static PluginCredentialPropertySourceService credentialPropertySourceProvider() {

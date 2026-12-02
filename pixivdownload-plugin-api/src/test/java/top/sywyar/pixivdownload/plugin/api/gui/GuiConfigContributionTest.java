@@ -11,6 +11,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("GUI 配置 contribution 纯数据契约")
 class GuiConfigContributionTest {
     @Test
+    @DisplayName("只有经动作载荷校验的同 owner 地址才登记凭据清退")
+    void retiredCredentialsUseTheSameAdmissionAsScopedActions() {
+        String address = "fixture.url", credential = "fixture.key";
+        var fields = List.of(
+                new GuiConfigFieldContribution(address, "fixture", "address", GuiConfigFieldType.STRING, "", 1),
+                new GuiConfigFieldContribution(credential, "fixture", "key", GuiConfigFieldType.PASSWORD, "", 2));
+        var types = Map.of(address, GuiConfigFieldType.STRING, credential, GuiConfigFieldType.PASSWORD);
+        var scoped = GuiConfigActionPayloadField.originScopedCredential("apiKey", credential, address);
+        var good = new GuiConfigActionPayloadField("baseUrl", address);
+        var invalid = List.of(List.of(scoped),
+                List.of(scoped, new GuiConfigActionPayloadField("baseUrl", "other.url")),
+                List.of(scoped, new GuiConfigActionPayloadField("baseUrl", address, "", GuiConfigActionPayloadType.BOOLEAN)),
+                List.of(scoped, new GuiConfigActionPayloadField("apiKey", address)));
+        for (var payload : invalid) {
+            assertThat(GuiConfigCredentialOrigins.validScopedPayload(payload, types::get)).isFalse();
+            assertThat(GuiConfigCredentialOrigins.fields(List.of(scopedSection(fields, payload)))).isEmpty();
+        }
+        var payload = List.of(good, scoped);
+        assertThat(GuiConfigCredentialOrigins.validScopedPayload(payload, types::get)).isTrue();
+        var scopes = GuiConfigCredentialOrigins.fields(List.of(scopedSection(fields, payload)));
+        assertThat(scopes).containsEntry(address, java.util.Set.of(credential));
+        assertThat(GuiConfigCredentialOrigins.retiredFields(scopes, Map.of(address, "https://old.invalid/v1"),
+                Map.of(address, "https://old.invalid/alt"))).isEmpty();
+        assertThat(GuiConfigCredentialOrigins.retiredFields(scopes, Map.of(address, "https://old.invalid/v1"),
+                Map.of(address, "https://new.invalid/v1"))).containsExactly(credential);
+    }
+
+    private static GuiConfigContribution scopedSection(List<GuiConfigFieldContribution> fields,
+                                                         List<GuiConfigActionPayloadField> payload) {
+        var action = new GuiConfigActionContribution("fixture.test", "test", "fixture-test", 1, payload);
+        var section = new GuiConfigSectionContribution("fixture.test", "fixture", "", "", null,
+                GuiConfigSectionLayout.FIELD_LIST, 1, List.of(), List.of(action), List.of());
+        return new GuiConfigContribution(List.of(), fields, List.of(section));
+    }
+
+    @Test
     @DisplayName("缺席配置能力仅替换选项标签，保留默认值、条件与秘密属性")
     void unavailableOptionsKeepTheirConfigurationContract() {
         var field = new GuiConfigFieldContribution(

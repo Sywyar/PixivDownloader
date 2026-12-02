@@ -2,7 +2,6 @@ package top.sywyar.pixivdownload.config;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Bindable;
@@ -10,7 +9,6 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.CompositePropertySource;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MutablePropertySources;
@@ -28,8 +26,11 @@ import top.sywyar.pixivdownload.setup.guest.config.GuestInviteConfig;
 import top.sywyar.pixivdownload.core.narration.NarrationTtsConfig;
 import top.sywyar.pixivdownload.i18n.MessageBundles;
 import top.sywyar.pixivdownload.config.credential.PluginCredentialPropertySourceService;
+import top.sywyar.pixivdownload.gui.config.ConfigFileEditor;
+import top.sywyar.pixivdownload.plugin.api.plugin.AtomicConfigurationProperties;
 import top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleService;
 import top.sywyar.pixivdownload.plugin.runtime.context.PluginApplicationContextFactory;
+import top.sywyar.pixivdownload.plugin.runtime.context.PluginContextPropertySnapshot;
 import top.sywyar.pixivdownload.update.UpdateConfig;
 import top.sywyar.pixivdownload.schedule.ScheduleConfig;
 
@@ -37,6 +38,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.DayOfWeek;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -72,8 +74,42 @@ public class RuntimeConfigReloadService {
     }
 
     public synchronized ReloadResult reloadHotConfig(List<String> changedKeys) throws IOException {
-        List<String> requestedChangedKeys = normalizeChangedKeys(changedKeys);
-        Binder binder = loadBinder();
+        Set<String> requested = new LinkedHashSet<>(normalizeChangedKeys(changedKeys));
+        Set<String> applied = new LinkedHashSet<>();
+        Set<String> failed = new LinkedHashSet<>();
+        PluginLifecycleService lifecycle = pluginLifecycleService.getIfAvailable();
+        var plugins = findPluginBindings(lifecycle);
+        Map<String, PluginContextPropertySnapshot> credentials = new LinkedHashMap<>();
+        Path configPath = RuntimeFiles.resolveConfigYamlPath();
+        new ConfigFileEditor(configPath).asConfigFile().withWriteLock(() -> {
+            reloadHostConfig(loadBinder(configPath), applied);
+            requested.addAll(applied);
+            for (var entry : plugins.entrySet()) {
+                var keys = entry.getValue().matchingKeys(requested);
+                if (keys.isEmpty()) continue;
+                try {
+                    credentials.put(entry.getKey(), pluginCredentialPropertySourceService.snapshotFor(entry.getKey()));
+                } catch (RuntimeException failure) {
+                    failed.addAll(keys);
+                    logPluginReloadFailure(entry.getKey(), keys, failure);
+                }
+            }
+        });
+        Set<String> rebound = new LinkedHashSet<>();
+        for (var entry : credentials.entrySet()) {
+            var plugin = plugins.get(entry.getKey());
+            rebindPluginConfig(lifecycle, entry.getKey(), plugin, entry.getValue(), requested, rebound, failed);
+        }
+        requested.stream().filter(rebound::contains).forEach(applied::add);
+        applied.removeAll(failed);
+
+        if (!applied.isEmpty()) {
+            log.info(message("gui.config.log.hot-reloaded", applied));
+        }
+        return new ReloadResult(List.copyOf(applied), requested.stream().filter(failed::contains).toList());
+    }
+
+    private void reloadHostConfig(Binder binder, Set<String> applied) {
         MultiModeConfig nextMultiMode = bind(binder, "multi-mode", MultiModeConfig::new, MultiModeConfig.class);
         GuestInviteConfig nextGuestInvite = bind(binder, "guest-invite", GuestInviteConfig::new, GuestInviteConfig.class);
         SetupProperties nextSetup = bind(binder, "setup", SetupProperties::new, SetupProperties.class);
@@ -85,7 +121,6 @@ public class RuntimeConfigReloadService {
         NotificationConfig nextNotification = bind(binder, "notification", NotificationConfig::new, NotificationConfig.class);
         ScheduleConfig nextSchedule = bind(binder, "schedule", ScheduleConfig::new, ScheduleConfig.class);
 
-        Set<String> applied = new LinkedHashSet<>();
         applyMultiModeConfig(nextMultiMode, applied);
         applyGuestInviteConfig(nextGuestInvite, applied);
         applySetupConfig(nextSetup, applied);
@@ -96,18 +131,9 @@ public class RuntimeConfigReloadService {
         applyNarrationTtsConfig(nextNarrationTts, applied);
         applyNotificationConfig(nextNotification, applied);
         applyScheduleConfig(nextSchedule, applied);
-        Set<String> pluginRebindKeys = new LinkedHashSet<>(requestedChangedKeys);
-        pluginRebindKeys.addAll(applied);
-        rebindPluginConfig(List.copyOf(pluginRebindKeys), applied);
-
-        if (!applied.isEmpty()) {
-            log.info(message("gui.config.log.hot-reloaded", applied));
-        }
-        return new ReloadResult(List.copyOf(applied));
     }
 
-    private Binder loadBinder() throws IOException {
-        Path configPath = RuntimeFiles.resolveConfigYamlPath();
+    private Binder loadBinder(Path configPath) throws IOException {
         if (!Files.isRegularFile(configPath)) {
             throw new IOException("config.yaml not found: " + configPath.toAbsolutePath());
         }
@@ -367,33 +393,74 @@ public class RuntimeConfigReloadService {
         applied.add(key);
     }
 
-    private void rebindPluginConfig(List<String> requestedChangedKeys, Set<String> applied) throws IOException {
-        if (requestedChangedKeys.isEmpty()) {
-            return;
-        }
-        PluginLifecycleService lifecycleService = pluginLifecycleService.getIfAvailable();
-        if (lifecycleService == null) {
-            return;
-        }
-
-        Set<String> reboundKeys = new LinkedHashSet<>();
-        for (String pluginId : lifecycleService.servingPluginIds()) {
-            lifecycleService.withServingContext(pluginId, context -> {
-                refreshParentRuntimeConfigSource(context.getEnvironment());
-                refreshPluginConfigSource(context.getEnvironment());
-                PluginApplicationContextFactory.replaceScopedPropertySources(
-                        context.getEnvironment(),
-                        pluginId,
-                        pluginCredentialPropertySourceService.snapshotFor(pluginId));
-                Binder childBinder = new Binder(
-                        ConfigurationPropertySources.from(context.getEnvironment().getPropertySources()));
-                rebindPluginContext(childBinder, context, requestedChangedKeys, reboundKeys);
+    private static Map<String, PluginBindings> findPluginBindings(PluginLifecycleService lifecycle) {
+        Map<String, PluginBindings> result = new LinkedHashMap<>();
+        if (lifecycle == null) return result;
+        for (String owner : lifecycle.servingPluginIds()) {
+            lifecycle.withServingContext(owner, context -> {
+                Map<String, String> prefixes = new LinkedHashMap<>();
+                for (String name : context.getBeanNamesForAnnotation(ConfigurationProperties.class)) {
+                    var annotation = context.findAnnotationOnBean(name, ConfigurationProperties.class);
+                    if (annotation == null) continue;
+                    String prefix = annotation.prefix().isBlank() ? annotation.value() : annotation.prefix();
+                    if (!prefix.isBlank()) prefixes.put(name, prefix.trim());
+                }
+                if (!prefixes.isEmpty()) result.put(owner, new PluginBindings(context, prefixes));
             });
         }
-        for (String key : requestedChangedKeys) {
-            if (reboundKeys.contains(key)) {
-                applied.add(key);
+        return result;
+    }
+
+    private void rebindPluginConfig(PluginLifecycleService lifecycle, String owner, PluginBindings plugin,
+                                    PluginContextPropertySnapshot credentials, Set<String> requested,
+                                    Set<String> rebound, Set<String> failed) {
+        var keys = plugin.matchingKeys(requested);
+        try {
+            boolean serving = lifecycle.withServingContext(owner, context -> {
+                if (context != plugin.context()) {
+                    throw new IllegalStateException("Plugin context changed before configuration could be reloaded");
+                }
+                refreshParentRuntimeConfigSource(context.getEnvironment());
+                refreshPluginConfigSource(context.getEnvironment());
+                PluginApplicationContextFactory.replaceScopedPropertySources(context.getEnvironment(), owner, credentials);
+                Binder binder = new Binder(ConfigurationPropertySources.from(context.getEnvironment().getPropertySources()));
+                plugin.prefixes().forEach((name, prefix) -> {
+                    var matching = requested.stream().filter(key -> keyMatchesPrefix(key, prefix)).toList();
+                    if (matching.isEmpty()) return;
+                    try {
+                        Object bean = context.getBean(name);
+                        if (bean instanceof AtomicConfigurationProperties<?> atomic) {
+                            publishConfiguration(binder, prefix, atomic);
+                        } else {
+                            binder.bind(prefix, Bindable.ofInstance(bean));
+                        }
+                        rebound.addAll(matching);
+                    } catch (RuntimeException failure) {
+                        failed.addAll(matching);
+                        logPluginReloadFailure(owner, matching, failure);
+                    }
+                });
+            });
+            if (!serving) {
+                failed.addAll(keys);
+                log.warn("Plugin configuration reload skipped because the context stopped serving: owner={}, keys={}", owner, keys);
             }
+        } catch (RuntimeException failure) {
+            failed.addAll(keys);
+            logPluginReloadFailure(owner, keys, failure);
+        }
+    }
+
+    private static void logPluginReloadFailure(String owner, List<String> keys, RuntimeException failure) {
+        log.warn("Plugin configuration reload failed: owner={}, keys={}, failureType={}",
+                owner, keys, failure.getClass().getSimpleName());
+    }
+
+    private record PluginBindings(ConfigurableApplicationContext context, Map<String, String> prefixes) {
+        List<String> matchingKeys(Set<String> requested) {
+            return requested.stream()
+                    .filter(key -> prefixes.values().stream().anyMatch(prefix -> keyMatchesPrefix(key, prefix)))
+                    .toList();
         }
     }
 
@@ -427,45 +494,8 @@ public class RuntimeConfigReloadService {
         }
     }
 
-    private static void rebindPluginContext(Binder binder,
-                                            ConfigurableApplicationContext context,
-                                            List<String> requestedChangedKeys,
-                                            Set<String> reboundKeys) {
-        if (context == null || !context.isActive()) {
-            return;
-        }
-        Map<String, Object> beans = context.getBeansWithAnnotation(ConfigurationProperties.class);
-        for (Object bean : beans.values()) {
-            String prefix = configurationPrefix(bean);
-            if (prefix == null) {
-                continue;
-            }
-            List<String> matchingKeys = requestedChangedKeys.stream()
-                    .filter(key -> keyMatchesPrefix(key, prefix))
-                    .toList();
-            if (matchingKeys.isEmpty()) {
-                continue;
-            }
-            binder.bind(prefix, Bindable.ofInstance(bean));
-            reboundKeys.addAll(matchingKeys);
-        }
-    }
-
-    private static String configurationPrefix(Object bean) {
-        if (bean == null) {
-            return null;
-        }
-        Class<?> targetClass = AopUtils.getTargetClass(bean);
-        ConfigurationProperties annotation =
-                AnnotatedElementUtils.findMergedAnnotation(targetClass, ConfigurationProperties.class);
-        if (annotation == null) {
-            return null;
-        }
-        String prefix = annotation.prefix();
-        if (prefix == null || prefix.isBlank()) {
-            prefix = annotation.value();
-        }
-        return prefix == null || prefix.isBlank() ? null : prefix.trim();
+    private static <T> void publishConfiguration(Binder binder, String prefix, AtomicConfigurationProperties<T> target) {
+        target.publish(binder.bindOrCreate(prefix, target.snapshotType()));
     }
 
     private static boolean keyMatchesPrefix(String key, String prefix) {
@@ -493,5 +523,5 @@ public class RuntimeConfigReloadService {
         return MessageBundles.getForLog(code, args);
     }
 
-    public record ReloadResult(List<String> appliedKeys) {}
+    public record ReloadResult(List<String> appliedKeys, List<String> failedKeys) {}
 }

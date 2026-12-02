@@ -11,7 +11,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import top.sywyar.pixivdownload.ai.AiClientSettings;
-import top.sywyar.pixivdownload.ai.AiConfig;
 import top.sywyar.pixivdownload.ai.multimodal.AiMultimodalInference;
 import top.sywyar.pixivdownload.ai.probe.ImageProbeRequest;
 import top.sywyar.pixivdownload.multimodal.api.MultimodalInference.Result;
@@ -29,7 +28,6 @@ import java.util.random.RandomGenerator;
 public class AiImageTestController {
 
     private final AiMultimodalInference inference;
-    private final AiConfig aiConfig;
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AiImageTestResponse.Desktop.class)))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
@@ -57,7 +55,6 @@ public class AiImageTestController {
                     .body(ApiErrorResponse.of("ai.settings.missing", "missing settings"));
         }
         AiClientSettings settings = body.toClientSettings();
-        boolean newKey = desktop && body.hasNewKey(aiConfig.getApiKey());
         ImageProbeRequest probe = ImageProbeRequest.random(RandomGenerator.getDefault());
         Result result = inference.probe(settings, probe);
         AiImageTestResponse response;
@@ -68,6 +65,6 @@ public class AiImageTestController {
         } else {
             response = AiImageTestResponse.failed(result.status(), result.detail());
         }
-        return ResponseEntity.ok(desktop ? response.forDesktop(newKey) : response);
+        return ResponseEntity.ok(desktop ? response.forDesktop() : response);
     }
 }

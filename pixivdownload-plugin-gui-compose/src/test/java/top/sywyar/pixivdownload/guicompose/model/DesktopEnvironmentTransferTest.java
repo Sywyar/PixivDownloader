@@ -77,7 +77,8 @@ class DesktopEnvironmentTransferTest {
         var transfer = new Fixture() {
             @Override public Preview previewConfiguration(Path archive, char[] password) {
                 return new Preview("fixture-preview", "fixture", true, List.of(
-                        new Change(path, false, true, "old", "source"), new Change(secret, true, false, "", "")), Set.of(), List.of(new DatabaseStore("host", 42, true)), "",
+                        new Change(path, false, true, "old", "source", List.of("fixture.token")),
+                        new Change(secret, true, false, "", "", List.of(), List.of("fixture.base-url"))), Set.of(), List.of(new DatabaseStore("host", 42, true)), "",
                         List.of(new FileGroup(file, "RESOURCE", 2, 123, true)), Set.of(), List.of(new DatabasePath(0, "old root")),
                         List.of(new PluginPackage("fixture", "source-version", false, "")),
                         List.of(new RepositoryLocation("fixture", "https://example.invalid/repository.json", "")));
@@ -97,6 +98,8 @@ class DesktopEnvironmentTransferTest {
             event(model, "transfer.submit", null);
             DesktopSnapshotAwaiter.awaitEnabled(model, "transfer.select.0");
             assertTrue(model.snapshot().document().dialogs().toString().contains("transfer.inventory-package"));
+            assertTrue(model.snapshot().document().dialogs().toString().contains("transfer.scoped-credentials-retired"));
+            assertTrue(model.snapshot().document().dialogs().toString().contains("transfer.scoped-credential-needs-address"));
             assertTrue(model.snapshot().document().dialogs().toString().contains("https://example.invalid/repository.json"));
             event(model, "transfer.select.1", "false");
             event(model, "transfer.file.0", "true");

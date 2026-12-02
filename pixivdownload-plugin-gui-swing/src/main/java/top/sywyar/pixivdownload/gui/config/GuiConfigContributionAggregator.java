@@ -922,6 +922,18 @@ public final class GuiConfigContributionAggregator {
                                                                         List<GuiConfigActionPayloadField> payloadFields,
                                                                         Map<String, TrustedField> trustedFields,
                                                                         List<GuiConfigContributionDiagnostic> diagnostics) {
+        if (!top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins.validScopedPayload(payloadFields, key -> {
+            if (!sameOwnerField(registered.id(), key, trustedFields)) return null;
+            return switch (trustedFields.get(key).type()) {
+                case STRING -> GuiConfigFieldType.STRING;
+                case PASSWORD -> GuiConfigFieldType.PASSWORD;
+                default -> GuiConfigFieldType.BOOL;
+            };
+        })) {
+            diagnostics.add(new GuiConfigContributionDiagnostic(registered.id(), sectionId,
+                    "Scoped credential requires a valid same-owner string origin in the action payload"));
+            return null;
+        }
         List<GuiConfigActionPayloadField> accepted = new ArrayList<>();
         for (GuiConfigActionPayloadField field : payloadFields) {
             if (field == null

@@ -56,6 +56,23 @@ class EnvironmentTransferControllerTest {
     }
 
     @Test
+    @DisplayName("预览公开清退的凭据和必须同时选择的地址字段名，隐藏凭据值")
+    void previewDescribesScopedRetirement() throws Exception {
+        when(transfer.previewConfiguration(any(), any())).thenReturn(new Preview("preview-id", "fixture", true,
+                List.of(new Change(new FieldKey("fixture", "fixture.address"), false, false,
+                                "http://old.invalid", "http://new.invalid", List.of("fixture.token")),
+                        new Change(new FieldKey("fixture", "fixture.token"), true, false, "", "", List.of(), List.of("fixture.address"))),
+                Set.of(), List.of(), "", List.of(), Set.of(), List.of(), List.of(), List.of()));
+        var request = new EnvironmentTransferController.Inspect(root.resolve("archive.pdbackup").toString(), null);
+        mvc().perform(post("/api/settings/environment/preview").contentType("application/json").content(json.writeValueAsBytes(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.changes[0].retiredCredentialKeys[0]").value("fixture.token"))
+                .andExpect(jsonPath("$.changes[1].requiredOriginKeys[0]").value("fixture.address"))
+                .andExpect(jsonPath("$.changes[1].before").value(""))
+                .andExpect(jsonPath("$.changes[1].after").value(""));
+    }
+
+    @Test
     @DisplayName("预览失败也擦除密码，私有异常细节不回显，旧预览保持冲突")
     void hidesDetailsAndPreservesConflict() throws Exception {
         var password = new AtomicReference<char[]>();

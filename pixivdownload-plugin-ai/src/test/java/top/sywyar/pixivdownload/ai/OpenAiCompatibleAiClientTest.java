@@ -46,14 +46,14 @@ class OpenAiCompatibleAiClientTest {
         var server = MockRestServiceServer.bindTo(direct).build();
         var client = new OpenAiCompatibleAiClient(config, mock(MessageResolver.class), direct, direct);
         String fingerprint = client.configurationFingerprint().orElseThrow();
-        config.setApiKey("fixture-new-key");
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1", "fixture-new-key", "fixture-model", false));
         assertThat(client.configurationFingerprint()).contains(fingerprint);
         server.expect(requestTo("https://example.test/v1/chat/completions"))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer fixture-new-key"))
                 .andRespond(withSuccess("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}", MediaType.APPLICATION_JSON));
         assertThat(client.chatBound(fingerprint, "test", new ConnectivityProbeRequest().toMessages(),
                 AiChatOptions.defaults()).content()).isEqualTo("OK");
-        config.setModel("fixture-different-model");
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1", "fixture-new-key", "fixture-different-model", false));
         assertThatThrownBy(() -> client.chatBound(fingerprint, "test", new ConnectivityProbeRequest().toMessages(),
                 AiChatOptions.defaults())).isInstanceOf(AiClientException.class);
         server.verify();

@@ -85,7 +85,8 @@ public final class SystemManagementController {
         if (keys.stream().anyMatch(key -> key == null || key.isBlank() || key.length() > 256)) throw new IllegalArgumentException();
         try {
             var result = configuration.reloadHotConfig(keys);
-            LOG.info("Runtime configuration reloaded through administrator HTTP appliedFields={}", result.appliedKeys().size());
+            LOG.info("Runtime configuration reload through administrator HTTP: appliedFields={}, failedFields={}",
+                    result.appliedKeys().size(), result.failedKeys().size());
             return ResponseEntity.ok(result);
         } catch (IOException | RuntimeException failure) {
             LOG.warn("Runtime configuration HTTP reload failed failureType={}", failure.getClass().getName());

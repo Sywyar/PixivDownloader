@@ -23,8 +23,8 @@ class SettingsContributionTest {
             var fields = List.of(
                     new GuiConfigFieldContribution("sample.address", "sample", "sample.address.label", GuiConfigFieldType.STRING, "", 1),
                     new GuiConfigFieldContribution("sample.optional", "sample", "sample.optional.label", GuiConfigFieldType.STRING, "", 2));
-            var preset = new GuiConfigPresetContribution("example", "sample.preset", 1,
-                    Map.of("sample.address", "preset-value", "sample.optional", blank));
+            var preset = new GuiConfigPresetContribution("example", "sample.preset", "", "sample", null, 1,
+                    null, "", Map.of("sample.address", "preset-value", "sample.optional", blank), List.of(), null);
             var section = new GuiConfigSectionContribution(
                     "sample.connection", "sample", "", "", "sample", GuiConfigSectionLayout.FIELD_LIST, 1,
                     List.of(new GuiConfigFieldLayoutContribution("sample.address", "", "", 1),
@@ -99,11 +99,7 @@ class SettingsContributionTest {
         try (var model = DesktopConfigurationControllerTest.model(new HashMap<>(), Map.of(
                 "pluginConfig", args -> plugin,
                 "readCredentials", args -> Map.of("sample.secret", "stored-secret-must-stay-private"),
-                "updateCredentials", args -> {
-                    assertEquals("sample", args[0]);
-                    assertEquals(Map.of("sample.secret", ""), args[1]);
-                    return null;
-                },
+                "updateCredentials", args -> fail("clearing the draft must not write credentials"),
                 "requireSafeConfigValue", args -> {
                     if (args[0].equals("new-secret-must-stay-private")) throw new IllegalArgumentException("invalid input");
                     return args[0];
@@ -133,17 +129,113 @@ class SettingsContributionTest {
             dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.ACTIVATE,
                     "config.sample.sample.secret.clear.button", DesktopUiNode.Value.empty()));
             assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-                while (model.busy() || workspace(model).changes().size() != 1) Thread.sleep(10);
+                while (model.busy() || workspace(model).changes().size() != 2) Thread.sleep(10);
             });
             assertEquals(revision, workspace(model).credentialRevision());
             assertEquals("", workspace(model).invalidRow());
-            assertEquals("config.sample.sample.other-secret.row", workspace(model).changes().get(0).rowId());
+            var changes = workspace(model).changes();
+            assertTrue(changes.stream().anyMatch(change -> secret.rowId().equals(change.rowId())
+                    && "gui.credential.status.clear-pending".equals(change.after().key())));
+            assertTrue(changes.stream().anyMatch(change -> "config.sample.sample.other-secret.row".equals(change.rowId())));
             var inputs = nodes(workspace(model)).filter(DesktopUiNode.TextInput.class::isInstance)
                     .map(DesktopUiNode.TextInput.class::cast).toList();
             assertEquals(1, inputs.stream().filter(input -> input.id().equals("config.sample.sample.secret.input")).findFirst().orElseThrow().stateRevision());
             assertEquals(0, inputs.stream().filter(input -> input.id().equals("config.sample.sample.other-secret.input")).findFirst().orElseThrow().stateRevision());
             assertFalse(workspace(model).toString().contains("other-private-draft"));
         }
+    }
+
+    @Test
+    @DisplayName("显式自定义和同地址预设在刷新与编辑后保留，重载才按存储值重新匹配")
+    void keepsExplicitPresetSelectionUntilReload() throws Exception {
+        for (boolean url : List.of(false, true)) {
+            String address = url ? "https://first.invalid/v1" : "smtp.first.invalid";
+            String other = url ? "https://second.invalid/v1" : "smtp.second.invalid";
+            String unknown = url ? "https://custom.invalid/v1" : "smtp.custom.invalid";
+            var fields = List.of(
+                    new GuiConfigFieldContribution("sample.address", "sample", "sample.address", GuiConfigFieldType.STRING, "", 1),
+                    new GuiConfigFieldContribution("sample.port", "sample", "sample.port", GuiConfigFieldType.STRING, "", 2),
+                    new GuiConfigFieldContribution("sample.security", "sample", "sample.security", GuiConfigFieldType.STRING, "", 3));
+            var first = preset("first", address, "465", url);
+            var second = preset("second", other, "587", url);
+            var alias = preset("alias", other, "587", url);
+            var custom = new GuiConfigPresetContribution("custom", "sample.custom", 4, Map.of());
+            var section = new GuiConfigSectionContribution("sample.connection", "sample", "", "", "sample",
+                    GuiConfigSectionLayout.FIELD_LIST, 1, fields.stream()
+                    .map(field -> new GuiConfigFieldLayoutContribution(field.key(), null, "", field.order())).toList(),
+                    List.of(), List.of(first, second, alias, custom));
+            var group = new GuiConfigGroupContribution("sample", "sample.title", "sample", 1, true);
+            var source = new DesktopUiPluginSnapshot("sample", false, "sample", 1, false, "sample", "sample.title",
+                    List.of(), List.of(new GuiConfigContribution(List.of(group), fields, List.of(section))),
+                    List.of(), List.of(), List.of());
+            var stored = new HashMap<>(Map.of("sample.address", address, "sample.port", "465", "sample.security", "tls"));
+            DesktopUiHost.ConfigFile plugin = (DesktopUiHost.ConfigFile) Proxy.newProxyInstance(
+                    DesktopUiHost.ConfigFile.class.getClassLoader(), new Class<?>[]{DesktopUiHost.ConfigFile.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("readAll")) return Map.copyOf(stored);
+                        throw new AssertionError("unexpected config call: " + method.getName());
+                    });
+            try (var model = DesktopConfigurationControllerTest.model(new HashMap<>(),
+                    Map.of("pluginConfig", args -> plugin), () -> List.of(source))) {
+                assertPreset(model, "first", address, false);
+                selectPreset(model, "second");
+                assertPreset(model, "second", other, false);
+                selectPreset(model, "alias");
+                assertPreset(model, "alias", other, false);
+                selectPreset(model, "custom");
+                assertPreset(model, "custom", other, true);
+                changeAddress(model, url ? address + "/" : address);
+                assertPreset(model, "custom", url ? address + "/" : address, true);
+                if (url) {
+                    changeAddress(model, address + "/local");
+                    assertPreset(model, "custom", address + "/local", true);
+                }
+                model.loadConfiguration();
+                model.rebuild();
+                assertPreset(model, "first", address, false);
+                stored.put("sample.address", unknown);
+                model.loadConfiguration();
+                model.rebuild();
+                assertPreset(model, "custom", unknown, true);
+                changeAddress(model, url ? other + "/" : other);
+                assertPreset(model, "custom", url ? other + "/" : other, true);
+            }
+        }
+    }
+
+    private static GuiConfigPresetContribution preset(String id, String address, String port, boolean url) {
+        return new GuiConfigPresetContribution(id, "sample." + id, "", "sample", null, 1, "sample.address",
+                address, Map.of("sample.address", address, "sample.port", port, "sample.security", "tls"),
+                List.of("sample.address", "sample.port", "sample.security"),
+                url ? GuiConfigPresetMatchMode.TRIMMED_TRAILING_SLASH_IGNORE_CASE : GuiConfigPresetMatchMode.EQUALS_IGNORE_CASE);
+    }
+
+    private static void selectPreset(ComposeDesktopUiModel model, String preset) {
+        var choice = presetChoice(model);
+        var id = choice.options().stream().filter(option -> option.label().key().equals("sample." + preset))
+                .findFirst().orElseThrow().id();
+        dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.SELECTION, choice.id(), DesktopUiNode.Value.selection(id)));
+    }
+
+    private static void changeAddress(ComposeDesktopUiModel model, String address) {
+        dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                "config.sample.sample.address.input", DesktopUiNode.Value.text(address)));
+    }
+
+    private static void assertPreset(ComposeDesktopUiModel model, String preset, String address, boolean editable) {
+        var choice = presetChoice(model);
+        assertEquals(List.of("sample." + preset), choice.options().stream()
+                .filter(option -> choice.selectedIds().contains(option.id())).map(option -> option.label().key()).toList());
+        var fields = nodes(workspace(model)).filter(DesktopUiNode.TextInput.class::isInstance)
+                .map(DesktopUiNode.TextInput.class::cast).filter(input -> input.id().startsWith("config.sample.sample.")).toList();
+        assertEquals(3, fields.size());
+        assertTrue(fields.stream().allMatch(input -> input.enabled() == editable));
+        assertEquals(address, fields.stream().filter(input -> input.id().endsWith(".address.input")).findFirst().orElseThrow().value());
+    }
+
+    private static DesktopUiNode.Choice presetChoice(ComposeDesktopUiModel model) {
+        return nodes(workspace(model)).filter(DesktopUiNode.Choice.class::isInstance).map(DesktopUiNode.Choice.class::cast)
+                .filter(node -> node.id().endsWith(".preset.input")).findFirst().orElseThrow();
     }
 
     private static void dispatch(ComposeDesktopUiModel model, DesktopUiNode.Event event) {

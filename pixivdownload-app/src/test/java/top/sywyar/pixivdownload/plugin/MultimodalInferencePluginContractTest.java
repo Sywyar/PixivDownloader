@@ -16,10 +16,22 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import top.sywyar.pixivdownload.ai.model.AiChatMessage;
+import top.sywyar.pixivdownload.ai.model.AiChatOptions;
+import top.sywyar.pixivdownload.core.ai.AiService;
+import top.sywyar.pixivdownload.config.RuntimeConfigReloadService;
+import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.config.credential.PluginCredentialStore;
+import top.sywyar.pixivdownload.gui.config.ConfigFileEditor;
+import top.sywyar.pixivdownload.gui.config.PropertiesConfigFileEditor;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import top.sywyar.pixivdownload.plugin.api.service.ServiceAccessException;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins;
+import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 
 import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
@@ -27,9 +39,18 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -64,6 +85,12 @@ class MultimodalInferencePluginContractTest {
     private ExternalPluginContextManager contexts;
     @Autowired
     private WebApplicationContext web;
+    @Autowired
+    private RuntimeConfigReloadService reloadService;
+    @Autowired
+    private PluginCredentialStore credentialStore;
+    @Autowired
+    private AiService aiService;
 
     @AfterAll
     void release() {
@@ -144,6 +171,80 @@ class MultimodalInferencePluginContractTest {
     }
 
     @Test
+    @DisplayName("推理与换源保存、热重载交叠时只使用同一版地址、模型和凭据")
+    void reloadsACompleteConfigurationDuringInference() throws Exception {
+        var ordinary = new PropertiesConfigFileEditor(RuntimeFiles.peekPluginConfigPath("ai"));
+        var application = new ConfigFileEditor(RuntimeFiles.peekConfigYamlPath()).asConfigFile();
+        var reloadKeys = List.of("ai.base-url", "ai.model", "ai.api-key");
+        var previous = ordinary.readAll(reloadKeys);
+        String previousKey = credentialStore.readAll("ai").getOrDefault("ai.api-key", "");
+        var next = FIXTURE.startUpstream();
+        var nextUrl = MultimodalInferenceFixture.baseUrl(next);
+        var reloadTask = new FutureTask<>(() -> reloadService.reloadHotConfig(reloadKeys));
+        var receivedFirstRequest = new CountDownLatch(1);
+        var replyToFirstRequest = new CountDownLatch(1);
+        var firstInference = new FutureTask<>(() -> call(reader(), "inferText", 1, 1, 10));
+        try {
+            credentialStore.update("ai", Map.of("ai.api-key", "fixture-first-key"));
+            reloadService.reloadHotConfig(reloadKeys);
+            application.withWriteLock(() -> {
+                ordinary.writeAll(Map.of("ai.base-url", nextUrl, "ai.model", "fixture-next-model"));
+                Thread reloadThread = Thread.ofPlatform().daemon().start(reloadTask);
+                org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+                    assertThat(reloadThread.getState()).isEqualTo(Thread.State.BLOCKED);
+                    assertThat(reloadThread.getStackTrace()).anyMatch(frame ->
+                            frame.getClassName().startsWith(ConfigFileEditor.class.getName() + "$")
+                                    && frame.getMethodName().equals("withWriteLock"));
+                });
+                FIXTURE.beforeChatReply.set(() -> {
+                    receivedFirstRequest.countDown();
+                    await(replyToFirstRequest);
+                });
+                Thread.ofPlatform().daemon().start(firstInference);
+                await(receivedFirstRequest);
+                assertChatTarget("fixture-model", "Bearer fixture-first-key", FIXTURE.baseUrl());
+                credentialStore.update("ai", Map.of("ai.api-key", "fixture-next-key"));
+            });
+            assertThat(reloadTask.get(10, TimeUnit.SECONDS).appliedKeys()).containsAll(reloadKeys);
+            assertThat(call(reader(), "inferText", 1, 1, 10)).isEqualTo(List.of("OK", "a picture", ""));
+            assertChatTarget("fixture-next-model", "Bearer fixture-next-key", nextUrl);
+            assertThat(aiService.chat("test", List.of(AiChatMessage.user("text")), AiChatOptions.defaults()).content())
+                    .isEqualTo("a picture");
+            assertChatTarget("fixture-next-model", "Bearer fixture-next-key", nextUrl);
+
+            replyToFirstRequest.countDown();
+            assertThat(firstInference.get(10, TimeUnit.SECONDS)).isEqualTo(List.of("OK", "a picture", ""));
+            credentialStore.update("ai", Map.of("ai.api-key", ""));
+            reloadService.reloadHotConfig(List.of("ai.api-key"));
+            assertThat(call(reader(), "inferText", 1, 1, 10)).isEqualTo(List.of("OK", "a picture", ""));
+            assertChatTarget("fixture-next-model", null, nextUrl);
+        } finally {
+            replyToFirstRequest.countDown();
+            FIXTURE.beforeChatReply.set(null);
+            application.withWriteLock(() -> {
+                ordinary.writeAll(previous);
+                credentialStore.update("ai", Map.of("ai.api-key", previousKey));
+            });
+            next.stop(0);
+            reloadService.reloadHotConfig(reloadKeys);
+        }
+    }
+
+    private void assertChatTarget(String model, String authorization, String baseUrl) {
+        assertThat(FIXTURE.chatTarget).hasValue(new MultimodalInferenceFixture.ChatTarget(
+                java.net.URI.create(baseUrl).getPort(), model, authorization));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    @Test
     @DisplayName("图片测试接口向模型发送随机图并按答案判定")
     void imageTestEndpointChecksTheAnswer() throws Exception {
         FIXTURE.requestUrl.set(null);
@@ -156,6 +257,66 @@ class MultimodalInferencePluginContractTest {
         assertThat(url).startsWith("data:image/png;base64,");
         var image = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(url.substring(url.indexOf(',') + 1))));
         assertThat(image.getRGB(0, 0)).isNotEqualTo(image.getRGB(image.getWidth() - 1, 0));
+    }
+
+    @Test
+    @DisplayName("三个本机 AI 动作按请求使用模拟凭据，空值不会由后端自动补齐")
+    void localActionsUseOnlyProvidedCredentials() throws Exception {
+        String original = credentialStore.readAll("ai").getOrDefault("ai.api-key", "");
+        var plugin = contexts.contextFor("ai").orElseThrow().getBean("aiPlugin", PixivFeaturePlugin.class);
+        var actions = plugin.guiConfigContributions().stream().flatMap(item -> item.sections().stream())
+                .flatMap(section -> section.actions().stream()).toList();
+        String saved = FIXTURE.baseUrl();
+        var host = mock(DesktopUiHost.class);
+        var pluginConfig = mock(DesktopUiHost.ConfigFile.class);
+        when(host.pluginConfig("ai")).thenReturn(pluginConfig);
+        when(host.applicationConfig()).thenReturn(mock(DesktopUiHost.ConfigFile.class));
+        var addressOnDisk = new java.util.concurrent.atomic.AtomicReference<>(saved);
+        var keyOnDisk = new java.util.concurrent.atomic.AtomicReference<>("fixture-old");
+        when(pluginConfig.readAll(argThat(keys -> keys.contains("ai.base-url"))))
+                .thenAnswer(invocation -> Map.of("ai.base-url", addressOnDisk.get()));
+        when(host.readCredentials("ai")).thenAnswer(invocation -> Map.of("ai.api-key", keyOnDisk.get()));
+        doAnswer(invocation -> {
+            keyOnDisk.set(invocation.<Map<String, String>>getArgument(1).get("ai.api-key"));
+            return null;
+        }).when(host).updateCredentials(eq("ai"), any());
+        doAnswer(invocation -> {
+            invocation.getArgument(1, DesktopUiHost.IoOperation.class).run();
+            return null;
+        }).when(host).withCredentialLocks(eq(java.util.Set.of("ai")), any());
+
+        var switched = FIXTURE.startUpstream();
+        String changed = MultimodalInferenceFixture.baseUrl(switched);
+        try {
+            credentialStore.update("ai", Map.of("ai.api-key", "fixture-old"));
+            reloadService.reloadHotConfig(List.of("ai.api-key"));
+            assertThat(actions).extracting(action -> action.endpoint()).containsExactlyInAnyOrder(
+                    "ai-models", "ai-test", "ai-image-test");
+            var declaration = new DesktopUiPluginSnapshot("ai", false, "ai", 0, false, "ai", "",
+                    List.of(), plugin.guiConfigContributions(), List.of(), List.of(), List.of());
+            for (var row : List.of(List.of(saved + "/", "", "fixture-old"),
+                    List.of(changed, "", ""), List.of(changed, "fixture-new", "fixture-new"))) {
+                String address = row.get(0);
+                GuiConfigCredentialOrigins.save(host, List.of(declaration), Map.of("ai", Map.of("ai.base-url", address)),
+                        java.util.Set.of("ai"), () -> {
+                            addressOnDisk.set(address);
+                            if (!row.get(1).isEmpty()) keyOnDisk.set(row.get(1));
+                        });
+                for (var action : actions) {
+                    var mapping = action.payloadFields().stream().filter(field -> "apiKey".equals(field.payloadPath()))
+                            .findFirst().orElseThrow();
+                    String credential = mapping.readSavedCredential(host, "ai", addressOnDisk.get());
+                    FIXTURE.authorization.set("sentinel");
+                    desktopAction(action.endpoint(), address, credential);
+                    assertThat(FIXTURE.authorization.get()).as(action.endpoint())
+                            .isEqualTo(row.get(2).isEmpty() ? null : "Bearer " + row.get(2));
+                }
+            }
+        } finally {
+            switched.stop(0);
+            credentialStore.update("ai", Map.of("ai.api-key", original));
+            reloadService.reloadHotConfig(List.of("ai.api-key"));
+        }
     }
 
     @Test
@@ -206,11 +367,23 @@ class MultimodalInferencePluginContractTest {
     }
 
     @Test
-    @DisplayName("五种语言的接口目录均包含图片测试的契约说明")
+    @DisplayName("图片测试和设置来源校验在五种语言的接口目录中有契约说明")
     void imageTestEndpointIsDocumented() throws Exception {
         for (String language : List.of("zh-CN", "en-US", "zh-Hant", "ja-JP", "ko-KR")) {
             var catalog = JsonMapper.shared().readTree(mvc().perform(get("/api/openapi.json").param("lang", language))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+            verifySettingsOriginDocumentation(catalog, language);
+            for (String route : List.of("/api/gui/config/reload", "/api/admin/system/reload")) {
+                var reload = catalog.path("paths").path(route).path("post");
+                var schemaRef = reload.at("/responses/200/content/application~1json/schema/$ref").asString("");
+                assertThat(schemaRef).as(language + route).startsWith("#/components/schemas/");
+                assertThat(catalog.at(schemaRef.substring(1) + "/properties/failedKeys/description").asString(""))
+                        .as(language + route).isNotBlank();
+                if (route.startsWith("/api/gui/")) {
+                    assertThat(reload.at("/responses/500/content/application~1json/schema/oneOf").toString())
+                            .contains("GuiConfigReloadResponse");
+                }
+            }
             var operation = catalog.path("paths").path("/api/admin/ai/image-test").path("post");
             var desktop = catalog.path("paths").path("/api/gui/ai-image-test").path("post");
             String desktopSchema = desktop.at("/responses/200/content/application~1json/schema/$ref").asString("");
@@ -227,6 +400,19 @@ class MultimodalInferencePluginContractTest {
             for (String field : List.of("success", "code", "error", "reply")) {
                 assertThat(schema.at("/properties/" + field + "/description").asString("")).as(language + field).isNotBlank();
             }
+        }
+    }
+
+    private static void verifySettingsOriginDocumentation(JsonNode catalog, String language) {
+        var paths = catalog.path("paths");
+        for (String path : List.of("/api/settings", "/api/settings/validate")) {
+            var conflict = paths.path(path).at("/post/responses/409");
+            assertThat(conflict.toString()).as(language + path).contains("SETTINGS_CREDENTIAL_ORIGIN_CHANGED");
+        }
+        for (String field : List.of("credentialOrigins", "expectedOrigins")) {
+            assertThat(catalog.at("/components/schemas").properties().stream()
+                    .map(entry -> entry.getValue().at("/properties/" + field + "/description").asString(""))
+                    .anyMatch(description -> !description.isBlank())).as(language + field).isTrue();
         }
     }
 

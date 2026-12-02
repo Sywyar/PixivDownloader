@@ -9,6 +9,8 @@ import top.sywyar.pixivdownload.plugin.api.web.I18nContribution
 
 class GuiComposePlugin : PixivFeaturePlugin, DesktopUiProvider {
     override fun id(): String = ID
+
+    override fun supportsOriginScopedCredentials(): Boolean = true
     override fun displayName(): String = "plugin.name"
     override fun description(): String = "plugin.summary"
     override fun iconKey(): String = "palette"

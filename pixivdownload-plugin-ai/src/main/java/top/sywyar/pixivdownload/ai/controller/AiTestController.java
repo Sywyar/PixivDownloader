@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.RestController;
 import top.sywyar.pixivdownload.ai.AiChatClient;
 import top.sywyar.pixivdownload.ai.AiClientException;
 import top.sywyar.pixivdownload.ai.AiClientSettings;
-import top.sywyar.pixivdownload.ai.AiConfig;
 import top.sywyar.pixivdownload.ai.model.AiChatOptions;
 import top.sywyar.pixivdownload.ai.model.AiChatResult;
 import top.sywyar.pixivdownload.ai.probe.ConnectivityProbeRequest;
@@ -45,9 +44,8 @@ public class AiTestController {
     private static final int MAX_REPLY_LENGTH = 200;
 
     private final AiChatClient aiService;
-    private final AiConfig aiConfig;
 
-    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AiTestResponse.Desktop.class)))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AiTestResponse.class)))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "403", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @PostMapping("/api/gui/ai-test")
@@ -57,7 +55,7 @@ public class AiTestController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(ApiErrorResponse.of("auth.local-only", "Forbidden: local access only"));
         }
-        return testSettings(body, true);
+        return testSettings(body);
     }
 
     /** 管理员入口使用临时设置；身份与 CSRF 由声明路由统一校验。 */
@@ -65,26 +63,23 @@ public class AiTestController {
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @PostMapping("/api/admin/ai/test")
     public ResponseEntity<?> testAdmin(@top.sywyar.pixivdownload.plugin.api.web.RequestBodyLimit(64 * 1024) @RequestBody AiTestRequest body) {
-        return testSettings(body, false);
+        return testSettings(body);
     }
 
-    private ResponseEntity<?> testSettings(AiTestRequest body, boolean desktop) {
+    private ResponseEntity<?> testSettings(AiTestRequest body) {
         if (body == null) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of("ai.settings.missing", "missing settings"));
         }
 
         AiClientSettings settings = body.toClientSettings();
-        boolean newKey = desktop && body.hasNewKey(aiConfig.getApiKey());
-        AiTestResponse response;
         try {
             AiChatResult result = aiService.chatTest(ConnectivityProbeRequest.CALL_TYPE,
                     settings, PROBE.toMessages(), AiChatOptions.defaults());
-            response = AiTestResponse.ok(replyExcerpt(result.content(), settings.apiKey()));
+            return ResponseEntity.ok(AiTestResponse.ok(replyExcerpt(result.content(), settings.apiKey())));
         } catch (AiClientException e) {
-            response = AiTestResponse.fail(e.getMessage());
+            return ResponseEntity.ok(AiTestResponse.fail(e.getMessage()));
         }
-        return ResponseEntity.ok(desktop ? response.forDesktop(newKey) : response);
     }
 
     /** 回显前移除密钥，再压成单行并截断。 */

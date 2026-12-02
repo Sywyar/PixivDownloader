@@ -1,7 +1,6 @@
 package top.sywyar.pixivdownload.ai;
 
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,7 +32,7 @@ public class AiPluginConfiguration {
     @Bean
     @ConditionalOnPluginEnabled(AiPlugin.ID)
     public AiConfig aiConfig(Environment environment) {
-        return Binder.get(environment).bind("ai", Bindable.of(AiConfig.class)).orElseGet(AiConfig::new);
+        return new AiConfig(Binder.get(environment).bindOrCreate("ai", AiConfig.Snapshot.class));
     }
 
     @Bean
@@ -80,14 +79,14 @@ public class AiPluginConfiguration {
 
     @Bean
     @ConditionalOnPluginEnabled(AiPlugin.ID)
-    public AiTestController aiTestController(AiChatClient aiClient, AiConfig aiConfig) {
-        return new AiTestController(aiClient, aiConfig);
+    public AiTestController aiTestController(AiChatClient aiClient) {
+        return new AiTestController(aiClient);
     }
 
     @Bean
     @ConditionalOnPluginEnabled(AiPlugin.ID)
-    public AiImageTestController aiImageTestController(AiMultimodalInference inference, AiConfig aiConfig) {
-        return new AiImageTestController(inference, aiConfig);
+    public AiImageTestController aiImageTestController(AiMultimodalInference inference) {
+        return new AiImageTestController(inference);
     }
 
     @Bean

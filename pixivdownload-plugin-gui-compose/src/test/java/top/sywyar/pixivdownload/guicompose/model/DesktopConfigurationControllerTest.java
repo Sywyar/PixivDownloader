@@ -262,12 +262,14 @@ class DesktopConfigurationControllerTest {
         var enabled = new GuiConfigFieldContribution("demo.enabled", "demo", "enabled", GuiConfigFieldType.BOOL, "false", 1);
         var secret = new GuiConfigFieldContribution("demo.secret", "demo", "secret", GuiConfigFieldType.PASSWORD, "", 2)
                 .requiredWhen(GuiConfigCondition.isTrue("demo.enabled"));
+        var label = new GuiConfigFieldContribution("demo.label", "demo", "label", GuiConfigFieldType.STRING, "kept", 3)
+                .requiredWhen(GuiConfigCondition.notBlank("demo.secret"));
         var source = new DesktopUiPluginSnapshot("demo", false, "demo", 1, false, "demo", "demo",
                 List.of(), List.of(new GuiConfigContribution(
                         List.of(new GuiConfigGroupContribution("demo", "demo", "demo", 1, true)),
-                        List.of(enabled, secret), List.of())), List.of(), List.of(), List.of());
+                        List.of(enabled, secret, label), List.of())), List.of(), List.of(), List.of());
         Map<String, String> app = new HashMap<>();
-        Map<String, String> plugin = new HashMap<>(Map.of("demo.enabled", "false"));
+        Map<String, String> plugin = new HashMap<>(Map.of("demo.enabled", "false", "demo.label", "kept"));
         Map<String, String> credentials = new HashMap<>();
         var unreadable = new java.util.concurrent.atomic.AtomicBoolean();
         var writes = new java.util.concurrent.atomic.AtomicInteger();
@@ -305,9 +307,26 @@ class DesktopConfigurationControllerTest {
             }
             dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
                     "config.demo.demo.secret.input", DesktopUiNode.Value.text("fixture-secret")));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.label.input", DesktopUiNode.Value.text("")));
+            assertSaveRejected(model, "config.demo.demo.label.row");
+            assertTrue(credentials.isEmpty());
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.label.input", DesktopUiNode.Value.text("kept")));
             save(model);
             assertEquals("true", plugin.get("demo.enabled"));
             assertEquals("fixture-secret", credentials.get("demo.secret"));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.secret.input", DesktopUiNode.Value.text(" \t")));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.label.input", DesktopUiNode.Value.text("")));
+            assertSaveRejected(model, "config.demo.demo.label.row");
+            assertEquals("kept", plugin.get("demo.label"));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.label.input", DesktopUiNode.Value.text("updated")));
+            save(model);
+            assertEquals("fixture-secret", credentials.get("demo.secret"));
+            assertEquals("gui.credential.status.saved", text(model, "config.demo.demo.secret.credential-status").key());
             assertFalse(plugin.containsKey("demo.secret"));
             assertFalse(app.containsKey("demo.secret"));
             select(model, "theme", "light");
@@ -323,12 +342,17 @@ class DesktopConfigurationControllerTest {
             credentials.put("demo.secret", "fixture-secret");
             activate(model, "config.demo.demo.secret.clear.button");
             awaitReady(model);
-            assertTrue(credentials.isEmpty());
+            assertEquals("fixture-secret", credentials.get("demo.secret"));
             assertCredentialSaveRejected(model);
+            assertEquals("fixture-secret", credentials.get("demo.secret"));
             dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
                     "config.demo.demo.enabled.input", DesktopUiNode.Value.bool(false)));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.demo.demo.label.input", DesktopUiNode.Value.text("")));
             save(model);
             assertEquals("false", plugin.get("demo.enabled"));
+            assertEquals("", plugin.get("demo.label"));
+            assertTrue(credentials.isEmpty());
         }
     }
 
@@ -480,6 +504,7 @@ class DesktopConfigurationControllerTest {
                 "snapshotCredentials", args -> new DesktopUiHost.CredentialSnapshot(true,
                         credentials.getOrDefault("demo.secret", "").getBytes(java.nio.charset.StandardCharsets.UTF_8)),
                 "withCredentialLocks", args -> {
+                    assertTrue(Thread.holdsLock(application));
                     beforeLock.countDown();
                     try {
                         assertTrue(rotated.await(5, java.util.concurrent.TimeUnit.SECONDS));
@@ -523,15 +548,19 @@ class DesktopConfigurationControllerTest {
     }
 
     private static void assertCredentialSaveRejected(ComposeDesktopUiModel model) {
+        assertSaveRejected(model, "config.demo.demo.secret.row");
+    }
+
+    private static void assertSaveRejected(ComposeDesktopUiModel model, String rowId) {
         activate(model, "config.save");
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
             while (model.busy() || nodes(model).filter(DesktopUiNode.SettingsWorkspace.class::isInstance)
                     .map(DesktopUiNode.SettingsWorkspace.class::cast)
-                    .noneMatch(workspace -> workspace.invalidRow().equals("config.demo.demo.secret.row"))) Thread.sleep(10);
+                    .noneMatch(workspace -> workspace.invalidRow().equals(rowId))) Thread.sleep(10);
         });
         var workspace = nodes(model).filter(DesktopUiNode.SettingsWorkspace.class::isInstance)
                 .map(DesktopUiNode.SettingsWorkspace.class::cast).findFirst().orElseThrow();
-        assertEquals("config.demo.demo.secret.row", workspace.invalidRow());
+        assertEquals(rowId, workspace.invalidRow());
     }
 
     @Test
@@ -910,7 +939,7 @@ class DesktopConfigurationControllerTest {
         ));
     }
 
-    private static void save(ComposeDesktopUiModel model) {
+    static void save(ComposeDesktopUiModel model) {
         awaitReady(model);
         activate(model, "config.save");
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {

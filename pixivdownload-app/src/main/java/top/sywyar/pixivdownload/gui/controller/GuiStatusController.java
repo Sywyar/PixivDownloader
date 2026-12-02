@@ -131,7 +131,8 @@ public class GuiStatusController {
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = GuiConfigReloadResponse.class)))
     @ApiResponse(responseCode = "403", content = @Content)
-    @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json",
+            schema = @Schema(oneOf = {ApiErrorResponse.Basic.class, GuiConfigReloadResponse.class})))
     @PostMapping("/config/reload")
     public ResponseEntity<?> reloadConfig(
             @RequestBody(required = false) GuiConfigReloadRequest body,
@@ -143,7 +144,10 @@ public class GuiStatusController {
         try {
             RuntimeConfigReloadService.ReloadResult result = runtimeConfigReloadService.reloadHotConfig(
                     body == null ? List.of() : body.changedKeys());
-            return ResponseEntity.ok(new GuiConfigReloadResponse(true, result.appliedKeys(), "ok"));
+            boolean success = result.failedKeys().isEmpty();
+            return ResponseEntity.status(success ? HttpStatus.OK : HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(new GuiConfigReloadResponse(success, result.appliedKeys(), result.failedKeys(),
+                            success ? "ok" : messages.get("gui.config.reload.failed")));
         } catch (IOException | RuntimeException e) {
             log.warn(logMessage("gui.config.log.hot-reload-failed", e.getMessage()), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
