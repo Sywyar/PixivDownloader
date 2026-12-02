@@ -56,7 +56,6 @@ async function startQueue(automatic) {
     });
     state.isPaused = false;
     state.stopRequested = false;
-    quotaExceededHandled = false;
 
     // completed / skipped 是终态；队列没有待处理项时直接收尾，避免打开 SSE 或启动空 worker 池。
     if (!state.queue.some(q => q.status === 'pending')) {
@@ -90,10 +89,6 @@ function finishBatch() {
     saveQueue();
     setDockStatus({key: 'status.batch-finished', fallback: '批量下载结束'}, 'info');
     updateButtonsState();
-    // 多人模式：队列完成后自动打包已下载文件（配额超限时已在 handleQuotaExceeded 中触发打包，不重复）
-    if (dockState.quota.enabled) {
-        if (state.queue.some(q => q.status === 'completed')) autoPackAfterQueue();
-    }
 }
 
 function getNextPending() {
@@ -343,11 +338,6 @@ async function processIllustItem(item, invocation) {
                 item.lastMessage = '';
                 setDockStatus({key: 'status.completed-title', fallback: '完成：{title}', args: {title: item.title}}, 'success');
                 notifyFirstDownloadCompleted();
-                // 刷新配额显示（每完成一个作品计 1）
-                if (dockState.quota.enabled) {
-                    dockState.quota.artworksUsed = Math.min(dockState.quota.maxArtworks, dockState.quota.artworksUsed + 1);
-                    renderQuotaBar();
-                }
             }
         } else if (final && final.failed) {
                 if (final.errorCode === 'ACQUISITION_CREDENTIALS_UNAVAILABLE')
@@ -413,16 +403,9 @@ async function processIllustItem(item, invocation) {
         item.statusMessageKey = null;
         if (e.code === 'ACQUISITION_CREDENTIALS_UNAVAILABLE') throw e;
         if (handlePathActionError(item, e)) return;
-        if (e.message === 'quota_exceeded') {
-            item.status = 'failed';
-            item.statusMessageKey = 'batch:queue.message.failed-quota';
-            item.lastMessage = '';
-            item.lastMessageParts = null;
-        } else {
-            item.status = 'failed';
-            item.lastMessage = bt('queue.message.failed-backend', '失败 — {message}', {message: e.message});
-            setDockStatus({key: 'status.error-item', fallback: '错误：{id} — {message}', args: {id: item.id, message: e.message}}, 'error');
-        }
+        item.status = 'failed';
+        item.lastMessage = bt('queue.message.failed-backend', '失败 — {message}', {message: e.message});
+        setDockStatus({key: 'status.error-item', fallback: '错误：{id} — {message}', args: {id: item.id, message: e.message}}, 'error');
     } finally {
         if (!invocation || invocation.isActive()) {
             closeSSE(item.id);
@@ -544,5 +527,5 @@ window.PixivBatchAlt.engine = Object.assign(window.PixivBatchAlt.engine, {
     handleStart, handlePause, handleRetry, handleClear,
     ensureWorkers, sendDownload, processSingle, processIllustItem,
     ensureSharedSSE, closeAllSSE, openSSE, closeSSE,
-    initQuota, showArchiveCard, triggerAdminPack, requestQueueItemCancel
+     showArchiveCard, triggerAdminPack, requestQueueItemCancel
 });

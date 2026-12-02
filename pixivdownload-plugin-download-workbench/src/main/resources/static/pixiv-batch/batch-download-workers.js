@@ -53,7 +53,6 @@
         });
         state.isPaused = false;
         state.stopRequested = false;
-        quotaExceededHandled = false;
 
         // completed / skipped 是终态；队列没有待处理项时直接收尾，避免打开 SSE 或启动空 worker 池。
         if (!state.queue.some(q => q.status === 'pending')) {
@@ -87,10 +86,6 @@
         saveQueue();
         setStatus({key: 'status.batch-finished', fallback: '批量下载结束'}, 'info');
         updateButtonsState();
-        // 多人模式：队列完成后自动打包已下载文件（配额超限时已在 handleQuotaExceeded 中触发打包，不重复）
-        if (quotaInfo.enabled) {
-            if (state.queue.some(q => q.status === 'completed')) autoPackAfterQueue();
-        }
     }
 
     function getNextPending() {
@@ -345,11 +340,6 @@
                     item.lastMessage = '';
                     item.lastMessageParts = null;
                     setStatus({key: 'status.completed-title', fallback: '完成：{title}', args: {title: item.title}}, 'success');
-                    // 刷新配额显示（每完成一个作品计 1）
-                    if (quotaInfo.enabled) {
-                        quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-                        renderQuotaBar();
-                    }
                 }
             } else if (final && final.failed) {
                 if (final.errorCode === 'ACQUISITION_CREDENTIALS_UNAVAILABLE')
@@ -426,11 +416,6 @@
                 state.stopRequested = true;
             } else if (handlePathActionError(item, e)) {
                 // 用户取消只跳过此作品，关闭弹窗则保留为待处理。
-            } else if (e.message === 'quota_exceeded') {
-                item.status = 'failed';
-                item.statusMessageKey = 'batch:queue.message.failed-quota';
-                item.lastMessage = '';
-                item.lastMessageParts = null;
             } else {
                 item.status = 'failed';
                 item.lastMessage = bt('queue.message.failed-backend', '失败 — {message}', {message: e.message});

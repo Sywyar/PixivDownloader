@@ -40,48 +40,6 @@ function harness(alt = true) {
     return c;
 }
 
-for (const alt of [false, true]) {
-    test(`${alt ? '新版' : '经典'}配额超限保存消息键，重载及语言切换显示当前译文`, () => {
-        const c = harness(alt), saved = [], archives = [];
-        Object.assign(c, {state: {queue: [], isRunning: true}, dockState: {quota: {enabled: false}},
-            addEventListener() {}, setInterval, clearInterval, queueItemCanonicalUrl: () => '', statusColor: () => 'color',
-            QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import'});
-        c.load('../pixiv-batch/batch-archive.js');
-        c.load(alt ? 'alt-engine.js' : '../pixiv-batch/batch-download-quota.js');
-        c.load(alt ? 'alt-queue-model.js' : '../pixiv-batch/batch-queue-model.js');
-        if (!alt) c.load('../pixiv-batch/batch-queue-view.js');
-        for (const name of ['renderQuotaBar', 'updateStats', 'renderQueue', 'updateButtonsState', 'setStatus', 'setDockStatus']) {
-            c[name] = () => {};
-        }
-        c.saveQueue = () => saved.push(JSON.parse(JSON.stringify(c.state.queue)));
-        c.showArchiveCard = (...args) => archives.push(args);
-        c.client = client('zh-CN'); c.run('pageI18n=client');
-        c.state.queue = ['pending', 'idle', 'paused', 'downloading', 'completed', 'skipped'].map((status, id) => ({
-            id: String(id), kind: 'illust', status, lastMessage: 'previous',
-            statusMessageKey: 'batch:queue.message.type-unavailable', lastMessageParts: [{text: 'old', tone: 'info'}]
-        }));
-        const untouched = JSON.parse(JSON.stringify(c.state.queue.slice(3)));
-        c.handleQuotaExceeded({artworksUsed: 5, archiveToken: 'quota', archiveExpireSeconds: 60});
-        assert.equal(saved.length, 1);
-        assert.equal(c.state.stopRequested, true);
-        assert.equal(c.state.isRunning, false);
-        assert.deepEqual(JSON.parse(JSON.stringify(c.state.queue.slice(3))), untouched);
-        assert.deepEqual(archives[0], ['quota', 60, false]);
-        for (const locale of ['en-US', 'zh-CN']) {
-            c.client = client(locale); c.run('pageI18n=client');
-            for (const item of saved[0].slice(0, 3)) {
-                assert.equal(item.status, 'failed');
-                assert.ok(item.endTime);
-                const displayed = alt ? c.queueItemMessage(item) : c.queueItemModel(item).message.map(p => p.text).join('');
-                assert.equal(displayed, c.client.t('batch:queue.message.failed-quota'));
-                assert.equal(item.statusMessageKey, 'batch:queue.message.failed-quota');
-                assert.equal(item.lastMessage, '');
-                assert.equal(item.lastMessageParts, null);
-            }
-        }
-    });
-}
-
 test('经典筛选摘要保存本次计数，热切语言更新全部片段且不重新筛选', async () => {
     const c = harness(false);
     const status = new MiniElement('p'); status.style = {};
@@ -275,8 +233,8 @@ test('扩展词典加载与切换语言并发时保留最新语言和扩展 name
 });
 
 for (const alt of [false, true]) {
-    for (const outcome of ['completed', 'confirmed', 'quota']) {
-        const confirmed = outcome === 'confirmed', quota = outcome === 'quota';
+    for (const outcome of ['completed', 'confirmed']) {
+        const confirmed = outcome === 'confirmed';
         test(`${alt ? '新版' : '经典'}插画处理结果保存消息键并在重载后按当前语言显示：${outcome}`, async () => {
             const c = harness();
             c.client = client('zh-CN'); c.run('pageI18n=client');
@@ -287,7 +245,6 @@ for (const alt of [false, true]) {
                 getArtworkMeta: async () => ({illustTitle: 'fixture', illustType: 0}),
                 getArtworkPages: async () => ['image1', 'image2'], normalizeAuthorId: value => value,
                 evaluateDownloadFilterSkip: () => null, sendDownload: async () => {
-                    if (quota) throw new Error('quota_exceeded');
                     return {};
                 },
                 waitForFinalStatusBySSE: async () => confirmed ? null : result,
@@ -303,9 +260,8 @@ for (const alt of [false, true]) {
             const item = {id: '42', status: 'downloading', statusMessageKey: 'stale:key'};
             await c.processIllustItem(item);
             const restored = JSON.parse(JSON.stringify(item));
-            assert.equal(restored.status, quota ? 'failed' : 'completed');
-            assert.equal(restored.statusMessageKey, 'batch:queue.message.' + (quota ? 'failed-quota'
-                : confirmed ? 'completed-confirmed' : 'completed-images'));
+            assert.equal(restored.status, 'completed');
+            assert.equal(restored.statusMessageKey, 'batch:queue.message.' + (confirmed ? 'completed-confirmed' : 'completed-images'));
             assert.equal(restored.lastMessage, '');
             c.client = client('en-US'); c.run('pageI18n=client');
             const expected = c.client.t(restored.statusMessageKey, '', {count: 2});
@@ -317,14 +273,9 @@ for (const alt of [false, true]) {
                 vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-queue-model.js'), 'utf8'), c);
                 c.statusColor = () => 'color'; c.punct = () => '; ';
                 const parts = c.queueMessageModel(restored, expected);
-                if (quota) {
-                    assert.equal(parts[0].text, expected);
-                    assert.equal(parts.length, 1);
-                } else {
-                    assert.equal(parts[0].text, expected + '; ');
-                    assert.equal(parts[1].text, c.bt('queue.outcome.pixiv-bookmark.success') + '; ');
-                    assert.equal(parts[2].text, c.bt('queue.outcome.collection.exists'));
-                }
+                assert.equal(parts[0].text, expected + '; ');
+                assert.equal(parts[1].text, c.bt('queue.outcome.pixiv-bookmark.success') + '; ');
+                assert.equal(parts[2].text, c.bt('queue.outcome.collection.exists'));
             }
             c.PixivBatch.queueTypes = {get: () => ({process: async value => {
                 value.statusMessageKey = 'batch:queue.message.completed';

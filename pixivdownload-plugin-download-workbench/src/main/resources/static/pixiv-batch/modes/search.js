@@ -764,12 +764,6 @@
         }
     }
 
-    // multi 模式下每次抓取页数（end-start+1）受 multi-mode.limit-page 约束；
-    // solo 模式与管理员不限制。
-    function batchPageLimit() {
-        return (appMode !== 'solo' && !isAdmin && multiModeLimitPage > 0) ? multiModeLimitPage : 0;
-    }
-
     function getBatchRange() {
         const startEl = document.getElementById('batch-start-page');
         const endEl = document.getElementById('batch-end-page');
@@ -788,10 +782,6 @@
             const t = start;
             start = end;
             end = t;
-        }
-        const limit = batchPageLimit();
-        if (limit > 0 && (end - start + 1) > limit) {
-            end = start + limit - 1;
         }
         startEl.value = start;
         endEl.value = end;
@@ -885,8 +875,7 @@
                 endPage: data.endPage,
                 requestedPages: data.requestedPages,
                 acceptedPages: data.acceptedPages,
-                fetchedPages: data.fetchedPages,
-                limitPage: data.limitPage
+                fetchedPages: data.fetchedPages
             };
 
             const filterStats = await applyCurrentSearchFilters();
@@ -901,9 +890,6 @@
                     end: data.endPage
                 }}
             ];
-            if (data.acceptedPages < data.requestedPages) {
-                parts.push({key: 'search.batch.summary.limit-applied', fallback: 'multi 模式上限 {limit} 页，请求 {requested} 页已限制', args: {limit: data.limitPage, requested: data.requestedPages}});
-            }
             if (hasExtraSearchFilter()) {
                 parts.push({key: 'search.summary.extra-filtered', fallback: '附加筛选后 {count} 个', args: {count: searchState.results.length}});
             }

@@ -19,7 +19,7 @@ public interface NovelDownloader {
      * 元数据（{@link NovelDownloadRequest.Other}）。
      *
      * @param request  含 novelId / title / content / cookie / other 的下载请求
-     * @param userUuid 多人模式访客 UUID；管理员 / solo 传 null（不计配额）
+     * @param userUuid 任务跟踪的作用域标识，管理员提交时传 null
      */
     void download(NovelDownloadRequest request, String userUuid);
 

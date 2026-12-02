@@ -5,28 +5,20 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,7 +47,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("unknown command → 400")
     void unknownCommandRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("explode")))
                 .andExpect(status().isBadRequest());
@@ -64,7 +56,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("unknown JSON field → 400")
     void unknownJsonFieldRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"surveyId\":\"" + SURVEY_ID
                                 + "\",\"command\":\"never\",\"suggestion\":\"evil\"}"))
@@ -74,7 +66,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("旧协议 expectedRevision 作为未知字段 → 400")
     void expectedRevisionIsUnknownFieldRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"expectedRevision\":0,\"surveyId\":\"" + SURVEY_ID
                                 + "\",\"command\":\"never\"}"))
@@ -88,7 +80,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     void invalidCommandBodyRejected(String body) throws Exception {
         LayoutFeedbackStateStore store = mock(LayoutFeedbackStateStore.class);
         InstallIdentityProvider identity = mock(InstallIdentityProvider.class);
-        mockMvc(SOLO, store, identity).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc(store, identity).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isBadRequest())
@@ -100,7 +92,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("缺 surveyId → 400（GET / POST）")
     void missingSurveyIdRejected() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(get(ENDPOINT)).andExpect(status().isBadRequest());
         mockMvc.perform(post(ENDPOINT).contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("never")))
@@ -110,7 +102,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("非法 surveyId → 400（GET / POST）")
     void invalidSurveyIdRejected() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(get(ENDPOINT).param("surveyId", "bad survey id"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(post(ENDPOINT).param("surveyId", "bad survey id")
@@ -122,7 +114,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("record_seen 无 layoutIds → 400")
     void recordSeenWithoutLayoutIdsRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("record_seen")))
                 .andExpect(status().isBadRequest());
@@ -131,7 +123,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("state 命令携带 layoutIds → 400")
     void stateCommandWithLayoutIdsRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted", SURVEY_ID,
                                 List.of("pixiv-batch-landscape"))))
@@ -147,7 +139,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     void oversizedBodyRejected() throws Exception {
         byte[] oversized = new byte[LayoutFeedbackStateController.MAX_COMMAND_BODY_BYTES + 1];
         java.util.Arrays.fill(oversized, (byte) 'x');
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(oversized))
                 .andExpect(status().isPayloadTooLarge());
@@ -160,7 +152,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @DisplayName("Content-Length 明确超限：输入流读取次数为 0，Store 未调用")
     void declaredOversizedBodyNotReadAtAll() throws IOException {
         LayoutFeedbackStateStore store = spy(store());
-        LayoutFeedbackStateController controller = controller(SOLO, store, null);
+        LayoutFeedbackStateController controller = controller(store, null);
         final int[] reads = {0};
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ENDPOINT) {
             @Override
@@ -184,7 +176,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @DisplayName("Content-Length 未知（chunked）超过限制：只读到 MAX+1，413，不解析 JSON")
     void chunkedOversizedBodyStopsAtMaxPlusOne() throws IOException {
         LayoutFeedbackStateStore store = spy(store());
-        LayoutFeedbackStateController controller = controller(SOLO, store, null);
+        LayoutFeedbackStateController controller = controller(store, null);
         byte[] payload = new byte[LayoutFeedbackStateController.MAX_COMMAND_BODY_BYTES + 5];
         final int[] consumed = {0};
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ENDPOINT) {
@@ -222,7 +214,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
         body.append(" ".repeat(padding));
         assertThat(body.length()).isEqualTo(LayoutFeedbackStateController.MAX_COMMAND_BODY_BYTES);
 
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body.toString()))
                 .andExpect(status().isOk())
@@ -232,7 +224,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("空 body → 400")
     void emptyBodyRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(new byte[0]))
                 .andExpect(status().isBadRequest());
@@ -241,7 +233,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("Content-Type 非 application/json → 415")
     void wrongContentTypeRejected() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.TEXT_PLAIN)
                         .content(commandBody("submitted")))
                 .andExpect(status().isUnsupportedMediaType())
@@ -269,7 +261,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
             Path dir = tempDir.resolve("accept-" + i);
             LayoutFeedbackStateStore store = new LayoutFeedbackStateStore(
                     new LayoutFeedbackStateFiles(mockRuntimePath(dir)));
-            mockMvc(SOLO, store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+            mockMvc(store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                             .contentType(accepted.get(i))
                             .content(commandBody("submitted")))
                     .andExpect(status().isOk())
@@ -284,7 +276,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
         LayoutFeedbackStateStore store = spy(store());
         InstallIdentityProvider identityProvider = mock(InstallIdentityProvider.class);
         when(identityProvider.get()).thenReturn(INSTALL_ID);
-        LayoutFeedbackStateController controller = controller(SOLO, store, identityProvider);
+        LayoutFeedbackStateController controller = controller(store, identityProvider);
         List<String> rejected = List.of(
                 "",
                 "text/plain",
@@ -329,7 +321,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
                 .as("415 路径不得创建状态文件")
                 .isFalse();
 
-        MockMvc verifyMvc = mockMvc(SOLO, store, identityProvider);
+        MockMvc verifyMvc = mockMvc(store, identityProvider);
         verifyMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.revision").value(0));
@@ -348,7 +340,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
             Path dir = tempDir.resolve("quoted-accept-" + i);
             LayoutFeedbackStateStore store = new LayoutFeedbackStateStore(
                     new LayoutFeedbackStateFiles(mockRuntimePath(dir)));
-            mockMvc(SOLO, store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+            mockMvc(store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                             .header(HttpHeaders.CONTENT_TYPE, accepted.get(i))
                             .content(commandBody("submitted")))
                     .andExpect(status().isOk())
@@ -363,7 +355,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
         LayoutFeedbackStateStore store = spy(store());
         InstallIdentityProvider identityProvider = mock(InstallIdentityProvider.class);
         when(identityProvider.get()).thenReturn(INSTALL_ID);
-        LayoutFeedbackStateController controller = controller(SOLO, store, identityProvider);
+        LayoutFeedbackStateController controller = controller(store, identityProvider);
         List<String> rejected = List.of(
                 "application/json; invalid parameter",
                 "application/json; profile=\"a;b\"; broken",
@@ -411,7 +403,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("GET 缺 surveyId → 400 且 no-store, private")
     void missingGetSurveyIdIsNoStore() throws Exception {
-        mockMvc(SOLO).perform(get(ENDPOINT))
+        mockMvc().perform(get(ENDPOINT))
                 .andExpect(status().isBadRequest())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
     }
@@ -420,7 +412,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @DisplayName("POST 缺 surveyId → 400 且 no-store, private，不读取 Store")
     void missingPostSurveyIdIsNoStoreAndSkipsStore() throws Exception {
         LayoutFeedbackStateStore store = spy(store());
-        mockMvc(SOLO, store, null).perform(post(ENDPOINT)
+        mockMvc(store, null).perform(post(ENDPOINT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
                 .andExpect(status().isBadRequest())
@@ -434,7 +426,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @DisplayName("text/plain → 415 且 no-store, private，不读取 body、不调用 Store")
     void textPlainIsNoStoreAndSkipsBodyRead() throws IOException {
         LayoutFeedbackStateStore store = spy(store());
-        LayoutFeedbackStateController controller = controller(SOLO, store, null);
+        LayoutFeedbackStateController controller = controller(store, null);
         final int[] reads = {0};
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ENDPOINT) {
             @Override
@@ -461,7 +453,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("无 Content-Type → 415 且 no-store, private")
     void missingContentTypeIsNoStore() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .content(commandBody("submitted")))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
@@ -470,7 +462,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("非法 Content-Type 字符串 → 415 且 no-store, private")
     void invalidContentTypeIsNoStore() throws IOException {
-        LayoutFeedbackStateController controller = controller(SOLO, store(), null);
+        LayoutFeedbackStateController controller = controller(store(), null);
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ENDPOINT);
         request.setContentType("application/json garbage");
         request.setParameter("surveyId", SURVEY_ID);
@@ -487,7 +479,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("application/json;charset=UTF-8 → 正常接受")
     void jsonWithCharsetAccepted() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType("application/json;charset=UTF-8")
                         .content(commandBody("submitted")))
                 .andExpect(status().isOk())
@@ -498,7 +490,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
     @Test
     @DisplayName("application/*+json → 接受（项目规范）")
     void plusJsonContentTypeAccepted() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType("application/layout-feedback+json")
                         .content(commandBody("submitted")))
                 .andExpect(status().isOk())
@@ -516,7 +508,7 @@ class LayoutFeedbackStateRequestValidationTest extends LayoutFeedbackStateContro
         LayoutFeedbackStateStore store = spy(store());
         InstallIdentityProvider identityProvider = mock(InstallIdentityProvider.class);
         when(identityProvider.get()).thenReturn(INSTALL_ID);
-        MockMvc mockMvc = mockMvc(SOLO, store, identityProvider);
+        MockMvc mockMvc = mockMvc(store, identityProvider);
 
         MvcResult result = mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)

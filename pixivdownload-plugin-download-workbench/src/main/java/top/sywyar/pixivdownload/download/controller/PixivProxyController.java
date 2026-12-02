@@ -23,8 +23,6 @@ import tools.jackson.databind.ObjectMapper;
 import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
 import top.sywyar.pixivdownload.core.pixiv.PixivCookieUserResolver;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessDecision;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.model.WorkVisibilityScope;
@@ -37,7 +35,6 @@ import top.sywyar.pixivdownload.download.response.artwork.UgoiraMetaResponse;
 import top.sywyar.pixivdownload.download.response.collection.CollectionPageResponse;
 import top.sywyar.pixivdownload.download.response.collection.CollectionWorksResponse;
 import top.sywyar.pixivdownload.download.response.error.ErrorResponse;
-import top.sywyar.pixivdownload.download.response.error.ProxyRateLimitResponse;
 import top.sywyar.pixivdownload.download.response.search.SearchRangeResponse;
 import top.sywyar.pixivdownload.download.response.search.SearchResponse;
 import top.sywyar.pixivdownload.download.response.user.FollowLatestResponse;
@@ -46,7 +43,6 @@ import top.sywyar.pixivdownload.download.response.user.UserArtworksResponse;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
-import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
 
 import java.io.IOException;
 import java.net.URI;
@@ -58,7 +54,6 @@ import java.util.*;
  */
 @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
 @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
-@ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ProxyRateLimitResponse.class)))
 @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
 @ApiResponse(responseCode = "502", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
 @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
@@ -71,8 +66,6 @@ public class PixivProxyController {
 
     private final ObjectMapper objectMapper;
     private final PixivFetchService pixivFetchService;
-    private final PixivProxyAccessPolicy pixivProxyAccessPolicy;
-    private final RequestOwnerIdentityResolver requestOwnerIdentityResolver;
     private final WorkVisibilityService workVisibilityService;
     private final MessageResolver messages;
 
@@ -101,25 +94,6 @@ public class PixivProxyController {
         return ResponseEntity.badRequest().body(new ErrorResponse(detail));
     }
 
-    /**
-     * 多人模式访问控制：判定与配额预留统一交给宿主代理访问策略端口，
-     * 返回 null 表示校验通过；返回 ResponseEntity 表示应直接返回该错误。
-     */
-    private ResponseEntity<?> checkMultiModeAccess(HttpServletRequest request) {
-        PixivProxyAccessDecision decision = pixivProxyAccessPolicy.evaluate(
-                requestOwnerIdentityResolver.resolveExistingOwnerUuid(request).orElse(null),
-                requestOwnerIdentityResolver.isAdminAuthenticated(request));
-        return switch (decision.outcome()) {
-            case ALLOWED -> null;
-            case OWNER_REQUIRED -> ResponseEntity.status(401)
-                    .body(new ErrorResponse(decision.errorMessage()));
-            case RATE_LIMITED -> ResponseEntity.status(429)
-                    .header("Retry-After", Long.toString(java.time.Duration.ofHours(decision.windowHours()).toSeconds()))
-                    .body(new ProxyRateLimitResponse(
-                            decision.errorMessage(), decision.maxRequests(), decision.windowHours()));
-        };
-    }
-
     /** 校验正整数标识并执行作品可见性检查，返回唯一可用于上游路径的十进制值。 */
     private long requireVisibleArtwork(WorkVisibilityScope visibilityScope, String artworkId) {
         if (artworkId != null && artworkId.length() > 19)
@@ -144,8 +118,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String body = proxyGet(
                 "https://www.pixiv.net/ajax/user/" + userId + "/profile/all", cookie);
         JsonNode root = objectMapper.readTree(body);
@@ -172,8 +144,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         try {
             return ResponseEntity.ok(new UserArtworksResponse(
                     pixivFetchService.discoverUserRequestArtworkIds(userId, cookie)));
@@ -195,8 +165,6 @@ public class PixivProxyController {
             WorkVisibilityScope visibilityScope) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
         long id = requireVisibleArtwork(visibilityScope, artworkId);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String body;
         try {
             body = proxyGet("https://www.pixiv.net/ajax/illust/" + id, cookie);
@@ -223,8 +191,6 @@ public class PixivProxyController {
             WorkVisibilityScope visibilityScope) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
         long id = requireVisibleArtwork(visibilityScope, artworkId);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String body = proxyGet(
                 "https://www.pixiv.net/ajax/illust/" + id + "/pages", cookie);
         JsonNode root = objectMapper.readTree(body);
@@ -246,8 +212,6 @@ public class PixivProxyController {
             WorkVisibilityScope visibilityScope) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
         long id = requireVisibleArtwork(visibilityScope, artworkId);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String body = proxyGet(
                 "https://www.pixiv.net/ajax/illust/" + id + "/ugoira_meta", cookie);
         JsonNode root;
@@ -267,11 +231,6 @@ public class PixivProxyController {
                     messages.get("pixiv.proxy.invalid-response")));
         }
         return ResponseEntity.ok(PixivProxyResponseMapper.ugoiraMeta(root.path("body")));
-    }
-
-    private int resolveSearchFillLimitPage(HttpServletRequest request) {
-        return pixivProxyAccessPolicy.resolveSearchFillLimitPage(
-                requestOwnerIdentityResolver.isAdminAuthenticated(request));
     }
 
     private SearchResponse fetchSearchPage(
@@ -319,8 +278,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         var validationError = PixivQueryParameters.search(messages, word, order, mode, sMode);
         if (validationError != null) {
             return ResponseEntity.badRequest().body(validationError);
@@ -338,16 +295,14 @@ public class PixivProxyController {
     }
 
     /**
-     * 按页码范围 [startParam, endParam] 抓取并跨页去重，受 multi-mode.limit-page 约束。
+     * 按页码范围 [startParam, endParam] 抓取并跨页去重。
      * perPage 仅用于估算总页数以便提前停止抓取。
      */
     private SearchRangeResponse buildSearchRange(
-            int startParam, int endParam, int perPage, int limitPage, RangePageFetcher fetcher) throws IOException {
+            int startParam, int endParam, int perPage, RangePageFetcher fetcher) throws IOException {
         int startPage = Math.max(1, Math.min(startParam, endParam));
         int endRequested = Math.max(startPage, Math.max(startParam, endParam));
         int requestedPages = endRequested - startPage + 1;
-        int acceptedPages = limitPage > 0 ? Math.min(requestedPages, limitPage) : requestedPages;
-        int cappedEnd = startPage + acceptedPages - 1;
 
         LinkedHashMap<String, SearchResponse.SearchItem> deduped = new LinkedHashMap<>();
         int total = 0;
@@ -355,7 +310,7 @@ public class PixivProxyController {
         int fetchedPages = 0;
         int endPage = startPage;
 
-        for (int p = startPage; p <= cappedEnd; p++) {
+        for (int p = startPage; p <= endRequested; p++) {
             if (p > totalPages) break;
             SearchResponse pageResponse = fetcher.fetch(p);
             total = pageResponse.getTotal();
@@ -375,9 +330,9 @@ public class PixivProxyController {
                 startPage,
                 endPage,
                 requestedPages,
-                acceptedPages,
+                requestedPages,
                 fetchedPages,
-                limitPage
+                0
         );
     }
 
@@ -398,8 +353,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         String resolvedCredential = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         var validationError = PixivQueryParameters.search(messages, word, order, mode, sMode);
         if (validationError != null) {
             return ResponseEntity.badRequest().body(validationError);
@@ -407,8 +360,7 @@ public class PixivProxyController {
         var rangeError = PixivQueryParameters.range(messages, startPage, endPage);
         if (rangeError != null) return ResponseEntity.badRequest().body(rangeError);
         try {
-            int limitPage = resolveSearchFillLimitPage(request);
-            return ResponseEntity.ok(buildSearchRange(startPage, endPage, 60, limitPage,
+            return ResponseEntity.ok(buildSearchRange(startPage, endPage, 60,
                     p -> fetchSearchPage(word, order, mode, sMode, p, resolvedCredential)));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(new ErrorResponse(e.getMessage()));
@@ -425,8 +377,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         long parsedId = HttpIds.positive("path", "seriesId", seriesId);
         int safePage = Math.max(1, page);
         URI seriesUri = UriComponentsBuilder
@@ -457,8 +407,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         if (ids == null || ids.isEmpty()) {
             return ResponseEntity.ok(new SearchResponse(List.of(), 0, 1));
         }
@@ -505,8 +453,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         var restError = PixivQueryParameters.rest(messages, rest);
         if (restError != null) return ResponseEntity.badRequest().body(restError);
         int safeOffset = Math.max(0, offset);
@@ -547,8 +493,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         var restError = PixivQueryParameters.rest(messages, rest);
         if (restError != null) return ResponseEntity.badRequest().body(restError);
         int safeOffset = Math.max(0, offset);
@@ -593,8 +537,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         if (extractUidFromCookie(cookie) == null) {
             return ResponseEntity.badRequest().body(new ErrorResponse(AcquisitionCredentialResolver.REQUIRED_CODE,
                     messages.get("pixiv.proxy.me.cookie.missing")));
@@ -632,8 +574,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String uid = extractUidFromCookie(cookie);
         if (uid == null) {
             return ResponseEntity.badRequest().body(new ErrorResponse(AcquisitionCredentialResolver.REQUIRED_CODE,
@@ -690,8 +630,6 @@ public class PixivProxyController {
             @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
             HttpServletRequest request) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         if (extractUidFromCookie(cookie) == null) {
             return ResponseEntity.badRequest().body(new ErrorResponse(AcquisitionCredentialResolver.REQUIRED_CODE,
                     messages.get("pixiv.proxy.me.cookie.missing")));

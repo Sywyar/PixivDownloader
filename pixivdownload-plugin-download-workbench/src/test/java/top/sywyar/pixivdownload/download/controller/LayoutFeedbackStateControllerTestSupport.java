@@ -9,7 +9,6 @@ import org.springframework.test.web.servlet.MvcResult;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 
@@ -39,8 +38,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 abstract class LayoutFeedbackStateControllerTestSupport {
-    protected static final String SOLO = "solo";
-    protected static final String MULTI = "multi";
     protected static final String INSTALL_ID = "11111111-2222-4333-8444-555555555555";
     protected static final String SURVEY_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     protected static final String OTHER_SURVEY_ID = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
@@ -66,35 +63,31 @@ abstract class LayoutFeedbackStateControllerTestSupport {
         return runtimePathProvider;
     }
 
-    protected LayoutFeedbackStateController controller(String mode, LayoutFeedbackStateStore store,
+    protected LayoutFeedbackStateController controller(LayoutFeedbackStateStore store,
                                                      InstallIdentityProvider identityProvider) {
-        ApplicationModeProvider applicationModeProvider = mock(ApplicationModeProvider.class);
-        when(applicationModeProvider.getMode()).thenReturn(mode);
         return new LayoutFeedbackStateController(
-                store, applicationModeProvider,
+                store,
                 identityProvider == null ? () -> INSTALL_ID : identityProvider);
     }
 
-    protected LayoutFeedbackStateController controller(String mode, LayoutFeedbackStateStore store,
+    protected LayoutFeedbackStateController controller(LayoutFeedbackStateStore store,
                                                      InstallIdentityProvider identityProvider,
                                                      Clock clock) {
-        ApplicationModeProvider applicationModeProvider = mock(ApplicationModeProvider.class);
-        when(applicationModeProvider.getMode()).thenReturn(mode);
         return new LayoutFeedbackStateController(
-                store, applicationModeProvider,
+                store,
                 identityProvider == null ? () -> INSTALL_ID : identityProvider,
                 clock);
     }
 
-    protected MockMvc mockMvc(String mode, LayoutFeedbackStateStore store,
+    protected MockMvc mockMvc(LayoutFeedbackStateStore store,
                             InstallIdentityProvider identityProvider) {
         return org.springframework.test.web.servlet.setup.MockMvcBuilders
-                .standaloneSetup(controller(mode, store, identityProvider))
+                .standaloneSetup(controller(store, identityProvider))
                 .build();
     }
 
-    protected MockMvc mockMvc(String mode) {
-        return mockMvc(mode, store(), null);
+    protected MockMvc mockMvc() {
+        return mockMvc(store(), null);
     }
 
     protected String commandJson(String command, String surveyId, List<String> layoutIds) {

@@ -7,13 +7,11 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
-import org.springframework.lang.Nullable;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.transaction.PlatformTransactionManager;
 import top.sywyar.pixivdownload.config.DebugSettings;
 import top.sywyar.pixivdownload.config.DownloadSettings;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.ai.AiChatClient;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportService;
@@ -25,8 +23,6 @@ import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.i18n.LocaleBundlePolicy;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
@@ -76,7 +72,6 @@ import top.sywyar.pixivdownload.core.work.service.WorkQueryService;
 import top.sywyar.pixivdownload.core.work.service.WorkTagCatalog;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityService;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.tts.narration.engine.NarrationVoiceSelector;
 
 /**
@@ -218,7 +213,6 @@ public class NovelPluginConfiguration {
             WorkCollectionMembership workCollectionMembership,
             CollectionDownloadRootResolver collectionDownloadRootResolver,
             PixivBookmarkActions pixivBookmarkActions,
-            @Nullable VisitorDownloadQuotaService visitorDownloadQuotaService,
             PixivImageDownloader pixivImageDownloader,
             @Qualifier("novelStatusTaskScheduler") TaskScheduler statusRetentionScheduler,
             NovelDownloadExecutionLane downloadExecutionLane,
@@ -232,7 +226,7 @@ public class NovelPluginConfiguration {
         return new NovelDownloadService(downloadConfig, workFileNameCatalog, downloadPathGuard,
                 novelDatabase, novelSeriesService,
                 authorObservationService, workCollectionMembership, collectionDownloadRootResolver,
-                pixivBookmarkActions, visitorDownloadQuotaService, pixivImageDownloader,
+                pixivBookmarkActions, pixivImageDownloader,
                 statusRetentionScheduler, downloadExecutionLane, messages, novelAutoTranslateService,
                 workMetadataCapture, taskTracker, workAssets, runtimePaths, downloadLifecycle, database);
     }
@@ -368,9 +362,8 @@ public class NovelPluginConfiguration {
     public NovelBrowserImportController novelBrowserImportController(
             ObjectMapper objectMapper,
             NovelBrowserFetchTicketStore ticketStore,
-            ApplicationModeProvider applicationModeProvider,
             @Qualifier("novelPluginMessages") MessageResolver messages) {
-        return new NovelBrowserImportController(objectMapper, ticketStore, applicationModeProvider, messages);
+        return new NovelBrowserImportController(objectMapper, ticketStore, messages);
     }
 
     @Bean
@@ -389,19 +382,14 @@ public class NovelPluginConfiguration {
                                                           NovelGalleryService novelGalleryService,
                                                           NovelMergeService novelMergeService,
                                                           NovelTranslationService novelTranslationService,
-                                                          ApplicationModeProvider applicationModeProvider,
                                                           RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-                                                          VisitorDownloadQuotaService visitorDownloadQuotaService,
-                                                          MultiModeSettings multiModeSettings,
                                                           ObjectMapper objectMapper,
                                                           PixivAjaxClient pixivAjaxClient,
-                                                          PixivProxyAccessPolicy pixivProxyAccessPolicy,
                                                           @Qualifier("novelPluginMessages") MessageResolver messages,
                                                           NovelBrowserFetchTicketStore browserFetchTicketStore) {
         return new NovelDownloadController(novelDownloadService, novelAutoTranslateService, novelDatabase,
-                novelGalleryService, novelMergeService, novelTranslationService, applicationModeProvider,
-                requestOwnerIdentityResolver, visitorDownloadQuotaService,
-                multiModeSettings, objectMapper, pixivAjaxClient, pixivProxyAccessPolicy, messages,
+                novelGalleryService, novelMergeService, novelTranslationService,
+                requestOwnerIdentityResolver, objectMapper, pixivAjaxClient, messages,
                 browserFetchTicketStore);
     }
 
@@ -409,12 +397,11 @@ public class NovelPluginConfiguration {
     @ConditionalOnPluginEnabled("novel")
     public NovelPixivProxyController novelPixivProxyController(ObjectMapper objectMapper,
                                                                PixivAjaxClient pixivAjaxClient,
-                                                               PixivProxyAccessPolicy pixivProxyAccessPolicy,
                                                                RequestOwnerIdentityResolver requestOwnerIdentityResolver,
                                                                WorkVisibilityService workVisibilityService,
                                                                NovelBrowserFetchTicketStore browserFetchTicketStore,
                                                                @Qualifier("novelPluginMessages") MessageResolver messages) {
-        return new NovelPixivProxyController(objectMapper, pixivAjaxClient, pixivProxyAccessPolicy,
+        return new NovelPixivProxyController(objectMapper, pixivAjaxClient,
                 requestOwnerIdentityResolver, workVisibilityService, browserFetchTicketStore, messages);
     }
 

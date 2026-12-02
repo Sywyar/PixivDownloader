@@ -293,7 +293,7 @@ class AuthFilterServletTest {
                 new WebRouteContribution("/api/policy/local-method", AccessPolicy.LOCAL, Set.of(HttpMethod.GET), false),
                 WebRouteContribution.publicRoute("/api/policy/open/**"),
                 WebRouteContribution.admin("/api/policy/open/admin"),
-                WebRouteContribution.visitor("/api/policy/open/visitor"),
+                WebRouteContribution.admin("/api/policy/open/visitor"),
                 WebRouteContribution.local("/api/policy/local/**"),
                 WebRouteContribution.admin("/api/policy/local/admin"),
                 WebRouteContribution.invitedGuest("/api/policy/guest/**"),

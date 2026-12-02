@@ -2,7 +2,6 @@ package top.sywyar.pixivdownload.novel.download;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.lang.Nullable;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -15,7 +14,6 @@ import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueGenerationDrain;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
 import top.sywyar.pixivdownload.plugin.runtime.download.queue.QueueStatusRetention;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.time.EpochMillisNormalizer;
 import top.sywyar.pixivdownload.core.work.WorkActionResult;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
@@ -42,7 +40,6 @@ import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 import top.sywyar.pixivdownload.core.database.DatabaseAvailability;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -91,7 +88,6 @@ public class NovelDownloadService implements NovelDownloader {
     private final WorkCollectionMembership workCollectionMembership;
     private final CollectionDownloadRootResolver collectionDownloadRootResolver;
     private final PixivBookmarkActions pixivBookmarkActions;
-    private final VisitorDownloadQuotaService visitorDownloadQuotaService;
     private final TaskScheduler statusRetentionScheduler;
     private final NovelDownloadExecutionLane downloadExecutionLane;
     private final MessageResolver messages;
@@ -114,7 +110,6 @@ public class NovelDownloadService implements NovelDownloader {
                                 WorkCollectionMembership workCollectionMembership,
                                 CollectionDownloadRootResolver collectionDownloadRootResolver,
                                 PixivBookmarkActions pixivBookmarkActions,
-                                @Nullable VisitorDownloadQuotaService visitorDownloadQuotaService,
                                 PixivImageDownloader pixivImageDownloader,
                                 @Qualifier("novelStatusTaskScheduler")
                                 TaskScheduler statusRetentionScheduler,
@@ -138,7 +133,6 @@ public class NovelDownloadService implements NovelDownloader {
         this.workCollectionMembership = workCollectionMembership;
         this.collectionDownloadRootResolver = collectionDownloadRootResolver;
         this.pixivBookmarkActions = pixivBookmarkActions;
-        this.visitorDownloadQuotaService = visitorDownloadQuotaService;
         this.statusRetentionScheduler = statusRetentionScheduler;
         this.downloadExecutionLane = downloadExecutionLane;
         this.messages = messages;
@@ -429,11 +423,6 @@ public class NovelDownloadService implements NovelDownloader {
                 }
             }
 
-            // 多人模式游客配额归档
-            if (userUuid != null && visitorDownloadQuotaService != null) {
-                ensureNotCancelled(status);
-                visitorDownloadQuotaService.recordFolder(userUuid, downloadPath);
-            }
 
             // Best-effort bookmark
             if (other.isBookmark()) {

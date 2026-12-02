@@ -309,10 +309,7 @@ function openCookieModal() {
         importBtn.type = 'button';
         importBtn.appendChild(abIconEl('zap'));
         importBtn.appendChild(el('span', '', bt('cookie.import', '一键导入')));
-        importBtn.disabled = appMode !== 'solo';
-        if (appMode !== 'solo') {
-            importBtn.title = bt('status.cookie-import-solo-only', '一键导入仅在 solo 模式可用');
-        }
+        importBtn.disabled = false;
         importBtn.addEventListener('click', () => importCookieViaScript());
         const clearBtn = el('button', 'ab-btn ab-btn--danger-ghost');
         clearBtn.type = 'button';

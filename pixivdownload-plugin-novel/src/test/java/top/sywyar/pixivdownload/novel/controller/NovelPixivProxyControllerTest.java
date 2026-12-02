@@ -21,9 +21,6 @@ import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
 import org.springframework.web.util.UriComponentsBuilder;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessDecision;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessOutcome;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.novel.browser.NovelBrowserFetchTicketStore;
@@ -68,8 +65,6 @@ class NovelPixivProxyControllerTest {
     @Mock
     private PixivAjaxClient pixivAjaxClient;
     @Mock
-    private PixivProxyAccessPolicy accessPolicy;
-    @Mock
     private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
     @Mock
     private WorkVisibilityService workVisibilityService;
@@ -80,10 +75,8 @@ class NovelPixivProxyControllerTest {
     void setUp() {
         lenient().when(requestOwnerIdentityResolver.resolveExistingOwnerUuid(any())).thenReturn(Optional.empty());
         lenient().when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.adminScope());
-        lenient().when(accessPolicy.evaluate(any(), anyBoolean())).thenReturn(
-                new PixivProxyAccessDecision(PixivProxyAccessOutcome.ALLOWED, null, 0, 0));
         controller = new NovelPixivProxyController(
-                objectMapper, pixivAjaxClient, accessPolicy, requestOwnerIdentityResolver,
+                objectMapper, pixivAjaxClient, requestOwnerIdentityResolver,
                 workVisibilityService, browserFetchTicketStore, NOVEL_MESSAGES);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new FixedVisibilityScopeResolver())
@@ -212,7 +205,6 @@ class NovelPixivProxyControllerTest {
         @Test
         @DisplayName("倒序范围按页上限取得结果，重复作品保留首次出现的内容与顺序")
         void capsPagesAndKeepsFirstOccurrence() throws Exception {
-            when(accessPolicy.resolveSearchFillLimitPage(anyBoolean())).thenReturn(2);
             when(pixivAjaxClient.get(any(URI.class), isNull())).thenReturn("""
                     {"error":false,"body":{"novel":{"total":72,"data":[
                       {"id":"10","title":"first"},{"id":"20","title":"second"}]}}}
@@ -231,16 +223,16 @@ class NovelPixivProxyControllerTest {
                     .andExpect(jsonPath("$.items[0].title").value("first"))
                     .andExpect(jsonPath("$.total").value(72))
                     .andExpect(jsonPath("$.startPage").value(1))
-                    .andExpect(jsonPath("$.endPage").value(2))
+                    .andExpect(jsonPath("$.endPage").value(3))
                     .andExpect(jsonPath("$.requestedPages").value(3))
-                    .andExpect(jsonPath("$.acceptedPages").value(2))
-                    .andExpect(jsonPath("$.fetchedPages").value(2))
-                    .andExpect(jsonPath("$.limitPage").value(2));
+                    .andExpect(jsonPath("$.acceptedPages").value(3))
+                    .andExpect(jsonPath("$.fetchedPages").value(3))
+                    .andExpect(jsonPath("$.limitPage").value(0));
             ArgumentCaptor<URI> requests = ArgumentCaptor.forClass(URI.class);
-            verify(pixivAjaxClient, times(2)).get(requests.capture(), isNull());
+            verify(pixivAjaxClient, times(3)).get(requests.capture(), isNull());
             org.assertj.core.api.Assertions.assertThat(requests.getAllValues())
                     .extracting(uri -> UriComponentsBuilder.fromUri(uri).build().getQueryParams().getFirst("p"))
-                    .containsExactly("1", "2");
+                    .containsExactly("1", "2", "3");
         }
 
         @Test
@@ -353,41 +345,6 @@ class NovelPixivProxyControllerTest {
         }
     }
 
-    @Nested
-    @DisplayName("代理访问判定")
-    class ProxyAccessTests {
-
-        @Test
-        @DisplayName("缺少现有 owner UUID 时保持 401 error 响应形状")
-        void shouldReturnOwnerRequiredResponse() throws Exception {
-            when(accessPolicy.evaluate(any(), anyBoolean())).thenReturn(
-                    new PixivProxyAccessDecision(
-                            PixivProxyAccessOutcome.OWNER_REQUIRED, "missing user UUID", 0, 0));
-
-            mockMvc.perform(get("/api/pixiv/novel-search").param("word", "miku"))
-                    .andExpect(status().isUnauthorized())
-                    .andExpect(jsonPath("$.error").value("missing user UUID"))
-                    .andExpect(jsonPath("$.maxRequests").doesNotExist());
-
-            verifyNoInteractions(pixivAjaxClient);
-        }
-
-        @Test
-        @DisplayName("配额耗尽时保持 429 限流详情响应形状")
-        void shouldReturnRateLimitResponse() throws Exception {
-            when(accessPolicy.evaluate(any(), anyBoolean())).thenReturn(
-                    new PixivProxyAccessDecision(
-                            PixivProxyAccessOutcome.RATE_LIMITED, "request limit reached", 12, 6));
-
-            mockMvc.perform(get("/api/pixiv/novel-search").param("word", "miku"))
-                    .andExpect(status().isTooManyRequests())
-                    .andExpect(jsonPath("$.error").value("request limit reached"))
-                    .andExpect(jsonPath("$.maxRequests").value(12))
-                    .andExpect(jsonPath("$.windowHours").value(6));
-
-            verifyNoInteractions(pixivAjaxClient);
-        }
-    }
 
     private static final class FixedVisibilityScopeResolver implements HandlerMethodArgumentResolver {
         @Override

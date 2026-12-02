@@ -372,7 +372,7 @@ test('重试前核对期间离页，不再打开确认框或改写待确认项',
     assert.equal(item.recoveryState, 'unknown');
 });
 
-test('leave warning follows unfinished work and does not change multi or guest behavior', () => {
+test('leave warning follows unfinished work and respects administrator access', () => {
     const h = harness([{id: '1', status: 'pending'}]);
     h.context.initQueueRecovery();
     h.context.state.isRunning = true;
@@ -383,10 +383,6 @@ test('leave warning follows unfinished work and does not change multi or guest b
     assert.equal(h.context.queueNeedsLeaveWarning(), false);
     h.context.state.queue[0].status = 'downloading';
     assert.equal(h.context.queueNeedsLeaveWarning(), true);
-    h.context.appMode = 'multi';
-    assert.equal(h.context.queueNeedsLeaveWarning(), false);
-    assert.equal(h.context.restoreInterruptedQueueItem(h.context.state.queue[0]), false);
-    h.context.appMode = 'solo';
     h.context.isAdmin = false;
     assert.equal(h.context.restoreInterruptedQueueItem(h.context.state.queue[0]), false);
 });

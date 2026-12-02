@@ -866,7 +866,6 @@ public class StatusPanel extends JPanel {
     private static String modeName(String mode) {
         return switch (mode) {
             case "solo" -> message("gui.mode.solo");
-            case "multi" -> message("gui.mode.multi");
             default -> mode;
         };
     }

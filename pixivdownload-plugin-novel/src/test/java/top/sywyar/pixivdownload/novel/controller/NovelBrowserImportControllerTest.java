@@ -8,7 +8,6 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.novel.browser.NovelBrowserFetchTicketStore;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentity;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
 import java.nio.charset.StandardCharsets;
 
@@ -27,7 +26,7 @@ class NovelBrowserImportControllerTest {
     @DisplayName("本机单人模式把受约束 Pixiv 响应换成一次性下载票据")
     void localSoloImportIssuesOneTimeFetchTicket() throws Exception {
         NovelBrowserFetchTicketStore store = new NovelBrowserFetchTicketStore();
-        NovelBrowserImportController controller = controller("solo", store);
+        NovelBrowserImportController controller = controller(store);
         MockHttpServletRequest tokenRequest = localRequest();
 
         var tokenResponse = controller.issueImportToken(tokenRequest);
@@ -55,16 +54,13 @@ class NovelBrowserImportControllerTest {
     }
 
     @Test
-    @DisplayName("远程请求、多人模式与作品 ID 不一致均被拒绝")
-    void rejectsRemoteMultiAndMismatchedNovel() throws Exception {
+    @DisplayName("远程请求与作品 ID 不一致均被拒绝")
+    void rejectsRemoteAndMismatchedNovel() throws Exception {
         NovelBrowserFetchTicketStore soloStore = new NovelBrowserFetchTicketStore();
-        NovelBrowserImportController solo = controller("solo", soloStore);
+        NovelBrowserImportController solo = controller(soloStore);
         MockHttpServletRequest remote = localRequest();
         remote.setRemoteAddr("192.0.2.10");
         assertThat(solo.issueImportToken(remote).getStatusCode().value()).isEqualTo(403);
-
-        NovelBrowserImportController multi = controller("multi", new NovelBrowserFetchTicketStore());
-        assertThat(multi.issueImportToken(localRequest()).getStatusCode().value()).isEqualTo(403);
 
         var tokenResponse = solo.issueImportToken(localRequest());
         var importToken = ((NovelBrowserImportController.ImportTokenResponse) tokenResponse.getBody()).token();
@@ -82,7 +78,7 @@ class NovelBrowserImportControllerTest {
     @DisplayName("导入响应体超过上限时在 JSON 解析前拒绝")
     void rejectsOversizedPayloadBeforeParsing() throws Exception {
         NovelBrowserFetchTicketStore store = new NovelBrowserFetchTicketStore();
-        NovelBrowserImportController controller = controller("solo", store);
+        NovelBrowserImportController controller = controller(store);
         var tokenResponse = controller.issueImportToken(localRequest());
         var importToken = ((NovelBrowserImportController.ImportTokenResponse) tokenResponse.getBody()).token();
         MockHttpServletRequest request = localRequest();
@@ -96,7 +92,7 @@ class NovelBrowserImportControllerTest {
     @DisplayName("剪除正文后原始元数据仍超限时拒绝签发下载票据")
     void rejectsOversizedRawMetadata() throws Exception {
         NovelBrowserFetchTicketStore store = new NovelBrowserFetchTicketStore();
-        NovelBrowserImportController controller = controller("solo", store);
+        NovelBrowserImportController controller = controller(store);
         String importToken = ((NovelBrowserImportController.ImportTokenResponse)
                 controller.issueImportToken(localRequest()).getBody()).token();
         MockHttpServletRequest request = localRequest();
@@ -114,7 +110,7 @@ class NovelBrowserImportControllerTest {
     @DisplayName("重复字段、尾随 JSON 与非 Pixiv 图片地址不会进入下载票据")
     void rejectsMalformedJsonAndUnsafeImageUrls() throws Exception {
         NovelBrowserFetchTicketStore store = new NovelBrowserFetchTicketStore();
-        NovelBrowserImportController controller = controller("solo", store);
+        NovelBrowserImportController controller = controller(store);
 
         String duplicateToken = ((NovelBrowserImportController.ImportTokenResponse)
                 controller.issueImportToken(localRequest()).getBody()).token();
@@ -151,10 +147,9 @@ class NovelBrowserImportControllerTest {
     }
 
     private NovelBrowserImportController controller(
-            String mode, NovelBrowserFetchTicketStore store) {
+            NovelBrowserFetchTicketStore store) {
         when(messages.get(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
-        ApplicationModeProvider modeProvider = () -> mode;
-        return new NovelBrowserImportController(objectMapper, store, modeProvider, messages);
+        return new NovelBrowserImportController(objectMapper, store, messages);
     }
 
     private static MockHttpServletRequest localRequest() {

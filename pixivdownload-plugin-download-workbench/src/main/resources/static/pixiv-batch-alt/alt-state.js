@@ -6,8 +6,6 @@ const DEFAULT_FILE_NAME_TEMPLATE = '{artwork_id}_p{page}';
 const QUICK_FETCH_MODE = 'quick-fetch';
 const SINGLE_IMPORT_MODE = 'single-import';
 
-let appMode = 'solo';
-let multiModeLimitPage = 0;
 let isAdmin = false;
 let serverState = {};
 
@@ -152,7 +150,6 @@ let scheduleState = {
 };
 
 let dockState = {
-    quota: {enabled: false, adminMode: false, artworksUsed: 0, maxArtworks: 50, resetSeconds: 0},
     archive: null,
     statusMessage: null,
     statusTone: 'info',
@@ -170,18 +167,6 @@ let chromeState = {
 /* ============================================================
    运行模式、服务端初始快照与登录态
    ============================================================ */
-async function detectMode() {
-    try {
-        const res = await fetch('/api/setup/status');
-        if (res.ok) {
-            const data = await res.json();
-            appMode = data.mode === 'solo' ? 'solo' : 'multi';
-            multiModeLimitPage = Math.max(0, data.multiModeLimitPage ?? 0);
-        }
-    } catch {
-        appMode = 'multi';
-    }
-}
 
 async function loadServerState() {
     try {
@@ -209,6 +194,6 @@ async function detectAuthState() {
 }
 
 window.PixivBatchAlt.state = Object.assign(window.PixivBatchAlt.state, {
-    detectMode, detectAuthState, loadServerState,
+     detectAuthState, loadServerState,
     storeGet, storeSet, storeRemove, scheduleServerSave, doLogout
 });

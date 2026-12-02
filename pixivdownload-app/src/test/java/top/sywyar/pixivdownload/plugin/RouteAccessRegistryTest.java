@@ -85,12 +85,12 @@ class RouteAccessRegistryTest {
                 .get().satisfies(route -> {
                     assertThat(route.pluginId()).isEqualTo("core");
                     assertThat(route.route().pathPattern()).isEqualTo("/vendor/vue/vue.global.prod.js");
-                    assertThat(route.route().accessPolicy()).isEqualTo(AccessPolicy.VISITOR_AND_INVITED_GUEST);
+                    assertThat(route.route().accessPolicy()).isEqualTo(AccessPolicy.INVITED_GUEST);
                 });
         for (String path : List.of("/vendor/vue/other.js", "/vendor/chart/chart.js")) {
             assertThat(registry.resolve(path, HttpMethod.GET)).get().satisfies(route -> {
                 assertThat(route.route().pathPattern()).isEqualTo("/vendor/**");
-                assertThat(route.route().accessPolicy()).isEqualTo(AccessPolicy.VISITOR);
+                assertThat(route.route().accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
             });
         }
     }
@@ -237,10 +237,10 @@ class RouteAccessRegistryTest {
         RouteAccessRegistry registry = emptyRegistry();
         registry.register("demo", List.of(
                 route("/api/x/**", AccessPolicy.ADMIN),
-                route("/api/x/open", AccessPolicy.VISITOR_AND_INVITED_GUEST)));
+                route("/api/x/open", AccessPolicy.INVITED_GUEST)));
         assertThat(registry.resolve("/api/x/open", HttpMethod.GET))
                 .get().extracting(r -> r.route().accessPolicy())
-                .isEqualTo(AccessPolicy.VISITOR_AND_INVITED_GUEST);
+                .isEqualTo(AccessPolicy.INVITED_GUEST);
         // 前缀下其它路径仍解析到宽前缀策略
         assertThat(registry.resolve("/api/x/other", HttpMethod.GET))
                 .get().extracting(r -> r.route().accessPolicy())
@@ -282,7 +282,7 @@ class RouteAccessRegistryTest {
         RouteAccessRegistry registry = emptyRegistry();
         registry.register("a", List.of(route("/js/x.js", AccessPolicy.PUBLIC)));
         assertThatThrownBy(() -> registry.register("b", List.of(
-                route("/js/x.js", AccessPolicy.VISITOR_AND_INVITED_GUEST))))
+                route("/js/x.js", AccessPolicy.INVITED_GUEST))))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("conflicting route access policy");
     }
@@ -369,20 +369,20 @@ class RouteAccessRegistryTest {
         RouteAccessRegistry registry = new RouteAccessRegistry(new PluginRegistry(BuiltInPlugins.createAll()));
         assertThat(registry.resolve("/api/tts/edge/synthesize", HttpMethod.POST)).isEmpty();
 
-        registry.register("tts", List.of(WebRouteContribution.visitorAndInvitedGuest("/api/tts/**")));
+        registry.register("tts", List.of(WebRouteContribution.invitedGuest("/api/tts/**")));
 
         assertThat(registry.resolve("/api/tts/edge/synthesize", HttpMethod.POST))
                 .get()
                 .satisfies(r -> {
                     assertThat(r.pluginId()).isEqualTo("tts");
-                    assertThat(r.route().accessPolicy()).isEqualTo(AccessPolicy.VISITOR_AND_INVITED_GUEST);
+                    assertThat(r.route().accessPolicy()).isEqualTo(AccessPolicy.INVITED_GUEST);
                 });
         assertThat(registry.resolve("/api/tts/edge/voices", HttpMethod.GET))
                 .get().extracting(r -> r.route().accessPolicy())
-                .isEqualTo(AccessPolicy.VISITOR_AND_INVITED_GUEST);
+                .isEqualTo(AccessPolicy.INVITED_GUEST);
         assertThat(registry.resolve("/api/tts/some-admin-op", HttpMethod.GET))
                 .get().extracting(r -> r.route().accessPolicy())
-                .isEqualTo(AccessPolicy.VISITOR_AND_INVITED_GUEST);
+                .isEqualTo(AccessPolicy.INVITED_GUEST);
     }
 
     @Test

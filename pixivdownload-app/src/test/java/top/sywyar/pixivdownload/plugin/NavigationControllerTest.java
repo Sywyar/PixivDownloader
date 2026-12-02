@@ -44,7 +44,7 @@ class NavigationControllerTest {
                 new NavigationContribution("p1", "app.top", "ns", "nav.p1", "/p1.html", "i", AccessPolicy.PUBLIC, 10),
                 new NavigationContribution("g2", "app.top", "ns", "nav.g2", "/g2.html", "i", AccessPolicy.INVITED_GUEST, 20),
                 // VISITOR 项（如下载工作台）：访客 + 管理员可见，受邀访客不可见（点开本会 403）。
-                new NavigationContribution("v1", "app.top", "ns", "nav.v1", "/v1.html", "i", AccessPolicy.VISITOR, 15),
+                new NavigationContribution("v1", "app.top", "ns", "nav.v1", "/v1.html", "i", AccessPolicy.ADMIN, 15),
                 new NavigationContribution("a1", "app.top", "ns", "nav.a1", "/a1.html", "i", AccessPolicy.ADMIN, 5)));
         return registry;
     }

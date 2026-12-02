@@ -284,11 +284,11 @@ class DownloadWorkbenchExternalPluginBootContextTest {
     void webContributionsAreClassloaderAware() {
         ClassLoader externalClassLoader = externalDownloadWorkbenchClassLoader();
 
-        assertRoute("/pixiv-batch.html", AccessPolicy.VISITOR);
-        assertRoute("/pixiv-batch/**", AccessPolicy.VISITOR);
-        assertRoute("/pixiv-batch-alt.html", AccessPolicy.VISITOR);
-        assertRoute("/pixiv-batch-alt/**", AccessPolicy.VISITOR);
-        assertRoute("/api/download/pixiv", AccessPolicy.VISITOR);
+        assertRoute("/pixiv-batch.html", AccessPolicy.ADMIN);
+        assertRoute("/pixiv-batch/**", AccessPolicy.ADMIN);
+        assertRoute("/pixiv-batch-alt.html", AccessPolicy.ADMIN);
+        assertRoute("/pixiv-batch-alt/**", AccessPolicy.ADMIN);
+        assertRoute("/api/download/pixiv", AccessPolicy.ADMIN);
         assertThat(routeAccessRegistry.routes())
                 .filteredOn(route -> route.route().pathPattern().equals("/api/schedule/**"))
                 .singleElement().satisfies(route -> {

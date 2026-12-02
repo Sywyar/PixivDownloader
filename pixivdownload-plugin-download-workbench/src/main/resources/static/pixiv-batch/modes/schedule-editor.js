@@ -139,7 +139,7 @@
             // solo 模式下新建任务且未指定单独凭证时，请来源插件在当前 publication 内尝试绑定
             // 自己保存的凭证。宿主只接收状态，不读取、缓存或回填 secret。
             let autoAuthStatus = null;
-            if (!editing && appMode === 'solo' && !ov.credentialChecked && taskId != null) {
+            if (!editing && !ov.credentialChecked && taskId != null) {
                 try {
                     const runtime = scheduleSourceRuntime();
                     if (runtime && typeof runtime.bindSavedCredential === 'function') {

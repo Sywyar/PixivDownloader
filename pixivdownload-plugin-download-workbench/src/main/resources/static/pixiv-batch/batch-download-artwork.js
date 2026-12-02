@@ -126,15 +126,6 @@
         };
         const {res, data} = await submitWithPathAction(`${BASE}/api/download/pixiv`, payload, invocation, window.PixivCredentials?.headers() || undefined);
         assertProcessInvocation(invocation);
-        if (res.status === 429 && data.quotaExceeded) {
-            if (!quotaExceededHandled) {
-                quotaExceededHandled = true;
-                handleQuotaExceeded(data);
-            }
-            const err = new Error('quota_exceeded');
-            err.quotaData = data;
-            throw err;
-        }
         if (!res.ok) throw new Error(data.error || data.message || bt('status.backend-failure', '后端返回失败'));
         return data;
     }

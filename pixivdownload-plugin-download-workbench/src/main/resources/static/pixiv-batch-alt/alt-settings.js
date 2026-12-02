@@ -57,7 +57,7 @@ let batchCollections = [];
 
 async function refreshBatchCollections(invocation) {
     if (invocation) invocation.assertActive();
-    const canUseCollections = appMode === 'solo' || isAdmin;
+    const canUseCollections = true;
     if (!canUseCollections) {
         batchCollections = [];
         state.settings.collectionId = null;

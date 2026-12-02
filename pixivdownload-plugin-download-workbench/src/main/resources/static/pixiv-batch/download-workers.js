@@ -64,7 +64,6 @@
     }
 
     function forceClearBackendQueue() {
-        // 强制清除后端队列并终止所有正在进行的下载（多人模式下后端仅终止当前 owner 的任务）。
         // best-effort：后端失败不应阻塞前端清理。
         return fetch(BASE + '/api/download/queue/clear', {
             method: 'POST',

@@ -83,7 +83,7 @@ for (const variant of ['classic', 'alt']) {
         assert.equal(h.serializations(), 1);
     });
 
-    test(variant + '：同步读取、清空和注销使用最新队列，多人模式仍同步保存', async () => {
+    test(variant + '：同步读取、清空和注销使用最新队列', async () => {
         const h = harness(variant);
         h.context.saveQueue();
         const first = h.context.storeGet('pixiv_batch_queue');
@@ -103,9 +103,6 @@ for (const variant of ['classic', 'alt']) {
         await h.flush();
         assert.equal(h.serializations(), beforeClear);
         assert.equal(h.requests.at(-1).body.state.pixiv_batch_queue, undefined);
-        h.run("appMode = 'multi'; saveQueue();");
-        assert.equal(h.serializations(), beforeClear + 1);
-        assert.equal(JSON.parse(h.stored.get('pixiv_batch_queue')).isPaused, true);
     });
 
     test(variant + '：命令式单行更新保留其它节点并更新恢复与当前下载控件', () => {

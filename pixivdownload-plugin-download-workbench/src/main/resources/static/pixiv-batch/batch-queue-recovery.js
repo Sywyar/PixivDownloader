@@ -8,7 +8,7 @@ let queueRecoveryPromise = null;
 let queueRecoverySuspended = false;
 
 function restoreInterruptedQueueItem(item) {
-    if (appMode !== 'solo' || !isAdmin) return false;
+    if (!isAdmin) return false;
     if (item.status !== 'downloading' && !item.recoveryState) return false;
     setQueueRecoveryState(item, 'unknown');
     return true;
@@ -26,7 +26,7 @@ function setQueueRecoveryState(item, recoveryState) {
 function renderQueueRecovery() {
     const host = document.getElementById('queue-recovery');
     if (!host) return;
-    host.hidden = appMode !== 'solo' || !isAdmin;
+    host.hidden = !isAdmin;
     if (host.hidden) return;
     if (!host.firstChild) {
         const help = document.createElement('details');
@@ -117,7 +117,7 @@ async function queryQueueRecovery(item) {
 }
 
 function reconcileRestoredQueue(recheck = true) {
-    if (appMode !== 'solo' || !isAdmin || queueRecoverySuspended) return Promise.resolve();
+    if (!isAdmin || queueRecoverySuspended) return Promise.resolve();
     if (queueRecoveryPromise) return queueRecoveryPromise;
     if (!state.queue.some(item => item.recoveryState)) return Promise.resolve();
     clearTimeout(queueRecoveryTimer);
@@ -151,7 +151,7 @@ function reconcileRestoredQueue(recheck = true) {
 }
 
 async function retryUnconfirmedQueueItems() {
-    if (appMode !== 'solo' || !isAdmin || queueRecoveryPromise || queueRecoverySuspended) return;
+    if (!isAdmin || queueRecoveryPromise || queueRecoverySuspended) return;
     await reconcileRestoredQueue();
     if (queueRecoverySuspended) return;
     const items = state.queue.filter(item => item.recoveryState === 'unknown');
@@ -181,7 +181,7 @@ async function retryUnconfirmedQueueItems() {
 }
 
 function queueNeedsLeaveWarning() {
-    return appMode === 'solo' && isAdmin && state.queue.some(item => item.recoveryState
+    return isAdmin && state.queue.some(item => item.recoveryState
         || item.status === 'downloading'
         || (state.isRunning && !state.isPaused && item.status === 'pending'));
 }

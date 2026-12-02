@@ -731,16 +731,12 @@ html[data-theme="dark"] .pixiv-feedback-button--secondary {
         width: auto;
     }
 
-    #quota-bar .qb-row,
     .prog-label {
         align-items: stretch;
         flex-direction: column;
         gap: 4px;
     }
 
-    #quota-bar .qb-label {
-        white-space: normal;
-    }
 
     #queue-list,
     .schedule-queue-list {

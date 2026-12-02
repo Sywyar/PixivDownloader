@@ -14,7 +14,6 @@ import top.sywyar.pixivdownload.download.state.BatchStateFiles;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -36,16 +35,13 @@ public class BatchStateController {
 
     private final Path stateFile;
     private volatile String cachedState = "{}";
-    private final ApplicationModeProvider applicationModeProvider;
     private final MessageResolver messages;
     private final Consumer<String> initializeAcquisitionDefault;
 
     public BatchStateController(BatchStateFiles batchStateFiles,
-                                ApplicationModeProvider applicationModeProvider,
                                 MessageResolver messages,
                                 Consumer<String> initializeAcquisitionDefault) {
         this.initializeAcquisitionDefault = initializeAcquisitionDefault;
-        this.applicationModeProvider = applicationModeProvider;
         this.messages = messages;
         this.stateFile = batchStateFiles.stateFile();
     }
@@ -60,7 +56,7 @@ public class BatchStateController {
     }
 
     private void migrateAcquisitionDefault() {
-        if (initializeAcquisitionDefault == null || !"solo".equals(applicationModeProvider.getMode())) return;
+        if (initializeAcquisitionDefault == null) return;
         String preferred = null;
         try {
             var json = JsonMapper.shared();
@@ -83,10 +79,6 @@ public class BatchStateController {
     @ApiResponse(responseCode = "403", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping(value = "/state", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<?> getState() {
-        if (!"solo".equals(applicationModeProvider.getMode())) {
-            return ResponseEntity.status(403)
-                    .body(ApiErrorResponse.of("batch.state.solo-only", "Batch state is available only in solo mode"));
-        }
         return ResponseEntity.ok(new BatchStateResponse(cachedState));
     }
 
@@ -95,10 +87,6 @@ public class BatchStateController {
     @ApiResponse(responseCode = "403", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @PostMapping(value = "/state", consumes = MediaType.APPLICATION_JSON_VALUE)
     public synchronized ResponseEntity<?> saveState(@RequestBody BatchStateRequest request) throws IOException {
-        if (!"solo".equals(applicationModeProvider.getMode())) {
-            return ResponseEntity.status(403)
-                    .body(ApiErrorResponse.of("batch.state.solo-only", "Batch state is available only in solo mode"));
-        }
         if (request.getState() == null || !request.getState().isObject()) {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(
                     "error.request.param.invalid", messages.get("error.request.param.invalid")));

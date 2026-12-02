@@ -449,27 +449,12 @@
     color: var(--danger);
 }
 
-.ab-quota, .ab-archive {
+.ab-archive {
     padding: 12px 14px;
 }
 
-.ab-quota-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 0.8125rem;
-}
 
-.ab-quota-head .ab-icon {
-    color: var(--brand);
-}
 
-.ab-quota-line {
-    font-size: 0.78125rem;
-    font-variant-numeric: tabular-nums;
-    margin-bottom: 6px;
-}
 
 .ab-archive-row {
     display: flex;

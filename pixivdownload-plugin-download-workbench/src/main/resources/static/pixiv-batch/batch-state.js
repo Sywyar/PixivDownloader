@@ -53,10 +53,9 @@
     /* ============================================================
        模式检测 & 存储抽象（solo=服务器，multi=localStorage）
     ============================================================ */
-    let appMode = 'multi';   // 'solo' | 'multi'，init() 中确定
     let isAdmin = false;
     let serverState = {};    // solo 模式下的状态内存镜像
-    let multiModeLimitPage = 0;  // multi 模式下补页上限（0=不限制），来自 /api/setup/status
+      // multi 模式下补页上限（0=不限制），来自 /api/setup/status
 
 // ---- PixivBatch facade ----
 window.PixivBatch.state = window.PixivBatch.state || {};

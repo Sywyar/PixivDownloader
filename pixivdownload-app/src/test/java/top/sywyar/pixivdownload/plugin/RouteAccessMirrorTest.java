@@ -163,8 +163,8 @@ class RouteAccessMirrorTest {
 
     @Test
     void legacyRouteFactoriesMapToSessionPolicies() {
-        assertThat(WebRouteContribution.visitor("/old").accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
-        assertThat(WebRouteContribution.visitorAndInvitedGuest("/old").accessPolicy())
+        assertThat(WebRouteContribution.admin("/old").accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(WebRouteContribution.invitedGuest("/old").accessPolicy())
                 .isEqualTo(AccessPolicy.INVITED_GUEST);
     }
 

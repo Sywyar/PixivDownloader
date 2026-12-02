@@ -9,7 +9,6 @@ import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledSourceDescri
 import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
 import top.sywyar.pixivdownload.plugin.api.web.NavigationPlacements;
-import top.sywyar.pixivdownload.plugin.api.web.StartupRouteContext;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
 import top.sywyar.pixivdownload.plugin.runtime.descriptor.VersionRequirement;
 
@@ -66,7 +65,7 @@ class DownloadWorkbenchContributionTest {
                 "/api/pixiv/user/100/illust-cards",
                 "/api/pixiv/me/illust-bookmarks",
                 "/api/pixiv/me/collection/42/works")) {
-            assertRoute(path, HttpMethod.GET, AccessPolicy.VISITOR);
+            assertRoute(path, HttpMethod.GET, AccessPolicy.ADMIN);
         }
         assertRoute("/api/batch/page", HttpMethod.POST, AccessPolicy.ADMIN);
         assertThat(plugin.routes()).noneMatch(route -> route.pathPattern().startsWith("/api/download/media/"));
@@ -163,7 +162,7 @@ class DownloadWorkbenchContributionTest {
         assertThat(plugin.startupRoutes()).singleElement().satisfies(route -> {
             assertThat(route.path()).isEqualTo("/pixiv-batch.html");
             assertThat(route.order()).isEqualTo(10);
-            assertThat(route.preferredContexts()).containsExactly(StartupRouteContext.MULTI);
+            assertThat(route.preferredContexts()).isEmpty();
         });
         assertThat(plugin.downloadTypes()).singleElement().satisfies(descriptor -> {
             assertThat(descriptor.type()).isEqualTo("illust");

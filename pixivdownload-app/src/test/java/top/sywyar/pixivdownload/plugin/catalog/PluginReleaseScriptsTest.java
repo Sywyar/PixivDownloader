@@ -191,7 +191,7 @@ class PluginReleaseScriptsTest {
 
         assertThat(officialPluginIds).contains("download-workbench");
         assertThat(officialPluginIds).contains("posthog");
-        assertThat(officialPluginIds).contains("multi-mode-decision-survey");
+        assertThat(officialPluginIds).doesNotContain("multi-mode-decision-survey");
         assertThat(officialPluginIds).contains("notification");
         assertThat(officialPluginIds).contains("gui-compose");
         assertThat(generator).contains(
@@ -1430,8 +1430,6 @@ class PluginReleaseScriptsTest {
     void surveyPublisherOwnsPostHogConfigurationAndOfficialProfileActivatesIt() throws Exception {
         assertThat(pluginDescriptor("pixivdownload-plugin-download-workbench"))
                 .contains("plugin.dependencies=posthog?@1.0");
-        assertThat(pluginDescriptor("pixivdownload-plugin-multi-mode-decision-survey"))
-                .contains("plugin.dependencies=posthog@1.0,notification@1.0");
         assertThat(Files.readString(repoRoot().resolve("pixivdownload-plugin-download-workbench")
                 .resolve("src/main/resources/static/pixiv-batch-alt.html"), StandardCharsets.UTF_8))
                 .contains("/pixiv-posthog/pixiv-posthog.js")
@@ -1446,10 +1444,8 @@ class PluginReleaseScriptsTest {
         String rootPom = Files.readString(repoRoot().resolve("pom.xml"), StandardCharsets.UTF_8);
         assertThat(rootPom)
                 .contains("<layout-survey.official-release-enabled>false</layout-survey.official-release-enabled>")
-                .contains("<multi-mode-decision-survey.official-release-enabled>false</multi-mode-decision-survey.official-release-enabled>")
                 .contains("<id>official-surveys</id>")
                 .contains("<layout-survey.official-release-enabled>true</layout-survey.official-release-enabled>")
-                .contains("<multi-mode-decision-survey.official-release-enabled>true</multi-mode-decision-survey.official-release-enabled>")
                 .doesNotContain("<name>pixiv.layout-survey.require-config</name>");
         for (String name : List.of(
                 "package-local.ps1",

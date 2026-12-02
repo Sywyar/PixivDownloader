@@ -45,7 +45,6 @@ import top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.time.EpochMillisNormalizer;
 import top.sywyar.pixivdownload.core.work.WorkActionResult;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
@@ -65,9 +64,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -94,7 +91,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
     private final ArtworkDownloadHistory artworkDownloadHistory;
     private final ArtworkDownloadLookup artworkDownloadLookup;
     private final ArtworkDownloadStatistics artworkDownloadStatistics;
-    private final VisitorDownloadQuotaService visitorDownloadQuotaService;
     private final PixivImageDownloader pixivImageDownloader;
     private final TaskScheduler taskScheduler;
     private final InteractiveDownloadExecutionLane interactiveDownloadExecutionLane;
@@ -124,7 +120,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                    ArtworkDownloadHistory artworkDownloadHistory,
                                    ArtworkDownloadLookup artworkDownloadLookup,
                                    ArtworkDownloadStatistics artworkDownloadStatistics,
-                                   @Nullable VisitorDownloadQuotaService visitorDownloadQuotaService,
                                    PixivImageDownloader pixivImageDownloader,
                                    @Qualifier("downloadWorkbenchTaskScheduler")
                                    TaskScheduler taskScheduler,
@@ -148,7 +143,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         this.artworkDownloadHistory = artworkDownloadHistory;
         this.artworkDownloadLookup = artworkDownloadLookup;
         this.artworkDownloadStatistics = artworkDownloadStatistics;
-        this.visitorDownloadQuotaService = visitorDownloadQuotaService;
         this.pixivImageDownloader = pixivImageDownloader;
         this.taskScheduler = taskScheduler;
         this.interactiveDownloadExecutionLane = interactiveDownloadExecutionLane;
@@ -421,10 +415,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
 
             ensureNotCancelled(status);
 
-            // 多人模式：记录已下载的文件夹（用于配额超出时打包）；部分失败时已落盘的文件同样要纳入打包/清理
-            if (!stageReplacement && userUuid != null && visitorDownloadQuotaService != null && successCount.get() > 0) {
-                visitorDownloadQuotaService.recordFolder(userUuid, downloadPath);
-            }
 
             int expectedCount = animation ? 1 : requestedCount;
             if (successCount.get() < expectedCount) {
@@ -486,8 +476,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             }
             completedAttempt = true;
             rebuild.completed();
-            if (stageReplacement && userUuid != null && visitorDownloadQuotaService != null)
-                visitorDownloadQuotaService.recordFolder(userUuid, downloadPath);
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
 
             ensureNotCancelled(status);

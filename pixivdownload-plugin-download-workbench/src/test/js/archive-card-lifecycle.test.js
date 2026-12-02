@@ -31,7 +31,7 @@ function runtime(variant, loadCore = false) {
         'ac-dl-btn', 'ac-countdown', 'abDockBody', 'admin-pack-btn']) {
         roots.push(Object.assign(node(), {id}));
     }
-    for (const id of ['abArchiveBox', 'abQuotaBox']) {
+    for (const id of ['abArchiveBox']) {
         get('abDockBody').appendChild(Object.assign(node(), {id}));
     }
     function timer(callback, delay, repeat) {
@@ -63,12 +63,12 @@ function runtime(variant, loadCore = false) {
     run("let state = {queue: []};");
     if (!loadCore) run("const BASE = '';");
     const html = fs.readFileSync(path.join(resources, variant === 'alt' ? 'pixiv-batch-alt.html' : 'pixiv-batch.html'), 'utf8');
-    const names = ['batch-archive.js', 'queue-display.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-engine.js', 'batch-download-quota.js'];
+    const names = ['batch-archive.js', 'queue-display.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-engine.js', 'batch-admin-archive.js'];
     if (loadCore) names.push('batch-core.js');
     for (const [, id, key] of html.matchAll(/id="(ac-[^"]+)" data-i18n="([^"]+)"/g)) {
         if (get(id)) get(id).dataset.i18n = key;
     }
-    run("const dockState = {archive:null, quota:{enabled:false}};");
+    run("const dockState = {archive:null};");
     for (const [, file] of html.matchAll(/<script src="\/([^"]+)"/g)) {
         if (names.includes(path.basename(file))) run(fs.readFileSync(path.join(resources, file), 'utf8'));
     }
@@ -110,20 +110,8 @@ function runtime(variant, loadCore = false) {
     };
 }
 
-test('alt：配额刷新和归档状态切换复用控件，失效时撤销下载链接', () => {
+test('alt：归档状态切换复用控件，失效时撤销下载链接', () => {
     const r = runtime('alt');
-    r.run('Object.assign(dockState.quota, {enabled:true, artworksUsed:1, maxArtworks:10, resetSeconds:0})');
-    r.context.renderQuotaBar();
-    const quota = r.get('abQuotaBox'), bar = quota.querySelector('.ab-mini-prog-bar');
-    const fill = quota.querySelector('.ab-mini-prog-fill');
-    for (const used of [7, 9, 2]) {
-        r.run(`Object.assign(dockState.quota, {artworksUsed:${used}, resetSeconds:10})`);
-        r.context.renderQuotaBar();
-        assert.equal(quota.querySelector('.ab-mini-prog-bar'), bar);
-        assert.equal(quota.querySelector('.ab-mini-prog-fill'), fill);
-        assert.equal(bar['aria-valuenow'], String(used * 10));
-    }
-    assert.equal(fill.className, 'ab-mini-prog-fill');
     r.show('token', 60, false);
     const archive = r.get('abArchiveBox'), link = archive.querySelector('a');
     const note = archive.querySelector('.ab-archive-note');

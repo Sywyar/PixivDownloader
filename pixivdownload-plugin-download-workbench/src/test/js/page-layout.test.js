@@ -112,8 +112,6 @@ for (const variant of ['classic', 'alternate']) {
         requests[4].resolve({ok: true});
         await logout;
         assert.equal(context.location.href, '/pixiv-batch.html');
-        vm.runInContext("appMode = 'multi'", context);
-        await context.flushServerState();
         assert.equal(requests.length, 5);
     });
 }

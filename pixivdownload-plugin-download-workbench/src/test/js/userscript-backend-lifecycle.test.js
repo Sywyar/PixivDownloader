@@ -27,17 +27,16 @@ test('单作品面板重建后，旧后端查询不能覆盖当前状态', async
         document, serverBase: 'http://localhost:8101',
         getPageTarget: () => ({kind: 'illust', id: '123'}),
         GM_getValue: (_key, fallback) => fallback,
-        t: key => key, quotaInfo: {enabled: false},
+        t: key => key,
         KEY_SKIP_HISTORY: 'history', KEY_VERIFY_HISTORY_FILES: 'verify',
         KEY_BOOKMARK_AFTER_DL: 'bookmark', KEY_REDOWNLOAD_DELETED: 'deleted', KEY_NOVEL_FORMAT: 'format',
         VERIFY_HISTORY_FILES_TOOLTIP: 'verify',
         downloadImages() {}, buildLangSwitcher: () => document.createElement('select'),
         mountUserscriptDownloadOptions() {}, applySinglePanelCollapsed() {},
-        singleArchiveMonitor: {snapshot: () => null},
         checkBackendStatus: () => new Promise(resolve => pending.push(resolve))
     });
     vm.runInContext(singleSource.slice(singleSource.indexOf('    function createDownloadUI()'),
-        singleSource.indexOf('    function renderSingleQuotaBar()')), context);
+        singleSource.indexOf('    function applySinglePanelCollapsed()')), context);
     context.createDownloadUI();
     context.createDownloadUI();
     pending[1](true);
@@ -56,17 +55,17 @@ test('单作品面板重建后，旧后端查询不能覆盖当前状态', async
 
 for (const file of batchFiles) {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
-    test(`${file}：小说提交遇到损坏响应时结算失败，保留鉴权与配额结果`, async () => {
+    test(`${file}：小说提交遇到损坏响应时结算失败，保留鉴权和限流错误`, async () => {
         for (const [status, responseText, outcome] of [
             [500, 'null', 'failed'], [429, 'null', 'failed'],
             [200, '<html>error</html>', 'failed'], [200, '[]', 'failed'],
             [200, 'null', 'failed'], [200, '{"ok":true}', 'success'],
-            [401, 'null', 'unauthorized'], [429, '{"quotaExceeded":true}', 'quota']
+            [401, 'null', 'unauthorized'], [429, '{"message":"queue full"}', 'failed']
         ]) {
             const requests = [];
             let unauthorized = false, settled = false, actual;
             const context = vm.createContext({
-                URL, serverBase: 'http://localhost:8101', userUUID: null,
+                URL, serverBase: 'http://localhost:8101',
                 GM_xmlhttpRequest: request => requests.push(request),
                 t: key => key, handleUnauthorized: () => { unauthorized = true; }
             });
@@ -75,7 +74,7 @@ for (const file of batchFiles) {
                 source.indexOf('    // >>> SHARED:sse-manager.js')) + '\nthis.api = Api;', context);
             const operation = context.api.sendNovelDownloadRequest({novelId: 123}).then(
                 () => { actual = 'success'; },
-                error => { actual = error.quotaData?.quotaExceeded ? 'quota' : 'failed'; }
+                () => { actual = 'failed'; }
             ).finally(() => { settled = true; });
             assert.doesNotThrow(() => requests[0].onload({status, responseText}));
             await flush();
@@ -98,8 +97,8 @@ function queueHarness(file, api) {
     }, {get: (target, key) => target[key] || (() => {})});
     const context = vm.createContext({
         URL, console, AbortController, DOMException, setTimeout, clearTimeout, setInterval, clearInterval,
-        CONFIG: {STATUS_TIMEOUT_MS: 300000}, serverBase: 'http://localhost:8101', username: 'test', userUUID: null,
-        quotaInfo: {enabled: false}, GM_getValue: (_key, fallback) => fallback,
+        CONFIG: {STATUS_TIMEOUT_MS: 300000}, serverBase: 'http://localhost:8101', username: 'test',
+        GM_getValue: (_key, fallback) => fallback,
         GM_setValue() {}, GM_deleteValue() {}, confirm: () => true, alert() {},
         t: key => key, buildForwardMetaJson: () => null,
         UserscriptDownloadOptions: {matches: () => true, other: async () => ({}), text: key => key},
@@ -115,7 +114,7 @@ function queueHarness(file, api) {
     });
     vm.runInContext(fs.readFileSync(path.join(root, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
     vm.runInContext(source.slice(source.indexOf('    class DownloadManager {'),
-        source.indexOf('    // >>> SHARED:archive-monitor.js')) + '\nthis.Manager = DownloadManager;', context);
+        source.indexOf('    class UI {')) + '\nthis.Manager = DownloadManager;', context);
     const manager = new context.Manager(ui);
     manager.queue = [{id: '123', novelId: '123', title: 'test', status: 'idle'}];
     return {manager, calls, context};
@@ -126,7 +125,7 @@ function apiHarness(file) {
     let unauthorized = false, aborted = 0;
     const context = vm.createContext({
         URL,
-        serverBase: 'http://localhost:8101', userUUID: null,
+        serverBase: 'http://localhost:8101',
         CONFIG: {BACKEND_URL: 'http://localhost:8101/api/download/pixiv'},
         GM_xmlhttpRequest: request => {
             requests.push(request);
@@ -146,7 +145,7 @@ function apiHarness(file) {
 test('单作品脚本的插画和小说请求使用单作品目录模式', async () => {
     const requests = [];
     const context = vm.createContext({
-        URL, console, serverBase: 'http://localhost:8101', userUUID: null,
+        URL, console, serverBase: 'http://localhost:8101',
         getBackendURL: () => 'http://localhost:8101/api/download/pixiv',
         getNovelId: () => '42', checkBackendStatus: async () => true,
         getNovelMeta: async () => ({fetchToken: 'fetch-ticket'}),
@@ -154,7 +153,7 @@ test('单作品脚本的插画和小说请求使用单作品目录模式', async
         GM_getValue: (_key, fallback) => fallback,
         GM_xmlhttpRequest: request => requests.push(request),
         UserscriptDownloadOptions: {matches: () => true, other: async () => ({}), text: key => key},
-        quotaInfo: {enabled: false}, createDownloadUI() {}, alert() {}, t: key => key
+        createDownloadUI() {}, alert() {}, t: key => key
     });
     vm.runInContext(singleSource.slice(singleSource.indexOf('    async function sendDownloadRequest('),
         singleSource.indexOf('    // 检查后端服务状态', singleSource.indexOf('    async function sendDownloadRequest('))), context);
@@ -179,19 +178,14 @@ for (const file of batchFiles) {
         const r = apiHarness(file);
         r.context.serverBase = 'https://downloads.example:8443/pixiv';
         r.context.CONFIG.BACKEND_URL = r.context.serverBase + '/api/download/pixiv';
-        r.context.CONFIG.QUOTA_INIT_URL = r.context.serverBase + '/api/quota/init';
         const novel = r.context.api.sendNovelDownloadRequest({novelId: 42});
         assert.equal(r.requests[0].headers.Origin, 'https://downloads.example:8443');
         r.requests[0].onload({status: 200, responseText: '{}'});
         await novel;
-        const quota = r.context.api.initQuota();
-        assert.equal(r.requests[1].headers.Origin, 'https://downloads.example:8443');
-        r.requests[1].onload({status: 200, responseText: '{}'});
-        await quota;
-        const clear = r.context.api.clearQueue('http://[::1]:8101/api/download/queue/clear', 'old-owner');
-        assert.equal(r.requests[2].headers.Origin, 'http://[::1]:8101');
-        assert.equal(r.requests[2].headers['X-User-UUID'], 'old-owner');
-        r.requests[2].onload({status: 200});
+        const clear = r.context.api.clearQueue('http://[::1]:8101/api/download/queue/clear');
+        assert.equal(r.requests[1].headers.Origin, 'http://[::1]:8101');
+        assert.equal(r.requests[1].headers['X-User-UUID'], undefined);
+        r.requests[1].onload({status: 200});
         await clear;
     });
 }
@@ -397,18 +391,17 @@ for (const file of batchFiles) {
     });
 }
 
-test('单作品小说下载拒绝损坏响应，且不消耗本地配额或显示提交成功', async () => {
+test('单作品小说下载拒绝损坏响应，且不显示提交成功', async () => {
     for (const [status, responseText, outcome] of [
         [500, 'null', 'failed'], [429, 'null', 'failed'],
         [200, '<html>error</html>', 'failed'], [200, '[]', 'failed'],
         [200, 'null', 'failed'], [200, '{"message":"queued"}', 'success'],
-        [401, 'null', 'unauthorized'], [429, '{"quotaExceeded":true}', 'quota']
+        [401, 'null', 'unauthorized'], [429, '{"message":"queue full"}', 'failed']
     ]) {
         const requests = [], alerts = [];
-        let settled = false, unauthorized = false, quotaShown = false, rebuilt = false;
-        const quotaInfo = {enabled: true, artworksUsed: 2, maxArtworks: 10};
+        let settled = false, unauthorized = false, rebuilt = false;
         const context = vm.createContext({
-            URL, serverBase: 'http://localhost:8101', userUUID: null, quotaInfo,
+            URL, serverBase: 'http://localhost:8101',
             getNovelId: () => '123', checkBackendStatus: async () => true,
             getNovelMeta: async () => ({}),
             GM_getValue: (_key, fallback) => fallback,
@@ -417,7 +410,6 @@ test('单作品小说下载拒绝损坏响应，且不消耗本地配额或显�
             UserscriptDownloadOptions: {matches: () => true, other: async () => ({}), text: key => key},
             t: key => key, alert: message => alerts.push(message), console: {warn() {}, error() {}},
             handleUnauthorized: () => { unauthorized = true; },
-            showQuotaExceededUI: () => { quotaShown = true; },
             createDownloadUI: () => { rebuilt = true; }
         });
         vm.runInContext(singleSource.slice(singleSource.indexOf('    async function downloadNovel()'),
@@ -430,22 +422,20 @@ test('单作品小说下载拒绝损坏响应，且不消耗本地配额或显�
         assert.equal(settled, true, '响应回调不得遗留未结算的下载请求');
         await operation;
         assert.equal(rebuilt, outcome === 'success');
-        assert.equal(quotaInfo.artworksUsed, outcome === 'success' ? 3 : 2);
         assert.equal(alerts.includes('single.alert.download-submitted'), outcome === 'success');
         assert.equal(alerts.includes('single.alert.download-failed'), ['failed', 'unauthorized'].includes(outcome));
         assert.equal(unauthorized, outcome === 'unauthorized');
-        assert.equal(quotaShown, outcome === 'quota');
     }
 });
 
-test('单作品插画按 HTTP 状态处理登录失败，并保留成功与配额响应', async () => {
+test('单作品插画按 HTTP 状态处理登录失败，并保留成功和限流响应', async () => {
     for (const [status, responseText, outcome] of [
         [401, '<html>login</html>', 'unauthorized'], [200, 'null', 'failed'],
-        [200, '{"success":true}', 'success'], [429, '{"quotaExceeded":true}', 'quota']
+        [200, '{"success":true}', 'success'], [429, '{"message":"queue full"}', 'failed']
     ]) {
         let request, unauthorized = false;
         const context = vm.createContext({
-            URL, userUUID: null, getBackendURL: () => 'http://localhost:8101/api/download/pixiv',
+            URL, getBackendURL: () => 'http://localhost:8101/api/download/pixiv',
             UserscriptDownloadOptions: {other: async () => ({}), text: key => key},
             GM_xmlhttpRequest: options => { request = options; },
             handleUnauthorized: () => { unauthorized = true; }, t: key => key
@@ -453,7 +443,7 @@ test('单作品插画按 HTTP 状态处理登录失败，并保留成功与配�
         vm.runInContext(singleSource.slice(singleSource.indexOf('    async function sendDownloadRequest('),
             singleSource.indexOf('    // 检查后端服务状态')), context);
         const result = context.sendDownloadRequest('123', 'title', [], {}).then(
-            () => 'success', error => error.quotaData?.quotaExceeded ? 'quota' : 'failed');
+            () => 'success', () => 'failed');
         await flush();
         assert.equal(request.headers.Origin, 'http://localhost:8101');
         request.onload({status, responseText});
@@ -462,31 +452,10 @@ test('单作品插画按 HTTP 状态处理登录失败，并保留成功与配�
     }
 });
 
-for (const file of batchFiles) {
-    test(`${file}：旧自动打包回执不能覆盖清空或服务器切换后的状态`, async () => {
-        for (const replace of ['clear', 'server']) {
-            const {manager, context, calls} = queueHarness(file);
-            let request;
-            context.userUUID = null;
-            context.GM_xmlhttpRequest = options => { request = options; };
-            const pack = manager._autoPackAfterQueue();
-            assert.equal(request.method, 'POST');
-            assert.equal(request.headers.Origin, 'http://localhost:8101');
-            if (replace === 'clear') await manager.stopAndClear(true);
-            else context.serverBase = 'http://localhost:8102';
-            const statuses = calls.statuses.length;
-            request.onload({status: 200, responseText: '{"archiveToken":"old"}'});
-            await pack;
-            assert.equal(calls.statuses.length, statuses);
-        }
-    });
-}
-
 for (const file of batchFiles.slice(1)) {
     test(`${file}：清空后的系列合订回执不再更新当前队列`, async () => {
         const {manager, context, calls} = queueHarness(file);
         let request;
-        context.userUUID = null;
         context.GM_xmlhttpRequest = options => { request = options; };
         manager.globalSettings.mergeNovelSeries = true;
         manager.queue[0] = {kind: 'novel', status: 'completed', seriesId: 42};
@@ -501,16 +470,14 @@ for (const file of batchFiles.slice(1)) {
 }
 
 for (const file of batchFiles) {
-    test(`${file}：排队的清空命令保持发起时的后端与用户身份`, async () => {
+    test(`${file}：排队的清空命令保持发起时的后端地址`, async () => {
         const backend = apiHarness(file);
-        backend.context.userUUID = 'first-owner';
         Object.defineProperty(backend.context.CONFIG, 'CLEAR_QUEUE_URL', {
             get: () => backend.context.serverBase + '/api/download/queue/clear'
         });
         const {manager, context} = queueHarness(file, {
             clearQueue: (...args) => backend.context.api.clearQueue(...args)
         });
-        context.userUUID = 'first-owner';
         Object.defineProperty(context.CONFIG, 'CLEAR_QUEUE_URL', {
             get: () => context.serverBase + '/api/download/queue/clear'
         });
@@ -518,11 +485,10 @@ for (const file of batchFiles) {
         manager._clearRequest = new Promise(resolve => { release = resolve; });
         await manager.stopAndClear(true);
         context.serverBase = backend.context.serverBase = 'http://localhost:8102';
-        context.userUUID = backend.context.userUUID = 'second-owner';
         release();
         await flush();
         assert.equal(backend.requests[0].url, 'http://localhost:8101/api/download/queue/clear');
-        assert.equal(backend.requests[0].headers['X-User-UUID'], 'first-owner');
+        assert.equal(backend.requests[0].headers['X-User-UUID'], undefined);
         backend.requests[0].onload({status: 200});
         await manager._clearRequest;
     });
@@ -586,7 +552,6 @@ test('返回同一用户页保留活动队列，换用户后旧名称不能覆�
     context.manager = manager;
     context.ui = manager.ui;
     context.getCurrentUserId = () => uid;
-    context.maybeInitQuota = () => {};
     context.Api.getUserMeta = id => new Promise(resolve => pending.push({id, resolve}));
     context.setInterval = fn => { tick = fn; };
     context.console = {log() {}, warn() {}};
@@ -842,9 +807,9 @@ test('新服务器作品忽略旧 SSE 同名事件，仍可通过状态补查完
 test('单作品小说切换服务器后不提交旧票据，旧响应不触发新地址的登录或配额状态', async () => {
     for (const phase of ['options', 'response']) {
         let finishOptions, unauthorized = false;
-        const requests = [], alerts = [], quotaInfo = {enabled: true, artworksUsed: 2, maxArtworks: 10};
+        const requests = [], alerts = [];
         const context = vm.createContext({
-            URL, serverBase: 'http://localhost:8101', userUUID: null, quotaInfo,
+            URL, serverBase: 'http://localhost:8101',
             getNovelId: () => '123', checkBackendStatus: async () => true,
             getNovelMeta: async () => ({fetchToken: 'old-ticket'}),
             GM_getValue: (_key, fallback) => fallback,
@@ -869,7 +834,6 @@ test('单作品小说切换服务器后不提交旧票据，旧响应不触发�
             requests[0].onload({status: 401, responseText: 'null'});
         } else assert.equal(requests.length, 0);
         await operation;
-        assert.equal(quotaInfo.artworksUsed, 2);
         assert.equal(unauthorized, false);
         assert.equal(alerts.includes('single.alert.download-submitted'), false);
         assert.equal(alerts.includes('single.alert.download-failed'), true);
@@ -881,7 +845,7 @@ test('单作品插画准备或等待回执时换址，不向新地址提交或�
         let finishOptions, unauthorized = false, url = 'http://localhost:8101/api/download/pixiv';
         const requests = [];
         const context = vm.createContext({
-            URL, userUUID: null, getBackendURL: () => url,
+            URL, getBackendURL: () => url,
             UserscriptDownloadOptions: {text: key => key, other: () => new Promise(resolve => { finishOptions = resolve; })},
             GM_xmlhttpRequest: request => requests.push(request),
             handleUnauthorized: () => { unauthorized = true; }, t: key => key

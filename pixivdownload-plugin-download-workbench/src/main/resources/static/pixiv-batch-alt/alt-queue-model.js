@@ -269,7 +269,7 @@ function saveQueue() {
         return serialized;
     };
     // 单人模式在现有保存或同步读取时物化；替换和删除自然释放尚未序列化的队列引用。
-    storeSet(storageKey(), appMode === 'solo' ? {toJSON: serialize, toString: serialize} : serialize());
+    storeSet(storageKey(), {toJSON: serialize, toString: serialize});
 }
 
 function loadQueueForMode() {

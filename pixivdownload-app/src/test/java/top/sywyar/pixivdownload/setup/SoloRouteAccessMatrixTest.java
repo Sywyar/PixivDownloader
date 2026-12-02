@@ -32,7 +32,7 @@ class SoloRouteAccessMatrixTest {
     @Test
     void checksDeclaredRoutesFromRemoteClient() throws Exception {
         var modules = List.of("ai", "mail", "push", "tts", "gallery", "gallery-tools", "novel", "notification",
-                "download-workbench", "translation", "page-editor", "captcha", "multi-mode-decision-survey",
+                "download-workbench", "translation", "page-editor", "captcha",
                 "posthog", "pixiv-content", "pixiv-batch-downloader-import");
         BusinessProgramAuthorizationTest.withRoutes(modules, (loader, features) -> {
             var plugins = new PluginRegistry(features);

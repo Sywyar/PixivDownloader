@@ -641,11 +641,6 @@
         }
 
         html[data-theme="dark"] .card,
-        html[data-theme="dark"] #quota-bar {
-            background: var(--surface);
-            color: var(--text);
-            box-shadow: 0 1px 10px var(--shadow-heavy);
-        }
 
         html[data-theme="dark"] .card-title,
         html[data-theme="dark"] .setting-item label,
@@ -667,9 +662,6 @@
         html[data-theme="dark"] .search-fill-note,
         html[data-theme="dark"] .search-spinner,
         html[data-theme="dark"] .search-pagination .pg-info,
-        html[data-theme="dark"] #quota-bar .qb-reset {
-            color: var(--muted-2);
-        }
 
         html[data-theme="dark"] input:not([type=checkbox]):not([type=radio]),
         html[data-theme="dark"] textarea,
@@ -758,9 +750,6 @@
         }
 
         html[data-theme="dark"] .prog-bg,
-        html[data-theme="dark"] #quota-bar .qb-fill-bg {
-            background: var(--progress-bg);
-        }
 
         html[data-theme="dark"] #archive-card {
             background: var(--warning-bg);

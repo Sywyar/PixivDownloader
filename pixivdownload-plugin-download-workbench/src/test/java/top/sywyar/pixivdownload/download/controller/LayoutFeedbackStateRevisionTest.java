@@ -1,30 +1,17 @@
 package top.sywyar.pixivdownload.download.controller;
 
-import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
-import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -53,12 +40,12 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
     @Test
     @DisplayName("正常响应 revision 是 JavaScript 安全整数")
     void responseRevisionIsSafeInteger() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.revision").value(1));
-        mockMvc(SOLO).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        mockMvc().perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.revision").value(1));
     }
@@ -73,7 +60,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
         LayoutFeedbackStateStore store = new LayoutFeedbackStateStore(
                 new LayoutFeedbackStateFiles(stateDir()));
 
-        MvcResult result = mockMvc(SOLO, store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        MvcResult result = mockMvc(store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
                 .andExpect(status().isOk())
@@ -94,7 +81,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
                 new LayoutFeedbackStateFiles(stateDir()));
         String before = Files.readString(file, StandardCharsets.UTF_8);
 
-        mockMvc(SOLO, store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc(store, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("record_seen", SURVEY_ID,
                                 List.of("pixiv-batch-landscape"))))
@@ -120,7 +107,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
         LayoutFeedbackStateStore store = new LayoutFeedbackStateStore(
                 new LayoutFeedbackStateFiles(stateDir()));
 
-        mockMvc(SOLO, store, null).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        mockMvc(store, null).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(true))
                 .andExpect(jsonPath("$.stateAvailable").value(true))
@@ -139,7 +126,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
     @Test
     @DisplayName("合法动作不再返回 409（重复 submitted 是幂等 no-op，200 且 revision 不变）")
     void legalCommandsNeverReturn409() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
@@ -157,7 +144,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
     @Test
     @DisplayName("变化返回 200 且 revision +1；no-op 200 且 revision 不变")
     void revisionIncrementsOnChangeOnly() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
@@ -179,7 +166,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
     @Test
     @DisplayName("旧 Survey 的 GET 返回 status=null / canShow=true，seenLayouts 继续返回")
     void otherSurveyStateIsNullButSeenKept() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("record_seen", SURVEY_ID,
@@ -211,7 +198,7 @@ class LayoutFeedbackStateRevisionTest extends LayoutFeedbackStateControllerTestS
         Files.createDirectory(file);
         LayoutFeedbackStateStore store = new LayoutFeedbackStateStore(
                 new LayoutFeedbackStateFiles(stateDir()));
-        MockMvc mockMvc = mockMvc(SOLO, store, null);
+        MockMvc mockMvc = mockMvc(store, null);
 
         mockMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())

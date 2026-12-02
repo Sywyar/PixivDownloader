@@ -30,7 +30,6 @@ import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateEntry;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateSnapshot;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
 import java.io.ByteArrayOutputStream;
@@ -45,10 +44,9 @@ import java.util.Locale;
  * 调查作用域匿名身份、稳定提交 UUID 与权威展示视图（status / canShow / retryAfterMs / seenLayouts），
  * {@code POST /api/layout-feedback/state} 接收动作式命令并持久化到
  * {@code state/download-workbench/layout-feedback-state.json}（无 CAS：合法命令一律 200）。
- * solo 模式启用服务端状态；multi 模式的 GET 只返回安装作用域身份与稳定提交 UUID，
- * 不触发 Store 加载或状态文件读写，POST 仍在读取 body 前返回 403。
+ * 反馈状态由服务端持久化。
  *
- * <p>POST 处理顺序固定为：模式检查 → query surveyId 校验（缺失由 Controller 自行返回
+ * <p>POST 处理顺序固定为：query surveyId 校验（缺失由 Controller 自行返回
  * 400）→ Content-Type 校验（null / 非 JSON / 非法字符串一律 415，读取 body 之前）→
  * Content-Length 前置限制 → 有界读取 body → 严格 JSON 解析（未知字段包括旧协议的
  * expectedRevision 一律 400）→ DTO 校验 → query / body surveyId 一致性 → Store degraded
@@ -76,23 +74,19 @@ public class LayoutFeedbackStateController {
             .readerFor(LayoutFeedbackCommandRequest.class);
 
     private final LayoutFeedbackStateStore store;
-    private final ApplicationModeProvider applicationModeProvider;
     private final InstallIdentityProvider installIdentityProvider;
     private final Clock clock;
 
     public LayoutFeedbackStateController(LayoutFeedbackStateStore store,
-                                         ApplicationModeProvider applicationModeProvider,
                                          InstallIdentityProvider installIdentityProvider) {
-        this(store, applicationModeProvider, installIdentityProvider, Clock.systemUTC());
+        this(store, installIdentityProvider, Clock.systemUTC());
     }
 
     /** 测试可注入固定 {@link Clock}；生产构造使用 {@link Clock#systemUTC()}。 */
     LayoutFeedbackStateController(LayoutFeedbackStateStore store,
-                                  ApplicationModeProvider applicationModeProvider,
                                   InstallIdentityProvider installIdentityProvider,
                                   Clock clock) {
         this.store = store;
-        this.applicationModeProvider = applicationModeProvider;
         this.installIdentityProvider = installIdentityProvider;
         this.clock = clock;
     }
@@ -105,9 +99,6 @@ public class LayoutFeedbackStateController {
             @RequestParam(value = "surveyId", required = false) String surveyId) {
         if (!LayoutFeedbackIdentityDeriver.isValidSurveyId(surveyId)) {
             return statusResponse(HttpStatus.BAD_REQUEST);
-        }
-        if (!isSolo()) {
-            return jsonResponse(HttpStatus.OK, buildIdentityOnlyResponse(surveyId));
         }
         // 同一个请求只读取一次服务端时钟；时钟源返回负值（墙钟回拨 / 异常）按 0 处理。
         // 服务端独立判断 snooze 是否到期，浏览器不参与解释任何服务端绝对时间点。
@@ -128,10 +119,6 @@ public class LayoutFeedbackStateController {
             HttpServletRequest request,
             @Parameter(required = true, schema = @Schema(pattern = "^[A-Za-z0-9_-]{8,128}$"))
             @RequestParam(value = "surveyId", required = false) String surveyId) {
-        // 1. 模式检查：multi 在任何 Store / 身份 / body 读取之前返回 403。
-        if (!isSolo()) {
-            return statusResponse(HttpStatus.FORBIDDEN);
-        }
         // 2. 校验 query surveyId（required=false 让缺失值进入 Controller，
         //    由这里统一返回带 no-store 的 400，而不是由 Spring 生成）。
         if (!LayoutFeedbackIdentityDeriver.isValidSurveyId(surveyId)) {
@@ -291,10 +278,6 @@ public class LayoutFeedbackStateController {
         return !key.isEmpty();
     }
 
-    private boolean isSolo() {
-        return "solo".equals(applicationModeProvider.getMode());
-    }
-
     /**
      * 受控读取请求体：
      * <ol>
@@ -362,22 +345,6 @@ public class LayoutFeedbackStateController {
                 view.canShow(),
                 view.retryAfterMs(),
                 seenLayouts);
-    }
-
-    private LayoutFeedbackStateResponse buildIdentityOnlyResponse(String surveyId) {
-        String scopedIdentity = LayoutFeedbackIdentityDeriver.deriveScopedIdentity(
-                surveyId, installIdentityProvider.get());
-        return new LayoutFeedbackStateResponse(
-                true,
-                false,
-                scopedIdentity,
-                LayoutFeedbackIdentityDeriver.deriveSubmissionId(
-                        surveyId, LayoutFeedbackIdentityDeriver.CAMPAIGN_VERSION, scopedIdentity),
-                0L,
-                null,
-                false,
-                0L,
-                List.of());
     }
 
     /** 带 JSON body 的统一响应：一律 no-store。 */

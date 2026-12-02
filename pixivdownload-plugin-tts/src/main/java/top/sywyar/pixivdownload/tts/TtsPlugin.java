@@ -64,10 +64,10 @@ public class TtsPlugin implements PixivFeaturePlugin {
     @Override
     public List<WebRouteContribution> routes() {
         return List.of(
-                WebRouteContribution.visitorAndInvitedGuest("/api/tts/edge/voices").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("voices.read", "permission.voices.read"))),
-                WebRouteContribution.visitorAndInvitedGuest("/api/tts/edge/synthesize").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("synthesize", "permission.synthesize"))),
-                WebRouteContribution.visitorAndInvitedGuest("/api/tts/**"),
-                WebRouteContribution.visitorAndInvitedGuest("/pixiv-tts/**"));
+                WebRouteContribution.invitedGuest("/api/tts/edge/voices").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("voices.read", "permission.voices.read"))),
+                WebRouteContribution.invitedGuest("/api/tts/edge/synthesize").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("synthesize", "permission.synthesize"))),
+                WebRouteContribution.invitedGuest("/api/tts/**"),
+                WebRouteContribution.invitedGuest("/pixiv-tts/**"));
     }
 
     @Override

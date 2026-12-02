@@ -3,8 +3,6 @@ package top.sywyar.pixivdownload.novel.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.extensions.ExtensionProperty;
 import io.swagger.v3.oas.annotations.extensions.Extension;
-import io.swagger.v3.oas.annotations.links.Link;
-import io.swagger.v3.oas.annotations.links.LinkParameter;
 import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
 
@@ -25,12 +23,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessDecision;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaReservation;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.core.work.WorkActionResult;
 import top.sywyar.pixivdownload.core.work.model.WorkRestriction;
@@ -46,11 +39,8 @@ import top.sywyar.pixivdownload.novel.export.NovelMergeService;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadCommand;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadRequest;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadRequestFactory;
-import top.sywyar.pixivdownload.novel.response.NovelAlreadyDownloadedResponse;
 import top.sywyar.pixivdownload.novel.response.NovelDownloadResponse;
 import top.sywyar.pixivdownload.novel.response.NovelErrorResponse;
-import top.sywyar.pixivdownload.novel.response.NovelProxyRateLimitResponse;
-import top.sywyar.pixivdownload.novel.response.NovelQuotaExceededResponse;
 import top.sywyar.pixivdownload.novel.schedule.PixivNovelMetadata;
 import top.sywyar.pixivdownload.novel.translation.NovelAutoTranslateService;
 import top.sywyar.pixivdownload.novel.translation.NovelTranslationService;
@@ -60,7 +50,6 @@ import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentity;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.translation.api.NovelTranslationOperations;
 import top.sywyar.pixivdownload.web.LocalRequestTrust;
 
@@ -79,7 +68,7 @@ import java.util.Set;
  * 由 {@link PluginManagedBean} 排除出根包扫描、经 {@code NovelPluginConfiguration} 显式装配，
  * 随小说插件启停（禁用时本控制器不注册、{@code /api/novel/**} 一并 404）；旧址 {@code /api/download/**}
  * 下的小说路径由 {@code NovelDownloadLegacyForwardController} 服务端 forward 至此（懒迁移垫片，同随小说启停）。
- * 访问归属由 {@code NovelPlugin.routes()} 以 {@code AccessPolicy.VISITOR} 声明（multi 游客可下载、走配额；
+ * 访问归属由 {@code NovelPlugin.routes()} 以 {@code AccessPolicy.ADMIN} 声明（multi 游客可下载、走配额；
  * solo 需会话；邀请访客 403），与插画下载 {@code /api/download/pixiv} 对称。
  */
 @HttpApiGroup("novel-downloads")
@@ -96,13 +85,9 @@ public class NovelDownloadController {
     private final NovelGalleryService novelGalleryService;
     private final NovelMergeService novelMergeService;
     private final NovelTranslationService novelTranslationService;
-    private final ApplicationModeProvider applicationModeProvider;
     private final RequestOwnerIdentityResolver requestOwnerIdentityResolver;
-    private final VisitorDownloadQuotaService visitorDownloadQuotaService;
-    private final MultiModeSettings multiModeSettings;
     private final ObjectMapper objectMapper;
     private final PixivAjaxClient pixivAjaxClient;
-    private final PixivProxyAccessPolicy pixivProxyAccessPolicy;
     private final MessageResolver messages;
     private final NovelBrowserFetchTicketStore browserFetchTicketStore;
 
@@ -125,19 +110,14 @@ public class NovelDownloadController {
                                      @HttpApiNullable String retryToken)
             implements ApiErrorResponse {}
 
-    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {NovelDownloadResponse.class, NovelAlreadyDownloadedResponse.class})))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = NovelDownloadResponse.class)))
     @Parameter(name = AcquisitionCredentialResolver.HEADER_NAME, in = ParameterIn.HEADER,
             schema = @Schema(type = "string", maxLength = AcquisitionCredentialResolver.MAX_LENGTH))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = NovelErrorResponse.class)))
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {NovelDownloadController.PathActionResponse.class, NovelErrorResponse.class})))
     @KnownErrorCodes(status = "429", value = "task.queue.full")
-    @ApiResponse(responseCode = "429", links = {
-            @Link(name = "inspectArchive", operationRef = "#/paths/~1api~1archive~1status~1%7Btoken%7D/get",
-                    parameters = @LinkParameter(name = "token", expression = "$response.body#/archiveToken")),
-            @Link(name = "downloadArchive", operationRef = "#/paths/~1api~1archive~1download~1%7Btoken%7D/get",
-                    parameters = @LinkParameter(name = "token", expression = "$response.body#/archiveToken"))
-    }, content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {NovelQuotaExceededResponse.class, NovelProxyRateLimitResponse.class, ApiErrorResponse.Basic.class})))
+    @ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "502", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @Operation(extensions = @Extension(properties = @ExtensionProperty(name = "x-program-alternative", value = "POST /api/download/tasks")))
@@ -153,29 +133,13 @@ public class NovelDownloadController {
         if (command.getOther() == null) {
             command.setOther(new NovelDownloadCommand.Other());
         }
-        String mode = applicationModeProvider.getMode();
-        if ("multi".equals(mode)) {
-            String pdMode = multiModeSettings.getPostDownloadMode();
-            // 软删除的小说文件已不在磁盘，视为未下载放行（是否真正重下由客户端的下载设置决定）
-            if (("never-delete".equals(pdMode) || "timed-delete".equals(pdMode))
-                    && novelDatabase.hasActiveNovel(command.getNovelId())
-                    && novelDownloadService.hasCompleteFiles(command.getNovelId())) {
-                return ResponseEntity.ok(new NovelAlreadyDownloadedResponse(
-                        true, true, messages.get("download.already-downloaded")));
-            }
-        }
-
         RequestOwnerIdentity ownerIdentity = requestOwnerIdentityResolver.resolve(httpRequest);
         boolean isAdmin = requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest);
-        if (!isAdmin) command.getOther().setPathOverflowAction(null);
-        stripUnauthorizedCollectionSelection(command, mode, isAdmin);
-        stripUnauthorizedAutoTranslate(command, mode, isAdmin);
-
-        ResponseEntity<?> proxyDeny = checkPixivFetchAccess(httpRequest, isAdmin);
-        if (proxyDeny != null) {
-            return proxyDeny;
+        if (!isAdmin) {
+            command.getOther().setPathOverflowAction(null);
+            command.getOther().setCollectionId(null);
+            command.getOther().setAutoTranslate(false);
         }
-
         ResolvedDownload resolved;
         try {
             resolved = resolveDownloadRequest(command, httpRequest, ownerIdentity);
@@ -191,29 +155,9 @@ public class NovelDownloadController {
                     messages.get("pixiv.proxy.novel.response.invalid")));
         }
 
-        String userUuid = null;
-        if (!isAdmin && "multi".equals(mode)) {
-            userUuid = ownerIdentity.ownerUuid();
-        }
-        if (userUuid != null && multiModeSettings.isQuotaEnabled()) {
-            VisitorDownloadQuotaReservation check = visitorDownloadQuotaService.checkAndReserve(userUuid, 1);
-            if (!check.allowed()) {
-                String archiveToken = visitorDownloadQuotaService.createArchive(userUuid);
-                return ResponseEntity.status(429).body(new NovelQuotaExceededResponse(
-                        true,
-                        messages.get("download.quota.exceeded"),
-                        archiveToken,
-                        (long) multiModeSettings.getArchiveExpireMinutes() * 60,
-                        check.quotaUnitsUsed(),
-                        check.maxQuotaUnits(),
-                        check.resetSeconds()
-                ));
-            }
-        }
-
         top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt attempt;
         try {
-            attempt = novelDownloadService.submit(null, resolved.request(), userUuid);
+            attempt = novelDownloadService.submit(null, resolved.request(), null);
         } catch (DownloadPathPlan.NeedsAction needed) {
             String retryToken = null;
             var imported = resolved.imported();
@@ -242,20 +186,6 @@ public class NovelDownloadController {
                 .build());
     }
 
-    private ResponseEntity<?> checkPixivFetchAccess(HttpServletRequest request, boolean isAdmin) {
-        PixivProxyAccessDecision decision = pixivProxyAccessPolicy.evaluate(
-                requestOwnerIdentityResolver.resolveExistingOwnerUuid(request).orElse(null), isAdmin);
-        return switch (decision.outcome()) {
-            case ALLOWED -> null;
-            case OWNER_REQUIRED -> ResponseEntity.status(401)
-                    .body(new NovelErrorResponse(decision.errorMessage()));
-            case RATE_LIMITED -> ResponseEntity.status(429)
-                    .header("Retry-After", Long.toString(java.time.Duration.ofHours(decision.windowHours()).toSeconds()))
-                    .body(new NovelProxyRateLimitResponse(
-                            decision.errorMessage(), decision.maxRequests(), decision.windowHours()));
-        };
-    }
-
     private record ResolvedDownload(NovelDownloadRequest request, NovelBrowserFetchTicketStore.ImportedNovel imported) {}
 
     private ResolvedDownload resolveDownloadRequest(
@@ -265,8 +195,7 @@ public class NovelDownloadController {
         String credential = AcquisitionCredentialResolver.resolve(
                 httpRequest.getHeader(AcquisitionCredentialResolver.HEADER_NAME));
         if (command.getFetchToken() != null && !command.getFetchToken().isBlank()) {
-            boolean allowBrowserImport = "solo".equals(applicationModeProvider.getMode())
-                    && LocalRequestTrust.isLocalRequest(
+            boolean allowBrowserImport = LocalRequestTrust.isLocalRequest(
                     httpRequest.getRemoteAddr(),
                     httpRequest.getHeader("Host"),
                     httpRequest.getHeader("X-Forwarded-For"),
@@ -597,23 +526,6 @@ public class NovelDownloadController {
         if (s.failed()) return "download.status.failed";
         if (s.completed()) return "novel.download.status.completed";
         return "novel.download.status.in-progress";
-    }
-
-    private void stripUnauthorizedCollectionSelection(NovelDownloadCommand request, String mode, boolean isAdmin) {
-        NovelDownloadCommand.Other other = request.getOther();
-        if (other == null || other.getCollectionId() == null) return;
-        if ("multi".equals(mode) && !isAdmin) {
-            other.setCollectionId(null);
-        }
-    }
-
-    /** 翻译为 admin-only：multi 模式普通游客的请求一律不触发自动翻译。 */
-    private void stripUnauthorizedAutoTranslate(NovelDownloadCommand request, String mode, boolean isAdmin) {
-        NovelDownloadCommand.Other other = request.getOther();
-        if (other == null || !other.isAutoTranslate()) return;
-        if ("multi".equals(mode) && !isAdmin) {
-            other.setAutoTranslate(false);
-        }
     }
 
     public record NovelDownloadStatusResponse(

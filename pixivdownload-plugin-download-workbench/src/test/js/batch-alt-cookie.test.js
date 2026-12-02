@@ -176,16 +176,15 @@ test('自动保存与 Cookie 保存顺序执行，后续快照保留最新凭据
     assert.equal(h.requests[2].state.pixiv_mode, 'search');
 });
 
-test('浏览器存储拒绝写入时不关闭编辑器，成功保存缺少登录字段时保留警告', async () => {
+test('服务端拒绝写入时不关闭编辑器，成功保存缺少登录字段时保留警告', async () => {
     const h = setup();
-    h.run("appMode = 'multi'");
     const editor = h.open();
     editor.input.value = 'other=test-only';
-    h.context.localStorage.throwOnSet = true;
+    h.context.fetch = async () => ({ok:false, status:503});
     await h.click(editor.save);
     assert.equal(h.modal.open, true);
     assert.equal(h.context.hasPixivCookie(), false);
-    h.context.localStorage.throwOnSet = false;
+    h.context.fetch = async () => ({ok:true});
     await h.click(editor.save);
     assert.equal(h.modal.open, false);
     assert.equal(h.toasts.at(-1)[0], 'warning');
@@ -260,26 +259,19 @@ test('贡献的通用凭据编辑器复用保存完成与失败反馈', async ()
     assert.equal(h.context.getStoredCookie('test-source'), 'test-only-credential');
 });
 
-test('格式写入失败时回滚已写入的 Cookie，保留编辑器草稿并允许重新保存', async () => {
+test('保存失败时保留原 Cookie 与格式，保留编辑器草稿并允许重新保存', async () => {
     const h = setup();
-    h.run("appMode = 'multi'");
-    const storage = h.context.localStorage;
-    storage.setItem('pixiv_cookie', 'PHPSESSID=previous');
-    storage.setItem('pixiv_cookie_fmt', 'header');
+    h.run("serverState = {pixiv_cookie:'PHPSESSID=previous', pixiv_cookie_fmt:'header'}");
     const editor = h.open();
     await h.click(editor.body.querySelector('[data-value="json"]'));
     editor.input.value = '{"PHPSESSID":"new"}';
-    const setItem = storage.setItem.bind(storage);
-    storage.setItem = (key, value) => {
-        if (key === 'pixiv_cookie_fmt' && value === 'json') throw new Error('write denied');
-        setItem(key, value);
-    };
+    h.context.fetch = async () => ({ok:false, status:503});
     await h.click(editor.save);
-    assert.equal(storage.getItem('pixiv_cookie'), 'PHPSESSID=previous');
-    assert.equal(storage.getItem('pixiv_cookie_fmt'), 'header');
+    assert.equal(h.context.getCookie(), 'PHPSESSID=previous');
+    assert.equal(h.context.getCookieFmt(), 'header');
     assert.equal(h.modal.open, true);
     assert.equal(editor.input.value, '{"PHPSESSID":"new"}');
-    storage.setItem = setItem;
+    h.context.fetch = async () => ({ok:true});
     await h.click(editor.save);
     assert.equal(h.modal.open, false);
     assert.equal(h.context.getCookie(), 'PHPSESSID=new');

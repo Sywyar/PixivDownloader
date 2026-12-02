@@ -1,16 +1,4 @@
 'use strict';
-    async function detectMode() {
-        try {
-            const res = await fetch('/api/setup/status');
-            if (res.ok) {
-                const data = await res.json();
-                appMode = data.mode === 'solo' ? 'solo' : 'multi';
-                multiModeLimitPage = Math.max(0, data.multiModeLimitPage ?? 0);
-            }
-        } catch {
-            appMode = 'multi';
-        }
-    }
 
     async function loadServerState() {
         try {
@@ -19,7 +7,7 @@
                 const data = await res.json();
                 serverState = data.state ?? {};
                 try {
-                    window.dispatchEvent(new CustomEvent('pixivbatch:storageloaded', {detail: {mode: appMode}}));
+                    window.dispatchEvent(new CustomEvent('pixivbatch:storageloaded', {detail: {mode: 'solo'}}));
                 } catch {
                 }
             }
@@ -62,4 +50,4 @@
 
 // ---- PixivBatch facade ----
 window.PixivBatch.storage = window.PixivBatch.storage || {};
-window.PixivBatch.storage = Object.assign(window.PixivBatch.storage, { detectMode, storeGet, storeSet, storeRemove, scheduleServerSave, doLogout, loadServerState, detectAuthState });
+window.PixivBatch.storage = Object.assign(window.PixivBatch.storage, {  storeGet, storeSet, storeRemove, scheduleServerSave, doLogout, loadServerState, detectAuthState });

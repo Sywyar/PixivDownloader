@@ -648,12 +648,12 @@ test('官方约稿快捷入口使用其专属 ID 请求而非我的作品请求'
     assert.equal(h.c.run('quickState.total'), 1);
 });
 
-test('批量页码沿用旧页的逆序交换、无效值与访客范围限制', () => {
+test('批量页码沿用旧页的逆序交换与无效值处理', () => {
     const h = harness({});
-    h.c.run("isAdmin=false; appMode='multi'; multiModeLimitPage=3; searchState.startPage=8; searchState.endPage=2");
+    h.c.run("searchState.startPage=8; searchState.endPage=2");
     h.c.normalizeAltBatchRange();
     assert.equal(h.c.run('searchState.startPage'), 2);
-    assert.equal(h.c.run('searchState.endPage'), 4);
+    assert.equal(h.c.run('searchState.endPage'), 8);
     h.c.run("searchState.startPage=0; searchState.endPage=-1");
     h.c.normalizeAltBatchRange();
     assert.equal(h.c.run('searchState.startPage'), 1);

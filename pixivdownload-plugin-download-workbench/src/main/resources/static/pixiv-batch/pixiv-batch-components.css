@@ -801,55 +801,13 @@
         }
 
         /* ---- Quota bar ---- */
-        #quota-bar {
-            display: none;
-            background: var(--fixed-white);
-            border-radius: 8px;
-            box-shadow: 0 1px 4px var(--shadow-md);
-            padding: 10px 16px;
-            margin-bottom: 14px;
-            font-size: 0.75rem;
-            color: var(--heading);
-        }
 
-        #quota-bar .qb-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
 
-        #quota-bar .qb-label {
-            white-space: nowrap;
-        }
 
-        #quota-bar .qb-fill-bg {
-            flex: 1;
-            height: 6px;
-            background: var(--progress-bg);
-            border-radius: 3px;
-            overflow: hidden;
-        }
 
-        #quota-bar .qb-fill {
-            height: 100%;
-            background: var(--brand);
-            border-radius: 3px;
-            transition: width .4s;
-        }
 
-        #quota-bar .qb-fill.warn {
-            background: var(--yellow);
-        }
 
-        #quota-bar .qb-fill.danger {
-            background: var(--danger-bg);
-        }
 
-        #quota-bar .qb-reset {
-            font-size: 0.6875rem;
-            color: var(--muted-2);
-            margin-top: 3px;
-        }
 
         /* ---- Archive card ---- */
         #archive-card {

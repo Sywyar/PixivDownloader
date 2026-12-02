@@ -34,7 +34,6 @@ import top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkAuthorLookup;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadHistory;
@@ -47,7 +46,6 @@ import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
 import top.sywyar.pixivdownload.core.work.service.AuthorObservationService;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
-import top.sywyar.pixivdownload.core.work.service.DownloadPathRejectedException;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataCapture;
 import top.sywyar.pixivdownload.download.request.DownloadRequest;
 import top.sywyar.pixivdownload.download.web.LocalizedException;
@@ -95,8 +93,6 @@ class ArtworkDownloadExecutorTest {
     private ArtworkDownloadLookup artworkDownloadLookup;
     @Mock
     private ArtworkDownloadStatistics artworkDownloadStatistics;
-    @Mock
-    private VisitorDownloadQuotaService visitorDownloadQuotaService;
     @Mock
     private PixivImageDownloader pixivImageDownloader;
     @Mock
@@ -155,8 +151,7 @@ class ArtworkDownloadExecutorTest {
 
     private ArtworkDownloadExecutor newExecutor(InteractiveDownloadExecutionLane taskExecutor) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
-                artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
-                visitorDownloadQuotaService, pixivImageDownloader, taskScheduler, taskExecutor,
+                artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics, pixivImageDownloader, taskScheduler, taskExecutor,
                 pixivBookmarkActions, ugoiraService,
                 new top.sywyar.pixivdownload.download.media.ImageOutputService(
                         mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build(), mediaStore, new TestMediaTransactions()),

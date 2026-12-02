@@ -18,10 +18,10 @@ public class SearchRangeResponse {
     private final int endPage;
     /** 用户请求的页数 endPage-startPage+1（未受限前） */
     private final int requestedPages;
-    /** 受 multi-mode.limit-page 约束后允许抓取的页数 */
+    /** 本次请求接受的页数 */
     private final int acceptedPages;
     /** 实际成功抓取的页数 */
     private final int fetchedPages;
-    /** 当前生效的每次抓取页数上限（0 表示不限制） */
+    /** 兼容字段，固定为 0 */
     private final int limitPage;
 }

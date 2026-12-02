@@ -11,13 +11,11 @@
     function applyCookieHint() {
         const el = document.getElementById('cookie-hint');
         if (!el) return;
-        if (appMode === 'solo') {
-            el.textContent = bt(
-                'cookie.hint.server',
-                'Cookie 保存在服务器，所有设备共享同一配置。支持三种格式：Header String（直接复制浏览器请求头）、JSON（对象格式）、Netscape（EditThisCookie 等工具导出）。'
-            );
-            return;
-        }
+        el.textContent = bt(
+            'cookie.hint.server',
+            'Cookie 保存在服务器，所有设备共享同一配置。支持三种格式：Header String（直接复制浏览器请求头）、JSON（对象格式）、Netscape（EditThisCookie 等工具导出）。'
+        );
+        return;
         if (pageI18n) {
             pageI18n.apply(el);
         }
@@ -265,10 +263,6 @@
     }
 
     function runScriptCookieImport() {
-        if (appMode !== 'solo') {
-            setCookieStatus({key: 'status.cookie-import-solo-only', fallback: '一键导入仅在 solo 模式可用'}, 'error');
-            return;
-        }
         // window.open 必须在用户手势内同步调用（await 会让弹窗被拦截），故同步取
         // 内存里的同步时间戳作基线。基线必须在每次同步结束后（成功或缺 PHPSESSID）
         // 都同步更新到 serverState，否则上次遗留的时间戳会让下次重试被瞬间误判。
@@ -297,10 +291,6 @@
     }
 
     function importCookieViaScript() {
-        if (appMode !== 'solo') {
-            setCookieStatus({key: 'status.cookie-import-solo-only', fallback: '一键导入仅在 solo 模式可用'}, 'error');
-            return;
-        }
         if (isToolboxInstalled()) {
             runScriptCookieImport();
             return;

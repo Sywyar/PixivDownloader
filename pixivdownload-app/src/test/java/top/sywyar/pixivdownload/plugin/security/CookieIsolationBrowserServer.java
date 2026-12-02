@@ -91,7 +91,7 @@ public final class CookieIsolationBrowserServer {
                 WebRouteContribution.publicRoute("/api/cookie-fixture/**"),
                 WebRouteContribution.admin("/api/cookie-fixture/admin"),
                 WebRouteContribution.invitedGuest("/api/cookie-fixture/guest"),
-                WebRouteContribution.visitor("/api/cookie-fixture/visitor")));
+                WebRouteContribution.admin("/api/cookie-fixture/visitor")));
         routes.register("core", declarations);
         var sessions = ConcurrentHashMap.<String>newKeySet();
         var invites = mock(GuestInviteService.class);

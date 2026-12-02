@@ -512,9 +512,7 @@ function renderSearchMode(panel) {
         bindAltText(note, () => (isAdmin
             ? bt('search.batch.end-minus-one', '结束页填 -1 = 一直翻页直到遇到已下载作品（仅管理员）')
             : '')
-            + (appMode === 'multi' && multiModeLimitPage > 0
-                ? ' ' + bt('search.batch.multi-limit', 'multi 模式：每次最多 {limit} 页', {limit: multiModeLimitPage})
-                : ''));
+            + (''));
         batchRow.appendChild(note);
         options.appendChild(batchRow);
     }
@@ -553,9 +551,6 @@ function normalizeAltBatchRange() {
     if (!(isAdmin && end === -1)) {
         if (!Number.isFinite(end) || end < 1) end = start;
         if (end < start) [start, end] = [end, start];
-        if (appMode !== 'solo' && !isAdmin && multiModeLimitPage > 0) {
-            end = Math.min(end, start + multiModeLimitPage - 1);
-        }
     }
     searchState.startPage = start;
     searchState.endPage = end;
@@ -622,7 +617,7 @@ async function runSearch(page) {
             searchState.batchInfo = {
                 startPage: data.startPage, endPage: data.endPage,
                 requestedPages: data.requestedPages, acceptedPages: data.acceptedPages,
-                fetchedPages: data.fetchedPages, limitPage: data.limitPage
+                fetchedPages: data.fetchedPages
             };
             searchState.localPage = 1;
         } else {
@@ -661,9 +656,6 @@ function searchSummaryText() {
         const info = searchState.batchInfo;
         parts.push(bt('search.summary.batch-range', '抓取第 {start}–{end} 页',
             {start: info.startPage, end: info.endPage}));
-        if (info.limitPage) {
-            parts.push(bt('search.summary.batch-limited', '受限至第 {page} 页', {page: info.limitPage}));
-        }
         parts.push(bt('search.summary.batch-fetched', '本批 {count} 个', {count: searchState.filterSummary ? searchState.filterSummary.rawCount : searchState.rawResults.length}));
     } else {
         parts.push(bt('search.summary.page', '第 {page} 页 · 当前页 {count} 个',

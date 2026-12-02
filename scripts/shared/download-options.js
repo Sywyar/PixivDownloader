@@ -3,7 +3,7 @@ const UserscriptDownloadOptions = (() => {
     const STORAGE_KEY = USERSCRIPT_DOWNLOAD_OPTIONS_KEY;
     let collection = null;
     const text = (key, args) => PixivUserscriptI18n.t('download.options.' + key, null, args);
-    const scope = () => serverBase + '\n' + (userUUID || '');
+    const scope = () => serverBase;
     const choice = (value, values, fallback) => values.includes(value) ? value : fallback;
     const number = value => value === '' || value == null || !Number.isSafeInteger(Number(value))
         || Number(value) < 0 ? null : Number(value);
@@ -62,7 +62,6 @@ const UserscriptDownloadOptions = (() => {
     function request(path, base = serverBase) {
         return new Promise((resolve, reject) => {
             const headers = {Accept: 'application/json'};
-            if (userUUID) headers['X-User-UUID'] = userUUID;
             GM_xmlhttpRequest({
                 method: 'GET', url: base + path, headers, timeout: 10000,
                 onload: response => {

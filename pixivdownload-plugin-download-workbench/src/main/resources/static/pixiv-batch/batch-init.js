@@ -102,7 +102,6 @@
     async function init() {
         bindDeclarativeActions();
         // 检测使用模式，solo 模式则从服务器加载状态
-        await detectMode();
         // 下载页扩展点（取得侧 UI 动态装配）：先拉取已启用作品类型、加载其行为模块、把各类型贡献的取得侧
         // 控件（kind 单选 / 设置卡 / 专属筛选 / 入口按钮）注入宿主锚点，使后续 init 的事件绑定 / 设置加载在
         // 「静态 HTML + 已注入槽位」的完整 DOM 上进行。拉取失败 → 不注入
@@ -120,15 +119,9 @@
                 // 来源 manifest 暂不可用时仍可进入页面；任务列表使用持久化 presentation 降级。
             }
         }
-        // 多人模式：初始化配额状态
-        if (appMode === 'multi') {
-            await initQuota();
-        }
         updateAuthButtons();
-        if (appMode === 'solo') {
-            await loadServerState();
-            applyCookieHint();
-        }
+        await loadServerState();
+        applyCookieHint();
 
         // Cookie
         const savedCookie = storeGet('pixiv_cookie') || '';
@@ -187,14 +180,9 @@
         const cookieImportBtn = document.getElementById('cookie-import');
         const cookieImportHint = document.getElementById('cookie-import-hint');
         if (cookieImportBtn) {
-            if (appMode === 'solo') {
-                cookieImportBtn.hidden = false;
-                cookieImportBtn.addEventListener('click', importCookieViaScript);
-                if (cookieImportHint) cookieImportHint.hidden = false;
-            } else {
-                cookieImportBtn.hidden = true;
-                if (cookieImportHint) cookieImportHint.hidden = true;
-            }
+            cookieImportBtn.hidden = false;
+            cookieImportBtn.addEventListener('click', importCookieViaScript);
+            if (cookieImportHint) cookieImportHint.hidden = false;
         }
 
         // Settings change → auto-save
@@ -408,8 +396,7 @@
 
     // solo / 管理员使用跨页向导，其余身份沿用页面说明；重看入口都由页头提供。
     async function setupOnboardingOrTour() {
-        const eligible = (appMode === 'solo') || isAdmin;
-        if (eligible && typeof PixivDownloadOnboarding !== 'undefined') {
+        if (typeof PixivDownloadOnboarding !== 'undefined') {
             // 读取已保存的称呼（服务端权威值），供向导决定是否跳过称呼步
             let savedName = '';
             try {
@@ -432,8 +419,7 @@
     // 语言切换后刷新当前身份对应的引导入口。
     function refreshGuideFab() {
         if (typeof PixivTour !== 'undefined') PixivTour.refreshTranslations(pageI18n);
-        const eligible = (appMode === 'solo') || isAdmin;
-        if (eligible && typeof PixivOnboarding !== 'undefined') {
+        if (typeof PixivOnboarding !== 'undefined') {
             PixivOnboarding.refreshFab(pageI18n);
         } else if (typeof PixivTour !== 'undefined') {
             setupTour(false);

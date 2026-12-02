@@ -189,7 +189,6 @@ window.PixivBatch.modes = window.PixivBatch.modes || {};
         if (window.PixivNav) PixivNav.refresh();
         // 目标语言未自定义时跟随新语言刷新默认显示值
         refreshNovelTranslateLangDefault();
-        renderQuotaBar();
         updateStats();
         renderQueue();
         setCurrent(state.currentItemId ? state.queue.find(q => q.id === state.currentItemId) || null : null);

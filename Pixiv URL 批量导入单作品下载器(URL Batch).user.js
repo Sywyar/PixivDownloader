@@ -174,9 +174,6 @@
         get SSE_CLOSE_BASE() {
             return serverBase + '/api/sse/close/aggregated';
         },
-        get QUOTA_INIT_URL() {
-            return serverBase + '/api/quota/init';
-        },
         DEFAULT_INTERVAL: 2,
         DEFAULT_CONCURRENT: 1,
         STATUS_TIMEOUT_MS: 300000,
@@ -189,7 +186,6 @@
         INTERVAL_UNIT_KEY: 'pixiv_single_import_interval_unit',
         IMAGE_DELAY_KEY: 'pixiv_single_import_image_delay',
         IMAGE_DELAY_UNIT_KEY: 'pixiv_single_import_image_delay_unit',
-        KEY_USER_UUID: 'pixiv_user_uuid',
         BOOKMARK_KEY: 'pixiv_single_import_bookmark',
         NOVEL_FORMAT_KEY: 'pixiv_single_import_novel_format'
     };
@@ -219,9 +215,6 @@
 
     migrateLegacyImportStorage();
 
-    // ====== 配额状态 ======
-    let quotaInfo = {enabled: false, artworksUsed: 0, maxArtworks: 50, resetSeconds: 0};
-    let userUUID = GM_getValue(CONFIG.KEY_USER_UUID, null);
     const VERIFY_HISTORY_FILES_TOOLTIP = '检查已登记的插画、漫画和动图是否完整，缺页或空文件会重新下载，检测出错则报错。历史记录会保留，已删除作品按重下设置处理。';
 
     /* ========== PromptGuard：跨脚本一次性弹窗协调 ========== */
@@ -568,16 +561,6 @@
             'common.status.failed': 'Failed',
             'common.status.paused': 'Paused',
             'common.status.skipped': 'Skipped',
-            'common.quota.summary': 'Quota: {used}/{max} artworks',
-            'common.quota.reset': ' | resets in: {time}',
-            'common.archive.limit-title': 'Download limit reached',
-            'common.archive.restore-title': 'An unfinished archive is available',
-            'common.archive.preparing': 'Preparing downloaded files, please wait...',
-            'common.archive.expired': 'Download link expired',
-            'common.archive.empty': 'No files available for packaging',
-            'common.archive.ready': 'Archive is ready:',
-            'common.archive.download-link': 'Download Archive',
-            'common.archive.validity': 'Valid for: {time}',
             'import.title': '🎨 Bulk Import Single Works',
             'import.fab.title': 'Bulk Import Single Works',
             'import.input.placeholder': 'Paste single-work URLs (illustration / manga / ugoira / novel), compatible with One-Tab, N-Tab, and similar tab managers...',
@@ -625,7 +608,6 @@
             'import.status.completed': 'Completed: {title}',
             'import.status.failed': 'Failed: {title} - {message}',
             'import.status.need-login-stop': 'Login required. Download stopped',
-            'import.status.quota-exceeded': 'Download limit reached',
             'import.status.error': 'Error: {title} - {message}',
             'import.status.paused': 'Paused',
             'import.status.resumed': 'Resumed',
@@ -647,8 +629,6 @@
             'import.msg.failed-timeout': 'Failed — timed out waiting for completion status',
             'import.msg.failed-status-query': 'Failed — status query error',
             'import.msg.failed-need-login': 'Failed - login required',
-            'import.msg.failed-quota': 'Failed - quota reached',
-            'import.archive.packing-after-complete': 'Download complete, packaging',
             'import.err.need-login': 'Login required',
             'import.err.backend-failed': 'Backend request failed',
             'import.err.no-image-url': 'No image URL retrieved',
@@ -701,16 +681,6 @@
             'common.status.failed': '失败',
             'common.status.paused': '暂停中',
             'common.status.skipped': '已跳过',
-            'common.quota.summary': '配额：{used}/{max} 个作品',
-            'common.quota.reset': ' | 重置剩余：{time}',
-            'common.archive.limit-title': '已达到下载限额',
-            'common.archive.restore-title': '已有未下载的压缩包',
-            'common.archive.preparing': '正在打包已下载文件，请稍候...',
-            'common.archive.expired': '下载链接已过期',
-            'common.archive.empty': '暂无可打包文件',
-            'common.archive.ready': '压缩包已就绪：',
-            'common.archive.download-link': '下载压缩包',
-            'common.archive.validity': '有效期：{time}',
             'import.title': '🎨 批量导入单作品下载器',
             'import.fab.title': '批量导入单作品下载器',
             'import.input.placeholder': '粘贴插画/漫画/动图/小说单作品链接列表，兼容 One-Tab，N-Tab 等标签页管理插件导出格式...',
@@ -758,7 +728,6 @@
             'import.status.completed': '完成：{title}',
             'import.status.failed': '失败：{title} - {message}',
             'import.status.need-login-stop': '需要登录，已停止下载',
-            'import.status.quota-exceeded': '已达到下载限额',
             'import.status.error': '错误：{title} - {message}',
             'import.status.paused': '已暂停',
             'import.status.resumed': '继续下载',
@@ -780,8 +749,6 @@
             'import.msg.failed-timeout': '失败 — 超时未收到完成状态',
             'import.msg.failed-status-query': '失败 — 状态查询异常',
             'import.msg.failed-need-login': '失败 - 需要登录',
-            'import.msg.failed-quota': '失败 - 达到限额',
-            'import.archive.packing-after-complete': '下载完成，正在打包',
             'import.err.need-login': '需要登录',
             'import.err.backend-failed': '后端返回失败',
             'import.err.no-image-url': '未获取到图片 URL',
@@ -834,16 +801,6 @@
             'common.status.failed': '失敗',
             'common.status.paused': '暫停中',
             'common.status.skipped': '已略過',
-            'common.quota.summary': '配額：{used}/{max} 個作品',
-            'common.quota.reset': ' | 重設剩餘：{time}',
-            'common.archive.limit-title': '已達到下載限額',
-            'common.archive.restore-title': '已有未下載的壓縮檔',
-            'common.archive.preparing': '正在封裝已下載檔案，請稍候…',
-            'common.archive.expired': '下載連結已過期',
-            'common.archive.empty': '目前沒有可封裝檔案',
-            'common.archive.ready': '壓縮檔已就緒：',
-            'common.archive.download-link': '下載壓縮檔',
-            'common.archive.validity': '有效期限：{time}',
             'import.title': '🎨 單一作品批次匯入下載器',
             'import.fab.title': '單一作品批次匯入下載器',
             'import.input.placeholder': '貼上插畫／漫畫／動圖／小說單一作品連結清單，相容 One-Tab、N-Tab 等分頁管理外掛的匯出格式…',
@@ -891,7 +848,6 @@
             'import.status.completed': '完成：{title}',
             'import.status.failed': '失敗：{title} - {message}',
             'import.status.need-login-stop': '需要登入，已停止下載',
-            'import.status.quota-exceeded': '已達到下載限額',
             'import.status.error': '錯誤：{title} - {message}',
             'import.status.paused': '已暫停',
             'import.status.resumed': '繼續下載',
@@ -913,8 +869,6 @@
             'import.msg.failed-timeout': '失敗 — 超過逾時仍未收到完成狀態',
             'import.msg.failed-status-query': '失敗 — 狀態查詢異常',
             'import.msg.failed-need-login': '失敗 — 需要登入',
-            'import.msg.failed-quota': '失敗 — 已達到限額',
-            'import.archive.packing-after-complete': '下載完成，正在封裝',
             'import.err.need-login': '需要登入',
             'import.err.backend-failed': '後端回傳失敗',
             'import.err.no-image-url': '未取得圖片 URL',
@@ -971,16 +925,6 @@
             'common.status.failed': '失敗',
             'common.status.paused': '一時停止中',
             'common.status.skipped': 'スキップ済み',
-            'common.quota.summary': 'クォータ：{used}/{max} 作品',
-            'common.quota.reset': ' | リセットまで：{time}',
-            'common.archive.limit-title': 'ダウンロード上限に達しました',
-            'common.archive.restore-title': '未完了のアーカイブがあります',
-            'common.archive.preparing': 'ダウンロード済みファイルを準備中です。しばらくお待ちください…',
-            'common.archive.expired': 'ダウンロードリンクの有効期限が切れています',
-            'common.archive.empty': 'パッケージ化できるファイルがありません',
-            'common.archive.ready': 'アーカイブの準備ができました：',
-            'common.archive.download-link': 'アーカイブをダウンロード',
-            'common.archive.validity': '有効期限：{time}',
             'import.title': '🎨 単一作品一括インポート',
             'import.fab.title': '単一作品一括インポート',
             'import.input.placeholder': '単一作品の URL（イラスト / 漫画 / うごイラ / 小説）を貼り付けてください。One-Tab、N-Tab などのタブ管理ツールに対応しています…',
@@ -1028,7 +972,6 @@
             'import.status.completed': '完了：{title}',
             'import.status.failed': '失敗：{title} - {message}',
             'import.status.need-login-stop': 'ログインが必要なため、ダウンロードを停止しました',
-            'import.status.quota-exceeded': 'ダウンロード上限に達しました',
             'import.status.error': 'エラー：{title} - {message}',
             'import.status.paused': '一時停止しました',
             'import.status.resumed': '再開しました',
@@ -1050,8 +993,6 @@
             'import.msg.failed-timeout': '失敗 — 完了状態の待機がタイムアウトしました',
             'import.msg.failed-status-query': '失敗 — 状態の取得に失敗しました',
             'import.msg.failed-need-login': '失敗 — ログインが必要です',
-            'import.msg.failed-quota': '失敗 — クォータに達しました',
-            'import.archive.packing-after-complete': 'ダウンロード完了。パッケージ化中',
             'import.err.need-login': 'ログインが必要です',
             'import.err.backend-failed': 'バックエンドリクエストに失敗しました',
             'import.err.no-image-url': '画像 URL を取得できませんでした',
@@ -1109,16 +1050,6 @@
             'common.status.failed': '실패',
             'common.status.paused': '일시 중지됨',
             'common.status.skipped': '건너뜀',
-            'common.quota.summary': '할당량: {used}/{max}개 작품',
-            'common.quota.reset': ' | 재설정까지: {time}',
-            'common.archive.limit-title': '다운로드 한도에 도달했습니다',
-            'common.archive.restore-title': '다운로드하지 않은 압축 패키지가 있습니다',
-            'common.archive.preparing': '다운로드한 파일을 준비하는 중입니다. 잠시 기다리세요...',
-            'common.archive.expired': '다운로드 링크가 만료되었습니다',
-            'common.archive.empty': '패키징할 파일이 없습니다',
-            'common.archive.ready': '압축 패키지가 준비되었습니다:',
-            'common.archive.download-link': '압축 패키지 다운로드',
-            'common.archive.validity': '유효 기간: {time}',
             'import.title': '🎨 단일 작품 일괄 가져오기',
             'import.fab.title': '단일 작품 일괄 가져오기',
             'import.input.placeholder': '일러스트/만화/움직이는 이미지/소설 단일 작품 URL을 붙여 넣으세요. One-Tab, N-Tab 등의 탭 관리자와 호환됩니다...',
@@ -1166,7 +1097,6 @@
             'import.status.completed': '완료: {title}',
             'import.status.failed': '실패: {title} - {message}',
             'import.status.need-login-stop': '로그인이 필요하여 다운로드를 중지했습니다',
-            'import.status.quota-exceeded': '다운로드 한도에 도달했습니다',
             'import.status.error': '오류: {title} - {message}',
             'import.status.paused': '일시 중지됨',
             'import.status.resumed': '재개됨',
@@ -1188,8 +1118,6 @@
             'import.msg.failed-timeout': '실패 — 완료 상태를 기다리는 동안 시간 초과',
             'import.msg.failed-status-query': '실패 — 상태 조회 오류',
             'import.msg.failed-need-login': '실패 - 로그인 필요',
-            'import.msg.failed-quota': '실패 - 할당량 도달',
-            'import.archive.packing-after-complete': '다운로드 완료, 패키징 중',
             'import.err.need-login': '로그인이 필요합니다',
             'import.err.backend-failed': '백엔드 요청 실패',
             'import.err.no-image-url': '이미지 URL을 가져오지 못했습니다',
@@ -1419,7 +1347,7 @@
         const STORAGE_KEY = USERSCRIPT_DOWNLOAD_OPTIONS_KEY;
         let collection = null;
         const text = (key, args) => PixivUserscriptI18n.t('download.options.' + key, null, args);
-        const scope = () => serverBase + '\n' + (userUUID || '');
+        const scope = () => serverBase;
         const choice = (value, values, fallback) => values.includes(value) ? value : fallback;
         const number = value => value === '' || value == null || !Number.isSafeInteger(Number(value))
             || Number(value) < 0 ? null : Number(value);
@@ -1478,7 +1406,6 @@
         function request(path, base = serverBase) {
             return new Promise((resolve, reject) => {
                 const headers = {Accept: 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 GM_xmlhttpRequest({
                     method: 'GET', url: base + path, headers, timeout: 10000,
                     onload: response => {
@@ -1741,15 +1668,15 @@
         }
         function finish(item, watch, phase) {
             pending.delete(item);
-            if (!stopped && watch.base === serverBase && watch.uuid === userUUID && watch.current()) { item.translatePhase = phase; watch.update(); }
+            if (!stopped && watch.base === serverBase && watch.current()) { item.translatePhase = phase; watch.update(); }
         }
         async function poll(item, watch) {
-            if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped) { pending.delete(item); return; }
+            if (!watch.current() || watch.base !== serverBase || stopped) { pending.delete(item); return; }
             if (Date.now() - watch.started > 30 * 60 * 1000) { finish(item, watch, 'STOPPED'); return; }
             try {
                 const path = watch.waitDownload ? '/api/novel/status/' : '/api/novel/translate-status/';
                 const result = await UserscriptDownloadOptions.request(path + encodeURIComponent(watch.id), watch.base);
-                if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped || pending.get(item) !== watch) return;
+                if (!watch.current() || watch.base !== serverBase || stopped || pending.get(item) !== watch) return;
                 if ([401, 403, 404].includes(result.status)) { finish(item, watch, 'UNAVAILABLE'); return; }
                 const status = result.data;
                 if (result.status !== 200 || !status) {
@@ -1788,7 +1715,7 @@
         }
         function watch(item, id, current, update, waitDownload = false) {
             if (stopped) return;
-            const entry = {id, current, update, waitDownload, base: serverBase, uuid: userUUID, started: Date.now(), missing: 0};
+            const entry = {id, current, update, waitDownload, base: serverBase, started: Date.now(), missing: 0};
             // ponytail: 每脚本最多观察 128 项；更大批次的完整观察交给后端工作台。
             if (pending.size >= 128 && !pending.has(item)) { finish(item, entry, 'STOPPED'); return; }
             item.translatePhase = 'QUEUED';
@@ -1947,7 +1874,6 @@
         const MAX_WORK_KEY_LENGTH = 4096;
         const MAX_OWNER_ID_LENGTH = 512;
         const REQUEST_TIMEOUT_MS = 5000;
-        const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
         const settings = options || {};
         const request = settings.request;
         if (typeof request !== 'function') {
@@ -1958,9 +1884,6 @@
         const currentServerBase = typeof settings.currentServerBase === 'function'
             ? settings.currentServerBase
             : () => settings.initialServerBase;
-        const currentOwnerUuid = typeof settings.currentOwnerUuid === 'function'
-            ? settings.currentOwnerUuid
-            : () => null;
         const onFailure = typeof settings.onFailure === 'function'
             ? settings.onFailure
             : () => {};
@@ -2070,8 +1993,6 @@
                     'Accept': 'application/json',
                     'Content-Type': 'application/json'
                 };
-                const ownerUuid = text(currentOwnerUuid());
-                if (UUID_PATTERN.test(ownerUuid)) headers['X-User-UUID'] = ownerUuid;
                 const response = await send({
                     method: 'POST',
                     url: capturedServerBase + '/api/download/queue/' + QUEUE_TYPE + '/cancel',
@@ -2104,7 +2025,6 @@
     const illustExactCancelClient = createIllustExactCancelClient({
         initialServerBase: serverBase,
         currentServerBase: () => serverBase,
-        currentOwnerUuid: () => userUUID,
         request: GM_xmlhttpRequest,
         onFailure: () => alert(t(
             'import.alert.cancel-failed',
@@ -2133,7 +2053,6 @@
             message: message
         })],
         [/^需要登录，已停止下载$/, () => t('import.status.need-login-stop', '需要登录，已停止下载')],
-        [/^已达到下载限额$/, () => t('import.status.quota-exceeded', '已达到下载限额')],
         [/^错误：(.+) - (.+)$/, (_, title, message) => t('import.status.error', '错误：{title} - {message}', {
             title: title,
             message: message
@@ -2155,8 +2074,6 @@
         [/^失败 — 超时未收到完成状态$/, () => t('import.msg.failed-timeout', '失败 — 超时未收到完成状态')],
         [/^失败 — 状态查询异常$/, () => t('import.msg.failed-status-query', '失败 — 状态查询异常')],
         [/^失败 - 需要登录$/, () => t('import.msg.failed-need-login', '失败 - 需要登录')],
-        [/^失败 - 达到限额$/, () => t('import.msg.failed-quota', '失败 - 达到限额')],
-        [/^下载完成，正在打包$/, () => t('import.archive.packing-after-complete', '下载完成，正在打包')],
         [/^失败 — (.+)$/, (_, message) => t('import.msg.failed-detail', '失败 — {message}', {message: message})]
     ];
 
@@ -2745,7 +2662,6 @@
                     other
                 };
                 const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 requestUserscriptQueue({
                     method: 'POST',
                     url: CONFIG.BACKEND_URL,
@@ -2763,10 +2679,6 @@
                             const data = JSON.parse(res.responseText);
                             if (!data || typeof data !== 'object' || Array.isArray(data)) {
                                 reject(new Error(t('import.err.backend-failed', '后端返回失败')));
-                            } else if (res.status === 429 && data.quotaExceeded) {
-                                const err = new Error('quota_exceeded');
-                                err.quotaData = data;
-                                reject(err);
                             } else if (res.status === 200 && (data.success === true || data.success === undefined)) {
                                 resolve(data);
                             } else {
@@ -2778,31 +2690,6 @@
                     },
                     onerror: reject
                 }, signal);
-            });
-        },
-        initQuota() {
-            const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-            if (userUUID) headers['X-User-UUID'] = userUUID;
-            return new Promise((resolve) => {
-                GM_xmlhttpRequest({
-                    method: 'POST',
-                    url: CONFIG.QUOTA_INIT_URL,
-                    headers,
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.uuid) {
-                                userUUID = data.uuid;
-                                GM_setValue(CONFIG.KEY_USER_UUID, userUUID);
-                            }
-                            resolve(data);
-                        } catch {
-                            resolve({});
-                        }
-                    },
-                    onerror: () => resolve({}),
-                    ontimeout: () => resolve({})
-                });
             });
         },
         getDownloadStatus(artworkId, signal) {
@@ -2832,10 +2719,8 @@
         cancelDownload(artworkId) {
             return illustExactCancelClient.cancel(artworkId);
         },
-        clearQueue(url = CONFIG.CLEAR_QUEUE_URL, uuid = userUUID) {
-            // 强制清除后端队列并终止所有正在进行的下载（多人模式下后端仅终止当前 owner 的任务）
+        clearQueue(url = CONFIG.CLEAR_QUEUE_URL) {
             const headers = {Origin: new URL(url).origin};
-            if (uuid) headers['X-User-UUID'] = uuid;
             return new Promise((resolve) => {
                 GM_xmlhttpRequest({
                     method: 'POST',
@@ -2927,7 +2812,6 @@
             const requestedBase = serverBase;
             return new Promise((resolve, reject) => {
                 const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 requestUserscriptQueue({
                     method: 'POST',
                     url: `${serverBase}/api/novel/download`,
@@ -2946,10 +2830,6 @@
                             reject(Object.assign(new Error(t('import.err.need-login', '需要登录')), {code: 'AUTH_REQUIRED'}));
                         } else if (!data || typeof data !== 'object' || Array.isArray(data)) {
                             reject(new Error(t('import.err.backend-failed', '后端返回失败')));
-                        } else if (res.status === 429 && data.quotaExceeded) {
-                            const err = new Error('quota_exceeded');
-                            err.quotaData = data;
-                            reject(err);
                         } else if (res.status === 200) {
                             resolve(data);
                         } else {
@@ -3008,7 +2888,6 @@
             if (!this.batchActive) {
                 this.url = CONFIG.SSE_BASE;
                 this.closeUrl = CONFIG.SSE_CLOSE_BASE;
-                this.uuid = userUUID;
             }
             this.batchActive = true;
             this.closing = false;
@@ -3042,7 +2921,6 @@
             this.closing = false;
             this._buffer = '';
             const headers = {};
-            if (this.uuid) headers['X-User-UUID'] = this.uuid;
             try {
                 const handle = GM_xmlhttpRequest({
                     method: 'GET',
@@ -3176,7 +3054,6 @@
 
         _notifyAggregatedClose(connectionId) {
             const headers = {};
-            if (this.uuid) headers['X-User-UUID'] = this.uuid;
             try {
                 headers.Origin = new URL(this.closeUrl).origin;
                 GM_xmlhttpRequest({
@@ -3238,7 +3115,6 @@
             this.r18Only = GM_getValue(CONFIG.R18_ONLY_KEY, false);
             this.bookmark = GM_getValue(CONFIG.BOOKMARK_KEY, false);
             this.novelFormat = GM_getValue(CONFIG.NOVEL_FORMAT_KEY, 'txt');
-            this._quotaExceededHandled = false;
         }
 
         dedupeQueueItems(items) {
@@ -3469,7 +3345,6 @@
             this.isRunning = true;
             this.isPaused = false;
             this.stopRequested = false;
-            this._quotaExceededHandled = false;
             this.updateStats();
             this.ui.updateButtonsState(this.isRunning, this.isPaused);
             this.saveToStorage();
@@ -3494,47 +3369,9 @@
             this.ui.setStatus('批量下载结束', 'info');
             this.ui.updateButtonsState(this.isRunning, this.isPaused);
 
-            // 多人模式：队列完成后自动打包（配额超限时已在 _processSingle 中触发，不重复）
             const completed = this.queue.filter(q => q.status === 'completed').length;
-            if (quotaInfo.enabled && completed > 0 && !this._quotaExceededHandled) {
-                this._autoPackAfterQueue();
-            }
         }
 
-        async _autoPackAfterQueue() {
-            const signal = this._queueController.signal;
-            const requestedBase = serverBase;
-            try {
-                const data = await new Promise((resolve) => {
-                    const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                    if (userUUID) headers['X-User-UUID'] = userUUID;
-                    GM_xmlhttpRequest({
-                        method: 'POST',
-                        url: serverBase + '/api/quota/pack',
-                        headers,
-                        onload: (res) => {
-                            if (res.status === 204) {
-                                resolve(null);
-                                return;
-                            }
-                            try {
-                                resolve(JSON.parse(res.responseText));
-                            } catch {
-                                resolve(null);
-                            }
-                        },
-                        onerror: () => resolve(null),
-                        ontimeout: () => resolve(null)
-                    });
-                });
-                if (signal.aborted || requestedBase !== serverBase) return;
-                if (data && data.archiveToken) {
-                    this.ui.setStatus('批量下载结束，正在打包文件...', 'info');
-                    this.ui.showQuotaExceeded(data, '下载完成，正在打包');
-                }
-            } catch {
-            }
-        }
 
         _getNextPending() {
             const downloadingIds = new Set(
@@ -3715,11 +3552,6 @@
                         item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
                         item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'success', item);
                         this.ui.setStatus(`完成：${item.title}`, 'success');
-                        // 刷新配额显示（每完成一个作品计 1）
-                        if (quotaInfo.enabled) {
-                            quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-                            this.ui.updateQuotaBar(quotaInfo);
-                        }
                     }
                 } else if (final && final.failed) {
                     item.ugoiraProgress = mergeUgoiraProgress(item.ugoiraProgress, final.ugoiraProgress);
@@ -3777,25 +3609,6 @@
                     this.stopRequested = true;
                     this.isRunning = false;
                     this.ui.setStatus('需要登录，已停止下载', 'error');
-                } else if (err.message === 'quota_exceeded') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 达到限额';
-                    if (!this._quotaExceededHandled) {
-                        this._quotaExceededHandled = true;
-                        // 标记所有未开始的队列项
-                        this.queue.forEach(q => {
-                            if (['pending', 'idle', 'paused'].includes(q.status)) {
-                                q.status = 'failed';
-                                q.lastMessage = '失败 - 达到限额';
-                            }
-                        });
-                        this.stopRequested = true;
-                        this.isRunning = false;
-                        this.ui.setStatus('已达到下载限额', 'error');
-                        if (err.quotaData) {
-                            this.ui.showQuotaExceeded(err.quotaData);
-                        }
-                    }
                 } else {
                     item.status = 'failed';
                     item.lastMessage = `失败 — ${err.message || String(err)}`;
@@ -3943,10 +3756,6 @@
                             item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
                             item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'success', item);
                             this.ui.setStatus(`完成：${item.title}`, 'success');
-                            if (quotaInfo.enabled) {
-                                quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-                                this.ui.updateQuotaBar(quotaInfo);
-                            }
                         }
                         item.endTime = new Date().toISOString();
                         this.updateStats();
@@ -3984,24 +3793,6 @@
                     this.stopRequested = true;
                     this.isRunning = false;
                     this.ui.setStatus('需要登录，已停止下载', 'error');
-                } else if (err.message === 'quota_exceeded') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 达到限额';
-                    if (!this._quotaExceededHandled) {
-                        this._quotaExceededHandled = true;
-                        this.queue.forEach(q => {
-                            if (['pending', 'idle', 'paused'].includes(q.status)) {
-                                q.status = 'failed';
-                                q.lastMessage = '失败 - 达到限额';
-                            }
-                        });
-                        this.stopRequested = true;
-                        this.isRunning = false;
-                        this.ui.setStatus('已达到下载限额', 'error');
-                        if (err.quotaData) {
-                            this.ui.showQuotaExceeded(err.quotaData);
-                        }
-                    }
                 } else {
                     item.status = 'failed';
                     item.lastMessage = `失败 — ${err.message || String(err)}`;
@@ -4058,9 +3849,9 @@
             this._queueController = new AbortController();
             this._starting = false;
             this._queueRun = null;
-            const clearUrl = CONFIG.CLEAR_QUEUE_URL, clearUuid = userUUID;
+            const clearUrl = CONFIG.CLEAR_QUEUE_URL;
             this._clearRequest = Promise.resolve(this._clearRequest)
-                .then(() => Api.clearQueue(clearUrl, clearUuid)).catch(() => {});
+                .then(() => Api.clearQueue(clearUrl)).catch(() => {});
             this.queue = [];
             this.stats = {completed: 0, success: 0, failed: 0, active: 0, skipped: 0};
             this.ui.updateStats(this.stats);
@@ -4100,112 +3891,10 @@
     }
 
     /* ========== UI 组件 ========== */
-    // >>> SHARED:archive-monitor.js
-    class UserscriptArchiveMonitor {
-        constructor() {
-            this.current = null;
-            this.timer = null;
-            this.request = null;
-            this.hidden = false;
-            window.addEventListener('pagehide', () => {
-                this.hidden = true;
-                this.stop();
-            });
-            window.addEventListener('pageshow', () => {
-                this.hidden = false;
-                this.resume();
-            });
-        }
-
-        stop() {
-            clearTimeout(this.timer);
-            this.timer = null;
-            const request = this.request;
-            this.request = null;
-            try { request?.handle?.abort(); } catch { /* 旧回调已失效。 */ }
-        }
-
-        watch(token, expireSeconds, ready, update, countdown) {
-            this.stop();
-            if (!this.current || this.current.token !== token || this.current.base !== serverBase) {
-                this.current = {token, base: serverBase, status: 'pending', seconds: expireSeconds};
-            }
-            if (ready && this.current.status === 'pending') this.markReady(this.current, expireSeconds);
-            Object.assign(this.current, {update, countdown});
-            this.resume();
-        }
-
-        markReady(state, expireSeconds) {
-            const seconds = Number.parseInt(expireSeconds, 10);
-            state.status = 'ready';
-            state.deadline = Date.now() + (Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * 1000;
-        }
-
-        snapshot() {
-            const state = this.current;
-            return state && state.base === serverBase ? {
-                token: state.token, expireSec: state.seconds, ready: state.status === 'ready'
-            } : null;
-        }
-
-        resume() {
-            const state = this.current;
-            if (!state || this.hidden || state.base !== serverBase) return;
-            this.stop();
-            if (state.status === 'ready' && Date.now() >= state.deadline) state.status = 'expired';
-            state.update(state.status, state.token, state.base);
-            if (state.status === 'ready') this.countdown(state);
-            else if (state.status === 'pending') this.timer = setTimeout(() => this.poll(state), 2000);
-        }
-
-        countdown(state) {
-            const remaining = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
-            state.countdown(remaining);
-            this.timer = setTimeout(() => {
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (Date.now() >= state.deadline) {
-                    state.status = 'expired';
-                    state.update('expired', state.token, state.base);
-                    this.timer = null;
-                } else this.countdown(state);
-            }, 1000);
-        }
-
-        poll(state) {
-            if (this.current !== state || this.hidden || state.base !== serverBase) return;
-            this.timer = null;
-            const request = {};
-            this.request = request;
-            const finish = data => {
-                if (this.request !== request) return;
-                this.request = null;
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (['ready', 'expired', 'empty'].includes(data?.status)) {
-                    if (data.status === 'ready') this.markReady(state, data.expireSeconds ?? state.seconds);
-                    else state.status = data.status;
-                    this.resume();
-                } else this.timer = setTimeout(() => this.poll(state), 2000);
-            };
-            try {
-                request.handle = GM_xmlhttpRequest({
-                    method: 'GET', url: state.base + '/api/archive/status/' + encodeURIComponent(state.token),
-                    timeout: 10000,
-                    onload: response => {
-                        let data;
-                        try { if (response.status === 200) data = JSON.parse(response.responseText); } catch {}
-                        finish(data);
-                    },
-                    onerror: () => finish(), ontimeout: () => finish(), onabort: () => finish()
-                });
-            } catch { finish(); }
-        }
-    }
-    // <<< SHARED:archive-monitor.js
     class UI {
         constructor() {
             this.root = null;
             this.elements = {};
-            this.archiveMonitor = new UserscriptArchiveMonitor();
             this._build();
         }
 
@@ -4496,24 +4185,8 @@
                 }
             });
 
-            // 配额栏（多人模式启用时显示）
-            const quotaBar = $el('div', {
-                id: 'pixiv-single-import-quota-bar',
-                style: {
-                    display: 'none', marginBottom: '10px', padding: '6px 8px',
-                    background: 'var(--pixiv-panel-surface, #f8f9fa)', borderRadius: '5px', fontSize: '11px', color: 'var(--pixiv-panel-text, #555)'
-                }
-            });
 
             // 压缩包下载卡片
-            const archiveCard = $el('div', {
-                id: 'pixiv-single-import-archive-card',
-                style: {
-                    display: 'none', marginBottom: '10px', padding: '10px',
-                    background: 'var(--pixiv-panel-warning-bg, #fff8e1)', border: '2px solid #ffc107',
-                    borderRadius: '5px', fontSize: '12px'
-                }
-            });
 
             container.appendChild(titleRow);
             container.appendChild(status);
@@ -4522,8 +4195,6 @@
             container.appendChild(settings);
             mountUserscriptDownloadOptions(container, GM_getValue(CONFIG.R18_ONLY_KEY, false));
             container.appendChild(buttonContainer);
-            container.appendChild(quotaBar);
-            container.appendChild(archiveCard);
             container.appendChild(currentDownload);
             container.appendChild(queueContainer);
             document.body.appendChild(container);
@@ -4882,95 +4553,11 @@
             }[status] || status;
         }
 
-        // ---- 配额 UI 方法 ----
 
-        updateQuotaBar(info) {
-            const bar = document.getElementById('pixiv-single-import-quota-bar');
-            if (!bar || !info || !info.enabled) return;
-            const pct = Math.min(100, Math.round(info.artworksUsed / info.maxArtworks * 100));
-            const color = pct >= 90 ? '#dc3545' : pct >= 70 ? '#ffc107' : '#28a745';
-            const resetTxt = info.resetSeconds > 0
-                ? t('common.quota.reset', ' | 重置剩余：{time}', {time: this._fmtSeconds(info.resetSeconds)}) : '';
-            bar.style.display = 'block';
-            bar.innerHTML = `<div style="display:flex;align-items:center;gap:6px;">
-              <span style="white-space:nowrap;">${t('common.quota.summary', '配额：{used}/{max} 个作品', {
-                used: info.artworksUsed,
-                max: info.maxArtworks
-            })}</span>
-              <div style="flex:1;height:5px;background:var(--pixiv-panel-line, #e0e0e0);border-radius:3px;overflow:hidden;">
-                <div style="height:100%;width:${pct}%;background:${color};border-radius:3px;"></div>
-              </div>
-              <span style="white-space:nowrap;color:var(--pixiv-panel-muted, #888);font-size:10px;">${pct}%${resetTxt}</span>
-            </div>`;
-        }
 
-        showQuotaExceeded(data, title = '已达到下载限额') {
-            this.archiveMonitor.stop();
-            const card = document.getElementById('pixiv-single-import-archive-card');
-            if (!card) return;
-            card.style.display = 'block';
-            card.innerHTML = `<div style="font-weight:bold;color:var(--pixiv-panel-warning, #856404);margin-bottom:6px;">${translateStatusText(title)}</div>
-              <div id="pixiv-single-import-ac-status" style="font-size:11px;color:var(--pixiv-panel-muted, #666);">${t('common.archive.preparing', '正在打包已下载文件，请稍候...')}</div>
-              <div id="pixiv-single-import-ac-dl" style="display:none;margin-top:6px;"></div>
-              <div id="pixiv-single-import-ac-expired" style="display:none;color:var(--pixiv-panel-danger, #dc3545);font-weight:bold;">${t('common.archive.expired', '下载链接已过期')}</div>`;
-            const token = data.archiveToken;
-            const expireSec = data.archiveExpireSeconds ?? 3600;
-            this._watchArchive(token, expireSec, false);
-        }
 
-        restoreArchiveCard(token, expireSec, ready) {
-            this.archiveMonitor.stop();
-            const card = document.getElementById('pixiv-single-import-archive-card');
-            if (!card) return;
-            card.style.display = 'block';
-            card.innerHTML = `<div style="font-weight:bold;color:var(--pixiv-panel-warning, #856404);margin-bottom:6px;">${t('common.archive.restore-title', '已有未下载的压缩包')}</div>
-              <div id="pixiv-single-import-ac-status" style="font-size:11px;color:var(--pixiv-panel-muted, #666);"></div>
-              <div id="pixiv-single-import-ac-dl" style="display:none;margin-top:6px;"></div>
-              <div id="pixiv-single-import-ac-expired" style="display:none;color:var(--pixiv-panel-danger, #dc3545);font-weight:bold;">${t('common.archive.expired', '下载链接已过期')}</div>`;
-            if (ready) {
-                this._watchArchive(token, expireSec, true);
-            } else {
-                document.getElementById('pixiv-single-import-ac-status').textContent = t('common.archive.preparing', '正在打包已下载文件，请稍候...');
-                this._watchArchive(token, expireSec, false);
-            }
-        }
 
-        _watchArchive(token, expireSec, ready) {
-            this.archiveMonitor.watch(token, expireSec, ready, (status, currentToken, base) => {
-                const statusEl = document.getElementById('pixiv-single-import-ac-status');
-                const expired = document.getElementById('pixiv-single-import-ac-expired');
-                const download = document.getElementById('pixiv-single-import-ac-dl');
-                if (status === 'ready') this._activateArchiveDl(currentToken, base);
-                else if (status === 'expired') {
-                    if (expired) expired.style.display = 'block';
-                    if (download) download.style.display = 'none';
-                    if (statusEl) statusEl.textContent = '';
-                } else if (status === 'empty' && statusEl) {
-                    statusEl.textContent = t('common.archive.empty', '暂无可打包文件');
-                }
-            }, remaining => {
-                const countdown = document.getElementById('pixiv-single-import-ac-countdown');
-                if (countdown) countdown.textContent = t('common.archive.validity', '有效期：{time}', {
-                    time: this._fmtSeconds(remaining)
-                });
-            });
-        }
 
-        _activateArchiveDl(token, base) {
-            const statusEl = document.getElementById('pixiv-single-import-ac-status');
-            const dlEl = document.getElementById('pixiv-single-import-ac-dl');
-            if (statusEl) statusEl.textContent = t('common.archive.ready', '压缩包已就绪：');
-            if (dlEl) {
-                dlEl.style.display = 'block';
-                const filename = 'pixiv_download_' + token.substring(0, 8) + '.zip';
-                dlEl.innerHTML = `<a href="${base}/api/archive/download/${token}" download="${filename}"
-                  style="display:inline-block;padding:5px 12px;background:#28a745;color:white;
-                         border-radius:4px;text-decoration:none;font-size:12px;font-weight:bold;">
-                  ${t('common.archive.download-link', '下载压缩包')}
-                </a>
-                <span id="pixiv-single-import-ac-countdown" style="font-size:10px;color:var(--pixiv-panel-muted, #888);margin-left:8px;"></span>`;
-            }
-        }
 
         _fmtSeconds(s) {
             s = Math.max(0, Math.round(s));
@@ -5220,9 +4807,6 @@
             ui.setCurrent(manager.queue.find(item => item.status === 'downloading') || null);
             ui._collapsed = !collapsed;
             ui.toggleCollapse();
-            if (quotaInfo && quotaInfo.enabled) {
-                ui.updateQuotaBar(quotaInfo);
-            }
         }
     });
     PixivUserscriptI18n.enrichFromBackend(serverBase);
@@ -5230,18 +4814,7 @@
     // 首次启动提示
     checkExternalServerNotice();
 
-    // 第一步：检查登录状态，通过后再初始化配额
-    let quotaResetTimer = null;
 
-    function startQuotaResetCountdown() {
-        clearInterval(quotaResetTimer);
-        if (quotaInfo.resetSeconds <= 0) return;
-        quotaResetTimer = setInterval(() => {
-            if (quotaInfo.resetSeconds > 0) quotaInfo.resetSeconds--;
-            ui.updateQuotaBar(quotaInfo);
-            if (quotaInfo.resetSeconds <= 0) clearInterval(quotaResetTimer);
-        }, 1000);
-    }
 
     (async () => {
         const authed = await checkLoginStatus();
@@ -5249,23 +4822,6 @@
             ui.setStatus('需要登录，请登录后刷新页面', 'error');
             return;
         }
-        Api.initQuota().then(data => {
-            if (data && data.enabled) {
-                quotaInfo = {
-                    enabled: true,
-                    artworksUsed: data.artworksUsed || 0,
-                    maxArtworks: data.maxArtworks || 50,
-                    resetSeconds: data.resetSeconds || 0
-                };
-                ui.updateQuotaBar(quotaInfo);
-                startQuotaResetCountdown();
-                // 恢复已有压缩包
-                if (data.archive && data.archive.token) {
-                    const ready = data.archive.status === 'ready';
-                    ui.restoreArchiveCard(data.archive.token, data.archive.expireSeconds ?? 3600, ready);
-                }
-            }
-        });
     })();
 
     GM_registerMenuCommand(t('import.menu.open', '打开 Pixiv 批量导入单作品下载器'), () => {

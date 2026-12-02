@@ -17,7 +17,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
-import top.sywyar.pixivdownload.config.DownloadSettings;
 import top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueGenerationDrain;
@@ -26,7 +25,6 @@ import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.service.AuthorObservationService;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
@@ -98,8 +96,6 @@ class NovelDownloadServiceTest {
     @Mock
     private PixivBookmarkActions pixivBookmarkActions;
     @Mock
-    private VisitorDownloadQuotaService visitorDownloadQuotaService;
-    @Mock
     private PixivImageDownloader pixivImageDownloader;
     @Mock
     private TaskScheduler taskScheduler;
@@ -146,7 +142,7 @@ class NovelDownloadServiceTest {
         NovelDownloadExecutionLane executionLane = new NovelDownloadExecutionLane(taskExecutor, 1);
         return new NovelDownloadService(downloadConfig, workFileNameCatalog, downloadPathGuard, novelDatabase,
                 novelSeriesService, authorObservationService, workCollectionMembership,
-                collectionDownloadRootResolver, pixivBookmarkActions, visitorDownloadQuotaService,
+                collectionDownloadRootResolver, pixivBookmarkActions,
                 pixivImageDownloader, taskScheduler, executionLane, NOVEL_MESSAGES,
                 novelAutoTranslateService, workMetadataCapture, taskTracker, workAssets, runtimePaths, downloadLifecycle, databaseAvailable::get);
     }
@@ -242,7 +238,7 @@ class NovelDownloadServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
                 .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
         verify(novelDatabase).observeSeries(eq(42L), any(), any());
-        org.mockito.Mockito.verifyNoInteractions(pixivBookmarkActions, visitorDownloadQuotaService, novelAutoTranslateService);
+        org.mockito.Mockito.verifyNoInteractions(pixivBookmarkActions, novelAutoTranslateService);
         assertThat(service.getStatus(91L).isFailed()).isTrue();
     }
 
@@ -345,7 +341,7 @@ class NovelDownloadServiceTest {
     }
 
     @Test
-    @DisplayName("下载完成后应通过核心端口记录作者、收藏关系与游客目录")
+    @DisplayName("下载完成后应通过核心端口记录作者、收藏关系与保存路径")
     void shouldRecordCoreFactsThroughPorts() {
         when(downloadConfig.directoryTemplate(null)).thenReturn(tempDir + "/{collection_name}/{collection_id}/{series_id}/{series_title}/{series_order}/novel-{artwork_id}");
         NovelDownloadRequest request = txtRequest(103L, null);
@@ -369,8 +365,6 @@ class NovelDownloadServiceTest {
         verify(workCollectionMembership).addWork(WorkType.NOVEL, 7L, 103L);
         assertThat(tempDir.resolve("收藏😀_unsafe/7/42/系列_one/0/novel-103/收藏😀_unsafe_7_42_系列_one_0_来源_User_103.txt")).exists();
         verify(novelDatabase).saveFileBaseName(103L, "收藏😀_unsafe_7_42_系列_one_0_来源_User_103");
-        verify(visitorDownloadQuotaService).recordFolder(
-                "visitor-1", tempDir.resolve("收藏😀_unsafe/7/42/系列_one/0/novel-103").toAbsolutePath().normalize());
     }
 
     @ParameterizedTest

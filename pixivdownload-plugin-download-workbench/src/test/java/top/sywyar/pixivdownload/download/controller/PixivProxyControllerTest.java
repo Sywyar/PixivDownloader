@@ -17,20 +17,15 @@ import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessDecision;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessOutcome;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
 import top.sywyar.pixivdownload.download.PixivFetchService;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.download.testsupport.WorkbenchTestMessages;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
-import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.model.WorkVisibilityScope;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityService;
 
 import java.net.URI;
-import java.util.Optional;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
@@ -52,24 +47,15 @@ class PixivProxyControllerTest {
     @Mock
     private PixivAjaxClient pixivAjaxClient;
     @Mock
-    private PixivProxyAccessPolicy pixivProxyAccessPolicy;
-    @Mock
-    private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
-    @Mock
     private WorkVisibilityService workVisibilityService;
 
     @BeforeEach
     void setUp() {
         // 默认按放行策略执行（等价 solo / 管理员场景）；多人模式判定由具体用例覆盖 stub。
-        lenient().when(pixivProxyAccessPolicy.evaluate(any(), anyBoolean()))
-                .thenReturn(allowedDecision());
-        lenient().when(pixivProxyAccessPolicy.resolveSearchFillLimitPage(anyBoolean()))
-                .thenReturn(0);
         PixivFetchService pixivFetchService =
                 new PixivFetchService(pixivAjaxClient, objectMapper);
         PixivProxyController controller = new PixivProxyController(
-                objectMapper, pixivFetchService, pixivProxyAccessPolicy,
-                requestOwnerIdentityResolver, workVisibilityService, MESSAGES);
+                objectMapper, pixivFetchService, workVisibilityService, MESSAGES);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new FixedVisibilityScopeResolver())
                 .build();
@@ -83,10 +69,6 @@ class PixivProxyControllerTest {
                     .andExpect(jsonPath("$.code").value("ACQUISITION_CREDENTIAL_REQUIRED"));
         }
         verifyNoInteractions(pixivAjaxClient);
-    }
-
-    private static PixivProxyAccessDecision allowedDecision() {
-        return new PixivProxyAccessDecision(PixivProxyAccessOutcome.ALLOWED, null, 0, 0);
     }
 
     // ========== GET /api/pixiv/search ==========
@@ -281,78 +263,6 @@ class PixivProxyControllerTest {
 
     // ========== 代理访问控制 ==========
 
-    @Nested
-    @DisplayName("代理访问策略")
-    class ProxyAccessTests {
-
-        @Test
-        @DisplayName("策略要求现有 owner UUID 时保持 401 error 响应形状")
-        void shouldReturnOwnerRequiredResponse() throws Exception {
-            when(requestOwnerIdentityResolver.resolveExistingOwnerUuid(any())).thenReturn(Optional.empty());
-            when(pixivProxyAccessPolicy.evaluate(isNull(), eq(false))).thenReturn(
-                    new PixivProxyAccessDecision(
-                            PixivProxyAccessOutcome.OWNER_REQUIRED, "missing user UUID", 0, 0));
-
-            mockMvc.perform(get("/api/pixiv/user/9999/artworks"))
-                    .andExpect(status().isUnauthorized())
-                    .andExpect(jsonPath("$.error").value("missing user UUID"))
-                    .andExpect(jsonPath("$.maxRequests").doesNotExist());
-
-            verify(pixivProxyAccessPolicy).evaluate(isNull(), eq(false));
-            verify(requestOwnerIdentityResolver, never()).resolve(any());
-            verifyNoInteractions(pixivAjaxClient);
-        }
-
-        @Test
-        @DisplayName("策略判定配额耗尽时保持 429 限流详情响应形状")
-        void shouldReturnRateLimitResponse() throws Exception {
-            String uuid = "owner-1";
-            when(requestOwnerIdentityResolver.resolveExistingOwnerUuid(any())).thenReturn(Optional.of(uuid));
-            when(pixivProxyAccessPolicy.evaluate(uuid, false)).thenReturn(
-                    new PixivProxyAccessDecision(
-                            PixivProxyAccessOutcome.RATE_LIMITED, "request limit reached", 20, 24));
-
-            mockMvc.perform(get("/api/pixiv/user/9999/artworks"))
-                    .andExpect(status().isTooManyRequests())
-                    .andExpect(jsonPath("$.error").value("request limit reached"))
-                    .andExpect(jsonPath("$.maxRequests").value(20))
-                    .andExpect(jsonPath("$.windowHours").value(24));
-
-            verify(pixivProxyAccessPolicy).evaluate(uuid, false);
-            verifyNoInteractions(pixivAjaxClient);
-        }
-
-        @Test
-        @DisplayName("已认证管理员由稳定策略放行且不生成 owner 身份")
-        void shouldPassAuthenticatedAdminToAccessPolicy() throws Exception {
-            when(requestOwnerIdentityResolver.isAdminAuthenticated(any())).thenReturn(true);
-            when(pixivProxyAccessPolicy.evaluate(isNull(), eq(true))).thenReturn(allowedDecision());
-            when(pixivAjaxClient.get(any(URI.class), nullable(String.class)))
-                    .thenReturn("{\"error\":false,\"body\":{\"illusts\":{},\"manga\":{}}}");
-
-            mockMvc.perform(get("/api/pixiv/user/9999/artworks"))
-                    .andExpect(status().isOk());
-
-            verify(pixivProxyAccessPolicy).evaluate(isNull(), eq(true));
-            verify(requestOwnerIdentityResolver, never()).resolve(any());
-        }
-
-        @Test
-        @DisplayName("现有 owner UUID 由稳定策略放行后继续代理请求")
-        void shouldPassExistingOwnerToAccessPolicy() throws Exception {
-            String uuid = "owner-1";
-            when(requestOwnerIdentityResolver.resolveExistingOwnerUuid(any())).thenReturn(Optional.of(uuid));
-            when(pixivProxyAccessPolicy.evaluate(uuid, false)).thenReturn(allowedDecision());
-            when(pixivAjaxClient.get(any(URI.class), nullable(String.class)))
-                    .thenReturn("{\"error\":false,\"body\":{\"illusts\":{},\"manga\":{}}}");
-
-            mockMvc.perform(get("/api/pixiv/user/9999/artworks"))
-                    .andExpect(status().isOk());
-
-            verify(pixivProxyAccessPolicy).evaluate(uuid, false);
-            verify(pixivAjaxClient).get(any(URI.class), nullable(String.class));
-        }
-    }
 
     // ========== GET /api/pixiv/search/range ==========
 
@@ -407,14 +317,11 @@ class PixivProxyControllerTest {
                     .andExpect(jsonPath("$.items[0].id").value("123456"))
                     .andExpect(jsonPath("$.items[0].tags[0]").value("TagA"));
 
-            verify(pixivProxyAccessPolicy).resolveSearchFillLimitPage(false);
         }
 
         @Test
         @DisplayName("已认证管理员按稳定策略不受补页上限限制")
         void shouldNotLimitRangePagesForAuthenticatedAdmin() throws Exception {
-            when(requestOwnerIdentityResolver.isAdminAuthenticated(any())).thenReturn(true);
-            when(pixivProxyAccessPolicy.resolveSearchFillLimitPage(true)).thenReturn(0);
             when(pixivAjaxClient.get(any(URI.class), nullable(String.class)))
                     .thenReturn(PIXIV_SEARCH_RESPONSE);
 
@@ -429,30 +336,8 @@ class PixivProxyControllerTest {
                     .andExpect(jsonPath("$.limitPage").value(0));
 
             verify(pixivAjaxClient, times(3)).get(any(URI.class), nullable(String.class));
-            verify(pixivProxyAccessPolicy).resolveSearchFillLimitPage(true);
-            verify(requestOwnerIdentityResolver, never()).resolve(any());
         }
 
-        @Test
-        @DisplayName("游客补页范围受稳定策略返回的页数上限约束")
-        void shouldCapRangePagesUsingAccessPolicy() throws Exception {
-            when(pixivProxyAccessPolicy.resolveSearchFillLimitPage(false)).thenReturn(2);
-            when(pixivAjaxClient.get(any(URI.class), nullable(String.class)))
-                    .thenReturn(PIXIV_SEARCH_RESPONSE);
-
-            mockMvc.perform(get("/api/pixiv/search/range")
-                            .param("word", "初音ミク")
-                            .param("startPage", "1")
-                            .param("endPage", "3"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.requestedPages").value(3))
-                    .andExpect(jsonPath("$.acceptedPages").value(2))
-                    .andExpect(jsonPath("$.fetchedPages").value(2))
-                    .andExpect(jsonPath("$.limitPage").value(2));
-
-            verify(pixivAjaxClient, times(2)).get(any(URI.class), nullable(String.class));
-            verify(pixivProxyAccessPolicy).resolveSearchFillLimitPage(false);
-        }
 
         @Test
         @DisplayName("startPage / endPage < 1 应返回 400")

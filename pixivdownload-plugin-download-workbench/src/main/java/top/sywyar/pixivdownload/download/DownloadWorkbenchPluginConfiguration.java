@@ -10,7 +10,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.scheduling.TaskScheduler;
 import top.sywyar.pixivdownload.config.DownloadSettings;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
@@ -33,8 +32,6 @@ import top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataCapture;
 import top.sywyar.pixivdownload.download.controller.BatchStateController;
 import top.sywyar.pixivdownload.download.controller.AuthorBatchController;
@@ -70,7 +67,6 @@ import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
 import top.sywyar.pixivdownload.i18n.LocaleBundlePolicy;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
 /**
@@ -206,7 +202,6 @@ public class DownloadWorkbenchPluginConfiguration {
                                                            ArtworkDownloadHistory artworkDownloadHistory,
                                                            ArtworkDownloadLookup artworkDownloadLookup,
                                                            ArtworkDownloadStatistics artworkDownloadStatistics,
-                                                           VisitorDownloadQuotaService visitorDownloadQuotaService,
                                                            PixivImageDownloader pixivImageDownloader,
                                                            @Qualifier("downloadWorkbenchTaskScheduler")
                                                            TaskScheduler taskScheduler,
@@ -228,7 +223,6 @@ public class DownloadWorkbenchPluginConfiguration {
             top.sywyar.pixivdownload.core.asset.FileTransactionService fileTransactions) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
                 artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
-                visitorDownloadQuotaService,
                 pixivImageDownloader, taskScheduler, interactiveDownloadExecutionLane,
                 pixivBookmarkActions, ugoiraService, imageOutputService, authorObservationService,
                 artworkAuthorLookup, downloadPathGuard,
@@ -371,11 +365,10 @@ public class DownloadWorkbenchPluginConfiguration {
 
     @Bean
     public BatchStateController batchStateController(BatchStateFiles batchStateFiles,
-                                                     ApplicationModeProvider applicationModeProvider,
                                                      @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
                                                      @Qualifier("initializeAcquisitionDefault")
                                                      org.springframework.beans.factory.ObjectProvider<java.util.function.Consumer<String>> initializer) {
-        return new BatchStateController(batchStateFiles, applicationModeProvider, messages, initializer.getIfAvailable());
+        return new BatchStateController(batchStateFiles, messages, initializer.getIfAvailable());
     }
 
     @Bean
@@ -405,23 +398,17 @@ public class DownloadWorkbenchPluginConfiguration {
     @Bean
     public LayoutFeedbackStateController layoutFeedbackStateController(
             LayoutFeedbackStateStore layoutFeedbackStateStore,
-            ApplicationModeProvider applicationModeProvider,
             InstallIdentityProvider installIdentityProvider) {
         return new LayoutFeedbackStateController(
-                layoutFeedbackStateStore, applicationModeProvider, installIdentityProvider);
+                layoutFeedbackStateStore, installIdentityProvider);
     }
 
     @Bean
     public DownloadTaskController downloadTaskController(ArtworkDownloadExecutor artworkDownloadExecutor,
-                                                         ApplicationModeProvider applicationModeProvider,
                                                          RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-                                                         VisitorDownloadQuotaService visitorDownloadQuotaService,
-                                                         MultiModeSettings multiModeSettings,
-                                                         WorkQueryService workQueryService,
                                                          @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
-        return new DownloadTaskController(artworkDownloadExecutor, applicationModeProvider,
-                requestOwnerIdentityResolver, visitorDownloadQuotaService,
-                multiModeSettings, workQueryService, messages);
+        return new DownloadTaskController(artworkDownloadExecutor,
+                requestOwnerIdentityResolver, messages);
     }
 
     @Bean
@@ -456,12 +443,9 @@ public class DownloadWorkbenchPluginConfiguration {
     @Bean
     public PixivProxyController pixivProxyController(ObjectMapper objectMapper,
                                                      PixivFetchService pixivFetchService,
-                                                     PixivProxyAccessPolicy pixivProxyAccessPolicy,
-                                                     RequestOwnerIdentityResolver requestOwnerIdentityResolver,
                                                      WorkVisibilityService workVisibilityService,
                                                      @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
         return new PixivProxyController(objectMapper, pixivFetchService,
-                pixivProxyAccessPolicy, requestOwnerIdentityResolver,
                 workVisibilityService, messages);
     }
 }

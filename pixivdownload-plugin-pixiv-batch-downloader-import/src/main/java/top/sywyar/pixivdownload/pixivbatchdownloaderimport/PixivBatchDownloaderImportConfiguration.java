@@ -4,7 +4,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import top.sywyar.pixivdownload.core.work.importing.WorkFileImporter;
 import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.plugin.api.storage.PluginDatabase;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.pixivbatchdownloaderimport.history.HistoryImportService;
@@ -46,10 +45,10 @@ public class PixivBatchDownloaderImportConfiguration {
         return new PixivBatchDownloaderImportStatistics(dataSource);
     }
     @Bean public PixivBatchDownloaderImportController pixivBatchDownloaderImportController(WorkFileImporter importer,
-            NamespaceMessageResolver messages, PixivBatchDownloaderImportDirectory directory, ApplicationModeProvider mode,
+            NamespaceMessageResolver messages, PixivBatchDownloaderImportDirectory directory,
             PixivBatchDownloaderImportStatistics statistics, BrowserHistoryImport history, ImportDiagnostics diagnostics) {
         return new PixivBatchDownloaderImportController(importer, messages,
-                directory, mode, statistics, history, diagnostics);
+                directory, statistics, history, diagnostics);
     }
 
     @Bean public PixivBatchDownloaderImportDirectory pixivBatchDownloaderImportDirectory(

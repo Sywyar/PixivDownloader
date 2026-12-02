@@ -102,7 +102,7 @@ test('页面初始化时捕获一次插画 publication，并以完整 owner 精�
     assert.equal(cancelRequest.headers.Accept, 'application/json');
     assert.equal(cancelRequest.headers.Origin, 'http://localhost:6999');
     assert.equal(cancelRequest.headers['Content-Type'], 'application/json');
-    assert.equal(cancelRequest.headers['X-User-UUID'], validOwnerUuid);
+    assert.equal(cancelRequest.headers['X-User-UUID'], undefined);
     assert.deepEqual(JSON.parse(cancelRequest.data), {
         workKey: '123456',
         owner: {

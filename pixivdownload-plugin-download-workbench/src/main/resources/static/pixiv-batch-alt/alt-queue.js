@@ -183,12 +183,6 @@ function renderDock() {
     recovery.dataset.buttonClass = 'ab-btn ab-btn--ghost ab-btn--sm';
     body.appendChild(recovery);
 
-    // 配额（multi 模式启用配额时）
-    const quotaBox = el('div', 'ab-quota card');
-    quotaBox.id = 'abQuotaBox';
-    quotaBox.hidden = true;
-    body.appendChild(quotaBox);
-
     // 归档
     const archiveBox = el('div', 'ab-archive card');
     archiveBox.id = 'abArchiveBox';
@@ -790,44 +784,8 @@ function queueItemRow(q, options = {}) {
 }
 
 /* ============================================================
-   配额条 / 归档卡（multi 模式；引擎与 init 均会调用）
+   管理员归档卡
    ============================================================ */
-function renderQuotaBar() {
-    const box = document.getElementById('abQuotaBox');
-    if (!box) return;
-    const quota = dockState.quota;
-    if (!quota.enabled) {
-        box.hidden = true;
-        return;
-    }
-    box.hidden = false;
-    if (!box.firstElementChild) {
-        const head = el('div', 'ab-quota-head');
-        head.appendChild(abIconEl('gauge'));
-        head.appendChild(el('strong'));
-        const bar = el('div', 'ab-mini-prog-bar');
-        bar.appendChild(el('div', 'ab-mini-prog-fill'));
-        box.append(head, el('div', 'ab-quota-line'), bar, el('p', 'ab-field-note'));
-    }
-    box.querySelector('strong').textContent = bt('quota.title', '下载配额');
-    const line = box.querySelector('.ab-quota-line');
-    line.textContent = bt('quota.used', '已用 {used} / {max} 个作品',
-        {used: quota.artworksUsed, max: quota.maxArtworks});
-    const pctValue = Math.min(100, Math.round(quota.artworksUsed / Math.max(1, quota.maxArtworks) * 100));
-    const bar = box.querySelector('.ab-mini-prog-bar');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', bt('quota.title', '下载配额'));
-    bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', '100');
-    bar.setAttribute('aria-valuenow', String(pctValue));
-    const fill = box.querySelector('.ab-mini-prog-fill');
-    fill.className = 'ab-mini-prog-fill' + (pctValue >= 90 ? ' is-danger' : pctValue >= 70 ? ' is-warn' : '');
-    fill.style.width = pctValue + '%';
-    const reset = box.querySelector('.ab-field-note');
-    reset.hidden = !(quota.resetSeconds > 0);
-    reset.textContent = reset.hidden ? '' : bt('status.quota-reset', '配额重置剩余：{time}',
-        {time: formatSeconds(quota.resetSeconds)});
-}
 
 function renderArchiveCard() {
     const box = document.getElementById('abArchiveBox');
@@ -883,6 +841,6 @@ window.PixivBatchAlt.queue = Object.assign(window.PixivBatchAlt.queue, {
     handleExport, handleExportFailed, saveQueue, loadQueueForMode, clearSavedQueue,
     setDockStatus, updateStats, renderDownloadSpeed, updateButtonsState,
     renderDock, renderQueue, renderCurrent, progressExtras, miniProgress,
-    renderQuotaBar, renderArchiveCard, updateArchiveCountdown, queueItemCard: queueItemRow,
+     renderArchiveCard, updateArchiveCountdown, queueItemCard: queueItemRow,
     novelTranslateMessage, ensureDockVue, altQueueVueActive
 });

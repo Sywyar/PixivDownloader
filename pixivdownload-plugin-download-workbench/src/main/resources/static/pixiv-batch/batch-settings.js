@@ -385,17 +385,6 @@
 
     function updateBatchLimitNote() {
         updatePageDelayPlaceholder();
-        const note = document.getElementById('batch-limit-note');
-        if (!note) return;
-        const limit = batchPageLimit();
-        if (limit > 0) {
-            note.textContent = bt('search.batch.note.multi-limited',
-                'multi 模式：每次最多 {limit} 页', {limit});
-        } else if (appMode === 'solo') {
-            note.textContent = bt('search.batch.note.solo', 'solo 模式：不限制');
-        } else {
-            note.textContent = bt('search.batch.note.multi-unlimited', 'multi 模式：不限制');
-        }
     }
 
     /* ============================================================
@@ -454,7 +443,7 @@
         }
         const refresh = Promise.resolve().then(async () => {
             if (scoped) scoped.assertActive();
-            const canUseCollections = appMode === 'solo' || isAdmin;
+            const canUseCollections = true;
             if (!canUseCollections) {
                 if (scoped) scoped.assertActive();
                 setBatchCollectionSetting(null, target);

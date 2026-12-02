@@ -66,7 +66,7 @@ public class NovelDownloadRequest {
         private String coverUrl;
         /** [uploadedimage:id] → pximg 原图 URL；可选。 */
         private Map<String, String> embeddedImages;
-        /** 下载完成后是否自动 AI 翻译（admin-only；游客请求会被控制器置 false）。 */
+        /** 下载完成后是否自动 AI 翻译（admin-only；缺少管理员权限时由控制器置 false）。 */
         private boolean autoTranslate;
         /** 自动翻译的目标语言自由文本（如 {@code english}）；{@code autoTranslate} 为真时使用。 */
         private String autoTranslateLanguage;

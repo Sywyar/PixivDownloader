@@ -11,7 +11,6 @@ function applyPageLanguageViews(nextClient) {
     refreshAltText();
     window.PixivCredentials?.refresh();
     renderDockStatus();
-    renderQuotaBar();
     renderArchiveCard();
     renderQueue();
     updateStats();
@@ -97,8 +96,7 @@ function setupTour(auto) {
 }
 
 async function setupOnboardingOrTour() {
-    const eligible = appMode === 'solo' || isAdmin;
-    if (eligible && typeof PixivDownloadOnboarding !== 'undefined') {
+    if (typeof PixivDownloadOnboarding !== 'undefined') {
         let savedName = '';
         try {
             const res = await fetch('/api/onboarding/profile', {credentials: 'same-origin'});
@@ -117,8 +115,7 @@ async function setupOnboardingOrTour() {
 
 function refreshGuideFab() {
     if (typeof PixivTour !== 'undefined') PixivTour.refreshTranslations(pageI18n);
-    const eligible = appMode === 'solo' || isAdmin;
-    if (eligible && typeof PixivOnboarding !== 'undefined') {
+    if (typeof PixivOnboarding !== 'undefined') {
         PixivOnboarding.refreshFab(pageI18n);
     } else {
         setupTour(false);
@@ -167,12 +164,9 @@ async function init() {
     await initPageI18n();
 
     // 基础环境：运行模式 → 登录态 → 后端可达性 → solo 服务器状态
-    await detectMode();
     await detectAuthState();
     chromeState.backendAvailable = await checkBackend();
-    if (appMode === 'solo') {
-        await loadServerState();
-    }
+    await loadServerState();
 
     if (isAdmin) await window.PixivCredentials.initialize().catch(() => {});
     loadSettings();
@@ -205,9 +199,6 @@ async function init() {
     loadQueueForMode();
     renderDock();
     initQueueRecovery();
-    if (appMode === 'multi') {
-        await initQuota();
-    }
 
     // 模式（恢复上次；计划任务仅管理员）
     let savedMode = storeGet('pixiv_mode') || SINGLE_IMPORT_MODE;

@@ -322,12 +322,11 @@
                     <input type="number" id="batch-end-page" class="batch-range-input" min="1" step="1" value="3"
                            data-pixiv-change="handleBatchRangeChange()">
                     <span class="search-fill-warning" data-i18n-title="dialog.search-batch-warning"
-                          title="按页码范围抓取 Pixiv 搜索结果并去重，再按 Pixiv 返回顺序本地分页（60/页）。范围过大会导致请求量暴增；solo 模式不限制；multi 模式下每次最多 multi-mode.limit-page 页（管理员不受限）。">⚠</span>
+                          title="按页码范围抓取 Pixiv 搜索结果并去重，再按 Pixiv 返回顺序本地分页（60/页）。范围过大会导致请求量暴增。">⚠</span>
                     <button class="btn btn-yellow layout-touch" id="btn-batch-fetch" data-pixiv-click="runBatchFetch()" data-i18n="button.batch-fetch">📦 获取</button>
                     <button class="btn btn-gray preview-collapse-btn layout-touch" data-pixiv-click="togglePreviewCollapse(this,'search-results-area','search-pagination')" data-i18n-title="preview.collapse.title" title="收起 / 展开预览"><span class="preview-collapse-label" data-i18n="preview.collapse">收起</span> <span class="preview-collapse-caret" aria-hidden="true">▾</span></button>
                     <button class="btn btn-cyan layout-touch" id="btn-batch-add-page" data-pixiv-click="addCurrentBatchPageToQueue()" disabled data-i18n="button.batch-add-page">将此页内容加入队列</button>
                     <button class="btn btn-green layout-touch" id="btn-batch-add-all" data-pixiv-click="addAllSearchResultsToQueue()" disabled data-i18n="button.batch-add-all">➕ 将全部结果加入队列</button>
-                    <span class="search-fill-note" id="batch-limit-note"></span>
                     <span class="search-fill-note" id="batch-end-page-hint" style="display:none;" data-i18n="search.batch.end-page-sentinel">结束页填 -1 = 一直翻页直到遇到已下载作品为止（仅管理员，用于计划任务）</span>
                 </span>
             </div>
@@ -729,17 +728,6 @@
         <!-- 右：常驻下载队列 rail（配额 / 压缩包 / 当前下载 / 队列 / 队列操作） -->
         <aside class="queue-rail">
 
-            <!-- Quota bar (only shown in multi mode with quota enabled) -->
-            <div id="quota-bar">
-                <div class="qb-row">
-                    <span class="qb-label"><span data-i18n="label.quota">下载配额：</span><span id="qb-used">0</span>/<span id="qb-max">50</span> <span data-i18n="label.quota-artworks">个作品</span></span>
-                    <div class="qb-fill-bg">
-                        <div class="qb-fill" id="qb-fill" style="width:0%"></div>
-                    </div>
-                </div>
-                <div class="qb-reset" id="qb-reset"></div>
-            </div>
-
             <!-- Archive download card -->
             <div id="archive-card">
                 <div class="ac-title" id="ac-title"></div>
@@ -877,7 +865,7 @@
 <script src="/pixiv-batch/download-sse.js"></script>
 <script src="/pixiv-batch/batch-sse.js"></script>
 <script src="/pixiv-batch/batch-archive.js"></script>
-<script src="/pixiv-batch/batch-download-quota.js"></script>
+<script src="/pixiv-batch/batch-admin-archive.js"></script>
 <script src="/pixiv-batch/batch-artwork-requests.js"></script>
 <script src="/pixiv-batch/batch-download-artwork.js"></script>
 <script src="/pixiv-batch/batch-path-actions.js"></script>

@@ -23,7 +23,6 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiText;
 import top.sywyar.pixivdownload.plugin.api.gui.importing.DesktopFileImportTool;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.web.LocalRequestTrust;
 
 import java.io.IOException;
@@ -43,7 +42,6 @@ public final class PixivBatchDownloaderImportController {
     private final WorkFileImporter importer;
     private final NamespaceMessageResolver messages;
     private final PixivBatchDownloaderImportDirectory directory;
-    private final ApplicationModeProvider mode;
     private final PixivBatchDownloaderImportStatistics statistics;
     private final BrowserHistoryImport history;
     private final ImportDiagnostics diagnostics;
@@ -56,15 +54,15 @@ public final class PixivBatchDownloaderImportController {
             .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).configureForJackson2()
             .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
-    PixivBatchDownloaderImportController(WorkFileImporter importer, NamespaceMessageResolver messages, PixivBatchDownloaderImportDirectory directory, ApplicationModeProvider mode,
+    PixivBatchDownloaderImportController(WorkFileImporter importer, NamespaceMessageResolver messages, PixivBatchDownloaderImportDirectory directory,
                                         PixivBatchDownloaderImportStatistics statistics, BrowserHistoryImport history, ImportDiagnostics diagnostics) {
-        this.importer = importer; this.messages = messages; this.directory = directory; this.mode = mode;
+        this.importer = importer; this.messages = messages; this.directory = directory;
         this.statistics = statistics;
         this.history = history;
         this.diagnostics = diagnostics;
     }
     private boolean local(HttpServletRequest request) {
-        return "solo".equals(mode.getMode()) && "1".equals(request.getHeader("X-Pixiv-Collector"))
+        return "1".equals(request.getHeader("X-Pixiv-Collector"))
                 && LocalRequestTrust.isLocalRequest(request.getRemoteAddr(), request.getHeader("Host"),
                     request.getHeader("X-Forwarded-For"), request.getHeader("X-Real-IP"), request.getHeader("Forwarded"));
     }

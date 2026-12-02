@@ -16,15 +16,15 @@ const UserscriptNovelTranslation = (() => {
     }
     function finish(item, watch, phase) {
         pending.delete(item);
-        if (!stopped && watch.base === serverBase && watch.uuid === userUUID && watch.current()) { item.translatePhase = phase; watch.update(); }
+        if (!stopped && watch.base === serverBase && watch.current()) { item.translatePhase = phase; watch.update(); }
     }
     async function poll(item, watch) {
-        if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped) { pending.delete(item); return; }
+        if (!watch.current() || watch.base !== serverBase || stopped) { pending.delete(item); return; }
         if (Date.now() - watch.started > 30 * 60 * 1000) { finish(item, watch, 'STOPPED'); return; }
         try {
             const path = watch.waitDownload ? '/api/novel/status/' : '/api/novel/translate-status/';
             const result = await UserscriptDownloadOptions.request(path + encodeURIComponent(watch.id), watch.base);
-            if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped || pending.get(item) !== watch) return;
+            if (!watch.current() || watch.base !== serverBase || stopped || pending.get(item) !== watch) return;
             if ([401, 403, 404].includes(result.status)) { finish(item, watch, 'UNAVAILABLE'); return; }
             const status = result.data;
             if (result.status !== 200 || !status) {
@@ -63,7 +63,7 @@ const UserscriptNovelTranslation = (() => {
     }
     function watch(item, id, current, update, waitDownload = false) {
         if (stopped) return;
-        const entry = {id, current, update, waitDownload, base: serverBase, uuid: userUUID, started: Date.now(), missing: 0};
+        const entry = {id, current, update, waitDownload, base: serverBase, started: Date.now(), missing: 0};
         // ponytail: 每脚本最多观察 128 项；更大批次的完整观察交给后端工作台。
         if (pending.size >= 128 && !pending.has(item)) { finish(item, entry, 'STOPPED'); return; }
         item.translatePhase = 'QUEUED';

@@ -77,7 +77,7 @@ class PixivProxyServletTest {
             return null;
         }).when(visibility).requireVisible(eq(SCOPE), eq(WorkType.ARTWORK), anyLong());
         var controller = new PixivProxyController(mapper,
-                new PixivFetchService(upstream, mapper), access, mock(RequestOwnerIdentityResolver.class),
+                new PixivFetchService(upstream, mapper),
                 visibility, WorkbenchTestMessages.messages());
         context = new AnnotationConfigWebApplicationContext();
         context.register(WebConfig.class);

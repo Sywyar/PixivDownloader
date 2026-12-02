@@ -59,9 +59,9 @@ public final class ExampleDownloadPlugin implements PixivFeaturePlugin {
     @Override
     public List<WebRouteContribution> routes() {
         return List.of(
-                WebRouteContribution.visitor("/api/example-download/**"),
+                WebRouteContribution.admin("/api/example-download/**"),
                 WebRouteContribution.admin("/api/example-download/gallery"),
-                WebRouteContribution.visitor("/example-download/**"),
+                WebRouteContribution.admin("/example-download/**"),
                 WebRouteContribution.admin("/example-download-gallery.html"),
                 WebRouteContribution.admin("/example-download-gallery/**"));
     }

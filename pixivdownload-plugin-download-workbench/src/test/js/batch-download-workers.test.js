@@ -9,7 +9,7 @@ const {isMainThread, parentPort, workerData, Worker} = require('node:worker_thre
 
 const STATIC = path.join(__dirname, '..', '..', 'main', 'resources', 'static', 'pixiv-batch');
 const DOWNLOAD_SOURCE = [
-    'batch-archive.js', 'batch-download-quota.js', 'filename-template.js', 'batch-artwork-requests.js', 'batch-download-artwork.js', 'batch-path-actions.js',
+    'batch-archive.js', 'batch-admin-archive.js', 'filename-template.js', 'batch-artwork-requests.js', 'batch-download-artwork.js', 'batch-path-actions.js',
     'download-workers.js', 'batch-download-workers.js', 'batch-download.js'
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 const SCENARIO_TIMEOUT_MS = 2000;
@@ -88,7 +88,6 @@ function createWorkerHarness(options) {
     };
     vm.createContext(sandbox);
     vm.runInContext(DOWNLOAD_SOURCE, sandbox);
-    if (options.quotaEnabled) vm.runInContext('quotaInfo.enabled = true', sandbox);
     return {sandbox, state, calls};
 }
 
@@ -186,7 +185,7 @@ if (!isMainThread) {
 
     for (const scenario of [
         {name: 'skipped-only', queue: [{id: 'skipped', status: 'skipped'}]},
-        {name: 'completed-only', quotaEnabled: true, queue: [{id: 'completed', status: 'completed'}]},
+        {name: 'completed-only', queue: [{id: 'completed', status: 'completed'}]},
         {
             name: 'mixed-terminal',
             queue: [{id: 'completed', status: 'completed'}, {id: 'skipped', status: 'skipped'}]

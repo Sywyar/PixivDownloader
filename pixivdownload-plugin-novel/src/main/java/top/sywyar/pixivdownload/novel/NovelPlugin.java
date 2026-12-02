@@ -102,10 +102,10 @@ public class NovelPlugin implements PixivFeaturePlugin {
     // 默认会话/访客分支）。浏览器响应导入仅允许 LOCAL，控制器还会限制为真实 loopback 的 solo 模式。
     // 声明只为把这些写端点纳入本插件归属、随启停（禁用 → 新旧小说路径一并 404）。
     private static final List<WebRouteContribution> ROUTES = List.of(
-                WebRouteContribution.visitor("/api/novel/translate-status/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("translation.read", "permission.translation.read"))),
-                WebRouteContribution.visitor("/api/novel/status/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("downloads.read", "permission.downloads.read"))),
-                WebRouteContribution.visitor("/api/pixiv/novel-search").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitor("/api/pixiv/novel-search/range").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/novel/translate-status/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("translation.read", "permission.translation.read"))),
+                WebRouteContribution.admin("/api/novel/status/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("downloads.read", "permission.downloads.read"))),
+                WebRouteContribution.admin("/api/pixiv/novel-search").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/pixiv/novel-search/range").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
                 WebRouteContribution.admin("/api/admin/glossary").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("glossary.read", "permission.glossary.read"), HttpMethod.POST, new ProgramPermission("glossary.write", "permission.glossary.write"))),
                 WebRouteContribution.admin("/api/admin/glossary/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("glossary.read", "permission.glossary.read"), HttpMethod.PUT, new ProgramPermission("glossary.write", "permission.glossary.write"), HttpMethod.DELETE, new ProgramPermission("glossary.delete", "permission.glossary.delete"))),
                 WebRouteContribution.admin("/api/admin/glossary/*/entries").withProgramPermissions(Map.of(HttpMethod.PUT, new ProgramPermission("glossary.write", "permission.glossary.write"))),
@@ -141,29 +141,29 @@ public class NovelPlugin implements PixivFeaturePlugin {
         WebRouteContribution.admin("/api/novel/*/export").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.export", "permission.library.export"))),
         WebRouteContribution.admin("/api/gallery/novels/export").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("library.export", "permission.library.export"))),
         WebRouteContribution.admin("/api/gallery/novels/export/options").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("library.export", "permission.library.export"))),
-        WebRouteContribution.visitor("/api/novel/download"),
+        WebRouteContribution.admin("/api/novel/download"),
         WebRouteContribution.local("/api/novel/browser-import/**"),
-        WebRouteContribution.visitor("/api/novel/status/**"),
-        WebRouteContribution.visitor("/api/novel/translate-status/**"),
+        WebRouteContribution.admin("/api/novel/status/**"),
+        WebRouteContribution.admin("/api/novel/translate-status/**"),
         WebRouteContribution.local("/api/novel/*/downloaded"),
-        WebRouteContribution.visitor("/api/novel/series/*/merge").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("series.merge", "permission.series.merge"))),
-        WebRouteContribution.visitorAndInvitedGuest("/api/novel/series/*/merged").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.export", "permission.library.export"))),
+        WebRouteContribution.admin("/api/novel/series/*/merge").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("series.merge", "permission.series.merge"))),
+        WebRouteContribution.invitedGuest("/api/novel/series/*/merged").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.export", "permission.library.export"))),
         WebRouteContribution.admin("/api/novel/*/translate").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("translation.execute", "permission.translation.execute"))),
         WebRouteContribution.admin("/api/novel/translate-lang-probe").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("translation.probe", "permission.translation.probe"))),
         WebRouteContribution.admin("/api/novel/series/*/translate-title").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("translation.execute", "permission.translation.execute"))),
         WebRouteContribution.admin("/api/novel/series/*/novel-ids").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
         WebRouteContribution.admin("/api/admin/glossary**"),
         WebRouteContribution.admin("/api/narration/**"),
-        WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/novel/*/meta").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/novel/*/bookmark-count").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/novel/series/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/novel-search**"),
-        WebRouteContribution.visitor("/api/pixiv/user/*/novels").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/user/*/novel-cards").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/me/novel-bookmarks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/download/pixiv/novel"),
-        WebRouteContribution.visitor("/api/download/novel/status/**"),
-        WebRouteContribution.visitor("/api/download/novel/translate-status/**"),
+        WebRouteContribution.invitedGuest("/api/pixiv/novel/*/meta").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.invitedGuest("/api/pixiv/novel/*/bookmark-count").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/novel/series/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/novel-search**"),
+        WebRouteContribution.admin("/api/pixiv/user/*/novels").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/user/*/novel-cards").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/me/novel-bookmarks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/download/pixiv/novel"),
+        WebRouteContribution.admin("/api/download/novel/status/**"),
+        WebRouteContribution.admin("/api/download/novel/translate-status/**"),
         WebRouteContribution.invitedGuest("/pixiv-novel-gallery.html"),
         WebRouteContribution.invitedGuest("/pixiv-novel.html"),
         WebRouteContribution.invitedGuest("/pixiv-novel-gallery/**"),
@@ -173,7 +173,7 @@ public class NovelPlugin implements PixivFeaturePlugin {
         WebRouteContribution.invitedGuest("/api/gallery/novels").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
         // 下载工作台的小说队列类型行为模块（novel-queue-type.js）serving 目录：由下载页（VISITOR）消费，
         // 随小说插件启停。VISITOR：multi 访客可加载 / solo 需会话 / 邀请访客 403 / 不入 monitor。
-        WebRouteContribution.visitor("/pixiv-novel-download/**"));
+        WebRouteContribution.admin("/pixiv-novel-download/**"));
 
     @Override
     public List<WebRouteContribution> routes() {

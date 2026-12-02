@@ -131,7 +131,7 @@ test('批量预览按请求开始计时，保留首次出现的作品，服务�
         calls.push([page, Number(params.get('endPage')), now]);
         now += page === 2 ? 70 : 20;
         return {ok: true, json: async () => ({items: [{id: 'same', page}, {id: String(page)}],
-            total: 100, startPage: page, endPage: page, fetchedPages: 1, limitPage: 3})};
+            total: 6, startPage: page, endPage: page, fetchedPages: 1})};
     };
     await c.runBatchFetch();
     assert.equal(statuses.at(-1).tone, 'success');
@@ -140,7 +140,7 @@ test('批量预览按请求开始计时，保留首次出现的作品，服务�
     assert.equal(vm.runInContext('searchState.rawResults[0].page', c), 1);
     assert.equal(vm.runInContext('searchState.rawResults.length', c), 4);
     assert.equal(vm.runInContext('searchState.batchInfo.requestedPages', c), 9);
-    assert.equal(vm.runInContext('searchState.batchInfo.acceptedPages', c), 3);
+    assert.equal(vm.runInContext('searchState.batchInfo.acceptedPages', c), 9);
 });
 
 test('等待翻页时更换来源会释放本次预览，不再请求下一页', async () => {

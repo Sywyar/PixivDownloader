@@ -348,7 +348,7 @@ test('顶栏展示接口版本和身份，语言挂载刷新视图，引导复�
     assert.equal(languageOptions.mountPoint, h.document.getElementById('abLangAnchor'));
     assert.equal(themeOptions.mountPoint, h.document.getElementById('abThemeAnchor'));
     assert.equal(languageOptions.i18n, client);
-    const renderers = ['refreshAltText', 'renderDockStatus', 'renderQuotaBar', 'renderArchiveCard',
+    const renderers = ['refreshAltText', 'renderDockStatus', 'renderArchiveCard',
         'renderQueue', 'updateStats', 'syncAllResultsQueueState', 'renderAuthButton', 'refreshCookieUi',
         'renderBackendBanner', 'syncFilterButtonBadge', 'refreshGuideFab'];
     for (const name of renderers) h.context[name] = () => views.push(name);

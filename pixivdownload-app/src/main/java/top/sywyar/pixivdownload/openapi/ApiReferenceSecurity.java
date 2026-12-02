@@ -84,7 +84,7 @@ final class ApiReferenceSecurity {
         if (route.programPermissions().containsKey(method)) require(alternatives, "programKey");
         boolean invited = AuthFilter.acceptsGuestInvite(route, method);
         boolean sessions = policy == AccessPolicy.ADMIN || policy == AccessPolicy.INVITED_GUEST
-                || policy == AccessPolicy.VISITOR || policy == AccessPolicy.VISITOR_AND_INVITED_GUEST
+                || policy == AccessPolicy.ADMIN || policy == AccessPolicy.INVITED_GUEST
                 || policy == AccessPolicy.LOCAL;
         boolean optional = switch (policy) {
             case PUBLIC, LOCAL, ACTUATOR_PUBLIC -> true;
@@ -97,7 +97,7 @@ final class ApiReferenceSecurity {
             guidance = "ADMIN";
         }
         if (policy == AccessPolicy.INVITED_GUEST && !invited) guidance = "ADMIN";
-        if (policy == AccessPolicy.VISITOR_AND_INVITED_GUEST && !invited) guidance = "ADMIN";
+        if (policy == AccessPolicy.INVITED_GUEST && !invited) guidance = "ADMIN";
         if (AuthFilter.isSetupBootstrap(route, path, method)) {
             optional = !instance.setupComplete();
             guidance = "SETUP";

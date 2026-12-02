@@ -1,31 +1,20 @@
 package top.sywyar.pixivdownload.download.controller;
 
-import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
 import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
-import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,7 +42,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
     @Test
     @DisplayName("POST submitted 后 GET 持续返回小写 submitted，响应不出现大写枚举名")
     void realHttpJsonStaysLowercase() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         MvcResult postResult = mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
@@ -78,7 +67,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
     @Test
     @DisplayName("POST snooze / never 的 JSON 为 snoozed / never")
     void realHttpJsonSnoozeAndNever() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("snooze")))
@@ -105,7 +94,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
                         + "\"seen\":{}}",
                 StandardCharsets.UTF_8);
 
-        MvcResult result = mockMvc(SOLO).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        MvcResult result = mockMvc().perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("submitted"))
                 .andExpect(jsonPath("$.canShow").value(false))
@@ -122,7 +111,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
     @Test
     @DisplayName("GET 200 / POST 200 响应 Cache-Control 为 no-store, private")
     void successResponsesAreNoStore() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
@@ -136,7 +125,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
     @Test
     @DisplayName("400 / 403 / 413 / 415 / 503 响应同样 no-store")
     void errorResponsesAreNoStore() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("explode")))
@@ -146,14 +135,14 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
                 .andExpect(status().isBadRequest())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
 
-        MockMvc multiMvc = mockMvc(MULTI);
-        multiMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        MockMvc stateMvc = mockMvc();
+        stateMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
-        multiMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        stateMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
-                .andExpect(status().isForbidden())
+                .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
 
         Path file = tempDir.resolve("degraded/layout-feedback-state.json");
@@ -161,13 +150,13 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
         Files.createDirectory(file);
         LayoutFeedbackStateStore degradedStore = new LayoutFeedbackStateStore(
                 new LayoutFeedbackStateFiles(mockRuntimePath(file.getParent())));
-        mockMvc(SOLO, degradedStore, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc(degradedStore, null).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsNoStorePrivate()));
 
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.TEXT_PLAIN)
                         .content("{}"))
                 .andExpect(status().isUnsupportedMediaType());
@@ -182,7 +171,7 @@ class LayoutFeedbackStateResponseContractTest extends LayoutFeedbackStateControl
     void negativeClockClampedToZero() throws Exception {
         Clock clock = Clock.fixed(Instant.ofEpochMilli(-5000), ZoneOffset.UTC);
         LayoutFeedbackStateStore store = spy(store());
-        LayoutFeedbackStateController controller = controller(SOLO, store, null, clock);
+        LayoutFeedbackStateController controller = controller(store, null, clock);
         MockMvc mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(controller)
                 .build();

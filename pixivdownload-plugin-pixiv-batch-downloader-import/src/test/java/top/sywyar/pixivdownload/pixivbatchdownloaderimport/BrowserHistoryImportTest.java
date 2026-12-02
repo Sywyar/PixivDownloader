@@ -65,7 +65,7 @@ class BrowserHistoryImportTest {
         directory = new PixivBatchDownloaderImportDirectory(temporary.resolve("settings.properties"));
         Files.writeString(temporary.resolve("settings.properties"), PixivBatchDownloaderImportDirectory.KEY + "=" + root.toString().replace("\\", "/"));
         controller = new PixivBatchDownloaderImportController(value -> { throw new AssertionError("not a live observation"); },
-                (namespace, locale, key) -> Optional.of("localized " + key), directory, () -> "solo", statistics, history, logs.diagnostics);
+                (namespace, locale, key) -> Optional.of("localized " + key), directory, statistics, history, logs.diagnostics);
     }
 
     @AfterEach void close() {

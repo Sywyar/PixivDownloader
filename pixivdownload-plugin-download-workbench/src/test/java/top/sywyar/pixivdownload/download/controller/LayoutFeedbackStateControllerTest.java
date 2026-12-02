@@ -1,27 +1,12 @@
 package top.sywyar.pixivdownload.download.controller;
 
-import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
-import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
-import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
-import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -53,7 +38,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("GET 响应返回 plf_ 前缀 scoped ID，绝不返回原始安装 UUID")
     void responseNeverExposesRawInstallUuid() throws Exception {
-        MvcResult result = mockMvc(SOLO).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        MvcResult result = mockMvc().perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.distinctId").value(
                         org.hamcrest.Matchers.matchesPattern("^plf_[0-9a-f]{64}$")))
@@ -69,7 +54,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("相同安装 + 相同 surveyId 的 scoped ID 稳定一致")
     void scopedIdentityIsStable() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
 
         String first = distinctIdOf(mockMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk()).andReturn());
@@ -82,7 +67,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("不同 surveyId 得到不同 scoped ID")
     void differentSurveyIdYieldsDifferentScopedId() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
 
         String first = distinctIdOf(mockMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk()).andReturn());
@@ -99,7 +84,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("GET null state：status=null，canShow=true，retryAfterMs=0")
     void getNullStateShowsAuthoritativeView() throws Exception {
-        mockMvc(SOLO).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        mockMvc().perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.available").value(true))
@@ -114,7 +99,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("submitted：canShow=false，retryAfterMs=0")
     void submittedViewIsAuthoritative() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("submitted")))
@@ -128,7 +113,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("never：canShow=false，retryAfterMs=0")
     void neverViewIsAuthoritative() throws Exception {
-        mockMvc(SOLO).perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
+        mockMvc().perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("never")))
                 .andExpect(status().isOk())
@@ -141,7 +126,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @DisplayName("active snooze：canShow=false，retryAfterMs 正确")
     void activeSnoozeViewHasRetryAfter() throws Exception {
         Clock clock = Clock.fixed(Instant.ofEpochMilli(1_786_000_000_000L), ZoneOffset.UTC);
-        LayoutFeedbackStateController controller = controller(SOLO, store(), null, clock);
+        LayoutFeedbackStateController controller = controller(store(), null, clock);
         MockMvc mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(controller)
                 .build();
@@ -161,7 +146,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
         // 固定时钟：snooze 已过 7 天（snoozedUntil = NOW+7天 < NOW+8天）。
         long base = 1_786_000_000_000L;
         Clock clock = Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC);
-        LayoutFeedbackStateController controller = controller(SOLO, store(), null, clock);
+        LayoutFeedbackStateController controller = controller(store(), null, clock);
         MockMvc mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(controller)
                 .build();
@@ -171,7 +156,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
                 .andExpect(status().isOk());
 
         LayoutFeedbackStateController expiredController =
-                controller(SOLO, store(), null, Clock.fixed(
+                controller(store(), null, Clock.fixed(
                         Instant.ofEpochMilli(base + (7L * 24 * 60 * 60 * 1000) + 1000),
                         ZoneOffset.UTC));
         MockMvc expiredMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
@@ -188,7 +173,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("GET / POST 响应不含 serverTime / snoozedUntil / updatedAt / firstSeenAt / lastSeenAt")
     void responsesNeverExposeServerAbsoluteTime() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(commandBody("snooze")))
@@ -222,7 +207,7 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("seenLayouts 固定顺序且无重复（landscape / portrait / alt）")
     void seenLayoutsInFixedOrder() throws Exception {
-        MockMvc mockMvc = mockMvc(SOLO);
+        MockMvc mockMvc = mockMvc();
         // 乱序 record_seen：先 alt，再 portrait，最后 landscape。
         mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -253,66 +238,13 @@ class LayoutFeedbackStateControllerTest extends LayoutFeedbackStateControllerTes
     @Test
     @DisplayName("solo GET 成功")
     void soloGetSucceeds() throws Exception {
-        mockMvc(SOLO).perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
+        mockMvc().perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(true))
                 .andExpect(jsonPath("$.stateAvailable").value(true))
                 .andExpect(jsonPath("$.revision").value(0));
     }
 
-    @Test
-    @DisplayName("multi GET 只返回稳定身份与提交 UUID，POST 仍在读取 body 前拒绝且不触发 Store 加载")
-    void multiReturnsIdentityWithoutLoadingState() throws Exception {
-        Path file = tempDir.resolve("state/download-workbench/layout-feedback-state.json");
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, "{not json", StandardCharsets.UTF_8);
-        InstallIdentityProvider identityProvider = mock(InstallIdentityProvider.class);
-        when(identityProvider.get()).thenReturn(INSTALL_ID);
-        MockMvc mockMvc = mockMvc(MULTI, store(), identityProvider);
 
-        mockMvc.perform(get(ENDPOINT).param("surveyId", SURVEY_ID))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.available").value(true))
-                .andExpect(jsonPath("$.stateAvailable").value(false))
-                .andExpect(jsonPath("$.distinctId").value(
-                        org.hamcrest.Matchers.matchesPattern("^plf_[0-9a-f]{64}$")))
-                .andExpect(jsonPath("$.submissionId").value(
-                        org.hamcrest.Matchers.matchesPattern(
-                                "^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")))
-                .andExpect(jsonPath("$.revision").value(0))
-                .andExpect(jsonPath("$.status").doesNotExist())
-                .andExpect(jsonPath("$.canShow").value(false))
-                .andExpect(jsonPath("$.retryAfterMs").value(0));
-        mockMvc.perform(post(ENDPOINT).param("surveyId", SURVEY_ID)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(commandBody("submitted")))
-                .andExpect(status().isForbidden());
-
-        verify(identityProvider).get();
-        assertThat(Files.exists(file))
-                .as("multi 模式不得读取或隔离状态文件")
-                .isTrue();
-        assertThat(corruptFiles(file)).as("multi 模式不得隔离损坏文件").isEmpty();
-    }
-
-    @Test
-    @DisplayName("multi POST 在读取 body 之前返回 403")
-    void multiDoesNotReadBody() throws IOException {
-        LayoutFeedbackStateController controller = controller(MULTI, store(), null);
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", ENDPOINT) {
-            @Override
-            public ServletInputStream getInputStream() {
-                throw new AssertionError("multi 模式不得读取请求体");
-            }
-        };
-        request.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        request.setContent(new byte[]{'{', '}'});
-        request.setParameter("surveyId", SURVEY_ID);
-
-        org.springframework.http.ResponseEntity<?> response =
-                controller.saveState(request, SURVEY_ID);
-
-        assertThat(response.getStatusCode().value()).isEqualTo(403);
-    }
 
 }
