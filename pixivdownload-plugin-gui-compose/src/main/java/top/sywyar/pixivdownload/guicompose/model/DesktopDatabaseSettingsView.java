@@ -228,7 +228,9 @@ final class DesktopDatabaseSettingsView {
                             resultFailed = false;
                             model.owner.closeDialog();
                         } catch (Exception failure) {
-                            confirmationFailure = result = key("gui.config.database.migration.failed");
+                            confirmationFailure = result = key(failure instanceof
+                                    top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins.DraftOriginConflict
+                                    ? "desktop.ui.config.credential-origin-changed" : "gui.config.database.migration.failed");
                             resultFailed = true;
                         }
                     }));
@@ -315,7 +317,7 @@ final class DesktopDatabaseSettingsView {
         for (var field : model.configFields) {
             if (field.owner() != null) continue;
             String value = model.values.getOrDefault(field.key(), field.spec().defaultValue());
-            if (!field.spec().sensitive() || !value.isEmpty() || model.clearedCoreCredentials.contains(field.key())) {
+            if (!field.spec().sensitive() || !value.isEmpty() || model.clearedCredentials.contains(field.key())) {
                 draft.put(field.spec().key(), value);
             }
         }

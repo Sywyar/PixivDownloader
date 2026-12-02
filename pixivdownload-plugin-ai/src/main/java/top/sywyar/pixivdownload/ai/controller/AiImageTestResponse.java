@@ -25,12 +25,11 @@ public record AiImageTestResponse(
             boolean success,
             @HttpApiNullable String code,
             @HttpApiNullable String notice,
-            @HttpApiNullable String reply,
-            boolean newKey
+            @HttpApiNullable String reply
     ) {}
 
-    Desktop forDesktop(boolean newKey) {
-        return new Desktop(success, code, error, reply, success && newKey);
+    Desktop forDesktop() {
+        return new Desktop(success, code, error, reply);
     }
 
     static AiImageTestResponse recognized(String reply) {

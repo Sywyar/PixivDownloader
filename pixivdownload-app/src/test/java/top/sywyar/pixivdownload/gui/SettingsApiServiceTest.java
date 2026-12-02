@@ -227,6 +227,87 @@ class SettingsApiServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void validatesAndSavesTheSameEffectiveScopedCredential(boolean required) throws Exception {
+        String owner = "independent";
+        String address = owner + ".url", key = owner + ".token";
+        String original = "http://127.0.0.1:12001/v1", sameOrigin = "http://127.0.0.1:12001/alt";
+        String switched = "http://127.0.0.1:12002/v1";
+        var host = new AppDesktopUiHost(8080, core);
+        var credential = field(key, GuiConfigFieldType.PASSWORD);
+        var action = new GuiConfigActionContribution("demo.test", "test", "demo-test", 1, List.of(
+                new GuiConfigActionPayloadField("baseUrl", address),
+                GuiConfigActionPayloadField.originScopedCredential("apiKey", key, address)));
+        var section = new GuiConfigSectionContribution("demo.connection", "fixture", "", "", null,
+                GuiConfigSectionLayout.FIELD_LIST, 1, List.of(), List.of(action), List.of());
+        var settings = new GuiConfigContribution(List.of(), List.of(field(address, GuiConfigFieldType.STRING),
+                required ? credential.requiredWhen(GuiConfigCondition.notBlank(address)) : credential), List.of(section));
+        var source = new DesktopUiPluginSnapshot(owner, false, owner, 4, false, null, "",
+                List.of(), List.of(settings), List.of(), List.of(), List.of());
+        var service = new SettingsApiService(host, () -> List.of(source), registry, database);
+        host.pluginConfig(owner).write(address, original);
+        host.updateCredentials(owner, Map.of(key, "fixture-old"));
+        var firstRead = service.fields(owner::equals).stream().filter(field -> field.key().equals(key)).findFirst().orElseThrow();
+        assertEquals(Map.of(address, original), firstRead.credentialOrigins());
+
+        var pathChange = List.of(change(owner, address, null, sameOrigin));
+        service.save(pathChange, true);
+        service.save(pathChange, false);
+        service.save(pathChange, true);
+        assertEquals("fixture-old", host.readCredentials(owner).get(key));
+
+        var switchAddress = List.of(change(owner, address, null, switched));
+        if (required) {
+            for (boolean preflight : List.of(true, false, true)) assertEquals(key,
+                    assertThrows(SettingsApiService.InvalidField.class, () -> service.save(switchAddress, preflight)).key);
+            assertEquals(sameOrigin, host.pluginConfig(owner).read(address));
+            assertEquals("fixture-old", host.readCredentials(owner).get(key));
+        } else {
+            service.save(switchAddress, true);
+            service.save(switchAddress, false);
+            service.save(switchAddress, true);
+            assertEquals(switched, host.pluginConfig(owner).read(address));
+            assertFalse(host.readCredentials(owner).containsKey(key));
+        }
+        String observedAddress = required ? sameOrigin : switched;
+        var substitute = List.of(switchAddress.getFirst(),
+                new SettingsApiService.Change(owner, owner, 4, key, null, "fixture-new", Map.of(address, observedAddress)));
+        service.save(substitute, true);
+        service.save(substitute, false);
+        service.save(switchAddress, true);
+        assertEquals(switched, host.pluginConfig(owner).read(address));
+        assertEquals("fixture-new", host.readCredentials(owner).get(key));
+
+        var read = service.fields(owner::equals).stream().filter(field -> field.key().equals(key)).findFirst().orElseThrow();
+        assertEquals(Map.of(address, switched), read.credentialOrigins());
+        assertNull(read.value());
+        var stale = new SettingsApiService.Change(owner, owner, firstRead.generation(), key, null, "fixture-stale",
+                firstRead.credentialOrigins());
+        var staleClear = new SettingsApiService.Change(owner, owner, firstRead.generation(), key, SettingsApiService.Action.CLEAR,
+                null, firstRead.credentialOrigins());
+        for (boolean preflight : List.of(true, false)) {
+            for (var update : List.of(stale, staleClear)) {
+                var conflict = assertThrows(SettingsApiService.InvalidField.class, () -> service.save(List.of(update), preflight));
+                assertEquals("SETTINGS_CREDENTIAL_ORIGIN_CHANGED", conflict.getMessage());
+                assertEquals("/changes/0/expectedOrigins", conflict.field);
+                assertEquals("fixture-new", host.readCredentials(owner).get(key));
+            }
+            var missing = assertThrows(SettingsApiService.InvalidField.class, () ->
+                    service.save(List.of(change(owner, key, null, "fixture-unbound")), preflight));
+            assertEquals("/changes/0/expectedOrigins", missing.field);
+            assertEquals("required", missing.reason);
+        }
+        var anotherPath = switched.replace("/v1", "/new");
+        service.save(List.of(change(owner, address, null, anotherPath)), false);
+        var replace = new SettingsApiService.Change(owner, owner, read.generation(), key, null, "fixture-on-same-origin",
+                read.credentialOrigins());
+        service.save(List.of(replace), true);
+        service.save(List.of(replace), false);
+        assertEquals(anotherPath, host.pluginConfig(owner).read(address));
+        assertEquals("fixture-on-same-origin", host.readCredentials(owner).get(key));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 4, 5})
     void withdrawnOrReplacedOwnerCannotWriteAnyFileInTheBatch(int replacementGeneration) throws Exception {
         var coreFile = directory.resolve("core.yaml");

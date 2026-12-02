@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -82,11 +83,18 @@ public class PluginCredentialStore {
 
     /** 按目标环境密钥生成合并后的信封，尚不改变正在使用的凭据。 */
     public byte[] prepareTransfer(String ownerPluginId, Map<String, String> updates) throws IOException {
+        return prepareTransfer(ownerPluginId, updates, Set.of());
+    }
+
+    /** 清退旧来源后合并明确选中的替代凭据。无剩余凭据时由恢复事务移除旧信封。 */
+    public byte[] prepareTransfer(String ownerPluginId, Map<String, String> updates, Set<String> retire) throws IOException {
         Map<String, String> merged = new LinkedHashMap<>(readForTransfer(ownerPluginId));
+        retire.forEach(merged::remove);
         for (var entry : validatedUpdates(updates).entrySet()) {
             if (entry.getValue().isBlank()) throw new IOException("transfer.credential-empty");
             merged.put(entry.getKey(), entry.getValue());
         }
+        if (!retire.isEmpty() && merged.isEmpty()) return null;
         PluginCredentialCipher writer = cipher == null ? InstallationCredentialKeys.forWrite(false) : cipher;
         return writer.encrypt(ownerPluginId, merged);
     }

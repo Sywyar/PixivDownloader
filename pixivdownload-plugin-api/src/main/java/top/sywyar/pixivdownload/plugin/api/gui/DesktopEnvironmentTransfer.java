@@ -92,8 +92,52 @@ public interface DesktopEnvironmentTransfer {
      * @param path 是否允许输入路径映射
      * @param before 目标已保存值，敏感值为空
      * @param after 归档值，敏感值为空
+     * @param retiredCredentialKeys 选中此地址变更时要清退的同 owner 凭据字段名，可用显式选中的凭据替代
+     * @param requiredOriginKeys 恢复此凭据时必须一并选中的同 owner 地址字段名
      */
-    record Change(FieldKey field, boolean sensitive, boolean path, String before, String after) {}
+    record Change(FieldKey field, boolean sensitive, boolean path, String before, String after,
+                  List<String> retiredCredentialKeys, List<String> requiredOriginKeys) {
+        /**
+         * 构造不涉及凭据清退的变化。
+         * @param field 字段身份
+         * @param sensitive 是否为凭据
+         * @param path 是否可映射路径
+         * @param before 已保存值
+         * @param after 归档值
+         */
+        public Change(FieldKey field, boolean sensitive, boolean path, String before, String after) {
+            this(field, sensitive, path, before, after, List.of());
+        }
+
+        /**
+         * 构造带凭据清退说明的地址变更。
+         * @param field 字段身份
+         * @param sensitive 是否为凭据
+         * @param path 是否可映射路径
+         * @param before 已保存值
+         * @param after 归档值
+         * @param retiredCredentialKeys 换源时要清退的凭据字段名
+         */
+        public Change(FieldKey field, boolean sensitive, boolean path, String before, String after,
+                      List<String> retiredCredentialKeys) {
+            this(field, sensitive, path, before, after, retiredCredentialKeys, List.of());
+        }
+
+        /**
+         * 对凭据和地址字段名作防御性复制。
+         * @param field 字段身份
+         * @param sensitive 是否为凭据
+         * @param path 是否可映射路径
+         * @param before 已保存值
+         * @param after 归档值
+         * @param retiredCredentialKeys 换源时要清退的凭据字段名
+         * @param requiredOriginKeys 必须一并选择的地址字段名
+         */
+        public Change {
+            retiredCredentialKeys = List.copyOf(retiredCredentialKeys);
+            requiredOriginKeys = List.copyOf(requiredOriginKeys);
+        }
+    }
     /**
      * 一个完整数据库的恢复候选。
      * @param owner 数据所属宿主或插件

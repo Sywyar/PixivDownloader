@@ -7,7 +7,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletRequest;
 import top.sywyar.pixivdownload.ai.AiPlugin;
-import top.sywyar.pixivdownload.ai.AiConfig;
 import top.sywyar.pixivdownload.ai.multimodal.AiMultimodalInference;
 import top.sywyar.pixivdownload.ai.probe.ImageProbeRequest;
 import top.sywyar.pixivdownload.multimodal.api.MultimodalInference.Result;
@@ -27,8 +26,7 @@ import static org.mockito.Mockito.when;
 class AiImageTestControllerTest {
 
     private final AiMultimodalInference inference = mock(AiMultimodalInference.class);
-    private final AiConfig config = new AiConfig();
-    private final AiImageTestController controller = new AiImageTestController(inference, config);
+    private final AiImageTestController controller = new AiImageTestController(inference);
     private final AiTestRequest body =
             new AiTestRequest("https://example.test/v1", "fixture-secret", "fixture-model", true);
 
@@ -57,22 +55,6 @@ class AiImageTestControllerTest {
         var probe = ArgumentCaptor.forClass(ImageProbeRequest.class);
         verify(inference).probe(eq(body.toClientSettings()), probe.capture());
         assertThat(probe.getValue().left()).isNotEqualTo(probe.getValue().right());
-    }
-
-    @Test
-    @DisplayName("图片测试在核对通过时提示保存新密钥")
-    void reportsNewKeyAfterRecognizingImage() {
-        var request = new MockHttpServletRequest();
-        request.setRemoteAddr("127.0.0.1");
-        request.addHeader("Host", "localhost");
-        when(inference.probe(any(), any())).thenAnswer(call -> {
-            ImageProbeRequest probe = call.getArgument(1);
-            return ok(probe.left() + ", " + probe.right());
-        });
-        assertThat(((AiImageTestResponse.Desktop) controller.test(body, request).getBody()).newKey()).isTrue();
-        assertThat(config.getApiKey()).isEmpty();
-        config.setApiKey(body.apiKey());
-        assertThat(((AiImageTestResponse.Desktop) controller.test(body, request).getBody()).newKey()).isFalse();
     }
 
     @Test

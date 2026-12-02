@@ -14,6 +14,11 @@ public interface DesktopUiProvider {
         return false;
     }
 
+    /** {@return 此界面是否支持在提供者动作中按 HTTP 来源回填凭据} */
+    default boolean supportsOriginScopedCredentials() {
+        return false;
+    }
+
     /**
      * 启动由此 provider 完整拥有的桌面界面。
      *

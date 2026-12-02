@@ -165,7 +165,7 @@ public class AiPlugin implements PixivFeaturePlugin {
                 900,
                 List.of(
                         new GuiConfigActionPayloadField("baseUrl", AiConfig.KEY_BASE_URL),
-                        new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY),
+                        GuiConfigActionPayloadField.originScopedCredential("apiKey", AiConfig.KEY_API_KEY, AiConfig.KEY_BASE_URL),
                         new GuiConfigActionPayloadField("useProxy", AiConfig.KEY_USE_PROXY, GuiConfigActionPayloadType.BOOLEAN)),
                 "gui.config.ai.models.notice.sending",
                 List.of(
@@ -237,7 +237,7 @@ public class AiPlugin implements PixivFeaturePlugin {
     private static List<GuiConfigActionPayloadField> aiConnectionPayload() {
         return List.of(
                 new GuiConfigActionPayloadField("baseUrl", AiConfig.KEY_BASE_URL),
-                new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY),
+                GuiConfigActionPayloadField.originScopedCredential("apiKey", AiConfig.KEY_API_KEY, AiConfig.KEY_BASE_URL),
                 new GuiConfigActionPayloadField("model", AiConfig.KEY_MODEL),
                 new GuiConfigActionPayloadField("useProxy", AiConfig.KEY_USE_PROXY, GuiConfigActionPayloadType.BOOLEAN));
     }
@@ -255,7 +255,6 @@ public class AiPlugin implements PixivFeaturePlugin {
                 aiConnectionPayload(),
                 "gui.config.ai.test.notice.sending",
                 List.of(
-                        newKeyNotice("gui.config.ai.test.notice.success-new-key"),
                         new GuiConfigActionResultRule(
                                 "gui.config.ai.test.notice.unreachable",
                                 ID,
@@ -304,7 +303,6 @@ public class AiPlugin implements PixivFeaturePlugin {
                 aiConnectionPayload(),
                 "gui.config.ai.image-test.notice.sending",
                 List.of(
-                        newKeyNotice("gui.config.ai.image-test.notice.success-new-key"),
                         new GuiConfigActionResultRule(
                                 "gui.config.ai.test.notice.unreachable",
                                 ID,
@@ -354,15 +352,6 @@ public class AiPlugin implements PixivFeaturePlugin {
                                         GuiConfigActionResultCondition.http2xx(false)),
                                 List.of())),
                 null);
-    }
-
-    private static GuiConfigActionResultRule newKeyNotice(String key) {
-        return new GuiConfigActionResultRule(key, ID, 15,
-                List.of(GuiConfigActionResultCondition.reachable(true),
-                        GuiConfigActionResultCondition.http2xx(true),
-                        GuiConfigActionResultCondition.jsonTrue("success"),
-                        GuiConfigActionResultCondition.jsonTrue("newKey")),
-                List.of(GuiConfigActionResultArgument.json("reply")));
     }
 
     private static GuiConfigActionResultRule imageTestFailure(

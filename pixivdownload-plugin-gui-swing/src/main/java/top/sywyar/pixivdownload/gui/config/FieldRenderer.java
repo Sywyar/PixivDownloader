@@ -27,6 +27,7 @@ public final class FieldRenderer {
     /** 凭据清除草稿的变更事件，供配置页刷新依赖状态。 */
     public static final String CREDENTIAL_CLEAR_REQUESTED = "pixivdownload.credential.clearRequested";
     private static final String CREDENTIAL_STORED = "pixivdownload.credential.stored";
+    private static final String CREDENTIAL_BLANK_KEEPS_STORED = "pixivdownload.credential.blankKeepsStored";
     private static final String CREDENTIAL_STATUS_LABEL = "pixivdownload.credential.statusLabel";
     private static final double LABEL_WIDTH_RATIO = 0.25;
     private static final int MIN_LABEL_WIDTH = 96;
@@ -215,6 +216,7 @@ public final class FieldRenderer {
 
     private static RenderedField renderPassword(ConfigFieldSpec spec) {
         JPasswordField pf = new JPasswordField(24);
+        pf.putClientProperty(CREDENTIAL_BLANK_KEEPS_STORED, spec.pluginContributed());
         pf.putClientProperty(CREDENTIAL_CLEAR_REQUESTED, Boolean.FALSE);
         JLabel status = new JLabel();
         status.setFont(status.getFont().deriveFont(Font.PLAIN, 11f));
@@ -224,7 +226,9 @@ public final class FieldRenderer {
         updateCredentialStatus(pf);
         pf.getDocument().addDocumentListener(new DocumentListener() {
             private void changed() {
-                pf.putClientProperty(CREDENTIAL_CLEAR_REQUESTED, Boolean.FALSE);
+                if (!spec.pluginContributed() || !credentialDraft(pf).isEmpty()) {
+                    pf.putClientProperty(CREDENTIAL_CLEAR_REQUESTED, Boolean.FALSE);
+                }
                 updateCredentialStatus(pf);
             }
 
@@ -260,7 +264,7 @@ public final class FieldRenderer {
         credentialControl.add(status, BorderLayout.SOUTH);
         RenderedPanel p = renderFieldPanel(spec, credentialControl);
         return new RenderedField(p.panel(),
-                () -> new String(pf.getPassword()),
+                () -> credentialDraft(pf),
                 v -> {
                     pf.setText(v == null ? "" : v);
                     pf.putClientProperty(CREDENTIAL_CLEAR_REQUESTED, Boolean.FALSE);
@@ -410,6 +414,17 @@ public final class FieldRenderer {
         return GuiMessages.get(code, args);
     }
 
+    private static String credentialDraft(JPasswordField field) {
+        char[] password = field.getPassword();
+        try {
+            String value = new String(password);
+            return Boolean.TRUE.equals(field.getClientProperty(CREDENTIAL_BLANK_KEEPS_STORED)) && value.isBlank()
+                    ? "" : value;
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+        }
+    }
+
     private static void updateCredentialStatus(JComponent control) {
         Object statusComponent = control.getClientProperty(CREDENTIAL_STATUS_LABEL);
         if (!(statusComponent instanceof JLabel status)) {
@@ -419,7 +434,7 @@ public final class FieldRenderer {
                 control.getClientProperty(CREDENTIAL_CLEAR_REQUESTED));
         boolean stored = Boolean.TRUE.equals(control.getClientProperty(CREDENTIAL_STORED));
         boolean entered = control instanceof JPasswordField passwordField
-                && passwordField.getDocument().getLength() > 0;
+                && !credentialDraft(passwordField).isEmpty();
 
         String messageCode;
         Color color;

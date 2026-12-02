@@ -22,6 +22,7 @@ final class FileRestoreTransaction {
     private final Path directory;
     private final Map<String, Path> targets;
 
+    // 空 content 将目标恢复为缺席，仍验证原摘要并保留回滚备份。
     record Replacement(String target, Path content, String before) {}
     record Entry(String target, String locationDigest, boolean existed, String before, String after) {}
     enum Status { PREPARED, APPLYING, COMPLETE, ROLLED_BACK, RECOVERY_REQUIRED }
@@ -45,7 +46,7 @@ final class FileRestoreTransaction {
         Set<Path> unique = new HashSet<>();
         for (var replacement : replacements) {
             if (!unique.add(target(replacement.target()))) throw new IOException("transfer.restore-invalid");
-            PlainFilePathGuard.requirePlainRegularFile(replacement.content());
+            if (replacement.content() != null) PlainFilePathGuard.requirePlainRegularFile(replacement.content());
         }
         PlainFilePathGuard.requirePlainParent(directory, false);
         Files.createDirectory(directory);
@@ -60,7 +61,7 @@ final class FileRestoreTransaction {
             if (!stateDigest(destination).equals(before)) throw new IOException("transfer.target-changed");
             int index = entries.size();
             if (existed) remaining -= copyNew(destination, backup(index), remaining);
-            remaining -= copyNew(replacement.content(), staged(index), remaining);
+            if (replacement.content() != null) remaining -= copyNew(replacement.content(), staged(index), remaining);
             if (!before.equals(stateDigest(destination)) || existed && !before.equals(stateDigest(backup(index))))
                 throw new IOException("transfer.target-changed");
             entries.add(new Entry(replacement.target(), locationDigest(destination), existed, before, stateDigest(staged(index))));
@@ -81,7 +82,8 @@ final class FileRestoreTransaction {
                 Entry entry = journal.entries().get(index);
                 Path destination = target(entry.target());
                 if (!entry.before().equals(stateDigest(destination))) throw new IOException("transfer.target-changed");
-                replace(staged(index), destination);
+                if (entry.after().equals("ABSENT")) Files.deleteIfExists(destination);
+                else replace(staged(index), destination);
                 if (!entry.after().equals(stateDigest(destination))) throw new IOException("transfer.restore-verification-failed");
             }
             writeJournal(new Journal(1, Status.COMPLETE, journal.entries().size(), journal.entries()));
@@ -145,7 +147,7 @@ final class FileRestoreTransaction {
             Entry entry = journal.entries().get(index);
             Path destination = target(entry.target());
             if (!unique.add(destination) || !locationDigest(destination).equals(entry.locationDigest())
-                    || !entry.after().matches("[a-f0-9]{64}")
+                    || !entry.after().equals("ABSENT") && !entry.after().matches("[a-f0-9]{64}")
                     || !entry.after().equals(stateDigest(staged(index)))
                     || entry.existed() && !entry.before().equals(stateDigest(backup(index)))
                     || !entry.existed() && !entry.before().equals("ABSENT"))

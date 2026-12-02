@@ -1,6 +1,8 @@
 package top.sywyar.pixivdownload.gui.panel;
 
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins;
 
 import top.sywyar.pixivdownload.guiswing.SwingHost;
 import top.sywyar.pixivdownload.gui.SwingShellAction;
@@ -91,6 +93,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     /** key → 渲染后的字段（含取值/赋值方法） */
     private final Map<String, FieldRenderer.RenderedField> renderedFields = new LinkedHashMap<>();
     private final Map<String, String> loadedValues = new LinkedHashMap<>();
+    private final Map<String, Set<String>> draftCredentialScopes = new LinkedHashMap<>();
+    private final Map<String, String> draftOrigins = new LinkedHashMap<>();
 
     /** 提示条（保存后显示） */
     private final JLabel noticeBar = new JLabel(" ");
@@ -195,6 +199,18 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         ConfigFieldSnapshot snapshot = fieldSnapshot == null ? ConfigFieldRegistry.snapshot() : fieldSnapshot;
         this.allFields = snapshot.fields();
         this.fieldsByKey = snapshot.fieldsByKey();
+        for (var plugin : SwingHost.context().currentPluginSnapshots()) {
+            GuiConfigCredentialOrigins.fields(plugin.configContributions()).forEach((address, credentials) -> {
+                var field = fieldsByKey.get(address);
+                if (field == null || !plugin.id().equals(field.ownerPluginId())) return;
+                var local = new LinkedHashSet<String>();
+                for (String key : credentials) {
+                    var credential = fieldsByKey.get(key);
+                    if (isPluginCredential(credential) && plugin.id().equals(credential.ownerPluginId())) local.add(key);
+                }
+                if (!local.isEmpty()) draftCredentialScopes.put(address, local);
+            });
+        }
         this.sectionContributions = snapshot.sections();
         this.groupSpecs = snapshot.groupSpecs();
         this.serverGroup = message("gui.config.group.server");
@@ -977,7 +993,18 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     private void saveConfig() {
         // 条件必填根据完整草稿判断；其余类型校验沿用当前可编辑字段范围。
         clearValidationErrors();
+        draftCredentialScopes.keySet().forEach(key -> invalidateCredentialDrafts(key, true));
         ConfigSnapshot draft = buildSnapshot();
+        Map<String, Map<String, String>> pluginDrafts = new LinkedHashMap<>();
+        for (ConfigFieldSpec spec : allFields) {
+            if (spec.pluginContributed() && draft.values().containsKey(spec.key())) {
+                pluginDrafts.computeIfAbsent(spec.ownerPluginId(), ignored -> new LinkedHashMap<>())
+                        .put(spec.key(), draft.values().get(spec.key()));
+            }
+        }
+        var plugins = SwingHost.context().currentPluginSnapshots();
+        var cleared = clearedCredentialKeys();
+        Map<String, Set<String>> missingByOwner = new LinkedHashMap<>();
         List<String> errors = new ArrayList<>();
         FieldRenderer.RenderedField firstInvalidField = null;
         for (ConfigFieldSpec spec : allFields) {
@@ -986,18 +1013,24 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 continue;
             }
             boolean validate = rf.panel().isVisible() && rf.control().isEnabled();
-            boolean requiredValueMissing = spec.requiredValueMissing().test(draft, false);
+            boolean requiredValueMissing = false;
             String credentialError = null;
-            if (requiredValueMissing && isPluginCredential(spec) && !rf.credentialClearRequested()) {
+            if (spec.pluginContributed()) {
+                String owner = spec.ownerPluginId();
                 try {
-                    boolean stored = !SwingHost.host().readCredentials(spec.ownerPluginId())
-                            .getOrDefault(spec.key(), "").isBlank();
-                    requiredValueMissing = spec.requiredValueMissing().test(draft, stored);
+                    if (!missingByOwner.containsKey(owner)) {
+                        missingByOwner.put(owner, GuiConfigCredentialOrigins.missingRequiredFields(
+                                SwingHost.host(), plugins, owner, pluginDrafts.get(owner), cleared));
+                    }
+                    requiredValueMissing = missingByOwner.get(owner).contains(spec.key());
                 } catch (IOException failure) {
+                    missingByOwner.put(owner, Set.of());
                     credentialError = message("gui.config.dialog.read-failed.message", failure.getClass().getSimpleName());
                 }
+            } else {
+                requiredValueMissing = spec.requiredValueMissing().test(draft, false);
             }
-            if (!validate && !requiredValueMissing) {
+            if (!validate && !requiredValueMissing && credentialError == null) {
                 continue;
             }
             String val = rf.getValue().get();
@@ -1064,7 +1097,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         Map<String, String> interfaceValues = interfacePreferencesPanel.pendingChanges(interfaceBefore);
         var database = SwingHost.host().databaseSettings();
         if (database.isEmpty()) {
-            savePreparedValues(before, values, interfaceValues);
+            savePreparedValues(before, values, interfaceValues, draft, false);
             return;
         }
         Set<String> clearedCredentials = clearedCredentialKeys();
@@ -1081,7 +1114,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                     () -> draft.equals(buildSnapshot()) && clearedCredentials.equals(clearedCredentialKeys())
                             && interfaceValues.equals(interfacePreferencesPanel.pendingChanges(interfaceBefore)),
                     () -> {
-                        writeStoredValuesLocked(new StoredValuesSplit(otherCore, split.pluginValues(), split.credentialValues()), interfaceValues);
+                        editor.withWriteLock(() -> writeStoredValuesLocked(
+                                new StoredValuesSplit(otherCore, split.pluginValues(), split.credentialValues()), interfaceValues, draft));
                         for (ConfigSection section : sections) section.onSave();
                         interfacePreferencesPanel.changesSaved();
                     });
@@ -1141,7 +1175,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 editor.withWriteLock(() -> {
                     StoredValuesSplit split = splitStoredValues(values);
                     var core = SwingHost.host().databaseSettings().orElseThrow().prepare(split.coreValues());
-                    writeStoredValuesLocked(new StoredValuesSplit(core, split.pluginValues(), split.credentialValues()), interfaceValues);
+                    writeStoredValuesLocked(new StoredValuesSplit(core, split.pluginValues(), split.credentialValues()), interfaceValues, draft);
                     values.forEach((key, value) -> normalized.put(key, core.getOrDefault(key, value)));
                 });
                 return normalized;
@@ -1156,7 +1190,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                         showNotice(SwingHost.host().message("gui.config.notice.save-draft-changed"));
                         return;
                     }
-                    savePreparedValues(before, saved, interfaceValues, true);
+                    savePreparedValues(before, saved, interfaceValues, draft, true);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     showNotice(SwingHost.host().message("gui.config.database.invalid"));
@@ -1164,7 +1198,9 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                     Throwable cause = failed.getCause();
                     if (cause instanceof VirtualMachineError fatal) throw fatal;
                     if (cause instanceof ThreadDeath fatal) throw fatal;
-                    showNotice(cause instanceof IOException ? cause.getMessage()
+                    showNotice(cause instanceof GuiConfigCredentialOrigins.DraftOriginConflict
+                            ? SwingHost.host().message("desktop.ui.config.credential-origin-changed")
+                            : cause instanceof IOException ? cause.getMessage()
                             : SwingHost.host().message("gui.config.database.invalid"));
                 } finally {
                     saveButton.setEnabled(true);
@@ -1189,15 +1225,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     private void savePreparedValues(
             Map<String, String> before,
             Map<String, String> values,
-            Map<String, String> interfaceValues
-    ) {
-        savePreparedValues(before, values, interfaceValues, false);
-    }
-
-    private void savePreparedValues(
-            Map<String, String> before,
-            Map<String, String> values,
             Map<String, String> interfaceValues,
+            ConfigSnapshot draft,
             boolean persisted
     ) {
         Set<String> interfaceChangedKeys = interfaceValues.keySet();
@@ -1219,7 +1248,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         }
 
         try {
-            if (!persisted) editor.withWriteLock(() -> writeStoredValuesLocked(splitStoredValues(values), interfaceValues));
+            if (!persisted) editor.withWriteLock(() -> writeStoredValuesLocked(splitStoredValues(values), interfaceValues, draft));
             values.forEach((key, value) -> {
                 if (!isPluginCredential(fieldsByKey.get(key))) loadedValues.put(key, value);
             });
@@ -1269,6 +1298,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                     case HOT_RELOAD -> "gui.config.notice.saved-no-change";
                 }));
             }
+        } catch (GuiConfigCredentialOrigins.DraftOriginConflict conflict) {
+            showNotice(SwingHost.host().message("desktop.ui.config.credential-origin-changed"));
         } catch (IOException e) {
             log.error(logMessage("gui.config.log.save-failed", e.getMessage()));
             GuiErrorDialog.show(this,
@@ -1490,8 +1521,12 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     }
 
     private Map<String, String> readStoredValues(Collection<ConfigFieldSpec> specs) throws IOException {
-        StoredSpecIndex index = storedSpecIndex(specs);
         Map<String, String> result = new LinkedHashMap<>();
+        editor.withWriteLock(() -> readStoredValuesLocked(storedSpecIndex(specs), result));
+        return result;
+    }
+
+    private void readStoredValuesLocked(StoredSpecIndex index, Map<String, String> result) throws IOException {
         if (!index.coreKeys().isEmpty()) {
             result.putAll(editor.readAll(index.coreKeys()));
         }
@@ -1579,11 +1614,10 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 }
             }
         }
-        return result;
     }
 
     private void writeStoredValuesLocked(StoredValuesSplit split,
-                                         Map<String, String> interfaceValues) throws IOException {
+                                         Map<String, String> interfaceValues, ConfigSnapshot draft) throws IOException {
         if (interfaceValues != null && !interfaceValues.isEmpty()) {
             Map<String, String> coreValues = new LinkedHashMap<>(split.coreValues());
             for (Map.Entry<String, String> entry : interfaceValues.entrySet()) {
@@ -1599,9 +1633,20 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
             return;
         }
         StoredValuesSplit pendingWrites = split;
-        SwingHost.host().withCredentialLocks(
-                pendingWrites.credentialValues().keySet(),
+        var retired = GuiConfigCredentialOrigins.saveDraft(SwingHost.host(), SwingHost.context().currentPluginSnapshots(),
+                pendingWrites.pluginValues(), pendingWrites.credentialValues(), (owner, key) -> draft.values().get(key),
                 () -> writeStoredValuesWithCredentialLocks(pendingWrites));
+        if (!retired.isEmpty()) {
+            Runnable refresh = () -> retired.forEach((owner, keys) -> keys.forEach(key -> {
+                String replacement = pendingWrites.credentialValues().getOrDefault(owner, Map.of()).get(key);
+                FieldRenderer.RenderedField rendered = renderedFields.get(key);
+                if (rendered != null && (replacement == null || replacement.isBlank())) {
+                    rendered.setCredentialStored(false);
+                }
+            }));
+            if (SwingUtilities.isEventDispatchThread()) refresh.run();
+            else SwingUtilities.invokeLater(refresh);
+        }
     }
 
     private void writeStoredValuesWithCredentialLocks(StoredValuesSplit split) throws IOException {
@@ -2086,12 +2131,29 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     }
 
     private void handleFieldChanged(String key) {
+        invalidateCredentialDrafts(key, false);
         if (databasePanel != null && key.startsWith("database.")) databasePanel.edited();
         FieldRenderer.RenderedField rf = renderedFields.get(key);
         if (rf != null) {
             rf.setValidationError(null);
         }
         updateEnabledStates();
+    }
+
+    private void invalidateCredentialDrafts(String address, boolean finishEditing) {
+        var credentials = draftCredentialScopes.get(address);
+        if (credentials == null) return;
+        String current = Objects.toString(currentFieldValue(address), "");
+        // 文本替换可能经过空白或未输完的地址。同源路径编辑保留草稿。
+        if (!finishEditing && !GuiConfigCredentialOrigins.sameOrigin(current, current)) return;
+        String previous = draftOrigins.put(address, current);
+        if (!GuiConfigCredentialOrigins.originChanged(previous, current)) return;
+        for (String key : credentials) {
+            var field = renderedFields.get(key);
+            if (field != null && (field.credentialClearRequested() || !currentFieldValue(key).isEmpty())) {
+                field.setValue().accept("");
+            }
+        }
     }
 
     private void clearValidationErrors() {
@@ -2290,8 +2352,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         }
 
         @Override
-        public String actionFieldValue(String key) throws IOException {
-            return delegate.actionFieldValue(key);
+        public String actionFieldValue(GuiConfigActionPayloadField mapping) throws IOException {
+            return delegate.actionFieldValue(mapping);
         }
 
         @Override
@@ -2385,7 +2447,9 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     }
 
     @Override
-    public String actionFieldValue(String key) throws IOException {
+    public String actionFieldValue(GuiConfigActionPayloadField mapping) throws IOException {
+        if (mapping.credentialOriginFieldKey() != null) invalidateCredentialDrafts(mapping.credentialOriginFieldKey(), true);
+        String key = mapping.fieldKey();
         FieldRenderer.RenderedField rf = renderedFields.get(key);
         if (rf == null) {
             return "";
@@ -2397,6 +2461,11 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 || rf.credentialClearRequested()
                 || !rf.credentialStored()) {
             return current == null ? "" : current;
+        }
+        if (mapping.credentialOriginFieldKey() != null) {
+            var address = findSpec(mapping.credentialOriginFieldKey());
+            return mapping.readSavedCredential(SwingHost.host(), spec.ownerPluginId(),
+                    currentFieldValue(mapping.credentialOriginFieldKey()), address == null ? null : address.defaultValue());
         }
         return SwingHost.host().readCredentials(spec.ownerPluginId()).getOrDefault(key, "");
     }

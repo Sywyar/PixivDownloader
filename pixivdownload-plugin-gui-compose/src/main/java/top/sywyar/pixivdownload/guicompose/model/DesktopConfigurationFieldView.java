@@ -341,7 +341,7 @@ final class DesktopConfigurationFieldView {
                     node,
                     text(
                             binding + ".credential-status",
-                            model.clearedCoreCredentials.contains(field.key()) ? "gui.credential.status.clear-pending"
+                            model.clearedCredentials.contains(field.key()) ? "gui.credential.status.clear-pending"
                                     : model.storedCredentialFields.contains(field.key()) ? "gui.credential.status.saved" : "gui.credential.status.not-saved",
                             TextStyle.CAPTION
                     ),
@@ -416,7 +416,7 @@ final class DesktopConfigurationFieldView {
                 groups.computeIfAbsent(card, ignored -> new ArrayList<>()).add(preset);
             }
             for (List<ConfigPreset> presets : groups.values()) {
-                ConfigPreset selected = selectedPreset(presets);
+                ConfigPreset selected = selectedPreset(section, presets);
                 if (selected != null) {
                     selected.spec().lockedFieldKeys().stream().map(key -> new FieldKey(
                             selected.owner(),
@@ -428,18 +428,15 @@ final class DesktopConfigurationFieldView {
         return Set.copyOf(locked);
     }
 
-    ConfigPreset selectedPreset(List<ConfigPreset> presets) {
+    ConfigPreset selectedPreset(ConfigSection section, List<ConfigPreset> presets) {
+        for (ConfigPreset preset : presets) {
+            if (preset.spec().presetId().equals(model.selectedPresetId(section, preset))) return preset;
+        }
         ConfigPreset fallback = null;
         for (ConfigPreset preset : presets) {
             if (preset.spec().values().isEmpty() && fallback == null) fallback = preset;
             if (preset.spec().matchFieldKey() == null) continue;
-            String actual = values.getOrDefault(
-                    new FieldKey(
-                            preset.owner(),
-                            preset.spec().matchFieldKey()
-                    ),
-                    ""
-            );
+            String actual = model.presetMatchValue(new FieldKey(preset.owner(), preset.spec().matchFieldKey()));
             String expected = preset.spec().matchValue();
             boolean matches = switch (preset.spec().matchMode()) {
                 case EQUALS_IGNORE_CASE -> actual.equalsIgnoreCase(expected);

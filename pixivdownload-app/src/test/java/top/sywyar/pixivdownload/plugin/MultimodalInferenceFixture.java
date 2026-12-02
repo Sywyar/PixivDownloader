@@ -28,6 +28,8 @@ final class MultimodalInferenceFixture implements AutoCloseable {
     final AtomicReference<String> reply = new AtomicReference<>("a picture");
     final AtomicInteger requests = new AtomicInteger();
     final AtomicReference<String> authorization = new AtomicReference<>();
+    final AtomicReference<ChatTarget> chatTarget = new AtomicReference<>();
+    final AtomicReference<Runnable> beforeChatReply = new AtomicReference<>();
     final AtomicReference<String> rawReply = new AtomicReference<>();
     final AtomicInteger status = new AtomicInteger(200);
     private final Path root;
@@ -38,10 +40,8 @@ final class MultimodalInferenceFixture implements AutoCloseable {
     }
 
     static MultimodalInferenceFixture stage(String name, boolean withAi) {
-        var required = new ArrayList<>(List.of("multimodal-inference-contract.plugin.classes",
-                "multimodal-inference-api.classes"));
-        if (withAi) required.add("ai.plugin.classes");
-        for (String property : required) {
+        for (String property : List.of("multimodal-inference-contract.plugin.classes", "ai.plugin.classes",
+                "multimodal-inference-api.classes")) {
             String configured = System.getProperty(property);
             if (configured == null || !Files.isDirectory(Path.of(configured))) {
                 return null;
@@ -92,7 +92,7 @@ final class MultimodalInferenceFixture implements AutoCloseable {
                 StandardCharsets.UTF_8);
     }
 
-    private HttpServer startUpstream() throws IOException {
+    HttpServer startUpstream() throws IOException {
         HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/v1/models", exchange -> {
             String supplied = exchange.getRequestHeaders().getFirst("Authorization");
@@ -105,9 +105,12 @@ final class MultimodalInferenceFixture implements AutoCloseable {
         });
         upstream.createContext("/v1/chat/completions", exchange -> {
             requests.incrementAndGet();
-            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            String authorizationHeader = exchange.getRequestHeaders().getFirst("Authorization");
+            authorization.set(authorizationHeader);
             var mapper = JsonMapper.builderWithJackson2Defaults().build();
             var body = mapper.readTree(exchange.getRequestBody());
+            chatTarget.set(new ChatTarget(exchange.getLocalAddress().getPort(), body.path("model").asString(),
+                    authorizationHeader));
             var parts = body.path("messages").path(0).path("content");
             requestText.set(parts.path(0).path("text").asString());
             requestUrl.set(parts.path(1).path("image_url").path("url").asString());
@@ -115,11 +118,15 @@ final class MultimodalInferenceFixture implements AutoCloseable {
             byte[] response = raw != null ? raw.getBytes(StandardCharsets.UTF_8)
                     : mapper.writeValueAsBytes(Map.of("choices", List.of(Map.of(
                             "message", Map.of("role", "assistant", "content", reply.get()), "finish_reason", "stop"))));
+            Runnable beforeReply = beforeChatReply.getAndSet(null);
+            if (beforeReply != null) beforeReply.run();
             writeResponse(exchange, status.get(), response);
         });
         upstream.start();
         return upstream;
     }
+
+    record ChatTarget(int port, String model, String authorization) {}
 
     private static void writeResponse(com.sun.net.httpserver.HttpExchange exchange, int status, byte[] response)
             throws IOException {
@@ -131,7 +138,11 @@ final class MultimodalInferenceFixture implements AutoCloseable {
     }
 
     String baseUrl() {
-        return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+        return baseUrl(server);
+    }
+
+    static String baseUrl(HttpServer upstream) {
+        return "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
     }
 
     private Path compileConsumer() throws IOException {

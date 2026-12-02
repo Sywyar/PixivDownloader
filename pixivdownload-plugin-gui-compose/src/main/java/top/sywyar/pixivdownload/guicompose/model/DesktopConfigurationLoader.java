@@ -299,10 +299,11 @@ final class DesktopConfigurationLoader {
     ) {
         Map<FieldKey, String> loaded = new LinkedHashMap<>();
         try {
-            host.withCredentialLocks(
+            var application = host.applicationConfig();
+            application.withWriteLock(() -> host.withCredentialLocks(
                     Set.of(owner),
-                    () -> loaded.putAll(loadLockedPluginConfiguration(owner, fields, storedCredentials))
-            );
+                    () -> loaded.putAll(loadLockedPluginConfiguration(application, owner, fields, storedCredentials))
+            ));
             return loaded;
         } catch (Exception failure) {
             LOG.warn(
@@ -315,11 +316,11 @@ final class DesktopConfigurationLoader {
     }
 
     private Map<FieldKey, String> loadLockedPluginConfiguration(
+            DesktopUiHost.ConfigFile application,
             String owner,
             List<ConfigField> fields,
             Set<FieldKey> storedCredentials
     ) throws IOException {
-        DesktopUiHost.ConfigFile application = host.applicationConfig();
         DesktopUiHost.ConfigFile plugin = host.pluginConfig(owner);
         List<String> keys = fields.stream().map(field -> field.spec().key()).toList();
         Map<String, String> pluginValues = plugin.readAll(keys);
@@ -703,6 +704,10 @@ final class DesktopConfigurationLoader {
             List<GuiConfigActionPayloadField> mappings,
             Map<FieldKey, ConfigField> trustedFields
     ) {
+        if (!top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins.validScopedPayload(mappings, key -> {
+            ConfigField field = trustedFields.get(new FieldKey(owner, key));
+            return field == null ? null : field.spec().sensitive() ? GuiConfigFieldType.PASSWORD : field.spec().type();
+        })) return false;
         Set<String> paths = new LinkedHashSet<>();
         for (GuiConfigActionPayloadField mapping : mappings) {
             if (mapping == null || !safeJsonPath(

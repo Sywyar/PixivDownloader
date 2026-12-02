@@ -21,7 +21,7 @@ import java.util.Locale;
 
 /** 管理员设置入口；敏感值仅写入，不通过读取或保存响应返回。 */
 @KnownErrorCodes(status = "400", value = {"INVALID_TOOL_REQUEST", "SETTINGS_REQUIRED", "INVALID_SETTINGS_VALUE"})
-@KnownErrorCodes(status = "409", value = "SETTINGS_OWNER_CHANGED")
+@KnownErrorCodes(status = "409", value = {"SETTINGS_OWNER_CHANGED", "SETTINGS_CREDENTIAL_ORIGIN_CHANGED"})
 @HttpApiGroup("core-settings")
 @RestController
 @RequestMapping("/api/settings")
@@ -106,11 +106,14 @@ public final class SettingsController {
             String key = switch (field.getMessage()) {
                 case "SETTINGS_REQUIRED" -> "desktop.ui.config.required";
                 case "SETTINGS_OWNER_CHANGED" -> "settings.api.owner-changed";
+                case "SETTINGS_CREDENTIAL_ORIGIN_CHANGED" -> "settings.api.credential-origin-changed";
                 default -> "tools.api.invalid-request";
             };
             String message = field.messageKey == null ? messages.get(locale, key, BODY_LIMIT)
                     : messages.get(locale, field.messageKey, "{" + field.variable + "}");
-            return ResponseEntity.status(field.getMessage().equals("SETTINGS_OWNER_CHANGED") ? 409 : 400)
+            boolean conflict = field.getMessage().equals("SETTINGS_OWNER_CHANGED")
+                    || field.getMessage().equals("SETTINGS_CREDENTIAL_ORIGIN_CHANGED");
+            return ResponseEntity.status(conflict ? 409 : 400)
                     .body(new FieldError(field.getMessage(), message, field.owner, field.key, field.variable, field.field,
                             field.field == null ? null : "body", field.field == null ? null : field.reason));
         }

@@ -6,6 +6,7 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 
 import top.sywyar.pixivdownload.guicompose.model.GuiActionResponseSafety.ActionResult;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCondition;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCredentialOrigins;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
@@ -57,6 +58,10 @@ final class DesktopConfigurationController {
     final DesktopRepositorySettingsController repositories;
     final Map<FieldKey, String> values = new ConcurrentHashMap<>();
     final Map<FieldKey, String> savedValues = new ConcurrentHashMap<>();
+    private final Map<FieldKey, Set<String>> draftCredentialScopes = new LinkedHashMap<>();
+    private final Map<FieldKey, String> draftOrigins = new LinkedHashMap<>();
+    private final Map<PresetGroup, String> selectedPresets = new LinkedHashMap<>();
+    private final Map<FieldKey, String> presetMatchValues = new LinkedHashMap<>();
     private final DesktopConfigurationView view;
     private final DesktopConfigurationLoader loader;
     private SettingsPage cachedPage;
@@ -78,7 +83,7 @@ final class DesktopConfigurationController {
     long locationRevision;
     volatile long credentialRevision;
     final Map<FieldKey, Long> credentialRevisions = new ConcurrentHashMap<>();
-    final Set<FieldKey> clearedCoreCredentials = ConcurrentHashMap.newKeySet();
+    final Set<FieldKey> clearedCredentials = ConcurrentHashMap.newKeySet();
     final DesktopDatabaseSettingsView database = new DesktopDatabaseSettingsView(this);
     final DesktopEnvironmentTransferView transfer = new DesktopEnvironmentTransferView(this);
 
@@ -163,7 +168,7 @@ final class DesktopConfigurationController {
 
     void pluginValueSaved(String pluginId, String key, String value) {
         FieldKey field = new FieldKey(pluginId, key);
-        if (Objects.equals(values.get(field), savedValues.get(field))) values.put(field, value);
+        if (Objects.equals(values.get(field), savedValues.get(field))) setDraftValue(field, value);
         savedValues.put(field, value);
         invalidatePage();
     }
@@ -176,8 +181,10 @@ final class DesktopConfigurationController {
                 choices.action().owner(),
                 choices.action().spec().resultSummary().selectionFieldKey()
         ))) clearActionChoices();
-        values.put(field.key(), value);
-        clearedCoreCredentials.remove(field.key());
+        boolean pluginCredential = field.owner() != null && field.spec().sensitive();
+        String draft = pluginCredential && value.isBlank() ? "" : value;
+        setDraftValue(field.key(), draft);
+        if (!draft.isEmpty()) clearedCredentials.remove(field.key());
         if (field.owner() == null) database.edited();
         if (invalidRow.equals(DesktopConfigurationFieldView.bindingId(field.key()) + ".row")) invalidRow = "";
         return true;
@@ -202,18 +209,68 @@ final class DesktopConfigurationController {
         owner.rebuild();
     }
 
-    void applyPreset(ConfigPreset preset) {
+    void applyPreset(ConfigSection section, List<ConfigPreset> options, ConfigPreset preset) {
         clearActionChoices();
-        preset.spec().values().forEach((key, value) -> values.put(
-                new FieldKey(preset.owner(), key),
-                value
-        ));
+        options.forEach(option -> selectedPresets.remove(PresetGroup.of(section, option)));
+        selectedPresets.put(PresetGroup.of(section, preset), preset.spec().presetId());
+        preset.spec().values().forEach((key, value) -> setDraftValue(new FieldKey(preset.owner(), key), value));
         configNotice = "";
         configNoticeToken = null;
         owner.rebuild();
     }
 
+    String selectedPresetId(ConfigSection section, ConfigPreset preset) {
+        return selectedPresets.get(PresetGroup.of(section, preset));
+    }
+
+    String presetMatchValue(FieldKey field) {
+        return presetMatchValues.getOrDefault(field, "");
+    }
+
+    private void rememberPresetInputs() {
+        selectedPresets.clear();
+        presetMatchValues.clear();
+        for (var section : configSections) {
+            for (var preset : section.presets()) {
+                if (preset.spec().matchFieldKey() == null) continue;
+                var key = new FieldKey(preset.owner(), preset.spec().matchFieldKey());
+                presetMatchValues.put(key, values.getOrDefault(key, ""));
+            }
+        }
+    }
+
+    private record PresetGroup(String owner, String section, String card) {
+        static PresetGroup of(ConfigSection section, ConfigPreset preset) {
+            return new PresetGroup(preset.owner(), section.id(), preset.cardId());
+        }
+    }
+
+    private void setDraftValue(FieldKey field, String value) {
+        values.put(field, value);
+        invalidateCredentialDrafts(field, false);
+    }
+
+    private void invalidateCredentialDrafts(FieldKey address, boolean finishEditing) {
+        var credentials = draftCredentialScopes.get(address);
+        if (credentials == null) return;
+        String current = values.getOrDefault(address, "");
+        // 输入过程中的无效地址可能只是同源路径替换的中间状态。
+        if (!finishEditing && !GuiConfigCredentialOrigins.sameOrigin(current, current)) return;
+        String previous = draftOrigins.put(address, current);
+        if (!GuiConfigCredentialOrigins.originChanged(previous, current)) return;
+        for (String key : credentials) {
+            var credential = new FieldKey(address.owner(), key);
+            clearedCredentials.remove(credential);
+            if (!values.getOrDefault(credential, "").isEmpty()) {
+                values.put(credential, "");
+                credentialRevisions.merge(credential, 1L, Long::sum);
+            }
+        }
+    }
+
     void runConfigAction(ConfigAction action) {
+        action.spec().payloadFields().stream().map(GuiConfigActionPayloadField::credentialOriginFieldKey)
+                .filter(Objects::nonNull).forEach(key -> invalidateCredentialDrafts(new FieldKey(action.owner(), key), true));
         configNoticeStyle = TextStyle.BODY;
         clearActionChoices();
         long revision = actionRevision;
@@ -281,7 +338,7 @@ final class DesktopConfigurationController {
             owner.rebuild();
             return;
         }
-        values.put(key, value);
+        setDraftValue(key, value);
         owner.rebuild();
     }
 
@@ -293,6 +350,7 @@ final class DesktopConfigurationController {
     ) {}
 
     private Map<String, Object> actionPayload(ConfigAction action) throws Exception {
+        Map<FieldKey, String> draft = Map.copyOf(values);
         Map<String, Object> payload = new LinkedHashMap<>();
         Map<String, String> credentials = null;
         for (GuiConfigActionPayloadField mapping : action.spec().payloadFields()) {
@@ -302,10 +360,18 @@ final class DesktopConfigurationController {
             } else {
                 FieldKey key = new FieldKey(action.owner(), mapping.fieldKey());
                 ConfigField field = view.fields.field(key);
-                value = values.getOrDefault(key, "");
-                if (field != null && field.spec().sensitive() && value.isBlank()) {
-                    if (credentials == null) credentials = host.readCredentials(action.owner());
-                    value = credentials.getOrDefault(mapping.fieldKey(), "");
+                value = draft.getOrDefault(key, "");
+                if (field != null && field.spec().sensitive() && value.isBlank()
+                        && !clearedCredentials.contains(key)) {
+                    if (mapping.credentialOriginFieldKey() != null) {
+                        var addressKey = new FieldKey(action.owner(), mapping.credentialOriginFieldKey());
+                        var address = view.fields.field(addressKey);
+                        value = mapping.readSavedCredential(host, action.owner(), draft.get(addressKey),
+                                address == null ? null : address.spec().defaultValue());
+                    } else {
+                        if (credentials == null) credentials = host.readCredentials(action.owner());
+                        value = credentials.getOrDefault(mapping.fieldKey(), "");
+                    }
                 }
             }
             putPayload(
@@ -340,7 +406,7 @@ final class DesktopConfigurationController {
         Object converted = switch (type) {
             case INT -> parseInt(value, 0);
             case BOOLEAN -> Boolean.parseBoolean(value);
-            case STRING -> nullToEmpty(value);
+            case STRING, ORIGIN_SCOPED_CREDENTIAL -> nullToEmpty(value);
         };
         if (current.putIfAbsent(leaf, converted) != null) {
             throw new IllegalArgumentException("Duplicate action payload path");
@@ -416,6 +482,7 @@ final class DesktopConfigurationController {
     }
 
     void saveConfiguration() {
+        draftCredentialScopes.keySet().forEach(key -> invalidateCredentialDrafts(key, true));
         owner.runBusy(() -> saveConfiguration(false));
     }
 
@@ -460,15 +527,18 @@ final class DesktopConfigurationController {
             }
             if (databaseChanged() && host.databaseSettings().isPresent()) {
                 var submitted = Map.copyOf(values);
+                var submittedClears = Set.copyOf(clearedCredentials);
                 var submittedInterface = Map.copyOf(interfaceValues);
                 var submittedRepositories = List.copyOf(repositories.entries());
                 database.prepareMigration(() -> submitted.equals(values)
+                        && submittedClears.equals(clearedCredentials)
                         && submittedInterface.equals(pendingInterfaceValues())
                         && submittedRepositories.equals(repositories.entries()), () -> {
                     try { persist(
                         changed.stream().filter(field -> field.owner() != null
                                 || !top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings.CONNECTION_KEYS.contains(field.spec().key())).toList(),
                         repositoriesChanged, interfaceChanged ? interfaceValues : Map.of()); }
+                    catch (GuiConfigCredentialOrigins.DraftOriginConflict conflict) { throw conflict; }
                     catch (Exception failure) { throw new java.io.IOException("CONFIG_SAVE_FAILED"); }
                 });
                 return;
@@ -494,7 +564,8 @@ final class DesktopConfigurationController {
                 if (field.spec().sensitive()) {
                     values.put(field.key(), "");
                     Set<FieldKey> stored = new LinkedHashSet<>(storedCredentialFields);
-                    stored.add(field.key());
+                    if (clearedCredentials.contains(field.key())) stored.remove(field.key());
+                    else stored.add(field.key());
                     storedCredentialFields = Set.copyOf(stored);
                 } else {
                     savedValues.put(field.key(), values.get(field.key()));
@@ -510,7 +581,7 @@ final class DesktopConfigurationController {
                     storedCredentialFields = Set.copyOf(stored);
                 } else coreValueSaved(field.spec().key(), value);
             }
-            clearedCoreCredentials.clear();
+            clearedCredentials.clear();
             database.refresh();
             if (repositoriesChanged) repositories.markSaved();
             if (interfaceChanged) {
@@ -542,6 +613,8 @@ final class DesktopConfigurationController {
                 setConfigNotice(host.message(hotReloaded ? "gui.config.notice.saved-hot" : "gui.config.notice.saved-hot-failed"),
                         hotReloaded ? TextStyle.SUCCESS : TextStyle.WARNING);
             }
+        } catch (GuiConfigCredentialOrigins.DraftOriginConflict conflict) {
+            setConfigNotice(host.message("desktop.ui.config.credential-origin-changed"), TextStyle.ERROR);
         } catch (Exception failure) {
             setConfigNotice(host.message(
                     "gui.config.dialog.save-failed.message",
@@ -554,7 +627,9 @@ final class DesktopConfigurationController {
         return configFields.stream().filter(field -> !field.spec().sensitive() ? !Objects.equals(
                 values.get(field.key()),
                 savedValues.get(field.key())
-        ) : !values.getOrDefault(field.key(), "").isEmpty() || clearedCoreCredentials.contains(field.key())).toList();
+        ) : clearedCredentials.contains(field.key()) || (field.owner() == null
+                ? !values.getOrDefault(field.key(), "").isEmpty()
+                : !values.getOrDefault(field.key(), "").isBlank())).toList();
     }
 
     private static GuiConfigEffect strongestEffect(List<GuiConfigEffect> effects) {
@@ -585,7 +660,7 @@ final class DesktopConfigurationController {
                     DesktopConfigurationFieldView.bindingId(field.key()) + ".row",
                     token(field.namespace(), field.spec().labelKey(), field.spec().key()),
                     secret ? composeText("gui.compose.settings.secret-hidden") : changeValue(savedValues.getOrDefault(field.key(), "")),
-                    secret ? clearedCoreCredentials.contains(field.key()) ? key("gui.credential.status.clear-pending")
+                    secret ? clearedCredentials.contains(field.key()) ? key("gui.credential.status.clear-pending")
                             : composeText("gui.compose.settings.secret-replaced") : changeValue(values.getOrDefault(field.key(), "")),
                     DesktopConfigurationFieldView.effectNode("change", field.spec().effect()).text()));
         }
@@ -807,37 +882,37 @@ final class DesktopConfigurationController {
             boolean repositoriesChanged,
             Map<String, String> interfaceValues
     ) throws Exception {
+        Map<FieldKey, String> draft = Map.copyOf(values);
         Map<String, String> result = new LinkedHashMap<>();
-        host.applicationConfig().withWriteLock(() -> result.putAll(persistLocked(changed, repositoriesChanged, interfaceValues)));
+        host.applicationConfig().withWriteLock(() -> result.putAll(persistLocked(changed, repositoriesChanged, interfaceValues, draft)));
         return result;
     }
 
     private Map<String, String> persistLocked(
             List<ConfigField> changed,
             boolean repositoriesChanged,
-            Map<String, String> interfaceValues
+            Map<String, String> interfaceValues,
+            Map<FieldKey, String> draft
     ) throws java.io.IOException {
         Map<DesktopUiHost.ConfigFile, Map<String, String>> normal = new LinkedHashMap<>();
+        Map<String, Map<String, String>> pluginValues = new LinkedHashMap<>();
         Map<String, Map<String, String>> secrets = new LinkedHashMap<>();
         for (ConfigField field : changed) {
-            String value = host.requireSafeConfigValue(values.getOrDefault(
-                    field.key(),
-                    ""
-            ));
+            String value = host.requireSafeConfigValue(clearedCredentials.contains(field.key())
+                    ? "" : draft.getOrDefault(field.key(), ""));
             if (field.spec().sensitive() && field.owner() != null) {
                 secrets.computeIfAbsent(
                         field.owner(),
                         ignored -> new LinkedHashMap<>()
                 ).put(host.requireSafeConfigKey(field.spec().key()), value);
             } else {
-                DesktopUiHost.ConfigFile file = field.owner() == null ? host.applicationConfig() : host.pluginConfig(
-                        field.owner());
-                normal.computeIfAbsent(
-                        file,
-                        ignored -> new LinkedHashMap<>()
-                ).put(host.requireSafeConfigKey(field.spec().key()), value);
+                Map<String, String> target = field.owner() == null
+                        ? normal.computeIfAbsent(host.applicationConfig(), ignored -> new LinkedHashMap<>())
+                        : pluginValues.computeIfAbsent(field.owner(), ignored -> new LinkedHashMap<>());
+                target.put(host.requireSafeConfigKey(field.spec().key()), value);
             }
         }
+        pluginValues.forEach((plugin, entries) -> normal.put(host.pluginConfig(plugin), entries));
         DesktopUiHost.ConfigFile applicationConfig = host.applicationConfig();
         if (!interfaceValues.isEmpty()) {
             Map<String, String> applicationValues = normal.computeIfAbsent(
@@ -864,9 +939,8 @@ final class DesktopConfigurationController {
                 file,
                 file.snapshot()
         );
-        host.withCredentialLocks(
-                secrets.keySet(),
-                () -> {
+        var retired = GuiConfigCredentialOrigins.saveDraft(host, owner.currentSources(), pluginValues, secrets,
+                (plugin, key) -> draft.get(new FieldKey(plugin, key)), () -> {
                     Map<String, DesktopUiHost.CredentialSnapshot> credentialSnapshots = new LinkedHashMap<>();
                     for (String owner : secrets.keySet())
                         credentialSnapshots.put(owner, host.snapshotCredentials(owner));
@@ -900,6 +974,11 @@ final class DesktopConfigurationController {
                     }
                 }
         );
+        if (!retired.isEmpty()) {
+            var stored = new LinkedHashSet<>(storedCredentialFields);
+            retired.forEach((plugin, keys) -> keys.forEach(key -> stored.remove(new FieldKey(plugin, key))));
+            storedCredentialFields = Set.copyOf(stored);
+        }
         return normal.getOrDefault(applicationConfig, Map.of());
     }
 
@@ -910,14 +989,23 @@ final class DesktopConfigurationController {
             drafts.computeIfAbsent(field.owner(), ignored -> new LinkedHashMap<>())
                     .put(field.spec().key(), values.getOrDefault(field.key(), field.spec().defaultValue()));
         }
+        var plugins = owner.currentSources();
+        Map<String, Set<String>> missingByOwner = new LinkedHashMap<>();
         for (ConfigField field : configFields) {
             try {
                 GuiConfigFieldContribution spec = field.spec();
-                Map<String, String> draft = drafts.get(field.owner());
-                boolean missing = spec.missingRequiredValue(draft);
-                if (missing && spec.sensitive() && field.owner() != null) {
-                    boolean stored = !host.readCredentials(field.owner()).getOrDefault(spec.key(), "").isBlank();
-                    missing = spec.missingRequiredValue(draft, stored);
+                String plugin = field.owner();
+                boolean missing;
+                if (plugin == null) {
+                    missing = spec.missingRequiredValue(drafts.get(null));
+                } else {
+                    if (!missingByOwner.containsKey(plugin)) {
+                        var cleared = clearedCredentials.stream().filter(key -> plugin.equals(key.owner()))
+                                .map(FieldKey::key).collect(java.util.stream.Collectors.toSet());
+                        missingByOwner.put(plugin, GuiConfigCredentialOrigins.missingRequiredFields(
+                                host, plugins, plugin, drafts.get(plugin), cleared));
+                    }
+                    missing = missingByOwner.get(plugin).contains(spec.key());
                 }
                 if (missing) {
                     throw new IllegalArgumentException(host.message("desktop.ui.config.required"));
@@ -952,8 +1040,13 @@ final class DesktopConfigurationController {
                     throw new IllegalArgumentException(spec.key());
                 }
             } catch (Exception failure) {
-                invalidRow = DesktopConfigurationFieldView.bindingId(field.key()) + ".row";
-                view.locateField(field);
+                ConfigField invalid = field;
+                if (failure instanceof java.io.IOException && field.owner() != null && !missingByOwner.containsKey(field.owner())) {
+                    invalid = configFields.stream().filter(candidate -> field.owner().equals(candidate.owner())
+                            && candidate.spec().sensitive()).findFirst().orElse(field);
+                }
+                invalidRow = DesktopConfigurationFieldView.bindingId(invalid.key()) + ".row";
+                view.locateField(invalid);
                 throw failure;
             }
         }
@@ -961,32 +1054,14 @@ final class DesktopConfigurationController {
 
     void clearCredential(ConfigField field) {
         if (!field.spec().sensitive()) return;
-        if (field.owner() == null) {
-            values.put(field.key(), "");
-            clearedCoreCredentials.add(field.key());
-            credentialRevisions.merge(field.key(), 1L, Long::sum);
-            database.edited();
-            owner.rebuild();
-            return;
-        }
-        owner.runBusy(() -> {
-            try {
-                host.updateCredentials(field.owner(), Map.of(field.spec().key(), ""));
-                clearActionChoices();
-                values.put(field.key(), "");
-                if (invalidRow.equals(DesktopConfigurationFieldView.bindingId(field.key()) + ".row")) invalidRow = "";
-                credentialRevisions.merge(field.key(), 1L, Long::sum);
-                Set<FieldKey> stored = new LinkedHashSet<>(storedCredentialFields);
-                stored.remove(field.key());
-                storedCredentialFields = Set.copyOf(stored);
-                setConfigNotice(host.message("desktop.ui.config.secret-cleared"), TextStyle.SUCCESS);
-            } catch (Exception failure) {
-                setConfigNotice(host.message(
-                        "gui.config.dialog.save-failed.message",
-                        safeMessage(failure)
-                ), TextStyle.ERROR);
-            }
-        });
+        values.put(field.key(), "");
+        boolean core = field.owner() == null;
+        if (core || storedCredentialFields.contains(field.key())) clearedCredentials.add(field.key());
+        credentialRevisions.merge(field.key(), 1L, Long::sum);
+        clearActionChoices();
+        if (core) database.edited();
+        if (invalidRow.equals(DesktopConfigurationFieldView.bindingId(field.key()) + ".row")) invalidRow = "";
+        owner.rebuild();
     }
 
     void updateAutoStart(boolean enabled) {
@@ -1086,10 +1161,11 @@ final class DesktopConfigurationController {
     }
 
     private void resetConfiguration() {
-        for (ConfigField field : configFields) values.put(
+        for (ConfigField field : configFields) setDraftValue(
                 field.key(),
                 field.spec().defaultValue()
         );
+        rememberPresetInputs();
         setConfigNotice("");
         owner.rebuild();
     }
@@ -1119,7 +1195,7 @@ final class DesktopConfigurationController {
     }
 
     private void discardAndReloadConfiguration() {
-        clearedCoreCredentials.clear();
+        clearedCredentials.clear();
         database.edited();
         List.of("interface.language", "interface.provider", "interface.theme")
                 .forEach(formValues::remove);
@@ -1171,6 +1247,18 @@ final class DesktopConfigurationController {
 
     synchronized void load() {
         loader.load();
+        rememberPresetInputs();
+        draftCredentialScopes.clear();
+        draftOrigins.clear();
+        for (var source : owner.currentSources()) {
+            GuiConfigCredentialOrigins.fields(source.configContributions()).forEach((address, credentials) -> {
+                var field = new FieldKey(source.id(), address);
+                if (view.fields.field(field) != null) {
+                    draftCredentialScopes.put(field, credentials);
+                    draftOrigins.put(field, values.getOrDefault(field, ""));
+                }
+            });
+        }
     }
 
     String themePreference() {

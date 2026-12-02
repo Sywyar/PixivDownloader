@@ -8,12 +8,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSnapshot;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSpec;
 import top.sywyar.pixivdownload.gui.config.FieldType;
+import top.sywyar.pixivdownload.gui.config.GuiConfigActionResultRuleSpec;
+import top.sywyar.pixivdownload.gui.config.GuiConfigActionSpec;
+import top.sywyar.pixivdownload.gui.config.GuiConfigSectionSpec;
 import top.sywyar.pixivdownload.gui.i18n.GuiMessages;
 import top.sywyar.pixivdownload.guiswing.SwingHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiContext;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultArgument;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultCondition;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultOperator;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultSource;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCondition;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldType;
@@ -46,6 +58,8 @@ class ConfigPanelRestartTest {
     Path tempDir;
     private top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings databaseSettings;
     private java.util.function.Supplier<DesktopUiHost.GuiResponse> reloadResponse = DesktopUiHost.GuiResponse::unreachable;
+    private java.util.function.Consumer<Map<?, ?>> actionPayload = body -> {};
+    private boolean requireConfigBeforeCredentialLock;
 
     @Test
     @DisplayName("地址与凭据按声明联动，切回本地库和重新加载均隐藏字段")
@@ -430,10 +444,13 @@ class ConfigPanelRestartTest {
         SwingUtilities.invokeAndWait(() -> {
             Map<String, String> credentials = new LinkedHashMap<>();
             MemoryConfigFile plugin = new MemoryConfigFile(Map.of("demo.enabled", "false"));
-            MemoryConfigFile config = installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"),
-                    plugin, credentials);
             var required = new GuiConfigFieldContribution("demo.secret", "demo", "secret", GuiConfigFieldType.PASSWORD, "", 2)
                     .requiredWhen(GuiConfigCondition.isTrue("demo.enabled"));
+            var enabled = new GuiConfigFieldContribution("demo.enabled", "demo", "enabled", GuiConfigFieldType.BOOL, "false", 1);
+            var source = new DesktopUiPluginSnapshot("demo", false, "demo", 1, false, "demo", "",
+                    List.of(), List.of(new GuiConfigContribution(List.of(), List.of(enabled, required))), List.of(), List.of(), List.of());
+            MemoryConfigFile config = installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"),
+                    plugin, credentials, List.of(source));
             String group = "Fixture";
             var fields = List.of(
                     ConfigFieldSpec.builder("demo.enabled", "Enabled", FieldType.BOOL, group)
@@ -473,6 +490,235 @@ class ConfigPanelRestartTest {
             assertThat(plugin.values).containsEntry("demo.enabled", "false");
             assertThat(credentials).isEmpty();
         });
+    }
+
+    @Test
+    @DisplayName("Swing 动作按实际草稿来源回填凭据，并展示安全摘要或独立提示")
+    void scopedActionCredentialsAndNotice() throws Exception {
+        var input = new java.util.concurrent.atomic.AtomicReference<ConfigPanel>();
+        var response = new java.util.concurrent.atomic.AtomicReference<DesktopUiHost.GuiResponse>();
+        var sent = new java.util.concurrent.LinkedBlockingQueue<Map<?, ?>>();
+        var expected = new java.util.concurrent.atomic.AtomicReference<String>();
+        String saved = "http://127.0.0.1:17901/v1";
+        String changed = "http://127.0.0.1:17902/v1";
+        reloadResponse = response::get;
+        actionPayload = payload -> sent.add(Map.copyOf(payload));
+        var button = new java.util.concurrent.atomic.AtomicReference<JButton>();
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"),
+                    new MemoryConfigFile(Map.of("demo.url", saved)), new LinkedHashMap<>(Map.of("demo.key", "fixture-old")));
+            String group = "Fixture";
+            var fields = List.of(
+                    ConfigFieldSpec.builder("demo.url", "URL", FieldType.STRING, group).ownerPluginId("demo").build(),
+                    ConfigFieldSpec.builder("demo.key", "Key", FieldType.PASSWORD, group).ownerPluginId("demo").build());
+            var rules = List.of(
+                    new GuiConfigActionResultRuleSpec("Unreachable", 10,
+                            List.of(GuiConfigActionResultCondition.reachable(false)), List.of()),
+                    new GuiConfigActionResultRuleSpec("Busy", 20,
+                            List.of(GuiConfigActionResultCondition.jsonEquals("code", "busy")), List.of()),
+                    new GuiConfigActionResultRuleSpec("Failed. {0}", 30,
+                            List.of(new GuiConfigActionResultCondition(GuiConfigActionResultSource.JSON, "notice",
+                                    GuiConfigActionResultOperator.NOT_BLANK, "")),
+                            List.of(GuiConfigActionResultArgument.json("notice"))),
+                    new GuiConfigActionResultRuleSpec("Fallback", 40, List.of(), List.of()));
+            var action = new GuiConfigActionSpec("demo.test", "Probe", "", null, "demo-test", 10_000, 1,
+                    List.of(new GuiConfigActionPayloadField("baseUrl", "demo.url"),
+                            GuiConfigActionPayloadField.originScopedCredential("apiKey", "demo.key", "demo.url")),
+                    "", rules, null, "demo");
+            var section = new GuiConfigSectionSpec("demo", "demo.settings", group, group, 1,
+                    "", "", "", "", "", "", List.of(), GuiConfigSectionLayout.FIELD_LIST,
+                    1, List.of(), List.of(action), List.of(), false, true);
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(group), fields, List.of(section), List.of()), null, null,
+                    () -> false, () -> false, () -> false, () -> false);
+            input.set(panel);
+            panel.addNotify();
+            button.set(findButton(panel, "Probe"));
+        });
+        try {
+            for (var row : List.of(
+                    List.of(saved.replace("/v1", "/alt"), "", "fixture-old", "rejected", "Content filtered", "Failed. Content filtered"),
+                    List.of(changed, "", "", "rejected", "HTTP 403 Access denied", "Failed. HTTP 403 Access denied"),
+                    List.of(changed, "fixture-new", "fixture-new", "failed", "HTTP 408 Timed out", "Failed. HTTP 408 Timed out"),
+                    List.of(changed, "", "", "failed", "", "Fallback"),
+                    List.of(changed, "", "", "busy", "ignored", "Busy"),
+                    List.of(changed, "", "", "unreachable", "", "Unreachable"))) {
+                response.set(row.get(3).equals("unreachable") ? DesktopUiHost.GuiResponse.unreachable()
+                        : new DesktopUiHost.GuiResponse(true, 200, DesktopUiHost.GuiValue.of(Map.of(
+                                "success", false, "code", row.get(3), "notice", row.get(4),
+                                "error", "upstream-raw-marker")), "", false));
+                SwingUtilities.invokeAndWait(() -> {
+                    input.get().setFieldValue("demo.url", row.get(0));
+                    input.get().setFieldValue("demo.key", row.get(1));
+                    button.get().doClick();
+                });
+                assertThat(sent.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isEqualTo(Map.of("baseUrl", row.get(0), "apiKey", row.get(2)));
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                do {
+                    SwingUtilities.invokeAndWait(() -> expected.set(
+                            findLabel(input.get(), "  " + row.get(5)) == null ? null : row.get(5)));
+                    if (expected.get() == null) Thread.sleep(10);
+                } while (expected.get() == null && System.nanoTime() < deadline);
+                assertThat(expected.get()).isEqualTo(row.get(5));
+            }
+        } finally {
+            SwingUtilities.invokeAndWait(() -> input.get().removeNotify());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("Swing 按保存后的凭据校验并在重开后只回填当前来源")
+    void scopedCredentialRemainsBoundAfterSaveAndReopen(boolean required) throws Exception {
+        String saved = "http://127.0.0.1:17901/v1";
+        String changed = "http://127.0.0.1:17902/v1";
+        var plugin = new MemoryConfigFile(Map.of("demo.url", saved));
+        var credentials = new LinkedHashMap<>(Map.of("demo.key", "fixture-old"));
+        var sent = new java.util.concurrent.LinkedBlockingQueue<Map<?, ?>>();
+        actionPayload = payload -> sent.add(Map.copyOf(payload));
+        var mapping = List.of(new GuiConfigActionPayloadField("baseUrl", "demo.url"),
+                GuiConfigActionPayloadField.originScopedCredential("apiKey", "demo.key", "demo.url"));
+        var action = new GuiConfigActionContribution("demo.test", "Probe", "demo-test", 1, mapping);
+        var modelAction = new GuiConfigActionContribution("demo.models", "Models", "demo-models", 2, mapping);
+        var section = new GuiConfigSectionContribution("demo.settings", "Fixture", "", "", null,
+                GuiConfigSectionLayout.FIELD_LIST, 1, List.of(), List.of(action, modelAction), List.of());
+        var credentialField = new GuiConfigFieldContribution("demo.key", "Fixture", "Key", GuiConfigFieldType.PASSWORD, "", 2);
+        var declaredKey = required ? credentialField.requiredWhen(GuiConfigCondition.notBlank("demo.url")) : credentialField;
+        var declaration = new GuiConfigContribution(List.of(), List.of(
+                new GuiConfigFieldContribution("demo.url", "Fixture", "URL", GuiConfigFieldType.STRING, "", 1),
+                declaredKey), List.of(section));
+        var source = new DesktopUiPluginSnapshot("demo", false, "demo", 1, false, "demo", "",
+                List.of(), List.of(declaration), List.of(), List.of(), List.of());
+        var actionSpec = new GuiConfigActionSpec("demo.test", "Probe", "", null, "demo-test", 10_000, 1,
+                mapping, "", List.of(), null, "demo");
+        var modelSpec = new GuiConfigActionSpec("demo.models", "Models", "", null, "demo-models", 10_000, 2,
+                mapping, "", List.of(), null, "demo");
+        var presetSpecs = List.of(
+                new top.sywyar.pixivdownload.gui.config.GuiConfigPresetSpec("first", "First", "", null,
+                        1, "demo.url", saved, Map.of("demo.url", saved)),
+                new top.sywyar.pixivdownload.gui.config.GuiConfigPresetSpec("second", "Second", "", null,
+                        2, "demo.url", changed, Map.of("demo.url", changed)),
+                new top.sywyar.pixivdownload.gui.config.GuiConfigPresetSpec("alias", "Alias", "", null,
+                        3, "demo.url", changed, Map.of("demo.url", changed)),
+                new top.sywyar.pixivdownload.gui.config.GuiConfigPresetSpec("custom", "Custom", "", null,
+                        4, null, "", Map.of()));
+        var locale = new DesktopUiHost.UiLocale("en-US", "English", "en");
+        installHost(Map.of(), locale, plugin, credentials, List.of(source));
+        String group = "Fixture";
+        var fields = List.of(
+                ConfigFieldSpec.builder("demo.url", "URL", FieldType.STRING, group).ownerPluginId("demo").build(),
+                ConfigFieldSpec.builder("demo.key", "Key", FieldType.PASSWORD, group).ownerPluginId("demo")
+                        .requiredValueMissing((draft, stored) -> declaredKey.missingRequiredValue(draft.values(), stored)).build());
+        var spec = new GuiConfigSectionSpec("demo", "demo.settings", group, group, 1,
+                "", "", "", "", "", "", List.of(), GuiConfigSectionLayout.FIELD_LIST,
+                1, List.of(), List.of(actionSpec, modelSpec), presetSpecs, false, true);
+        var snapshot = new ConfigFieldSnapshot(List.of(group), fields, List.of(spec), List.of());
+        var reopened = new java.util.concurrent.atomic.AtomicReference<ConfigPanel>();
+        String sameOrigin = saved.replace("/v1", "/other");
+        for (String edit : List.of("preset", "manual", "same-origin")) {
+            boolean remains = edit.equals("same-origin");
+            String destination = remains ? sameOrigin : changed;
+            var panel = new java.util.concurrent.atomic.AtomicReference<ConfigPanel>();
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    var settings = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                            snapshot, null, null, () -> false, () -> false, () -> false, () -> false) {
+                        @Override public boolean isShowing() { return false; }
+                    };
+                    settings.addNotify();
+                    panel.set(settings);
+                    var combo = fixturePreset(settings);
+                    assertThat(combo.getSelectedIndex()).isZero();
+                    settings.setFieldValue("demo.key", "fixture-draft");
+                    if (edit.equals("preset")) {
+                        combo.setSelectedIndex(1);
+                        assertThat(settings.currentFieldValue("demo.url")).isEqualTo(changed);
+                        combo.setSelectedIndex(2);
+                        settings.updateEnabledStates();
+                        assertThat(combo.getSelectedIndex()).isEqualTo(2);
+                    } else {
+                        combo.setSelectedIndex(3);
+                        assertThat(settings.currentFieldValue("demo.url")).isEqualTo(saved);
+                        settings.updateEnabledStates();
+                        var input = findAddressInput(settings, saved);
+                        assertThat(input).isNotNull();
+                        assertThat(input.isEnabled()).isTrue();
+                        input.setText(destination);
+                        settings.updateEnabledStates();
+                        assertThat(combo.getSelectedIndex()).isEqualTo(3);
+                    }
+                    findButton(settings, "Probe").doClick();
+                    findButton(settings, "Models").doClick();
+                    findButton(settings, GuiMessages.get("gui.button.save")).doClick();
+                    assertThat(plugin.values.get("demo.url")).isEqualTo(!remains && required ? saved : destination);
+                    assertThat(credentials.getOrDefault("demo.key", ""))
+                            .isEqualTo(remains ? "fixture-draft" : required ? "fixture-old" : "");
+                });
+                for (int call = 0; call < 2; call++) {
+                    assertThat(sent.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+                            .isEqualTo(Map.of("baseUrl", destination, "apiKey", remains ? "fixture-draft" : ""));
+                }
+            } finally {
+                SwingUtilities.invokeAndWait(() -> {
+                    if (panel.get() != null) panel.get().removeNotify();
+                });
+            }
+            plugin.values.put("demo.url", saved);
+            credentials.put("demo.key", "fixture-old");
+        }
+        for (String externalAddress : List.of(changed, sameOrigin)) {
+            SwingUtilities.invokeAndWait(() -> {
+                var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                        snapshot, null, null, () -> false, () -> false, () -> false, () -> false);
+                plugin.values.put("demo.url", externalAddress);
+                credentials.put("demo.key", "fixture-external");
+                panel.setFieldValue("demo.key", "fixture-draft");
+                findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                assertThat(plugin.values).containsEntry("demo.url", externalAddress);
+                if (externalAddress.equals(changed)) {
+                    assertThat(credentials).containsEntry("demo.key", "fixture-external");
+                    assertThat(findLabel(panel, "  desktop.ui.config.credential-origin-changed")).isNotNull();
+                    panel.setFieldValue("demo.url", sameOrigin);
+                    findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                }
+                assertThat(plugin.values).containsEntry("demo.url", sameOrigin);
+                assertThat(credentials).containsEntry("demo.key", "fixture-draft");
+                plugin.values.put("demo.url", saved);
+                credentials.put("demo.key", "fixture-old");
+            });
+        }
+        for (var row : List.of(List.of(sameOrigin, "", "fixture-old"),
+                List.of(changed, "", ""), List.of(changed, "fixture-new", "fixture-new"))) {
+            boolean rejected = required && row.get(0).equals(changed) && row.get(1).isEmpty();
+            String expectedAddress = rejected ? sameOrigin : row.get(0);
+            String expectedKey = rejected ? "fixture-old" : row.get(2);
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    installHost(Map.of(), locale, plugin, credentials, List.of(source));
+                    var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                            snapshot, null, null, () -> false, () -> false, () -> false, () -> false);
+                    panel.setFieldValue("demo.url", row.get(0));
+                    panel.setFieldValue("demo.key", row.get(1));
+                    findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                    if (rejected) findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                    assertThat(plugin.values).containsEntry("demo.url", expectedAddress);
+                    assertThat(credentials.getOrDefault("demo.key", "")).isEqualTo(expectedKey);
+                    var fresh = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                            snapshot, null, null, () -> false, () -> false, () -> false, () -> false);
+                    fresh.addNotify();
+                    reopened.set(fresh);
+                    findButton(fresh, "Probe").doClick();
+                });
+                assertThat(sent.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isEqualTo(Map.of("baseUrl", expectedAddress, "apiKey", expectedKey));
+            } finally {
+                SwingUtilities.invokeAndWait(() -> {
+                    var fresh = reopened.getAndSet(null);
+                    if (fresh != null) fresh.removeNotify();
+                });
+            }
+        }
     }
 
     @Test
@@ -523,6 +769,62 @@ class ConfigPanelRestartTest {
             panel.setFieldValue("demo.value", "");
             findButton(panel, GuiMessages.get("gui.button.save")).doClick();
             assertThat(config.values).containsEntry("demo.enabled", "false").containsEntry("demo.value", "");
+        });
+    }
+
+    @Test
+    @DisplayName("遗留凭据迁移遵循配置锁顺序，空白保留凭据，必填按保存后的值校验")
+    void legacyCredentialAndRequiredFieldsUseTheEffectiveSavedState() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            requireConfigBeforeCredentialLock = true;
+            String group = "Fixture";
+            var plugin = new MemoryConfigFile(Map.of("demo.url", "https://fixture.invalid", "demo.label", "existing"));
+            var credentials = new LinkedHashMap<String, String>();
+            var declared = List.of(
+                    new GuiConfigFieldContribution("demo.url", group, "URL", GuiConfigFieldType.STRING, "", 1),
+                    new GuiConfigFieldContribution("demo.key", group, "Key", GuiConfigFieldType.PASSWORD, "", 2)
+                            .requiredWhen(GuiConfigCondition.notBlank("demo.url")),
+                    new GuiConfigFieldContribution("demo.label", group, "Label", GuiConfigFieldType.STRING, "", 3)
+                            .requiredWhen(GuiConfigCondition.notBlank("demo.key")));
+            var source = new DesktopUiPluginSnapshot("demo", false, "demo", 1, false, "demo", "",
+                    List.of(), List.of(new GuiConfigContribution(List.of(), declared)), List.of(), List.of(), List.of());
+            var application = installHost(Map.of("demo.key", "fixture-old"),
+                    new DesktopUiHost.UiLocale("en-US", "English", "en"), plugin, credentials, List.of(source));
+            var fields = List.of(
+                    ConfigFieldSpec.builder("demo.url", "URL", FieldType.STRING, group).ownerPluginId("demo").build(),
+                    ConfigFieldSpec.builder("demo.key", "Key", FieldType.PASSWORD, group).ownerPluginId("demo").build(),
+                    ConfigFieldSpec.builder("demo.label", "Label", FieldType.STRING, group).ownerPluginId("demo").build());
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(group), fields, List.of()), null, null,
+                    () -> false, () -> false, () -> false, () -> false);
+            assertThat(application.values).doesNotContainKey("demo.key");
+            assertThat(credentials).containsEntry("demo.key", "fixture-old");
+
+            var save = findButton(panel, GuiMessages.get("gui.button.save"));
+            panel.setFieldValue("demo.key", " \t");
+            panel.setFieldValue("demo.label", "");
+            save.doClick();
+            assertThat(plugin.values).containsEntry("demo.label", "existing");
+            panel.setFieldValue("demo.label", "updated");
+            save.doClick();
+            assertThat(plugin.values).containsEntry("demo.label", "updated");
+            assertThat(credentials).containsEntry("demo.key", "fixture-old");
+            assertThat(findLabel(panel, GuiMessages.get("gui.credential.status.saved"))).isNotNull();
+
+            panel.setFieldValue("demo.key", "fixture-new");
+            panel.setFieldValue("demo.label", "");
+            save.doClick();
+            assertThat(credentials).containsEntry("demo.key", "fixture-old");
+            assertThat(plugin.values).containsEntry("demo.label", "updated");
+
+            findButton(panel, GuiMessages.get("gui.button.clear-credential")).doClick();
+            save.doClick();
+            assertThat(credentials).containsEntry("demo.key", "fixture-old");
+            panel.setFieldValue("demo.url", "");
+            save.doClick();
+            assertThat(plugin.values).containsEntry("demo.label", "");
+            assertThat(credentials).isEmpty();
+            assertThat(findLabel(panel, GuiMessages.get("gui.credential.status.not-saved"))).isNotNull();
         });
     }
 
@@ -873,9 +1175,15 @@ class ConfigPanelRestartTest {
         return installHost(values, locale, null, new LinkedHashMap<>());
     }
 
-    @SuppressWarnings("unchecked")
     private MemoryConfigFile installHost(Map<String, String> values, DesktopUiHost.UiLocale locale,
                                          MemoryConfigFile plugin, Map<String, String> credentials) {
+        return installHost(values, locale, plugin, credentials, List.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private MemoryConfigFile installHost(Map<String, String> values, DesktopUiHost.UiLocale locale,
+                                         MemoryConfigFile plugin, Map<String, String> credentials,
+                                         List<DesktopUiPluginSnapshot> additionalSnapshots) {
         MemoryConfigFile config = new MemoryConfigFile(values);
         DesktopUiHost host = (DesktopUiHost) Proxy.newProxyInstance(
                 getClass().getClassLoader(),
@@ -894,12 +1202,16 @@ class ConfigPanelRestartTest {
                     case "validatedConfigKeys" -> Set.copyOf((Collection<String>) args[0]);
                     case "validatedConfigValues" -> Map.copyOf((Map<String, String>) args[0]);
                     case "withCredentialLocks" -> {
+                        if (requireConfigBeforeCredentialLock) assertThat(Thread.holdsLock(config)).isTrue();
                         ((DesktopUiHost.IoOperation) args[1]).run();
                         yield null;
                     }
                     case "message" -> args[0];
                     case "guiGet" -> DesktopUiHost.GuiResponse.unreachable();
-                    case "guiPostJson" -> reloadResponse.get();
+                    case "guiPostJson" -> {
+                        actionPayload.accept((Map<?, ?>) args[1]);
+                        yield reloadResponse.get();
+                    }
                     case "autoStartSupported", "autoStartEnabled", "launchedFromExecutable",
                          "currentVersionNightly", "supportsManagedFfmpegInstall" -> false;
                     case "defaultProxyPort", "minimumPasswordLength", "recommendedPasswordLength" -> 1;
@@ -926,7 +1238,8 @@ class ConfigPanelRestartTest {
         DesktopUiPluginSnapshot compose = new DesktopUiPluginSnapshot(
                 "gui-compose", true, "gui-compose", 1L, true,
                 null, "", List.of(), List.of(), List.of(), List.of(), List.of());
-        List<DesktopUiPluginSnapshot> snapshots = List.of(swing, compose);
+        List<DesktopUiPluginSnapshot> snapshots = java.util.stream.Stream.concat(
+                java.util.stream.Stream.of(swing, compose), additionalSnapshots.stream()).toList();
         SwingHost.install(new DesktopUiContext(
                 false, 6999, ".", tempDir.resolve("config.yaml"), "gui-swing", host,
                 snapshots, () -> snapshots, text -> text.fallback(), () -> "system"));
@@ -963,6 +1276,29 @@ class ConfigPanelRestartTest {
         if (type == long.class) return 0L;
         if (type == float.class) return 0F;
         if (type == double.class) return 0D;
+        return null;
+    }
+
+    private static javax.swing.JTextField findAddressInput(Container root, String currentValue) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof javax.swing.JTextField input && currentValue.equals(input.getText())) return input;
+            if (child instanceof Container nested) {
+                var match = findAddressInput(nested, currentValue);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+
+    private static JComboBox<?> fixturePreset(Container root) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JComboBox<?> combo && combo.getItemCount() == 4
+                    && combo.getItemAt(0) instanceof top.sywyar.pixivdownload.gui.config.GuiConfigPresetSpec) return combo;
+            if (child instanceof Container nested) {
+                var match = fixturePreset(nested);
+                if (match != null) return match;
+            }
+        }
         return null;
     }
 

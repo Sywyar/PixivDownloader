@@ -12,7 +12,14 @@ import top.sywyar.pixivdownload.plugin.runtime.discovery.DiscoveredFeaturePlugin
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiProvider;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiSession;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiText;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldType;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
@@ -86,6 +93,59 @@ class GuiLauncherDesktopSourcesTest {
             assertThat(actual.defaultValue()).isEqualTo("remote");
         }
         assertThat(field.enumValueLabelKeys()).containsEntry("remote", "remote.label");
+    }
+
+    @Test
+    @DisplayName("旧桌面提供者限制涉密区并保留同一插件的独立设置与安全动作")
+    void restrictsScopedSettingsForOldProviders() {
+        var fields = List.of(
+                new GuiConfigFieldContribution("demo.url", "ai", "url", GuiConfigFieldType.STRING, "", 1),
+                new GuiConfigFieldContribution("demo.key", "ai", "key", GuiConfigFieldType.PASSWORD, "", 2),
+                new GuiConfigFieldContribution("demo.display", "interface", "display", GuiConfigFieldType.STRING, "", 3));
+        var payload = List.of(new GuiConfigActionPayloadField("baseUrl", "demo.url"),
+                GuiConfigActionPayloadField.originScopedCredential("apiKey", "demo.key", "demo.url"));
+        var actions = List.of("list", "connection", "image").stream().map(id ->
+                new GuiConfigActionContribution("demo." + id, id, "demo-" + id, 1, payload)).toList();
+        var unsafePreset = new top.sywyar.pixivdownload.plugin.api.gui.GuiConfigPresetContribution(
+                "unsafe", "unsafe", 1, java.util.Map.of("demo.url", "http://other.invalid", "demo.display", "hidden"));
+        var safePreset = new top.sywyar.pixivdownload.plugin.api.gui.GuiConfigPresetContribution(
+                "safe", "safe", 1, java.util.Map.of("demo.display", "visible"));
+        var section = new GuiConfigSectionContribution("demo.settings", "ai", "", "", "demo",
+                GuiConfigSectionLayout.FIELD_LIST, 1, List.of(), actions, List.of(unsafePreset));
+        var display = new GuiConfigSectionContribution("demo.display", "interface", "", "", "demo",
+                GuiConfigSectionLayout.FIELD_LIST, 2, List.of(),
+                List.of(new GuiConfigActionContribution("demo.display", "display", "demo-display", 1,
+                        List.of(new GuiConfigActionPayloadField("mode", "demo.display")))), List.of(safePreset));
+        var scoped = new ConfigPlugin("demo", new GuiConfigContribution(List.of(), fields, List.of(section, display)));
+        var ordinary = new ConfigPlugin("ordinary", new GuiConfigContribution(List.of()));
+        var sources = List.of(scoped, ordinary).stream().map(plugin ->
+                new DesktopUiPluginSource(plugin.id(), false, plugin, getClass().getClassLoader())).toList();
+        var snapshots = GuiLauncher.buildDesktopUiPluginSnapshots(sources);
+        DesktopUiProvider legacy = new DesktopUiProvider() {
+            @Override public String id() { return "legacy"; }
+            @Override public DesktopUiSession launch(top.sywyar.pixivdownload.plugin.api.gui.DesktopUiContext context) {
+                throw new AssertionError("no window needed");
+            }
+        };
+
+        var projected = DesktopConfigCompatibility.forProvider(snapshots, legacy.supportsOriginScopedCredentials());
+        assertThat(projected.get(1)).isSameAs(snapshots.get(1));
+        var settings = projected.getFirst().configContributions().getFirst();
+        assertThat(settings.fields()).containsExactly(fields.getLast());
+        assertThat(settings.sections()).hasSize(2);
+        assertThat(settings.sections().getLast()).isSameAs(display);
+        var restricted = settings.sections().getFirst();
+        assertThat(restricted.actions()).isEmpty();
+        assertThat(restricted.presets()).isEmpty();
+        assertThat(restricted.contributesGroupVisibility()).isTrue();
+        var notice = restricted.notices().getFirst();
+        assertThat(GuiLauncher.resolveDesktopText(
+                new DesktopUiText(notice.i18nNamespace(), notice.textKey(), "untranslated", List.of()),
+                () -> { throw new AssertionError("host message should use the host bundle"); }))
+                .isNotBlank().isNotEqualTo("untranslated");
+        assertThat(DesktopConfigCompatibility.forProvider(snapshots, true)).isSameAs(snapshots);
+        assertThat(snapshots.getFirst().configContributions().getFirst().sections().getFirst().actions())
+                .containsExactlyElementsOf(actions);
     }
 
     private record ConfigPlugin(String id, GuiConfigContribution contribution) implements PixivFeaturePlugin {

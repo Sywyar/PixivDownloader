@@ -43,6 +43,13 @@ class GuiErrorResponseTest {
                     .andReturn().getResponse().getContentAsString();
             assertThat(body).doesNotContain(DETAIL, "internal-probe", "private-value");
         }
+        doReturn(new RuntimeConfigReloadService.ReloadResult(java.util.List.of("fixture.applied"),
+                java.util.List.of("fixture.failed"))).when(reload).reloadHotConfig(anyList());
+        mvc.perform(post("/api/gui/config/reload").locale(Locale.US))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.appliedKeys[0]").value("fixture.applied"))
+                .andExpect(jsonPath("$.failedKeys[0]").value("fixture.failed"));
     }
 
     @Test

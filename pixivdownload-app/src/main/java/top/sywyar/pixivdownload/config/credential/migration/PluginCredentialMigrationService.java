@@ -104,9 +104,11 @@ public class PluginCredentialMigrationService {
         if (sensitiveKeys == null || sensitiveKeys.isEmpty()) {
             return;
         }
-        credentialStore.withOwnerLocks(
-                Set.of(owner),
-                () -> migrateResolvedOwnerWithOwnerLock(owner, sensitiveKeys));
+        // 与设置保存一致，先锁配置，再锁 owner 凭据。
+        new ConfigFileEditor(RuntimeFiles.peekConfigYamlPath()).asConfigFile().withWriteLock(() ->
+                credentialStore.withOwnerLocks(
+                        Set.of(owner),
+                        () -> migrateResolvedOwnerWithOwnerLock(owner, sensitiveKeys)));
     }
 
     private void migrateResolvedOwnerWithOwnerLock(

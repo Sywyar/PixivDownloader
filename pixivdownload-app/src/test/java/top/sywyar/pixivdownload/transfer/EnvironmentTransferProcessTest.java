@@ -24,9 +24,7 @@ class EnvironmentTransferProcessTest {
     @BeforeEach void setup() throws Exception {
         config = Files.createDirectory(root.resolve("config")).resolve("config.yaml");
         Files.writeString(config, "# target\nserver.port: 7001\nunknown: keep\n", StandardCharsets.UTF_8);
-        new TransferArchive().write(root.resolve("settings.pdbackup"), null, "fixture", List.of(new TransferArchive.Source(
-                new TransferArchive.Descriptor("host", TransferArchive.Category.CONFIG, "settings.json", 1),
-                () -> new ByteArrayInputStream("{\"server.port\":\"8123\"}".getBytes(StandardCharsets.UTF_8)))));
+        writeArchive("settings.pdbackup", 8123);
     }
 
     @Test @DisplayName("预览无恢复文件，确认不改配置，下一进程持锁导入并保留备份")
@@ -64,9 +62,22 @@ class EnvironmentTransferProcessTest {
     void discardsUnscheduledPreparation() throws Exception {
         byte[] original = Files.readAllBytes(config);
         assertThat(run("invalid-selection")).isNotZero();
+        assertThat(Files.readString(root.resolve("invalid-selection.log"))).contains("transfer.config-selection-invalid");
+        assertThat(journal().getParent()).doesNotExist();
+
+        writeArchive("invalid-value.pdbackup", 70000);
+        assertThat(run("invalid-value")).isNotZero();
+        assertThat(Files.readString(root.resolve("invalid-value.log"))).contains("transfer.config-value-invalid");
         assertThat(journal()).doesNotExist();
         try (var files = Files.list(journal().getParent())) { assertThat(files.toList()).isEmpty(); }
         assertThat(Files.readAllBytes(config)).isEqualTo(original);
+    }
+
+    private void writeArchive(String name, int port) throws Exception {
+        byte[] values = json.writeValueAsBytes(Map.of("server.port", Integer.toString(port)));
+        new TransferArchive().write(root.resolve(name), null, "fixture", List.of(new TransferArchive.Source(
+                new TransferArchive.Descriptor("host", TransferArchive.Category.CONFIG, "settings.json", 1),
+                () -> new ByteArrayInputStream(values))));
     }
 
     private Path journal() { return root.resolve("data/environment-transfers/pending.json"); }
@@ -76,7 +87,8 @@ class EnvironmentTransferProcessTest {
         for (String name : List.of("config", "state", "data", "instance", "plugins"))
             command.add("-Dpixivdownload." + name + "-dir=" + root.resolve(name));
         command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                EnvironmentTransferTestEntry.class.getName(), action, root.resolve("settings.pdbackup").toString()));
+                EnvironmentTransferTestEntry.class.getName(), action,
+                root.resolve(action.equals("invalid-value") ? "invalid-value.pdbackup" : "settings.pdbackup").toString()));
         Path log = root.resolve(action + ".log");
         Process process = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {

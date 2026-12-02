@@ -80,19 +80,11 @@ class AiMultimodalInferenceTest {
 
     @BeforeEach
     void setUp() {
-        configure(new AiConfig.Snapshot(true, "https://example.test/v1/", "fixture-secret", "fixture-model", false));
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1/", "fixture-secret", "fixture-model", false));
         direct = new RestTemplate();
         proxied = new RestTemplate();
         server = MockRestServiceServer.bindTo(direct).build();
         service = newService();
-    }
-
-    private void configure(AiConfig.Snapshot settings) {
-        config.setEnabled(settings.enabled());
-        config.setBaseUrl(settings.baseUrl());
-        config.setApiKey(settings.apiKey());
-        config.setModel(settings.model());
-        config.setUseProxy(settings.useProxy());
     }
 
     private AiMultimodalInference newService() {
@@ -159,7 +151,7 @@ class AiMultimodalInferenceTest {
     @Test
     @DisplayName("AI 关闭时图片测试使用临时设置，不读取已保存配置")
     void probesWithTemporarySettings() {
-        configure(new AiConfig().snapshot());
+        config.publish(new AiConfig().snapshot());
         var probe = new ImageProbeRequest(ImageProbeRequest.Swatch.GREEN, ImageProbeRequest.Swatch.YELLOW);
         server.expect(requestTo("https://draft.test/v1/chat/completions"))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer draft-secret"))
@@ -181,7 +173,7 @@ class AiMultimodalInferenceTest {
     @Test
     @DisplayName("使用代理时改走代理客户端，不经直连客户端")
     void usesProxyClient() {
-        config.setUseProxy(true);
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1/", "fixture-secret", "fixture-model", true));
         MockRestServiceServer proxyServer = MockRestServiceServer.bindTo(proxied).build();
         proxyServer.expect(requestTo(ENDPOINT)).andRespond(success("via-proxy"));
         assertThat(service.infer(request(new Part("hello", null))).text()).isEqualTo("via-proxy");
@@ -192,7 +184,7 @@ class AiMultimodalInferenceTest {
     @Test
     @DisplayName("未启用时不暂存图片也不触网，能力查询如实报告")
     void disabledConfigurationNeverSends() {
-        configure(new AiConfig().snapshot());
+        config.publish(new AiConfig().snapshot());
         assertThat(service.capabilities().configured()).isFalse();
         assertThat(service.capabilities().fingerprint()).isNull();
         assertThat(service.open("image/png", 8).status()).isEqualTo(Status.NOT_CONFIGURED);
@@ -204,11 +196,11 @@ class AiMultimodalInferenceTest {
     @DisplayName("配置身份改变时拒绝继续，仅更换密钥不改变身份")
     void rejectsChangedConfiguration() {
         String fingerprint = service.capabilities().fingerprint();
-        config.setApiKey("rotated-secret");
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1/", "rotated-secret", "fixture-model", false));
         server.expect(requestTo(ENDPOINT)).andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer rotated-secret"))
                 .andRespond(success("ok"));
         assertThat(service.infer(bound(fingerprint)).status()).isEqualTo(Status.OK);
-        config.setModel("fixture-other-model");
+        config.publish(new AiConfig.Snapshot(true, "https://example.test/v1/", "rotated-secret", "fixture-other-model", false));
         assertThat(service.infer(bound(fingerprint)).status()).isEqualTo(Status.CONFIG_CHANGED);
         server.verify();
     }
@@ -216,7 +208,7 @@ class AiMultimodalInferenceTest {
     @Test
     @DisplayName("地址缺少协议时返回未配置而不是抛出异常")
     void rejectsInvalidBaseUrl() {
-        config.setBaseUrl("example.test/v1");
+        config.publish(new AiConfig.Snapshot(true, "example.test/v1", "fixture-secret", "fixture-model", false));
         assertThat(service.infer(request(new Part("hello", null))).status()).isEqualTo(Status.NOT_CONFIGURED);
         server.verify();
     }
@@ -439,7 +431,7 @@ class AiMultimodalInferenceTest {
         UUID image = upload("image/png", PNG, PNG.length);
         var settings = new AiClientSettings("https://draft.test/v1", "", "draft-model", false);
         var probe = new ImageProbeRequest(ImageProbeRequest.Swatch.RED, ImageProbeRequest.Swatch.BLUE);
-        var controller = new AiImageTestController(service, config);
+        var controller = new AiImageTestController(service);
         try (var pool = Executors.newFixedThreadPool(inferenceSlots + 1)) {
             var running = IntStream.range(0, inferenceSlots)
                     .mapToObj(ignored -> pool.submit(() -> service.infer(request(new Part(null, image))))).toList();

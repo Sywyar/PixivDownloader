@@ -50,6 +50,11 @@ public class GuiSwingPlugin implements PixivFeaturePlugin, DesktopUiProvider {
     }
 
     @Override
+    public boolean supportsOriginScopedCredentials() {
+        return true;
+    }
+
+    @Override
     public boolean defaultProvider() {
         return false;
     }

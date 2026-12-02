@@ -863,7 +863,7 @@ final class DesktopConfigurationView {
     ) {
         if (presets.isEmpty()) return List.of();
         String binding = base + ".preset";
-        ConfigPreset selected = fields.selectedPreset(presets);
+        ConfigPreset selected = fields.selectedPreset(section, presets);
         List<DesktopUiNode.Option> options = presets.stream().map(preset -> new DesktopUiNode.Option(
                 presetOptionId(preset),
                 preset.label().token(),
@@ -872,7 +872,7 @@ final class DesktopConfigurationView {
         nextSelections.put(
                 binding,
                 values -> presets.stream().filter(preset -> presetOptionId(preset).equals(first(
-                        values))).findFirst().ifPresent(model::applyPreset)
+                        values))).findFirst().ifPresent(preset -> model.applyPreset(section, presets, preset))
         );
         LocalizedText label = section.presetLabel() == null ? LocalizedText.app(
                 "gui.config.section.preset.label") : section.presetLabel();

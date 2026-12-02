@@ -131,6 +131,12 @@ final class DesktopEnvironmentTransferView {
                                     InputKind.TEXT, paths.getOrDefault(change.field(), change.after()), enabled && selected.contains(change.field())));
                             else body.add(change.sensitive() ? text("transfer.value." + i, "transfer.secret-update", TextStyle.CAPTION)
                                     : raw("transfer.value." + i, change.after(), TextStyle.CAPTION));
+                            if (!change.retiredCredentialKeys().isEmpty()) body.add(new Text("transfer.retired." + i,
+                                    appToken("transfer.scoped-credentials-retired", String.join(", ", change.retiredCredentialKeys())),
+                                    TextStyle.WARNING, true, true));
+                            if (!change.requiredOriginKeys().isEmpty()) body.add(new Text("transfer.required-origin." + i,
+                                    appToken("transfer.scoped-credential-needs-address", String.join(", ", change.requiredOriginKeys())),
+                                    TextStyle.WARNING, true, true));
                         }
                         if (!preview.unavailable().isEmpty()) body.add(new Text("transfer.unavailable",
                                 appToken("transfer.unavailable", preview.unavailable().size()), TextStyle.WARNING, true, true));
@@ -232,7 +238,10 @@ final class DesktopEnvironmentTransferView {
                 }
             } catch (Exception failed) {
                 synchronized (model.owner) {
-                    if (generation == submittedGeneration) notice = "transfer.failed";
+                    if (generation == submittedGeneration) {
+                        notice = failed instanceof java.io.IOException && "transfer.credential-origin-mismatch".equals(failed.getMessage())
+                                ? "transfer.credential-origin-mismatch" : "transfer.failed";
+                    }
                 }
             } finally {
                 Arrays.fill(secret, '\0');

@@ -113,6 +113,343 @@ class ConfigurationTransferTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"same-origin", "retire", "replacement", "rollback"})
+    @DisplayName("恢复选中地址时同源保留凭据，换源清退或替换，中断恢复还原两者")
+    void restoresScopedAddressAndCredentialsTogether(String scenario) throws Exception {
+        String original = "http://127.0.0.1:32101/v1";
+        String imported = scenario.equals("same-origin") ? "http://127.0.0.1:32101/other" : "http://127.0.0.1:32102/v1";
+        String owner = "fixture", address = "fixture.base-url", token = "fixture.token";
+        var source = scopedPlugin(null);
+        var store = new PluginCredentialStore();
+        var transfer = new ConfigurationTransfer(host(), () -> List.of(source), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+
+        configure("source", "server.port: 8123\n");
+        Path config = RuntimeFiles.peekPluginConfigPath(owner);
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, address + "=" + imported + "\n");
+        store.update(owner, Map.of(token, "fixture-new"));
+        char[] password = "fixture-archive-password".toCharArray();
+        var codec = new TransferArchive();
+        Path bundle = root.resolve("scoped-settings");
+        TransferArchive.Preview archive;
+        try (var snapshot = transfer.export(true)) {
+            archive = codec.write(bundle, password, "fixture", snapshot.sources());
+        }
+
+        configure("target", token + ": legacy-yaml\n");
+        config = RuntimeFiles.peekPluginConfigPath(owner);
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, address + "=" + original + "\n" + token + "=legacy-properties\n");
+        store.update(owner, Map.of(token, "fixture-old"));
+        var editor = new top.sywyar.pixivdownload.gui.config.PropertiesConfigFileEditor(config);
+        var addressKey = new ConfigurationTransfer.Key(owner, address);
+        var secretKey = new ConfigurationTransfer.Key(owner, token);
+        try (var contents = codec.readSelected(bundle, password, archive, ConfigurationTransfer.indices(archive))) {
+            var preview = transfer.preview(archive, contents);
+            assertThat(preview.changes()).filteredOn(change -> change.key().equals(addressKey))
+                    .singleElement().satisfies(change -> assertThat(change.retiredCredentialKeys())
+                            .containsExactlyElementsOf(scenario.equals("same-origin") ? List.of() : List.of(token)));
+            assertThat(preview.toString()).doesNotContain("fixture-new", "fixture-old");
+            var rendered = transfer.render(archive, contents, preview,
+                    scenario.equals("replacement") ? Set.of(addressKey, secretKey) : Set.of(addressKey), Map.of(),
+                    Files.createDirectory(root.resolve("rendered")));
+            Path run = root.resolve("run");
+            var transaction = new FileRestoreTransaction(run, rendered.targets());
+            transaction.prepare(rendered.replacements());
+            assertThat(editor.readAll(List.of(address))).containsEntry(address, original);
+            assertThat(store.readForTransfer(owner)).containsEntry(token, "fixture-old");
+
+            if (scenario.equals("rollback")) {
+                var json = tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build();
+                Path journalPath = run.resolve("journal.json");
+                var journal = json.readValue(Files.readAllBytes(journalPath), FileRestoreTransaction.Journal.class);
+                Files.write(journalPath, json.writeValueAsBytes(new FileRestoreTransaction.Journal(1,
+                        FileRestoreTransaction.Status.APPLYING, journal.entries().size(), journal.entries())));
+                for (int i = 0; i < journal.entries().size(); i++) {
+                    var entry = journal.entries().get(i);
+                    Path destination = rendered.targets().get(entry.target());
+                    if (entry.after().equals("ABSENT")) Files.deleteIfExists(destination);
+                    else Files.copy(run.resolve(i + ".after"), destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                assertThat(editor.readAll(List.of(address))).containsEntry(address, imported);
+                assertThat(store.readForTransfer(owner)).isEmpty();
+                assertThat(transaction.recover()).isEqualTo(FileRestoreTransaction.Status.ROLLED_BACK);
+            } else transaction.commit();
+        }
+
+        boolean keepsOld = scenario.equals("same-origin") || scenario.equals("rollback");
+        assertThat(editor.readAll(List.of(address))).containsEntry(address, scenario.equals("rollback") ? original : imported);
+        assertThat(store.readForTransfer(owner)).isEqualTo(keepsOld ? Map.of(token, "fixture-old")
+                : scenario.equals("replacement") ? Map.of(token, "fixture-new") : Map.of());
+        assertThat(editor.readAll(List.of(token))).isEqualTo(keepsOld ? Map.of(token, "legacy-properties") : Map.of());
+        assertThat(new top.sywyar.pixivdownload.gui.config.ConfigFileEditor(RuntimeFiles.peekConfigYamlPath()).readAll(List.of(token)))
+                .isEqualTo(keepsOld ? Map.of(token, "legacy-yaml") : Map.of());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"same-origin", "other-origin", "missing-origin", "changed-before-commit"})
+    @DisplayName("仅恢复凭据时要求归档来源与提交时的有效地址一致")
+    void bindsCredentialOnlyRestoreToArchiveOrigin(String scenario) throws Exception {
+        boolean different = scenario.equals("other-origin");
+        boolean missing = scenario.equals("missing-origin");
+        boolean drift = scenario.equals("changed-before-commit");
+        String original = different ? "http://127.0.0.1:32101/v1" : "http://127.0.0.1:32102/v1";
+        String archived = "http://127.0.0.1:32102/new";
+        var store = new PluginCredentialStore();
+        var transfer = new ConfigurationTransfer(host(), () -> List.of(scopedPlugin(null)), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+        var bundle = createScopedArchive(transfer, store, missing ? "" : archived);
+        Path config = setScopedTarget(store, original);
+        var address = new ConfigurationTransfer.Key("fixture", "fixture.base-url");
+        var token = new ConfigurationTransfer.Key("fixture", "fixture.token");
+        try (var contents = bundle.codec().readSelected(bundle.path(), bundle.password(), bundle.archive(),
+                ConfigurationTransfer.indices(bundle.archive()))) {
+            var preview = transfer.preview(bundle.archive(), contents);
+            if (missing) {
+                assertThat(preview.unavailable()).contains(token);
+                assertThat(preview.changes()).noneMatch(change -> change.key().equals(token));
+            } else {
+                assertThat(preview.changes()).filteredOn(change -> change.key().equals(token)).singleElement()
+                        .satisfies(change -> assertThat(change.requiredOriginKeys())
+                                .containsExactlyElementsOf(different ? List.of(address.name()) : List.of()));
+            }
+            if (different || missing) {
+                assertThatThrownBy(() -> transfer.render(bundle.archive(), contents, preview, Set.of(token), Map.of(),
+                        Files.createDirectory(root.resolve("rejected"))))
+                        .hasMessage(missing ? "transfer.config-selection-invalid" : "transfer.credential-origin-mismatch");
+                assertThat(Files.readString(config)).isEqualTo("fixture.base-url=" + original + "\n");
+                assertThat(store.readForTransfer("fixture")).containsEntry("fixture.token", "fixture-old");
+            }
+            if (missing) return;
+            Set<ConfigurationTransfer.Key> selected = different ? Set.of(address, token) : Set.of(token);
+            var rendered = transfer.render(bundle.archive(), contents, preview, selected, Map.of(),
+                    Files.createDirectory(root.resolve("rendered")));
+            var transaction = new FileRestoreTransaction(root.resolve("run"), rendered.targets());
+            transaction.prepare(rendered.replacements());
+            if (drift) {
+                Files.writeString(config, "fixture.base-url=http://127.0.0.1:32103/v1\n");
+                assertThatThrownBy(transaction::commit).hasMessage("transfer.target-changed");
+                assertThat(Files.readString(config)).contains("http://127.0.0.1:32103/v1");
+                assertThat(store.readForTransfer("fixture")).containsEntry("fixture.token", "fixture-old");
+            } else {
+                transaction.commit();
+                assertThat(Files.readString(config)).contains(different ? archived : original);
+                assertThat(store.readForTransfer("fixture")).containsEntry("fixture.token", "fixture-new");
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"retained", "retired", "replaced"})
+    @DisplayName("引用凭据的必填规则按恢复后保留、清退或替换的凭据校验")
+    void validatesRequiredFieldsAgainstEffectiveCredentials(String scenario) throws Exception {
+        String original = "http://127.0.0.1:32101/v1";
+        boolean retained = scenario.equals("retained");
+        boolean replaced = scenario.equals("replaced");
+        String archived = retained ? "http://127.0.0.1:32101/new" : "http://127.0.0.1:32102/new";
+        var store = new PluginCredentialStore();
+        var transfer = new ConfigurationTransfer(host(), () -> List.of(scopedPlugin(archived)), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+        var bundle = createScopedArchive(transfer, store, archived);
+        Path config = setScopedTarget(store, original);
+        var address = new ConfigurationTransfer.Key("fixture", "fixture.base-url");
+        var token = new ConfigurationTransfer.Key("fixture", "fixture.token");
+        var label = new ConfigurationTransfer.Key("fixture", "fixture.label");
+        try (var contents = bundle.codec().readSelected(bundle.path(), bundle.password(), bundle.archive(),
+                ConfigurationTransfer.indices(bundle.archive()))) {
+            var preview = transfer.preview(bundle.archive(), contents);
+            Set<ConfigurationTransfer.Key> selected = replaced ? Set.of(address, token) : Set.of(address);
+            if (retained || replaced) {
+                assertThatThrownBy(() -> transfer.render(bundle.archive(), contents, preview, selected, Map.of(),
+                        Files.createDirectory(root.resolve("invalid")))).hasMessage("transfer.config-required");
+                assertThat(Files.readString(config)).isEqualTo("fixture.base-url=" + original + "\n");
+                assertThat(store.readForTransfer("fixture")).containsEntry("fixture.token", "fixture-old");
+            }
+            var complete = new java.util.LinkedHashSet<>(selected);
+            if (retained || replaced) complete.add(label);
+            var rendered = transfer.render(bundle.archive(), contents, preview, complete, Map.of(),
+                    Files.createDirectory(root.resolve("rendered")));
+            var transaction = new FileRestoreTransaction(root.resolve("run"), rendered.targets());
+            transaction.prepare(rendered.replacements());
+            transaction.commit();
+            assertThat(Files.readString(config)).contains(archived);
+            assertThat(store.readForTransfer("fixture")).isEqualTo(retained ? Map.of("fixture.token", "fixture-old")
+                    : replaced ? Map.of("fixture.token", "fixture-new") : Map.of());
+        }
+    }
+
+    @Test @DisplayName("旧桌面预览的地址值包含凭据清退提示，新桌面提供结构化字段")
+    void previewsRetirementForBothProviderGenerations() throws Exception {
+        var host = host();
+        when(host.message(eq("transfer.legacy-scoped-credential-needs-address"), anyString()))
+                .thenAnswer(call -> "Select this address with its credential. Changing origin clears old credentials. " + call.getArgument(1));
+        when(host.applicationVersion()).thenReturn("fixture");
+        var plugin = scopedPlugin(null);
+        var store = new PluginCredentialStore();
+        var configuration = new ConfigurationTransfer(host, () -> List.of(plugin), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+        String archived = "http://127.0.0.1:32102/new";
+        var bundle = createScopedArchive(configuration, store, archived);
+        setScopedTarget(store, "http://127.0.0.1:32101/v1");
+        for (boolean current : List.of(false, true)) {
+            var service = new EnvironmentTransferService(host, () -> List.of(plugin), () -> true, null, new String[0], current);
+            var preview = service.previewConfiguration(bundle.path(), bundle.password());
+            assertThat(preview.changes()).filteredOn(change -> change.field().key().equals("fixture.base-url")).singleElement()
+                    .satisfies(change -> {
+                        assertThat(change.after()).isEqualTo(current ? archived
+                                : "Select this address with its credential. Changing origin clears old credentials. " + archived);
+                        assertThat(change.retiredCredentialKeys()).containsExactly("fixture.token");
+                    });
+            assertThat(preview.changes()).filteredOn(change -> change.field().key().equals("fixture.label")).singleElement()
+                    .satisfies(change -> assertThat(change.after()).isEqualTo("source-label"));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @DisplayName("缺省地址按有效来源预览和恢复，同源保留凭据而异源清退")
+    void usesEffectiveDefaultOriginAtPreviewAndCommit(boolean crossOrigin) throws Exception {
+        String original = "http://127.0.0.1:32101/v1";
+        String archived = crossOrigin ? "http://127.0.0.1:32102/v2" : "http://127.0.0.1:32101/v2";
+        var store = new PluginCredentialStore();
+        var transfer = new ConfigurationTransfer(host(), () -> List.of(scopedPlugin(null, original)), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+        var bundle = createScopedArchive(transfer, store, archived);
+        Path config = setScopedTarget(store, original);
+        Files.writeString(config, "fixture.label=keep\n");
+        var address = new ConfigurationTransfer.Key("fixture", "fixture.base-url");
+        try (var contents = bundle.codec().readSelected(bundle.path(), bundle.password(), bundle.archive(),
+                ConfigurationTransfer.indices(bundle.archive()))) {
+            var preview = transfer.preview(bundle.archive(), contents);
+            assertThat(preview.changes()).filteredOn(change -> change.key().equals(address)).singleElement()
+                    .satisfies(change -> assertThat(change.retiredCredentialKeys())
+                            .containsExactlyElementsOf(crossOrigin ? List.of("fixture.token") : List.of()));
+            var rendered = transfer.render(bundle.archive(), contents, preview, Set.of(address), Map.of(),
+                    Files.createDirectory(root.resolve("rendered")));
+            var transaction = new FileRestoreTransaction(root.resolve("run"), rendered.targets());
+            transaction.prepare(rendered.replacements());
+            transaction.commit();
+        }
+        assertThat(Files.readString(config)).contains(archived, "fixture.label=keep");
+        assertThat(store.readForTransfer("fixture")).isEqualTo(crossOrigin ? Map.of() : Map.of("fixture.token", "fixture-old"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"empty", "scoped", "explicit"})
+    @DisplayName("包含凭据的归档只为实际导出的受限凭据补足默认来源，显式地址照常导出")
+    void exportsDefaultsOnlyForIncludedScopedCredentials(String scenario) throws Exception {
+        String defaultAddress = "http://127.0.0.1:32101/v1";
+        String otherDefault = "http://127.0.0.1:32102/v1";
+        String targetAddress = "http://127.0.0.1:32103/v1";
+        String targetOther = "http://127.0.0.1:32104/v1";
+        String explicitAddress = "http://127.0.0.1:32104/explicit";
+        boolean scoped = scenario.equals("scoped");
+        boolean explicit = scenario.equals("explicit");
+        var store = new PluginCredentialStore();
+        var transfer = new ConfigurationTransfer(host(),
+                () -> List.of(scopedPlugin(null, defaultAddress, otherDefault)), store,
+                top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy.empty());
+        configure("source", "server.port: 8123\n");
+        if (scoped) store.update("fixture", Map.of("fixture.token", "fixture-new"));
+        if (explicit) {
+            Path config = RuntimeFiles.peekPluginConfigPath("fixture");
+            Files.createDirectories(config.getParent());
+            Files.writeString(config, "fixture.other-url=" + explicitAddress + "\n");
+        }
+        char[] password = "fixture-archive-password".toCharArray();
+        var codec = new TransferArchive();
+        Path archivePath = root.resolve("defaults");
+        TransferArchive.Preview archive;
+        try (var snapshot = transfer.export(true)) {
+            archive = codec.write(archivePath, password, "fixture", snapshot.sources());
+        }
+        Path config = setScopedTarget(store, targetAddress);
+        Files.writeString(config, "fixture.base-url=" + targetAddress + "\nfixture.other-url=" + targetOther + "\n");
+        store.update("fixture", Map.of("fixture.other-token", "fixture-other"));
+        var port = new ConfigurationTransfer.Key("host", "server.port");
+        var address = new ConfigurationTransfer.Key("fixture", "fixture.base-url");
+        var token = new ConfigurationTransfer.Key("fixture", "fixture.token");
+        var other = new ConfigurationTransfer.Key("fixture", "fixture.other-url");
+        try (var contents = codec.readSelected(archivePath, password, archive, ConfigurationTransfer.indices(archive))) {
+            var preview = transfer.preview(archive, contents);
+            var selected = scoped ? Set.of(port, address, token) : explicit ? Set.of(port, other) : Set.of(port);
+            assertThat(preview.changes()).extracting(ConfigurationTransfer.Change::key)
+                    .containsExactlyInAnyOrderElementsOf(selected);
+            var rendered = transfer.render(archive, contents, preview, selected, Map.of(),
+                    Files.createDirectory(root.resolve("rendered")));
+            var transaction = new FileRestoreTransaction(root.resolve("run"), rendered.targets());
+            transaction.prepare(rendered.replacements());
+            transaction.commit();
+        }
+        assertThat(Files.readString(config)).contains("fixture.base-url=" + (scoped ? defaultAddress : targetAddress),
+                "fixture.other-url=" + (explicit ? explicitAddress : targetOther));
+        assertThat(store.readForTransfer("fixture")).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "fixture.token", scoped ? "fixture-new" : "fixture-old", "fixture.other-token", "fixture-other"));
+    }
+
+    private record ScopedArchive(TransferArchive codec, Path path, char[] password, TransferArchive.Preview archive) {}
+
+    private ScopedArchive createScopedArchive(ConfigurationTransfer transfer, PluginCredentialStore store, String address) throws Exception {
+        configure("source", "server.port: 8123\n");
+        Path config = RuntimeFiles.peekPluginConfigPath("fixture");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, "fixture.label=source-label\n" + (address.isBlank() ? "" : "fixture.base-url=" + address + "\n"));
+        store.update("fixture", Map.of("fixture.token", "fixture-new"));
+        char[] password = "fixture-archive-password".toCharArray();
+        var codec = new TransferArchive();
+        Path bundle = root.resolve("scoped-settings");
+        try (var snapshot = transfer.export(true)) {
+            return new ScopedArchive(codec, bundle, password, codec.write(bundle, password, "fixture", snapshot.sources()));
+        }
+    }
+
+    private Path setScopedTarget(PluginCredentialStore store, String address) throws Exception {
+        configure("target", "server.port: 7001\n");
+        Path config = RuntimeFiles.peekPluginConfigPath("fixture");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, "fixture.base-url=" + address + "\n");
+        store.update("fixture", Map.of("fixture.token", "fixture-old"));
+        return config;
+    }
+
+    private static DesktopUiPluginSnapshot scopedPlugin(String requiredAtAddress) {
+        return scopedPlugin(requiredAtAddress, "");
+    }
+
+    private static DesktopUiPluginSnapshot scopedPlugin(String requiredAtAddress, String defaultAddress) {
+        return scopedPlugin(requiredAtAddress, defaultAddress, null);
+    }
+
+    private static DesktopUiPluginSnapshot scopedPlugin(String requiredAtAddress, String defaultAddress, String otherAddress) {
+        String owner = "fixture", address = "fixture.base-url", token = "fixture.token";
+        var label = new GuiConfigFieldContribution("fixture.label", "ai", "label", GuiConfigFieldType.STRING, "", 3);
+        if (requiredAtAddress != null) {
+            label = label.requiredWhen(GuiConfigCondition.equalsTo(address, requiredAtAddress), GuiConfigCondition.notBlank(token));
+        }
+        var fields = new java.util.ArrayList<>(List.of(
+                new GuiConfigFieldContribution(address, "ai", "address", GuiConfigFieldType.STRING, defaultAddress, 1),
+                new GuiConfigFieldContribution(token, "ai", "token", GuiConfigFieldType.PASSWORD, "", 2), label));
+        var actions = new java.util.ArrayList<GuiConfigActionContribution>();
+        actions.add(new GuiConfigActionContribution("fixture.test", "test", "fixture-test", 1,
+                List.of(new GuiConfigActionPayloadField("baseUrl", address),
+                        GuiConfigActionPayloadField.originScopedCredential("apiKey", token, address))));
+        if (otherAddress != null) {
+            String otherUrl = "fixture.other-url", otherToken = "fixture.other-token";
+            fields.add(new GuiConfigFieldContribution(otherUrl, "ai", "other-address", GuiConfigFieldType.STRING, otherAddress, 4));
+            fields.add(new GuiConfigFieldContribution(otherToken, "ai", "other-token", GuiConfigFieldType.PASSWORD, "", 5));
+            actions.add(new GuiConfigActionContribution("fixture.other", "other", "fixture-other", 2,
+                    List.of(new GuiConfigActionPayloadField("baseUrl", otherUrl),
+                            GuiConfigActionPayloadField.originScopedCredential("apiKey", otherToken, otherUrl))));
+        }
+        var section = new GuiConfigSectionContribution("fixture.connection", "ai", "", "", null,
+                GuiConfigSectionLayout.FIELD_LIST, 1, List.of(), actions, List.of());
+        return new DesktopUiPluginSnapshot(owner, false, owner, 1, false, null, "",
+                List.of(), List.of(new GuiConfigContribution(List.of(), fields, List.of(section))),
+                List.of(), List.of(), List.of());
+    }
+
     private void configure(String name, String text) throws Exception {
         Path config = Files.createDirectory(root.resolve(name));
         System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, config.toString());

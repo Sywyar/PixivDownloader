@@ -57,9 +57,12 @@ class SystemManagementControllerTest {
         mvc.perform(post("/api/admin/system/reload").contentType("application/json").content("{\"changedKeys\":[],\"values\":{}}"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(reload);
-        when(reload.reloadHotConfig(List.of())).thenReturn(new RuntimeConfigReloadService.ReloadResult(List.of()));
+        when(reload.reloadHotConfig(List.of())).thenReturn(
+                new RuntimeConfigReloadService.ReloadResult(List.of("fixture.applied"), List.of("fixture.failed")));
         mvc.perform(post("/api/admin/system/reload").contentType("application/json").content("{}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.appliedKeys[0]").value("fixture.applied"))
+                .andExpect(jsonPath("$.failedKeys[0]").value("fixture.failed"));
         mvc.perform(post("/api/admin/system/restart")).andExpect(status().isServiceUnavailable());
         when(restart.requestRestart()).thenReturn(true);
         mvc.perform(post("/api/admin/system/restart")).andExpect(status().isAccepted());

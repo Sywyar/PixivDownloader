@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.gui.panel.configtab;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSpec;
 import top.sywyar.pixivdownload.gui.config.FieldRenderer;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -136,8 +137,8 @@ final class CompositeConfigSection implements ConfigSection {
         }
 
         @Override
-        public String actionFieldValue(String key) throws IOException {
-            return delegate.actionFieldValue(key);
+        public String actionFieldValue(GuiConfigActionPayloadField mapping) throws IOException {
+            return delegate.actionFieldValue(mapping);
         }
 
         @Override

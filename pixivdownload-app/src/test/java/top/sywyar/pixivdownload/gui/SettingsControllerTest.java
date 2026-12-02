@@ -66,13 +66,31 @@ class SettingsControllerTest {
     @Test void strictInputRejectsUnknownFieldsDuplicatesAndOversizedBodiesBeforeSaving() throws Exception {
         for (String body : List.of("null", "{\"changes\":[],\"arbitrary\":true}",
                 "{\"changes\":[],\"changes\":[]}", "{\"changes\":[]} {}",
-                "{\"changes\":[{\"generation\":\"1\"}]}")) {
+                "{\"changes\":[{\"generation\":\"1\"}]}",
+                "{\"changes\":[{\"generation\":1,\"expectedOrigins\":{\"service.url\":123}}]}")) {
             mvc.perform(post("/api/settings").contentType("application/json").content(body))
                     .andExpect(status().isBadRequest());
         }
         mvc.perform(post("/api/settings").contentType("application/json").content(" ".repeat(256 * 1024 + 1)))
                 .andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.code").value("HTTP_BODY_LIMIT"));
         verifyNoInteractions(settings);
+    }
+
+    @Test void credentialOriginConflictsReturnControlledResponseWithFieldPointer() throws Exception {
+        String body = """
+                {"changes":[{"owner":"service","packageId":"service","generation":4,"key":"service.token",
+                 "value":"fixture-private","expectedOrigins":{"service.url":"https://fixture.invalid/v1"}}]}
+                """;
+        var change = new SettingsApiService.Change("service", "service", 4, "service.token", null, "fixture-private",
+                java.util.Map.of("service.url", "https://fixture.invalid/v1"));
+        when(settings.save(eq(List.of(change)), anyBoolean())).thenThrow(SettingsApiService.invalidChange(change,
+                "/changes/0/expectedOrigins", "SETTINGS_CREDENTIAL_ORIGIN_CHANGED"));
+        for (String route : List.of("/api/settings", "/api/settings/validate")) {
+            mvc.perform(post(route).contentType("application/json").content(body)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.field").value("/changes/0/expectedOrigins"))
+                    .andExpect(jsonPath("$.code").value("SETTINGS_CREDENTIAL_ORIGIN_CHANGED"))
+                    .andExpect(content().string(not(containsString("fixture-private"))));
+        }
     }
 
     @Test void validationAndSavingAreDistinctAndErrorsRemainStructuredWithoutSecrets() throws Exception {

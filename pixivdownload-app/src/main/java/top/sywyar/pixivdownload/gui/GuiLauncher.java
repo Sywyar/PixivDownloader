@@ -353,8 +353,8 @@ public class GuiLauncher {
                     pluginSession.startupDiscovery(), startupPluginSources);
             Supplier<List<DesktopUiPluginSnapshot>> currentDesktopSnapshots =
                     () -> buildDesktopUiPluginSnapshots(currentDesktopSources.get());
-            desktopUiHost.configureEnvironmentTransfer(() -> buildTransferPluginSnapshots(
-                    pluginRegistry(pluginSession, pluginSession.manager().discoverFeaturePlugins())));
+            Supplier<List<DesktopUiPluginSnapshot>> transferPluginSnapshots = () -> buildTransferPluginSnapshots(
+                    pluginRegistry(pluginSession, pluginSession.manager().discoverFeaturePlugins()));
             Supplier<WebI18nBundleRegistry> currentDesktopBundles = memoizedDesktopUiBundles(
                     () -> pluginSession.manager().discoverFeaturePlugins(),
                     discovery -> new WebI18nBundleRegistry(
@@ -365,6 +365,13 @@ public class GuiLauncher {
                     (providerId, failureHandler) -> {
                         top.sywyar.pixivdownload.gui.bootstrap.StartupThemePreferences.remember(
                                 configPath, providerId, startupDesktopSnapshots);
+                        boolean supportsScopedCredentials = startupPluginSources.stream()
+                                .filter(source -> source.id().equals(providerId))
+                                .map(DesktopUiPluginSource::plugin)
+                                .filter(DesktopUiProvider.class::isInstance)
+                                .map(DesktopUiProvider.class::cast)
+                                .anyMatch(DesktopUiProvider::supportsOriginScopedCredentials);
+                        desktopUiHost.configureEnvironmentTransfer(transferPluginSnapshots, supportsScopedCredentials);
                         return new DesktopUiContext(
                             startupLaunch,
                             port,
@@ -372,8 +379,8 @@ public class GuiLauncher {
                             configPath,
                             providerId,
                             desktopUiHost,
-                            startupDesktopSnapshots,
-                            currentDesktopSnapshots,
+                            DesktopConfigCompatibility.forProvider(startupDesktopSnapshots, supportsScopedCredentials),
+                            () -> DesktopConfigCompatibility.forProvider(currentDesktopSnapshots.get(), supportsScopedCredentials),
                             token -> resolveDesktopText(token, currentDesktopBundles),
                             () -> readThemePreference(desktopUiHost),
                             failureHandler
@@ -990,7 +997,8 @@ public class GuiLauncher {
             return new MessageFormat(token.fallback(), LocaleCatalog.defaultCatalog().resolve(locale).toLocale())
                     .format(arguments);
         }
-        if (token.namespace() == null) {
+        if (token.namespace() == null || (DesktopConfigCompatibility.NAMESPACE.equals(token.namespace())
+                && DesktopConfigCompatibility.UPGRADE_KEY.equals(token.key()))) {
             return MessageBundles.getOrDefault(locale, token.key(), token.fallback(), arguments);
         }
         String pattern = bundles.get().resolve(token.namespace(), locale, token.key())

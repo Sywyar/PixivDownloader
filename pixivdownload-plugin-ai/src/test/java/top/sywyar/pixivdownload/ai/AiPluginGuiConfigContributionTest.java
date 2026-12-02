@@ -170,7 +170,8 @@ class AiPluginGuiConfigContributionTest {
 
         assertThat(section.actions()).allSatisfy(spec -> assertThat(spec.payloadFields())
                 .filteredOn(mapping -> "apiKey".equals(mapping.payloadPath()))
-                .containsExactly(new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY)));
+                .containsExactly(GuiConfigActionPayloadField.originScopedCredential(
+                        "apiKey", AiConfig.KEY_API_KEY, AiConfig.KEY_BASE_URL)));
 
         GuiConfigActionContribution modelsAction = section.actions().get(0);
         assertThat(modelsAction.endpoint()).isEqualTo("ai-models");
@@ -197,7 +198,7 @@ class AiPluginGuiConfigContributionTest {
         assertThat(action.payloadFields()).extracting(GuiConfigActionPayloadField::fieldKey)
                 .containsExactly("ai.base-url", "ai.api-key", "ai.model", "ai.use-proxy");
         assertThat(action.payloadFields().get(3).valueType()).isEqualTo(GuiConfigActionPayloadType.BOOLEAN);
-        assertThat(action.resultRules()).hasSize(5);
+        assertThat(action.resultRules()).hasSize(4);
         assertThat(action.resultRules()).allSatisfy(rule ->
                 assertThat(rule.i18nNamespace()).isEqualTo(AiPlugin.ID));
         assertThat(action.resultRules()).flatExtracting(rule -> rule.arguments())

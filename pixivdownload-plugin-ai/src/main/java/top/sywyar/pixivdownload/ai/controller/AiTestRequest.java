@@ -1,7 +1,6 @@
 package top.sywyar.pixivdownload.ai.controller;
 
 import top.sywyar.pixivdownload.ai.AiClientSettings;
-import top.sywyar.pixivdownload.ai.protocol.OpenAiProtocol;
 
 /**
  * GUI 配置页 AI 连接测试与模型查询动作共用的请求 DTO。
@@ -25,11 +24,6 @@ public record AiTestRequest(
                 nullToEmpty(apiKey),
                 nullToEmpty(model),
                 useProxy != null && useProxy);
-    }
-
-    boolean hasNewKey(String savedKey) {
-        String supplied = OpenAiProtocol.bearerKey(apiKey);
-        return !supplied.isEmpty() && !supplied.equals(OpenAiProtocol.bearerKey(savedKey));
     }
 
     private static String nullToEmpty(String s) {
