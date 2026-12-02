@@ -18,7 +18,7 @@ public class SetupInitRequest {
     private String password;
 
     @NotBlank(message = "{validation.setup.mode.required}")
-    @Pattern(regexp = "solo|multi", message = "{validation.setup.mode.pattern}")
+    @Pattern(regexp = "solo", message = "{validation.setup.mode.pattern}")
     private String mode;
 
     /**

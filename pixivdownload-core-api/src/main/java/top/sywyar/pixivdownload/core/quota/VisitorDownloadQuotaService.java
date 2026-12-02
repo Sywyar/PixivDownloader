@@ -5,6 +5,7 @@ import java.nio.file.Path;
 /**
  * 多人模式游客下载配额与配额归档的核心语义端口。
  */
+@Deprecated(forRemoval = true)
 public interface VisitorDownloadQuotaService {
 
     /**

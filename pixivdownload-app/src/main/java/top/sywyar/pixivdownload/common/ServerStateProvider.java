@@ -12,7 +12,7 @@ public interface ServerStateProvider {
     /** 首次安装是否已完成。 */
     boolean isSetupComplete();
 
-    /** 运行模式：{@code "solo"} | {@code "multi"}；未完成安装时为 null。 */
+    /** 当前安装的运行模式固定为 {@code "solo"}。 */
     String getMode();
 
     /** 完成首次配置（管理员账号 + 模式）并落盘。 */

@@ -807,7 +807,7 @@ class UserQuotaServiceTest {
         UserQuotaService queued = new UserQuotaService(multiModeConfig, downloadConfig, pixivDatabase,
                 TestI18nBeans.appMessages(), submitted::add, locator, novelMetadataRepository,
                 workDeletionService, workAssetService);
-        var settings = mock(top.sywyar.pixivdownload.config.MultiModeSettings.class);
+        var settings = mock(top.sywyar.pixivdownload.core.appconfig.MultiModeConfig.class);
         when(settings.getArchiveExpireMinutes()).thenReturn(60);
         var adapter = new QuotaArchiveExportServiceAdapter(queued, settings, workDeletionService,
                 pixivDatabase, novelMetadataRepository, workAssetService);

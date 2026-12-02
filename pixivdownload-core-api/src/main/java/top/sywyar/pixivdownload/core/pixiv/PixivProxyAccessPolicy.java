@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.core.pixiv;
 /**
  * Pixiv 代理访问配额与搜索补页限制的请求无关策略端口。
  */
+@Deprecated(forRemoval = true)
 public interface PixivProxyAccessPolicy {
 
     /**

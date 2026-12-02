@@ -57,6 +57,8 @@ public record WebRouteContribution(
                     throw new IllegalArgumentException("Invalid script origin");
             }
         }
+        if (accessPolicy == AccessPolicy.VISITOR) accessPolicy = AccessPolicy.ADMIN;
+        if (accessPolicy == AccessPolicy.VISITOR_AND_INVITED_GUEST) accessPolicy = AccessPolicy.INVITED_GUEST;
     }
 
     /**
@@ -99,7 +101,7 @@ public record WebRouteContribution(
     //    维护期可见的少数特例，继续用标准构造器兜底，宿主仍会按可信 owner 校验策略适用范围。
 
     /**
-     * 公开路由（{@link AccessPolicy#PUBLIC}）：任何人无需鉴权即可访问，solo / multi 一致。
+     * 公开路由（{@link AccessPolicy#PUBLIC}）：任何人无需鉴权即可访问。
      *
      * @param pathPattern 路径模式
      * @return 方法返回的 {@code WebRouteContribution} 实例
@@ -109,23 +111,23 @@ public record WebRouteContribution(
     }
 
     /**
-     * 「登录用户或 multi 访客」路由（{@link AccessPolicy#VISITOR}）：multi 访客可达、solo 需会话、
-     * 受邀访客 403、不入 monitor。
+     * @deprecated 使用 {@link #admin(String)}。
      *
      * @param pathPattern 路径模式
      * @return 方法返回的 {@code WebRouteContribution} 实例
      */
+    @Deprecated(forRemoval = true)
     public static WebRouteContribution visitor(String pathPattern) {
         return new WebRouteContribution(pathPattern, AccessPolicy.VISITOR, Set.of(), false);
     }
 
     /**
-     * 访客与受邀访客均可只读、不受 monitor 管控（{@link AccessPolicy#VISITOR_AND_INVITED_GUEST}）：
-     * 跨页共享只读静态依赖与只读代理 / 状态轮询端点。
+     * @deprecated 使用 {@link #invitedGuest(String)}。
      *
      * @param pathPattern 路径模式
      * @return 方法返回的 {@code WebRouteContribution} 实例
      */
+    @Deprecated(forRemoval = true)
     public static WebRouteContribution visitorAndInvitedGuest(String pathPattern) {
         return new WebRouteContribution(pathPattern, AccessPolicy.VISITOR_AND_INVITED_GUEST, Set.of(), false);
     }

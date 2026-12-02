@@ -21,11 +21,11 @@ final class ApiReferenceSecurity {
     private ApiReferenceSecurity() {}
 
     /** Immutable access policy for a single background render. */
-    record InstanceAccess(boolean setupComplete, boolean multi) {
+    record InstanceAccess(boolean setupComplete) {
         static final ScopedValue<InstanceAccess> RENDERING = ScopedValue.newInstance();
 
         static InstanceAccess of(top.sywyar.pixivdownload.setup.SetupService setup) {
-            return new InstanceAccess(setup.isSetupComplete(), "multi".equals(setup.getMode()));
+            return new InstanceAccess(setup.isSetupComplete());
         }
     }
 
@@ -88,18 +88,18 @@ final class ApiReferenceSecurity {
                 || policy == AccessPolicy.LOCAL;
         boolean optional = switch (policy) {
             case PUBLIC, LOCAL, ACTUATOR_PUBLIC -> true;
-            case VISITOR, VISITOR_AND_INVITED_GUEST, GUI -> instance.multi();
+            case VISITOR, VISITOR_AND_INVITED_GUEST, GUI -> false;
             case ADMIN, INVITED_GUEST -> false;
         };
         String guidance = policy.name();
         if (policy == AccessPolicy.GUI && !path.startsWith("/api/gui/")) {
             sessions = true;
-            guidance = "VISITOR";
+            guidance = "ADMIN";
         }
         if (policy == AccessPolicy.INVITED_GUEST && !invited) guidance = "ADMIN";
-        if (policy == AccessPolicy.VISITOR_AND_INVITED_GUEST && !invited) guidance = "VISITOR";
-        if (policy == AccessPolicy.VISITOR && path.startsWith("/api/setup/")) {
-            optional = !instance.setupComplete() || instance.multi();
+        if (policy == AccessPolicy.VISITOR_AND_INVITED_GUEST && !invited) guidance = "ADMIN";
+        if (AuthFilter.isSetupBootstrap(route, path, method)) {
+            optional = !instance.setupComplete();
             guidance = "SETUP";
         }
         if (policy == AccessPolicy.LOCAL && AuthFilter.isLocalOnlyMove(path, method)) {
@@ -121,7 +121,7 @@ final class ApiReferenceSecurity {
                     else if (policy != AccessPolicy.PUBLIC) guidance = "ADMIN";
                 }
                 case OPTIONAL_ADMIN, PAGE_VISIBILITY -> { sessions = true; optional = true; invited = false; }
-                case SOLO_OR_ADMIN -> { sessions = true; optional = !instance.multi(); invited = false; }
+                case SOLO_OR_ADMIN -> { sessions = true; optional = policy == AccessPolicy.PUBLIC || policy == AccessPolicy.LOCAL; invited = false; }
                 case OPTIONAL_SESSION -> { sessions = true; optional = true; invited = true; }
                 case LOCAL_ONLY, SOLO_LOCAL_ONLY -> {
                     if (policy == AccessPolicy.LOCAL) {

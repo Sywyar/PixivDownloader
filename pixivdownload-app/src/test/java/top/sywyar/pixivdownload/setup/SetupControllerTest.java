@@ -19,7 +19,6 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.GlobalExceptionHandler;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 
 import java.io.IOException;
 import java.util.Locale;
@@ -44,8 +43,6 @@ class SetupControllerTest {
     @Mock
     private LoginRateLimitService loginRateLimitService;
     @Mock
-    private MultiModeConfig multiModeConfig;
-    @Mock
     private ProxySetupService proxySetupService;
 
     @BeforeEach
@@ -54,7 +51,7 @@ class SetupControllerTest {
         MessageSource messageSource = TestI18nBeans.messageSource();
         AppMessages appMessages = TestI18nBeans.appMessages(messageSource);
         SetupController controller = new SetupController(
-                setupService, multiModeConfig, proxySetupService, appMessages, mock(top.sywyar.pixivdownload.setup.guest.GuestInviteService.class));
+                setupService, proxySetupService, appMessages, mock(top.sywyar.pixivdownload.setup.guest.GuestInviteService.class));
         var locales = new top.sywyar.pixivdownload.i18n.AppLocaleResolver(top.sywyar.pixivdownload.i18n.LocaleCatalog.defaultCatalog());
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(appMessages))
@@ -79,12 +76,12 @@ class SetupControllerTest {
         @DisplayName("未完成配置时应返回 setupComplete=false")
         void shouldReturnNotComplete() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(false);
-            when(setupService.getMode()).thenReturn(null);
+            when(setupService.getMode()).thenReturn("solo");
 
             mockMvc.perform(get("/api/setup/status"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.setupComplete").value(false))
-                    .andExpect(jsonPath("$.mode").value(""));
+                    .andExpect(jsonPath("$.mode").value("solo"));
         }
 
         @Test

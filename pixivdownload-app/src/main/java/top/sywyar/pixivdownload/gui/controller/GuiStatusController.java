@@ -169,7 +169,7 @@ public class GuiStatusController {
         }
         return ResponseEntity.ok(new OnboardingStatusResponse(
                 serverState.isSetupComplete(),
-                serverState.getMode() != null ? serverState.getMode() : "",
+                serverState.getMode(),
                 onboardingProgressService.isBatchVisited(),
                 onboardingProgressService.completedSteps()));
     }
@@ -196,7 +196,7 @@ public class GuiStatusController {
         String password = body == null || body.password() == null ? "" : body.password();
         String mode = body == null || body.mode() == null ? "" : body.mode().trim();
         if (username.isEmpty() || password.length() < SetupService.MIN_PASSWORD_LENGTH
-                || !("solo".equals(mode) || "multi".equals(mode))) {
+                || !"solo".equals(mode)) {
             return ResponseEntity.badRequest()
                     .body(new GuiSetupInitResponse(false, null, "invalid"));
         }

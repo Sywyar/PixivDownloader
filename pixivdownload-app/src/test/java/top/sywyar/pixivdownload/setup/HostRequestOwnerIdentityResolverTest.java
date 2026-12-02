@@ -17,11 +17,11 @@ import static org.mockito.Mockito.when;
 class HostRequestOwnerIdentityResolverTest {
 
     @Test
-    @DisplayName("admin / solo 请求解析为全 owner 作用域")
+    @DisplayName("管理员会话解析为全 owner 作用域")
     void resolvesAdminScope() {
         SetupService setupService = mock(SetupService.class);
         MockHttpServletRequest request = new MockHttpServletRequest();
-        when(setupService.hasAdminScope(request)).thenReturn(true);
+        when(setupService.isAdminLoggedIn(request)).thenReturn(true);
 
         RequestOwnerIdentity identity = new HostRequestOwnerIdentityResolver(setupService).resolve(request);
 
@@ -29,28 +29,43 @@ class HostRequestOwnerIdentityResolverTest {
     }
 
     @Test
-    @DisplayName("访客请求使用宿主 UUID 规则解析为单 owner 作用域")
+    @DisplayName("遗留 UUID 不能授予请求所有权")
     void resolvesVisitorOwnerScope() {
         SetupService setupService = mock(SetupService.class);
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("X-User-UUID", "11111111-2222-4333-8444-555555555555");
-        when(setupService.hasAdminScope(request)).thenReturn(false);
 
-        RequestOwnerIdentity identity = new HostRequestOwnerIdentityResolver(setupService).resolve(request);
-
-        assertThat(identity.admin()).isFalse();
-        assertThat(identity.ownerUuid()).isEqualTo("11111111-2222-4333-8444-555555555555");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> new HostRequestOwnerIdentityResolver(setupService).resolve(request))
+                .isInstanceOf(top.sywyar.pixivdownload.i18n.LocalizedException.class);
     }
 
     @Test
-    @DisplayName("已有 owner 查询只返回请求中宿主认可的 UUID")
+    @DisplayName("遗留 UUID 不参与已有 owner 查询")
     void resolvesExistingOwnerUuid() {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("X-User-UUID", "11111111-2222-4333-8444-555555555555");
 
         assertThat(new HostRequestOwnerIdentityResolver(mock(SetupService.class))
                 .resolveExistingOwnerUuid(request))
-                .contains("11111111-2222-4333-8444-555555555555");
+                .isEmpty();
+    }
+
+    @Test
+    void separatesInviteOwnersByVerifiedInviteId() {
+        var resolver = new HostRequestOwnerIdentityResolver(mock(SetupService.class));
+        var request = new MockHttpServletRequest();
+        request.addHeader("X-User-UUID", "11111111-2222-4333-8444-555555555555");
+        java.util.function.LongFunction<RequestOwnerIdentity> owner = id -> {
+            request.setAttribute(GuestInviteSession.REQUEST_ATTR, new GuestInviteSession(id, "fixture",
+                    true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of()));
+            return resolver.resolve(request);
+        };
+        var first = owner.apply(1);
+        assertThat(first.admin()).isFalse();
+        assertThat(first.ownerUuid()).isNotEqualTo(request.getHeader("X-User-UUID"));
+        assertThat(owner.apply(1)).isEqualTo(first);
+        assertThat(owner.apply(2)).isNotEqualTo(first);
     }
 
     @Test

@@ -2,7 +2,7 @@ package top.sywyar.pixivdownload.quota;
 
 import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRules;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
+import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
@@ -30,14 +30,14 @@ import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
 public class QuotaArchiveExportServiceAdapter implements ArchiveExportService {
 
     private final UserQuotaService userQuotaService;
-    private final MultiModeSettings multiModeSettings;
+    private final MultiModeConfig multiModeSettings;
     private final CoreWorkDeletionService workDeletionService;
     private final PixivDatabase pixivDatabase;
     private final WorkAssetService workAssetService;
     private final NovelMetadataRepository novelMetadataRepository;
 
     public QuotaArchiveExportServiceAdapter(UserQuotaService userQuotaService,
-                                            MultiModeSettings multiModeSettings,
+                                            MultiModeConfig multiModeSettings,
                                             CoreWorkDeletionService workDeletionService,
                                             PixivDatabase pixivDatabase,
                                             NovelMetadataRepository novelMetadataRepository,

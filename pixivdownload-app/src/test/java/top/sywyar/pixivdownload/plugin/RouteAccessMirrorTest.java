@@ -80,8 +80,7 @@ class RouteAccessMirrorTest {
     @DisplayName("内置路由只用 AuthFilter 已建模的八种访问策略（PUBLIC/ADMIN/INVITED_GUEST/VISITOR_AND_INVITED_GUEST/VISITOR/LOCAL/GUI/ACTUATOR_PUBLIC）")
     void onlyModeledAccessPoliciesAreUsed() {
         Set<AccessPolicy> modeled = Set.of(AccessPolicy.PUBLIC, AccessPolicy.ADMIN,
-                AccessPolicy.INVITED_GUEST, AccessPolicy.VISITOR_AND_INVITED_GUEST,
-                AccessPolicy.VISITOR, AccessPolicy.LOCAL, AccessPolicy.GUI, AccessPolicy.ACTUATOR_PUBLIC);
+                AccessPolicy.INVITED_GUEST, AccessPolicy.LOCAL, AccessPolicy.GUI, AccessPolicy.ACTUATOR_PUBLIC);
         assertThat(REGISTRY.routes()).allSatisfy(registered ->
                 assertThat(modeled)
                         .as("路由 %s 用了 AuthFilter 未建模的访问策略 %s，登记前先扩展 AuthFilter 派生与本测试",
@@ -95,11 +94,10 @@ class RouteAccessMirrorTest {
         Set<String> monitorMatchers =
                 matchersForPolicies(Set.of(AccessPolicy.ADMIN, AccessPolicy.INVITED_GUEST));
         Set<String> guestMatchers =
-                matchersForPolicies(Set.of(AccessPolicy.INVITED_GUEST, AccessPolicy.VISITOR_AND_INVITED_GUEST));
+                matchersForPolicies(Set.of(AccessPolicy.INVITED_GUEST));
         Set<String> publicMatchers = matchersForPolicies(Set.of(AccessPolicy.PUBLIC));
         Set<String> localMatchers = matchersForPolicies(Set.of(AccessPolicy.LOCAL));
         List<WebRouteContribution> passThrough = new java.util.ArrayList<>();
-        passThrough.addAll(byPolicy(AccessPolicy.VISITOR));
         passThrough.addAll(byPolicy(AccessPolicy.GUI));
         passThrough.addAll(byPolicy(AccessPolicy.ACTUATOR_PUBLIC));
         assertThat(passThrough).as("应有 VISITOR / GUI / ACTUATOR_PUBLIC 直通路由（下载提交 / 装配 / 导航 / 配额 / Pixiv 代理 / GUI / actuator 等）").isNotEmpty();
@@ -149,7 +147,7 @@ class RouteAccessMirrorTest {
     @DisplayName("ADMIN 路由匹配器不出现在访客白名单或公开清单")
     void adminOnlyRoutesNeverEnterGuestOrPublic() {
         Set<String> guestMatchers =
-                matchersForPolicies(Set.of(AccessPolicy.INVITED_GUEST, AccessPolicy.VISITOR_AND_INVITED_GUEST));
+                matchersForPolicies(Set.of(AccessPolicy.INVITED_GUEST));
         Set<String> publicMatchers = matchersForPolicies(Set.of(AccessPolicy.PUBLIC));
         List<WebRouteContribution> adminOnly = byPolicy(AccessPolicy.ADMIN);
         assertThat(adminOnly).as("应有 ADMIN 路由（插件管理 / 插件市场 / 监控页等）").isNotEmpty();
@@ -164,17 +162,10 @@ class RouteAccessMirrorTest {
     }
 
     @Test
-    @DisplayName("VISITOR_AND_INVITED_GUEST 路由匹配器不出现在 monitor 清单")
-    void visitorAndInvitedGuestRoutesAreGuestButNotMonitor() {
-        Set<String> monitorMatchers =
-                matchersForPolicies(Set.of(AccessPolicy.ADMIN, AccessPolicy.INVITED_GUEST));
-        List<WebRouteContribution> open = byPolicy(AccessPolicy.VISITOR_AND_INVITED_GUEST);
-        assertThat(open).as("应有 VISITOR_AND_INVITED_GUEST 路由（只读代理 / 下载状态前缀 + 跨页共享静态依赖）").isNotEmpty();
-        open.forEach(route -> {
-            assertThat(monitorMatchers)
-                    .as("VISITOR_AND_INVITED_GUEST 路由 %s 的匹配器不得出现在 monitor 清单", route.pathPattern())
-                    .doesNotContain(matcher(route.pathPattern()));
-        });
+    void legacyRouteFactoriesMapToSessionPolicies() {
+        assertThat(WebRouteContribution.visitor("/old").accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(WebRouteContribution.visitorAndInvitedGuest("/old").accessPolicy())
+                .isEqualTo(AccessPolicy.INVITED_GUEST);
     }
 
     @Test
@@ -189,11 +180,11 @@ class RouteAccessMirrorTest {
         assertOwnerPolicy("/api/collections**", "core", AccessPolicy.INVITED_GUEST);
         // 插件管理后端 API：状态查询 + 外置插件运行期生命周期动词，仅管理员（admin-only）。
         assertOwnerPolicy("/api/plugins/**", "core", AccessPolicy.ADMIN);
-        assertOwnerPolicy("/js/pixiv-side-modules.js", "core", AccessPolicy.VISITOR_AND_INVITED_GUEST);
+        assertOwnerPolicy("/js/pixiv-side-modules.js", "core", AccessPolicy.INVITED_GUEST);
         // 通用页面区块渲染器：与 /api/page-sections 同口径显式声明（不靠 /js/** 的 VISITOR 兜底），受邀访客可加载。
-        assertOwnerPolicy("/js/pixiv-page-sections.js", "core", AccessPolicy.VISITOR_AND_INVITED_GUEST);
+        assertOwnerPolicy("/js/pixiv-page-sections.js", "core", AccessPolicy.INVITED_GUEST);
         // 通用下钻渲染器：与 /api/drilldowns 同口径显式声明（不靠 /js/** 的 VISITOR 兜底），受邀访客可加载。
-        assertOwnerPolicy("/js/pixiv-drilldowns.js", "core", AccessPolicy.VISITOR_AND_INVITED_GUEST);
+        assertOwnerPolicy("/js/pixiv-drilldowns.js", "core", AccessPolicy.INVITED_GUEST);
         assertOwnerPolicy("/favicon.ico", "core", AccessPolicy.PUBLIC);
         assertOwnerPolicy("/js/pixiv-feedback.js", "core", AccessPolicy.PUBLIC);
         assertOwnerPolicy("/js/pixiv-actions.js", "core", AccessPolicy.PUBLIC);
@@ -208,13 +199,13 @@ class RouteAccessMirrorTest {
         assertOwnerPolicy("/api/auth/**", "core", AccessPolicy.PUBLIC);
         assertOwnerPolicy("/api/i18n/**", "core", AccessPolicy.PUBLIC);
         assertOwnerPolicy("/index.html", "core", AccessPolicy.PUBLIC);
-        assertOwnerPolicy("/api/navigation", "core", AccessPolicy.VISITOR_AND_INVITED_GUEST);
-        assertOwnerPolicy("/api/drilldowns", "core", AccessPolicy.VISITOR_AND_INVITED_GUEST);
-        assertOwnerPolicy("/api/quota/**", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/archive/**", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/setup/**", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/js/**", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/vendor/**", "core", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/navigation", "core", AccessPolicy.INVITED_GUEST);
+        assertOwnerPolicy("/api/drilldowns", "core", AccessPolicy.INVITED_GUEST);
+        assertOwnerPolicy("/api/quota/**", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/archive/**", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/setup/**", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/js/**", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/vendor/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/gui/**", "core", AccessPolicy.GUI);
         assertOwnerPolicy("/actuator/health", "core", AccessPolicy.ACTUATOR_PUBLIC);
         assertOwnerPolicy("/proxy.pac", "core", AccessPolicy.LOCAL);
@@ -236,28 +227,28 @@ class RouteAccessMirrorTest {
         assertOwnerPolicy("/pixiv-douyin.html", "douyin", AccessPolicy.ADMIN);
         assertOwnerPolicy("/pixiv-douyin/**", "douyin", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/douyin/gallery/**", "douyin", AccessPolicy.ADMIN);
-        assertOwnerPolicy("/api/pixiv/novel/*/meta", "novel", AccessPolicy.VISITOR_AND_INVITED_GUEST);
-        assertOwnerPolicy("/api/pixiv/novel/*/bookmark-count", "novel", AccessPolicy.VISITOR_AND_INVITED_GUEST);
-        assertOwnerPolicy("/api/pixiv/novel/series/*", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/novel-search**", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/user/*/novels", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/user/*/novel-cards", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/me/novel-bookmarks", "novel", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/pixiv/novel/*/meta", "novel", AccessPolicy.INVITED_GUEST);
+        assertOwnerPolicy("/api/pixiv/novel/*/bookmark-count", "novel", AccessPolicy.INVITED_GUEST);
+        assertOwnerPolicy("/api/pixiv/novel/series/*", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/novel-search**", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/user/*/novels", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/user/*/novel-cards", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/me/novel-bookmarks", "novel", AccessPolicy.ADMIN);
         // 小说下载端点归小说插件、新址 + 旧址兼容垫片一律 VISITOR（复刻 /api/download/pixiv 现状）。
-        assertOwnerPolicy("/api/novel/download", "novel", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/novel/download", "novel", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/novel/browser-import/**", "novel", AccessPolicy.LOCAL);
-        assertOwnerPolicy("/api/novel/status/**", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/novel/translate-status/**", "novel", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/novel/status/**", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/novel/translate-status/**", "novel", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/novel/*/downloaded", "novel", AccessPolicy.LOCAL);
-        assertOwnerPolicy("/api/novel/series/*/merge", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/novel/series/*/merged", "novel", AccessPolicy.VISITOR_AND_INVITED_GUEST);
+        assertOwnerPolicy("/api/novel/series/*/merge", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/novel/series/*/merged", "novel", AccessPolicy.INVITED_GUEST);
         assertOwnerPolicy("/api/novel/*/translate", "novel", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/novel/translate-lang-probe", "novel", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/novel/series/*/translate-title", "novel", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/novel/series/*/novel-ids", "novel", AccessPolicy.ADMIN);
-        assertOwnerPolicy("/api/download/pixiv/novel", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/download/novel/status/**", "novel", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/pixiv-novel-download/**", "novel", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/download/pixiv/novel", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/download/novel/status/**", "novel", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/pixiv-novel-download/**", "novel", AccessPolicy.ADMIN);
         // 统计 stats 与 duplicate 已外置：经外置插件 contribution 声明、不在内置快照（其 ADMIN 策略与
         // classloader-aware 接入由外置加载的集成测试覆盖）。
         assertRouteAbsent("/api/duplicates/**");
@@ -271,14 +262,14 @@ class RouteAccessMirrorTest {
         assertOwnerPolicy("/api/schedule/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/download/tasks", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/download/tasks/**", "core", AccessPolicy.ADMIN);
-        assertOwnerPolicy("/api/download/extensions", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/download/queue/**", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/download/cancel/**", "core", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/download/extensions", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/download/queue/**", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/download/cancel/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/download/status", "core", AccessPolicy.LOCAL);
-        assertOwnerPolicy("/api/pixiv/user/*/meta", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/me/uid", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/pixiv/thumbnail-proxy", "core", AccessPolicy.VISITOR);
-        assertOwnerPolicy("/api/scripts**", "core", AccessPolicy.VISITOR);
+        assertOwnerPolicy("/api/pixiv/user/*/meta", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/me/uid", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/pixiv/thumbnail-proxy", "core", AccessPolicy.ADMIN);
+        assertOwnerPolicy("/api/scripts**", "core", AccessPolicy.ADMIN);
         // 工作台自有页面、提交、状态与来源代理仍随插件缺席。
         assertRouteAbsent("/pixiv-batch.html");
         assertRouteAbsent("/pixiv-batch/**");

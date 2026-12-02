@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.config;
 /**
  * 跨插件边界公开的只读多用户模式设置。
  */
+@Deprecated(forRemoval = true)
 public interface MultiModeSettings {
 
     /**

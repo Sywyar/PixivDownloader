@@ -6,7 +6,7 @@ import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.core.metadata.novel.NovelMetadataRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
+import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
@@ -34,7 +34,7 @@ import static org.mockito.Mockito.when;
 class QuotaArchiveExportServiceAdapterTest {
 
     private final UserQuotaService userQuotaService = mock(UserQuotaService.class);
-    private final MultiModeSettings multiModeSettings = mock(MultiModeSettings.class);
+    private final MultiModeConfig multiModeSettings = mock(MultiModeConfig.class);
     private final CoreWorkDeletionService workDeletionService = mock(CoreWorkDeletionService.class);
     private final WorkAssetService assets = mock(WorkAssetService.class);
     private final PixivDatabase database = mock(PixivDatabase.class);

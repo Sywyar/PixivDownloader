@@ -12,7 +12,6 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.GlobalExceptionHandler;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.i18n.AppLocaleResolver;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
 import top.sywyar.pixivdownload.plugin.api.security.*;
@@ -84,7 +83,7 @@ class OperationVerificationGateTest {
         var contracts = new top.sywyar.pixivdownload.plugin.web.page.HookPublications(registry, endpoints, pages, store, admissions);
         var interception = new HttpOperationHooks(endpoints, store, registry, admissions, new HookChallenges(clock), contracts,
                 List.of(new OperationRequirement("core:login", policies.isBlank() ? List.of() : Arrays.asList(policies.split(",")))), hookExecutor);
-        var controller = new SetupController(setup, new MultiModeConfig(), mock(ProxySetupService.class), messages,
+        var controller = new SetupController(setup, mock(ProxySetupService.class), messages,
                 mock(top.sywyar.pixivdownload.setup.guest.GuestInviteService.class));
         var locale = mock(AppLocaleResolver.class);
         when(locale.resolveLocale(any())).thenReturn(Locale.US);

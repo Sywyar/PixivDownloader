@@ -22,7 +22,6 @@ import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
 import top.sywyar.pixivdownload.common.UuidUtils;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.i18n.AppLocaleResolver;
 import top.sywyar.pixivdownload.i18n.I18nController;
 import top.sywyar.pixivdownload.i18n.LocaleCatalog;
@@ -113,7 +112,7 @@ public final class CookieIsolationBrowserServer {
         context.register(WebConfig.class, StaticResourceConfig.class);
         context.addBeanFactoryPostProcessor(factory -> {
             factory.registerSingleton("localeResolver", locale);
-            factory.registerSingleton("setup", new SetupController(setup, new MultiModeConfig(), mock(ProxySetupService.class), messages, invites));
+            factory.registerSingleton("setup", new SetupController(setup, mock(ProxySetupService.class), messages, invites));
             factory.registerSingleton("redeem", new InviteRedeemController(invites, new LandingRegistry(plugins)));
             factory.registerSingleton("i18n", new I18nController(bundles, new WebI18nService(bundles), catalog));
             factory.registerSingleton("fixture", new Fixture(locale, sessions));

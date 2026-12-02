@@ -6,8 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.http.HttpHeaders;
@@ -19,7 +18,6 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.common.GuiTokenProvider;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.i18n.AppLocaleResolver;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
 import top.sywyar.pixivdownload.maintenance.MaintenanceCoordinator;
@@ -70,12 +68,12 @@ class GuestRequestIdentityTest {
         System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
     }
 
-    private void start(String mode) throws Exception {
+    private void start() throws Exception {
         DownloadConfig config = new DownloadConfig();
         config.setRootFolder(tempDir.resolve("works").toString() + "/{artwork_id}");
         setup = new SetupService(config, JsonMapper.builderWithJackson2Defaults().build(), new DefaultApplicationArguments(),
                 TestI18nBeans.appMessages());
-        setup.init("fixture-admin", "fixture-password", mode);
+        setup.init("fixture-admin", "fixture-password", "solo");
         adminToken = setup.createSession(false);
         otherBrowserToken = setup.createSession(true);
         invites = mock(GuestInviteService.class);
@@ -92,7 +90,7 @@ class GuestRequestIdentityTest {
                 invites, mock(GuiTokenProvider.class));
         var loginLimits = mock(LoginRateLimitService.class);
         when(loginLimits.isAllowed(anyString())).thenReturn(true);
-        var controller = new SetupController(setup, mock(MultiModeConfig.class),
+        var controller = new SetupController(setup,
                 mock(ProxySetupService.class), TestI18nBeans.appMessages(), invites);
         mvc = MockMvcBuilders.standaloneSetup(controller, new AdminInviteController(invites),
                         new NavigationController(new NavigationRegistry(new PluginRegistry(List.of(new CorePlugin()))), setup))
@@ -104,11 +102,10 @@ class GuestRequestIdentityTest {
     private Cookie admin() { return new Cookie("pixiv_session", adminToken); }
     private Cookie invite(String code) { return new Cookie(GuestInviteSession.COOKIE_NAME, code); }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"solo", "multi"})
+    @Test
     @DisplayName("纯管理员可检查身份及创建邀请，纯访客和双凭证均拒绝管理写入")
-    void oneIdentityForEveryRoute(String mode) throws Exception {
-        start(mode);
+    void oneIdentityForEveryRoute() throws Exception {
+        start();
         when(invites.createInvite(any())).thenReturn(8L);
         when(invites.detail(8L)).thenReturn(mock(InviteDetail.class));
         mvc.perform(get("/api/auth/check").cookie(admin())).andExpect(jsonPath("$.valid").value(true));
@@ -149,11 +146,10 @@ class GuestRequestIdentityTest {
                 .andExpect(status().isForbidden());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"solo", "multi"})
+    @Test
     @DisplayName("邀请过期暂停撤销或查询失败均不恢复管理员，后续请求继续拒绝")
-    void invalidInviteNeverFallsBack(String mode) throws Exception {
-        start(mode);
+    void invalidInviteNeverFallsBack() throws Exception {
+        start();
         when(invites.resolveSession("unavailable")).thenThrow(new IllegalStateException("fixture unavailable"));
         for (String code : List.of("expired", "paused", "revoked", "unavailable")) {
             for (int attempt = 0; attempt < 2; attempt++) {
@@ -172,11 +168,10 @@ class GuestRequestIdentityTest {
         assertThat(setup.isValidSession(otherBrowserToken)).isTrue();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"solo", "multi"})
+    @Test
     @DisplayName("显式退出访客或重新登录清除访客 cookie，保留其他浏览器会话")
-    void explicitIdentitySwitch(String mode) throws Exception {
-        start(mode);
+    void explicitIdentitySwitch() throws Exception {
+        start();
         for (String code : List.of(guest.code(), "expired")) {
             mvc.perform(post("/api/auth/logout").cookie(admin(), invite(code)))
                     .andExpect(status().isOk()).andExpect(cookie().maxAge(GuestInviteSession.COOKIE_NAME, 0))

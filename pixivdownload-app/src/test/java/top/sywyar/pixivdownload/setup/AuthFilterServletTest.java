@@ -317,7 +317,7 @@ class AuthFilterServletTest {
                 expectPolicy("GET", "/open/admin", "pixiv_invite_token=invited; pixiv_session=admin", false, 403);
                 expectPolicy("POST", "/method", "pixiv_invite_token=invited; pixiv_session=admin", false, 403);
                 expectPolicy("GET", "/open/admin", "pixiv_session=admin", false, 200);
-                expectPolicy("GET", "/open/visitor", "", false, mode.equals("multi") ? 200 : 401);
+                expectPolicy("GET", "/open/visitor", "", false, 401);
                 expectPolicy("GET", "/local/admin", "", true, 401);
                 expectPolicy("GET", "/guest/admin", "pixiv_invite_token=invited", false, 403);
                 expectPolicy("GET", "/admin/open", "", false, 200);

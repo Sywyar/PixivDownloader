@@ -157,6 +157,13 @@ class CliSetupCommandTest {
                 "uninitialized", "wrong-old").map(scenario -> Arguments.of(command, scenario)));
     }
 
+    @Test
+    void rejectsRemovedModeBeforePromptingOrWritingSetup() throws Exception {
+        assertThat(runCommand(List.of("--setup", "--mode=multi"), "")).isEqualTo(2);
+        assertThat(Files.readString(temp.resolve("command.log"), StandardCharsets.UTF_8)).contains("solo");
+        assertThat(temp.resolve("state/setup_config.json")).doesNotExist();
+    }
+
     private int runCommand(List<String> arguments, String input) throws Exception {
         String executable = System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows")
                 ? "java.exe" : "java";

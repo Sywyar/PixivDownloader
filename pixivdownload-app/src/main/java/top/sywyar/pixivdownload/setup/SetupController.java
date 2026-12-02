@@ -25,7 +25,6 @@ import top.sywyar.pixivdownload.common.SessionUtils;
 import top.sywyar.pixivdownload.config.ProxyConfig;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.i18n.LocalizedException;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.setup.request.LoginRequest;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 import top.sywyar.pixivdownload.setup.request.SetupInitRequest;
@@ -43,17 +42,15 @@ import java.time.Duration;
 public class SetupController {
 
     private final SetupService setupService;
-    private final MultiModeConfig multiModeConfig;
     private final ProxySetupService proxySetupService;
     private final AppMessages messages;
     private final top.sywyar.pixivdownload.setup.guest.GuestInviteService invites;
 
     @org.springframework.beans.factory.annotation.Autowired
     public SetupController(SetupService setupService,
-                           MultiModeConfig multiModeConfig, ProxySetupService proxySetupService, AppMessages messages,
+                           ProxySetupService proxySetupService, AppMessages messages,
                            top.sywyar.pixivdownload.setup.guest.GuestInviteService invites) {
         this.setupService = setupService;
-        this.multiModeConfig = multiModeConfig;
         this.proxySetupService = proxySetupService;
         this.messages = messages;
         this.invites = invites;
@@ -66,8 +63,7 @@ public class SetupController {
     public SetupStatusResponse status() {
         return new SetupStatusResponse(
                 setupService.isSetupComplete(),
-                setupService.getMode() != null ? setupService.getMode() : "",
-                Math.max(0, multiModeConfig.getLimitPage())
+                setupService.getMode()
         );
     }
 

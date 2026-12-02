@@ -139,11 +139,11 @@ class RouteDeclarationCoverageTest {
         assertThat(paths.path("/api/onboarding/profile").path("post").path("security").toString())
                 .contains("adminSessionCookie").doesNotContain("{}", "guestInviteCookie");
         assertThat(paths.path("/api/setup/status").path("get").path("security").toString()).doesNotContain("{}");
-        org.mockito.Mockito.when(setup.getMode()).thenReturn("multi");
-        var multi = new JsonMapper().readTree(mvc.perform(get("/api/openapi.json").param("lang", "en-US"))
+        org.mockito.Mockito.when(setup.isSetupComplete()).thenReturn(false);
+        var initial = new JsonMapper().readTree(mvc.perform(get("/api/openapi.json").param("lang", "en-US"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("paths");
-        assertThat(multi.path("/api/setup/status").path("get").path("security").toString()).contains("{}");
-        assertThat(multi.path("/api/onboarding/profile").path("get").path("security").toString()).doesNotContain("{}");
+        assertThat(initial.path("/api/setup/status").path("get").path("security").toString()).contains("{}");
+        assertThat(initial.path("/api/onboarding/profile").path("get").path("security").toString()).contains("{}");
     }
 
     @Test
