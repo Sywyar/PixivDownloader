@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 
 该格式基于 [Keep a Changelog ZH-cn](https://keepachangelog.com/zh-CN/1.1.0/).
 
+## [Unreleased]
+
+### Features
+
+- AI 插件通过多模态推理契约向其他插件提供图文推理。所选模型需支持图片输入，可在 AI 设置中用程序生成的测试图验证。
+
 ## [v1.15.1] - 2026.11.29
 
 ### Bug Fixes

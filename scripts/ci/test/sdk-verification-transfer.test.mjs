@@ -52,7 +52,7 @@ test('页面验收的冻结产物参数保留完整、分组、发布恢复及�
         ...['all', 'operations', 'components', 'custom'].map(group => ['--group', group])]) {
         for (const inputs of [[], ['--frozen-inputs', path.join(root, 'target/frozen-inputs')]]) {
             const copied = [], launched = [], stop = new Error('Java acceptance boundary reached');
-            const plugins = ['page-editor', 'database-sqlite', 'download-workbench', 'ai', 'tts', 'novel-translation-contract', 'novel', 'translation'];
+            const plugins = ['page-editor', 'database-sqlite', 'download-workbench', 'multimodal-inference-contract', 'ai', 'tts', 'novel-translation-contract', 'novel', 'translation'];
             const fixtureFs = {
                 existsSync: () => false, mkdirSync() {}, writeFileSync() {},
                 copyFileSync: (from, to) => copied.push([from, to]),

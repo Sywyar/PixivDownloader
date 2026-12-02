@@ -509,6 +509,8 @@
                         <mail.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-mail/target/classes</mail.plugin.classes>
                         <tts.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-tts/target/classes</tts.plugin.classes>
                         <ai.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-ai/target/classes</ai.plugin.classes>
+                        <multimodal-inference-contract.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-multimodal-inference-contract/target/classes</multimodal-inference-contract.plugin.classes>
+                        <multimodal-inference-api.classes>${maven.multiModuleProjectDirectory}/pixivdownload-multimodal-inference-api/target/classes</multimodal-inference-api.classes>
                         <recovery-sentinel.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-recovery-sentinel/target/classes</recovery-sentinel.plugin.classes>
                         <pixiv-batch-downloader-import.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-pixiv-batch-downloader-import/target/classes</pixiv-batch-downloader-import.plugin.classes>
                         <download-workbench.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-download-workbench/target/classes</download-workbench.plugin.classes>

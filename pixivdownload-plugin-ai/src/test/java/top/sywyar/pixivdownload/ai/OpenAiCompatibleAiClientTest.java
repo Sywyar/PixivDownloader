@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpHeaders;
@@ -39,9 +40,8 @@ class OpenAiCompatibleAiClientTest {
 
     @Test @DisplayName("绑定配置允许更换凭据，但模型改变后在请求前拒绝继续")
     void boundConfigurationRejectsChangedModel() throws Exception {
-        var config = new AiConfig();
-        config.setEnabled(true); config.setBaseUrl("https://example.test/v1");
-        config.setModel("fixture-model"); config.setApiKey("fixture-old-key");
+        var config = new AiConfig(new AiConfig.Snapshot(true, "https://example.test/v1",
+                "fixture-old-key", "fixture-model", false));
         var direct = new RestTemplate();
         var server = MockRestServiceServer.bindTo(direct).build();
         var client = new OpenAiCompatibleAiClient(config, mock(MessageResolver.class), direct, direct);
@@ -56,6 +56,39 @@ class OpenAiCompatibleAiClientTest {
         config.setModel("fixture-different-model");
         assertThatThrownBy(() -> client.chatBound(fingerprint, "test", new ConnectivityProbeRequest().toMessages(),
                 AiChatOptions.defaults())).isInstanceOf(AiClientException.class);
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "{}", "{\"choices\":[]}", "{\"choices\":[null]}", "{\"choices\":[{}]}", "broken"})
+    @DisplayName("缺少回复正文或响应无效时返回受控失败")
+    void unusableRepliesFailInControlledWay(String body) {
+        RestTemplate direct = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(direct).build();
+        MessageResolver messages = mock(MessageResolver.class);
+        when(messages.get(anyString(), any(Object[].class))).thenAnswer(call -> call.getArgument(0));
+        var client = new OpenAiCompatibleAiClient(new AiConfig(), messages, direct, new RestTemplate());
+        server.expect(requestTo("https://example.test/v1/chat/completions"))
+                .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> client.chatTest("test", new AiClientSettings(
+                "https://example.test/v1", "", "test-model", false),
+                new ConnectivityProbeRequest().toMessages(), AiChatOptions.defaults()))
+                .isInstanceOf(AiClientException.class).hasMessage("ai.error.empty-response");
+    }
+
+    @Test
+    @DisplayName("普通文本仍透传空字符串与上游结束原因")
+    void preservesTextChatReplyContract() throws Exception {
+        var direct = new RestTemplate();
+        var server = MockRestServiceServer.bindTo(direct).build();
+        server.expect(requestTo("https://example.test/v1/chat/completions")).andRespond(withSuccess(
+                "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"content_filter\"}]}",
+                MediaType.APPLICATION_JSON));
+        var result = client(direct).chatTest("test", new AiClientSettings(
+                "https://example.test/v1", "", "fixture-model", false),
+                new ConnectivityProbeRequest().toMessages(), AiChatOptions.defaults());
+        assertThat(result.content()).isEmpty();
+        assertThat(result.finishReason()).isEqualTo("content_filter");
         server.verify();
     }
 
@@ -77,8 +110,8 @@ class OpenAiCompatibleAiClientTest {
         assertThat(client.chatTest("test", new AiClientSettings(
                 "https://example.test/v1", "test-draft-secret", "test-model", false),
                 messages, AiChatOptions.defaults()).content()).isEqualTo("OK");
-        assertThat(config.isEnabled()).isFalse();
-        assertThat(config.getApiKey()).isEmpty();
+        assertThat(config.snapshot().enabled()).isFalse();
+        assertThat(config.snapshot().apiKey()).isEmpty();
         server.verify();
     }
 
@@ -131,13 +164,11 @@ class OpenAiCompatibleAiClientTest {
     void customModelKeepsOriginalParameters() throws Exception {
         RestTemplate direct = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(direct).build();
-        AiConfig config = new AiConfig();
-        config.setEnabled(true);
-        config.setBaseUrl("https://example.test/v1");
-        config.setModel("user-selected-model");
+        AiConfig config = new AiConfig(new AiConfig.Snapshot(true, "https://example.test/v1",
+                "", "user-selected-model", false));
         var client = new OpenAiCompatibleAiClient(config, mock(MessageResolver.class), direct, new RestTemplate());
         server.expect(requestTo("https://example.test/v1/chat/completions"))
-                .andExpect(jsonPath("$.model").value(config.getModel()))
+                .andExpect(jsonPath("$.model").value(config.snapshot().model()))
                 .andExpect(jsonPath("$.max_tokens").value(256))
                 .andExpect(jsonPath("$.temperature").value(0.3))
                 .andExpect(jsonPath("$.reasoning_effort").doesNotExist())

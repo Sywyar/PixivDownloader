@@ -68,6 +68,8 @@
         <module>pixivdownload-plugin-push</module>
         <module>pixivdownload-plugin-mail</module>
         <module>pixivdownload-plugin-tts</module>
+        <module>pixivdownload-multimodal-inference-api</module>
+        <module>pixivdownload-plugin-multimodal-inference-contract</module>
         <module>pixivdownload-plugin-ai</module>
         <module>pixivdownload-novel-translation-api</module>
         <module>pixivdownload-plugin-novel-translation-contract</module>

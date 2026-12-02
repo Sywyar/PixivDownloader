@@ -1012,6 +1012,8 @@ class PluginCredentialMigrationServiceTest {
             throws IOException {
         List<URL> urls = new ArrayList<>();
         urls.add(classesDirectory.toUri().toURL());
+        // 契约类型在生产中由独立契约插件提供，AI 插件自身不携带。
+        urls.add(Path.of(System.getProperty("multimodal-inference-api.classes")).toUri().toURL());
         Path privateLibraries = classesDirectory.resolve("lib");
         if (Files.isDirectory(privateLibraries)) {
             try (var files = Files.list(privateLibraries)) {

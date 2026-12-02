@@ -41,12 +41,12 @@ class AiPluginGuiConfigContributionTest {
     }
 
     @Test
-    @DisplayName("启用 AI 时必须输入密钥或沿用可读取的已存凭据")
-    void credentialIsRequiredOnlyWhenEnabled() {
+    @DisplayName("启用 AI 时允许免密服务保存空密钥")
+    void credentialIsOptionalWhenEnabled() {
         var key = fields().stream().filter(field -> field.key().equals("ai.api-key")).findFirst().orElseThrow();
         for (String value : List.of("", " \t")) {
             var draft = java.util.Map.of("ai.enabled", "true", "ai.api-key", value);
-            assertThat(key.missingRequiredValue(draft, false)).isTrue();
+            assertThat(key.missingRequiredValue(draft, false)).isFalse();
             assertThat(key.missingRequiredValue(draft, true)).isFalse();
             assertThat(key.missingRequiredValue(java.util.Map.of("ai.enabled", "false", "ai.api-key", value), false)).isFalse();
         }
@@ -166,7 +166,11 @@ class AiPluginGuiConfigContributionTest {
         });
 
         assertThat(section.actions()).extracting(GuiConfigActionContribution::actionId)
-                .containsExactly("ai.models", "ai.test");
+                .containsExactly("ai.models", "ai.test", "ai.image-test");
+
+        assertThat(section.actions()).allSatisfy(spec -> assertThat(spec.payloadFields())
+                .filteredOn(mapping -> "apiKey".equals(mapping.payloadPath()))
+                .containsExactly(new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY)));
 
         GuiConfigActionContribution modelsAction = section.actions().get(0);
         assertThat(modelsAction.endpoint()).isEqualTo("ai-models");
@@ -193,11 +197,16 @@ class AiPluginGuiConfigContributionTest {
         assertThat(action.payloadFields()).extracting(GuiConfigActionPayloadField::fieldKey)
                 .containsExactly("ai.base-url", "ai.api-key", "ai.model", "ai.use-proxy");
         assertThat(action.payloadFields().get(3).valueType()).isEqualTo(GuiConfigActionPayloadType.BOOLEAN);
-        assertThat(action.resultRules()).hasSize(4);
+        assertThat(action.resultRules()).hasSize(5);
         assertThat(action.resultRules()).allSatisfy(rule ->
                 assertThat(rule.i18nNamespace()).isEqualTo(AiPlugin.ID));
         assertThat(action.resultRules()).flatExtracting(rule -> rule.arguments())
                 .allSatisfy(argument -> assertThat(argument.path()).isEqualTo("reply"));
+
+        GuiConfigActionContribution imageAction = section.actions().get(2);
+        assertThat(imageAction.endpoint()).isEqualTo("ai-image-test");
+        assertThat(imageAction.cardId()).isEqualTo("text");
+        assertThat(imageAction.payloadFields()).isEqualTo(action.payloadFields());
 
         assertThat(section.presets()).hasSize(new AiPresetRegistry().all().size());
         assertThat(section.presets()).extracting(GuiConfigPresetContribution::cardId)

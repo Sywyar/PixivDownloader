@@ -9,10 +9,12 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 import org.springframework.web.client.RestTemplate;
+import top.sywyar.pixivdownload.ai.controller.AiImageTestController;
 import top.sywyar.pixivdownload.ai.controller.AiModelsController;
 import top.sywyar.pixivdownload.ai.controller.AiStatusController;
 import top.sywyar.pixivdownload.ai.controller.AiTestController;
 import top.sywyar.pixivdownload.ai.http.AiHttpClientConfiguration;
+import top.sywyar.pixivdownload.ai.multimodal.AiMultimodalInference;
 import top.sywyar.pixivdownload.ai.preset.AiPresetRegistry;
 import top.sywyar.pixivdownload.i18n.LocaleBundlePolicy;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
@@ -66,10 +68,26 @@ public class AiPluginConfiguration {
         return new OpenAiCompatibleAiClient(aiConfig, messages, aiRestTemplate, aiProxyRestTemplate);
     }
 
+    /** 经契约包导出给其它插件；配置、凭据与传输和文本调用相同。 */
+    @Bean(name = AiPlugin.MULTIMODAL_BEAN, destroyMethod = "shutdown")
+    @ConditionalOnPluginEnabled(AiPlugin.ID)
+    public AiMultimodalInference multimodalInference(OpenAiCompatibleAiClient aiClient,
+                                                     @Qualifier("aiPluginMessages") MessageResolver messages,
+                                                     @Qualifier("aiRestTemplate") RestTemplate aiRestTemplate,
+                                                     @Qualifier("aiProxyRestTemplate") RestTemplate aiProxyRestTemplate) {
+        return new AiMultimodalInference(aiClient, messages, aiRestTemplate, aiProxyRestTemplate);
+    }
+
     @Bean
     @ConditionalOnPluginEnabled(AiPlugin.ID)
-    public AiTestController aiTestController(AiChatClient aiClient) {
-        return new AiTestController(aiClient);
+    public AiTestController aiTestController(AiChatClient aiClient, AiConfig aiConfig) {
+        return new AiTestController(aiClient, aiConfig);
+    }
+
+    @Bean
+    @ConditionalOnPluginEnabled(AiPlugin.ID)
+    public AiImageTestController aiImageTestController(AiMultimodalInference inference, AiConfig aiConfig) {
+        return new AiImageTestController(inference, aiConfig);
     }
 
     @Bean

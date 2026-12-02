@@ -277,7 +277,7 @@
     "recommended": true,
     "officialRequired": false,
     "changeNotes": [
-      "翻译界面与任务迁入独立翻译插件"
+      "所选模型支持图片时，可供其它插件识别图片"
     ]
   },
   "translation": {
@@ -306,6 +306,32 @@
     ],
     "changeNotes": [
       "翻译功能独立为插件，新增有道与 LibreTranslate 引擎"
+    ]
+  },
+  "multimodal-inference-contract": {
+    "defaultLocale": "zh-CN",
+    "documentationSources": {
+      "readme": null,
+      "changelog": null,
+      "releaseNotes": null
+    },
+    "author": "Sywyar",
+    "sourceType": "official",
+    "homepageUrl": "https://github.com/Sywyar/PixivDownloader",
+    "license": "AGPL-3.0-only",
+    "recommended": true,
+    "officialRequired": false,
+    "description": {
+      "zh": "提供多模态模型与使用方插件之间的共享契约类型，由依赖它的插件自动安装。",
+      "en": "Provides shared contract types between plugins that offer and use multimodal models, installed as a dependency of the plugins that use it."
+    },
+    "category": "dependency",
+    "tags": [
+      "contract",
+      "ai"
+    ],
+    "changeNotes": [
+      "新增多模态推理契约"
     ]
   },
   "novel-translation-contract": {

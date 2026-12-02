@@ -125,6 +125,11 @@ function Get-OfficialDefaultInstalledPlugins {
         },
         [pscustomobject]@{ Id = "tts"; Module = "pixivdownload-plugin-tts"; Format = "jar"; PrivateLibs = $false },
         [pscustomobject]@{ Id = "ai"; Module = "pixivdownload-plugin-ai"; Format = "jar"; PrivateLibs = $false },
+        [pscustomobject]@{
+            Id = "multimodal-inference-contract"; Module = "pixivdownload-plugin-multimodal-inference-contract"; Format = "jar"; PrivateLibs = $true;
+            ClassPrefix = "top/sywyar/pixivdownload/multimodal/contract/";
+            RequiredLibPatterns = @("^pixivdownload-multimodal-inference-api\.jar$")
+        },
         [pscustomobject]@{ Id = "translation"; Module = "pixivdownload-plugin-translation"; Format = "jar"; PrivateLibs = $false },
         [pscustomobject]@{
             Id = "novel-translation-contract"; Module = "pixivdownload-plugin-novel-translation-contract"; Format = "jar"; PrivateLibs = $true;
