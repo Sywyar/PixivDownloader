@@ -85,11 +85,15 @@
         const mode = context && context.mode;
         const quick = normalizedQuickSource(context);
         if (mode === QUICK_FETCH_MODE) return !!quick && quick.sourceType === sourceType;
-        if (sourceType === SOURCE.USER_REQUEST) {
-            return mode === 'user' && state.settings.userKind === 'request';
-        }
-        if (sourceType === SOURCE.USER_NEW) {
-            return mode === 'user' && state.settings.userKind !== 'request';
+        if (sourceType === SOURCE.USER_REQUEST || sourceType === SOURCE.USER_NEW) {
+            if (mode !== 'user') return false;
+            let variant = state.settings.userKind;
+            if (context.manualPacket && variant !== 'request') {
+                const raw = document.getElementById('user-id-input')?.value || '';
+                const owner = window.PixivBatch.queueTypes.acquisition(variant, 'user');
+                variant = owner?.detectVariant?.(raw, variant) || variant;
+            }
+            return (sourceType === SOURCE.USER_REQUEST) === (variant === 'request');
         }
         return modeFor(sourceType) === mode;
     }
@@ -141,7 +145,7 @@
             const kind = sourceType === SOURCE.USER_REQUEST
                 ? 'illust' : (state.settings.userKind === 'novel' ? 'novel' : 'illust');
             const saved = parseParams(context.editingTask)?.source;
-            const username = String(userState.userId || '') === String(userId) && userState.username
+            const username = String(userState.userId || '') === String(userId) && userState.verifiedUsername
                 ? String(userState.username) : String(saved?.userId || '') === String(userId) ? String(saved.username || '') : '';
             return {source: {userId, username}, kind, label: ''};
         }
@@ -159,6 +163,19 @@
             };
         }
         if (sourceType === SOURCE.SERIES) {
+            if (context.manualPacket) {
+                const raw = String(document.getElementById('series-input-url')?.value || '').trim();
+                const parsed = context.manualSeries || (typeof parseSeriesInput === 'function' ? parseSeriesInput(raw) : null);
+                if (parsed?.seriesId != null) return {source: {seriesId: String(parsed.seriesId)}, kind: parsed.type};
+                const resolved = seriesState.resolvedInput;
+                if (resolved?.value === raw && resolved.kind === seriesState.kind) {
+                    return {source: {seriesId: String(resolved.seriesId)}, kind: resolved.kind};
+                }
+                if (parsed?.resolveWorkId != null) {
+                    return {source: {resolveWorkId: String(parsed.resolveWorkId)}, kind: parsed.type};
+                }
+                throw new Error(bt('batch:status.series-url-invalid', '请输入当前数据来源支持的系列、合集或关联作品 URL'));
+            }
             if (!seriesState.seriesId) {
                 throw new Error(bt('batch:schedule.error.series-id', '请先在上方解析并预览系列'));
             }
@@ -169,46 +186,6 @@
             };
         }
         throw new Error(bt('batch:schedule.error.mode', '当前模式不支持创建计划任务'));
-    }
-
-    function snapshotFilters() {
-        const value = getSearchFiltersFromUI();
-        return {
-            content: value.content,
-            aiFilter: value.ai,
-            tagsExact: value.tagsExact,
-            tagsFuzzy: value.tagsFuzzy,
-            typeFilter: value.type,
-            pagesMin: value.pageMin,
-            pagesMax: value.pageMax,
-            wordsMin: value.wordsMin,
-            wordsMax: value.wordsMax,
-            bookmarksMin: value.bookmarkMin,
-            bookmarksMax: value.bookmarkMax
-        };
-    }
-
-    function snapshotDownload() {
-        return {
-            fileNameTemplate: state.settings.fileNameTemplate,
-            ...window.PixivMediaSettings.snapshot(state.settings),
-            pathOverflowAction: state.settings.pathOverflowAction || defaults.download.pathOverflowAction,
-            bookmark: !!state.settings.bookmark,
-            collectionId: state.settings.collectionId,
-            concurrent: Math.max(1, parseInt(state.settings.concurrent, 10) || defaults.download.concurrent),
-            intervalMs: getIntervalMs(),
-            imageDelayMs: getImageDelayMs(),
-            pageDelayMs: state.settings.pageDelayMs ?? undefined,
-            verifyFiles: !!state.settings.verifyHistoryFiles,
-            redownloadDeleted: !!state.settings.redownloadDeleted,
-            novelFormat: state.settings.novelFormat || defaults.download.novelFormat,
-            novelMerge: !!state.settings.mergeNovelSeries,
-            novelMergeFormat: state.settings.mergeNovelFormat || defaults.download.novelMergeFormat,
-            novelAutoTranslate: !!state.settings.novelAutoTranslate,
-            novelTranslateLanguage: state.settings.novelTranslateLang ?? defaults.download.novelTranslateLanguage,
-            novelTranslateSegmentSize: Math.max(0, parseInt(state.settings.novelTranslateSeg, 10)
-                || defaults.download.novelTranslateSegmentSize)
-        };
     }
 
     function capture(sourceType, context) {
@@ -224,7 +201,7 @@
             fetchLimit = Number.isFinite(raw) && raw > 0 ? raw : defaults.fetchLimit;
         }
         const existing = context.editingTask ? parseParams(context.editingTask) || {} : {};
-        const filters = {...existing.filters, ...snapshotFilters()};
+        const filters = {...existing.filters, ...window.PixivBatch.snapshotPixivFilters(context.manualPacket)};
         // 缺省内容范围另有凭证降级语义；未改动该筛选时保留字段缺席。
         if (context.editingTask && filters.content === (existing.filters?.content
             ?? existing.source?.mode ?? defaults.filters.content)) {
@@ -232,6 +209,21 @@
             if (sourceType === SOURCE.SEARCH) {
                 if (existing.source?.mode == null) delete selected.source.mode;
                 else selected.source.mode = existing.source.mode;
+            }
+        }
+        const download = {...existing.download, ...window.PixivBatch.snapshotPixivDownload()};
+        if (context.manualPacket) {
+            delete download.concurrent;
+            delete download.intervalMs;
+            download.skipHistory = !!state.settings.skipHistory;
+            if (sourceType === SOURCE.SEARCH) {
+                selected.source.mode = ['r18', 'r18g', 'r18plus'].includes(filters.content) ? 'r18' : filters.content;
+            }
+            fetchLimit = 0;
+            if (sourceType === SOURCE.SEARCH && context.pageRange) {
+                const {start, end} = context.pageRange;
+                selected.source.startPage = start;
+                selected.source.maxPages = end === -1 ? 1 : end - start + 1;
             }
         }
         return {
@@ -242,7 +234,7 @@
                     ...(!context.editingTask ? {acquisitionMode: context.mode === QUICK_FETCH_MODE ? 'quick' : context.mode} : {}),
                     ...(context.mode === QUICK_FETCH_MODE && sourceType !== SOURCE.FOLLOW_LATEST ? {myPixiv: true} : {})},
                 filters,
-                download: {...existing.download, ...snapshotDownload()},
+                download,
                 fetchLimit
             },
             fetchLimitMode: limitMode,
@@ -253,7 +245,22 @@
     }
 
     async function prepareDefinition(params, context, lease) {
+        if (context.manualPacket && params.source.acquisitionMode === 'series' && params.source.resolveWorkId) {
+            const types = window.PixivBatch.queueTypes;
+            const acquisition = types.acquisition(params.kind, 'series');
+            const owner = types.acquisitionLease(params.kind, 'series');
+            lease.assertCurrent();
+            owner.assertCurrent();
+            const seriesId = await acquisition.resolveSeriesId(params.source.resolveWorkId, {
+                signal: AbortSignal.any([lease.signal, owner.signal])
+            });
+            lease.assertCurrent();
+            owner.assertCurrent();
+            if (seriesId == null || !String(seriesId).trim()) throw new Error(bt('batch:status.series-url-invalid'));
+            return {...params, source: {acquisitionMode: 'series', seriesId: String(seriesId)}};
+        }
         if (params.source.acquisitionMode !== 'user') return params;
+        if (context.manualPacket && typeof params.source.username === 'string' && params.source.username.trim()) return params;
         const saved = parseParams(context.editingTask)?.source;
         if (String(saved?.userId || '') === String(params.source.userId)
                 && typeof saved?.username === 'string' && saved.username.trim() && saved.username.length <= 512) {
@@ -275,7 +282,7 @@
         acquisitionLease.assertCurrent();
         const username = await acquisition.fetchMeta(params.source.userId, {
             signal: AbortSignal.any([lease.signal, acquisitionLease.signal]),
-            requestInit: {method: 'POST', headers, body: JSON.stringify({
+            requestInit: context.manualPacket ? undefined : {method: 'POST', headers, body: JSON.stringify({
                 sourceType: lease.sourceType, activationToken: lease.activationToken,
                 taskId: request.taskId, expectedStateVersion: request.expectedStateVersion,
                 useTaskCredential: request.useTaskCredential === true, proxy: request.proxy || null

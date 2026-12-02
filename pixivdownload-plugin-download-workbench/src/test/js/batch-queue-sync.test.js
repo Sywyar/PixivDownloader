@@ -18,14 +18,14 @@ const assert = require('assert');
 
 const STATIC = path.join(__dirname, '..', '..', 'main', 'resources', 'static', 'pixiv-batch');
 const QUEUE_SOURCE = [
-    'queue-display.js', 'batch-queue-model.js', 'batch-queue-actions.js', 'download-speed.js', 'batch-queue-view.js', 'batch-queue.js'
+    'packet-queue.js', 'queue-display.js', 'batch-queue-model.js', 'batch-queue-actions.js', 'download-speed.js', 'batch-queue-view.js', 'batch-queue.js'
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 
 // 在沙箱里加载真实 batch-queue 职责模块，返回 facade + 四个 sync 的调用计数器。
 function load() {
     const calls = {search: 0, series: 0, user: 0, quick: 0, workers: 0, statuses: []};
     const sandbox = {
-        window: {PixivBatch: {}},
+        window: {addEventListener() {}, PixivBatch: {}},
         state: {queue: [], isRunning: false},
         // —— 四个模式预览同步函数 spy（本测试的断言对象，均非 batch-queue.js 自身定义，故桩不被遮蔽）——
         syncSearchResultsQueueState: () => { calls.search++; },
@@ -110,92 +110,18 @@ function relationMergeBehavior(reasons) {
     ok('2: 四个 sync 各被回调一次', allFour(calls));
 }
 
-// ===== 3) removeFromQueue 命中后同步全部四个预览（清除队列 stopAndClear 走同一聚合函数）=====
+// The backend receipt controls the UI. Page refresh dispatches all four preview syncs.
 {
-    const {sandbox, queue, calls} = load();
-    sandbox.state.queue = [{id: '111', status: 'idle'}];
-    resetCalls(calls);
-    const removed = queue.removeFromQueue('111');
-    ok('3: 移除返回 true', removed === true);
-    ok('3: 队列已清空', sandbox.state.queue.length === 0);
-    ok('3: 四个 sync 各被回调一次（含 quick）', allFour(calls));
+    const {queue,sandbox} = load();
+    const receipts = [];
+    sandbox.window.PixivBatch.packets = {enqueue(items) { receipts.push(items); return Promise.resolve(items.length); }};
+    for (const input of ['a','b']) {
+        const count = await queue.addItemsToQueue(['demo-1'],[{kind:'demo',typeData:{input}}],'search');
+        ok('repeated enqueue creates distinct submissions', count === 1);
+    }
+    ok('the projected queue is untouched until the server responds', !sandbox.state.queue.length
+        && receipts.length === 2 && receipts[0][0].typeData.input === 'a' && receipts[1][0].typeData.input === 'b');
 }
-
-// ===== 4) removeFromQueue 未命中 / 下载中不触发任何预览同步 =====
-{
-    const {sandbox, queue, calls} = load();
-    sandbox.state.queue = [{id: '222', status: 'downloading'}];
-    resetCalls(calls);
-    const r1 = queue.removeFromQueue('999');   // 不存在
-    const r2 = queue.removeFromQueue('222');   // 下载中不可移除
-    ok('4: 两次移除均返回 false', r1 === false && r2 === false);
-    ok('4: 未发生任何预览同步', noneFired(calls));
-}
-
-// ===== 5) addItemsToQueue 入队后同步全部四个预览，并保留类型私有队列数据 =====
-{
-    const {sandbox, queue, calls} = load();
-    sandbox.window.PixivBatch.queueTypes = {
-        get() { return null; },
-        dataSourceForType() {
-            return {
-                id: 'pixiv', displayNamespace: 'batch', displayI18nKey: 'data-source.pixiv'
-            };
-        }
-    };
-    resetCalls(calls);
-    const added = queue.addItemsToQueue(['333', '444'], [
-        {
-            typeData: {input: 'https://example.test/work/333', token: 'abc'},
-            cancelWorkKey: ' opaque/path ? # 中文 ',
-            dataSource: {id: 'forged', displayNamespace: 'forged', displayI18nKey: 'source.forged'}
-        },
-        {}
-    ], 'search', '', null, '');
-    ok('5: 新增 2 项', added === 2);
-    ok('5: 队列含 2 项', sandbox.state.queue.length === 2);
-    ok('5: 新队列项的动态状态文案键初始为空', sandbox.state.queue[0].statusMessageKey === null);
-    ok('5: 保留类型私有队列数据', sandbox.state.queue[0].typeData.input === 'https://example.test/work/333'
-        && sandbox.state.queue[0].typeData.token === 'abc');
-    ok('5: 顶层取消键按不透明原始字符串保留且不从展示 id 派生',
-        sandbox.state.queue[0].cancelWorkKey === ' opaque/path ? # 中文 '
-        && !Object.prototype.hasOwnProperty.call(sandbox.state.queue[1], 'cancelWorkKey'));
-    ok('5: 仅持久化数据来源稳定 token 与展示键，不写入本地化标签',
-        sandbox.state.queue[0].dataSource.id === 'pixiv'
-        && sandbox.state.queue[0].dataSource.displayNamespace === 'batch'
-        && sandbox.state.queue[0].dataSource.displayI18nKey === 'data-source.pixiv'
-        && !Object.prototype.hasOwnProperty.call(sandbox.state.queue[0].dataSource, 'label'));
-    ok('5: 四个 sync 各被回调一次（含 quick）', allFour(calls));
-}
-
-// ===== 6) 中性 hook 在 add/toggle 入口合并类型私有数据，并保留同来源点击移除判定 =====
-{
-    const {sandbox, queue} = load();
-    const reasons = [];
-    const behavior = relationMergeBehavior(reasons);
-    sandbox.window.PixivBatch.queueTypes = {
-        get: type => type === 'demo' ? behavior : null,
-        dataSourceForType() {
-            return {id: 'owned', displayNamespace: 'demo', displayI18nKey: 'source.owned'};
-        }
-    };
-    const firstAdded = queue.addItemsToQueue(['demo-1'], [{kind: 'demo', typeData: {values: ['source-a']}}]);
-    sandbox.state.queue[0].dataSource = {id: 'forged'};
-    const duplicateAdded = queue.addItemsToQueue(['demo-1'], [{kind: 'demo', typeData: {values: ['source-b']}}]);
-    ok('6: 新项计入 added、重复项只合并不重复计数', firstAdded === 1 && duplicateAdded === 0);
-    ok('6: add 入口保序合并类型私有数据', sandbox.state.queue[0].typeData.values.join(',') === 'source-a,source-b');
-    ok('6: 重复项修补始终以活动 acquisition 的 owner 绑定来源覆盖自报值',
-        sandbox.state.queue[0].dataSource.id === 'owned');
-    const sameSource = queue.reconcileQueueItemTypeData(
-        sandbox.state.queue[0], {kind: 'demo', typeData: {values: ['source-b']}}, 'toggle');
-    ok('6: 同来源 toggle 不要求保留现有项', sameSource.keepExisting === false);
-    const newSource = queue.reconcileQueueItemTypeData(
-        sandbox.state.queue[0], {kind: 'demo', typeData: {values: ['source-c']}}, 'toggle');
-    ok('6: 新来源 toggle 合并并要求保留现有项', newSource.keepExisting === true
-        && sandbox.state.queue[0].typeData.values.join(',') === 'source-a,source-b,source-c');
-    ok('6: hook 收到 add/toggle 中性上下文', reasons.includes('add') && reasons.includes('toggle'));
-}
-
 // ===== 7) 持久化恢复会归一化首项并合并同 id 的残留重复项 =====
 {
     const {sandbox, queue} = load();
@@ -210,34 +136,6 @@ function relationMergeBehavior(reasons) {
     ok('7: 恢复后仍按队列 id 去重', restored.length === 2);
     ok('7: 恢复路径保留重复项携带的类型关系', restored[0].typeData.values.join(',') === 'source-a,source-b');
     ok('7: 恢复调用中性 hook', reasons.length === 3 && reasons.every(reason => reason === 'restore'));
-}
-
-// ===== 9) 新来源晚于终态到达时重置队列项，并在队列运行中补 worker =====
-{
-    const {sandbox, queue, calls} = load();
-    const behavior = relationMergeBehavior([]);
-    sandbox.window.PixivBatch.queueTypes = {get: type => type === 'demo' ? behavior : null};
-    const completed = {
-        id: 'demo-late', kind: 'demo', status: 'completed',
-        typeData: {values: ['source-a']}, startTime: 'old-start', endTime: 'old-end',
-        lastMessage: 'old-message', lastMessageParts: [{text: 'old'}]
-    };
-    sandbox.state.queue = [completed];
-    const stoppedMerge = queue.reconcileQueueItemTypeData(
-        completed, {kind: 'demo', typeData: {values: ['source-b']}}, 'toggle');
-    ok('9: 非运行队列的 completed 项收到新来源后回到 idle', stoppedMerge.requeued === true
-        && completed.status === 'idle' && completed.startTime === null && completed.endTime === null);
-
-    completed.status = 'completed';
-    completed.startTime = 'another-start';
-    completed.endTime = 'another-end';
-    sandbox.state.isRunning = true;
-    resetCalls(calls);
-    const runningMerge = queue.reconcileQueueItemTypeData(
-        completed, {kind: 'demo', typeData: {values: ['source-c']}}, 'add');
-    ok('9: 运行队列的 completed 项收到新来源后回到 pending', runningMerge.requeued === true
-        && completed.status === 'pending');
-    ok('9: 运行中重排终态项会补足 worker', calls.workers === 1);
 }
 
 // ===== 10) 混合队列导出使用类型 canonicalUrl，未贡献 hook 的 Pixiv 保持旧 URL =====
@@ -363,60 +261,10 @@ function relationMergeBehavior(reasons) {
     }
 }
 
-// ===== 12) 外部类型 patch 只能原子更新受控字段，并立即统计 / 持久化 / 渲染 =====
 {
-    const {sandbox, queue} = load();
-    const item = {
-        id: 'demo-patch', kind: 'demo', status: 'downloading',
-        downloadedCount: 0, totalImages: 1, lastMessage: 'old baked text'
-    };
-    sandbox.state.queue = [item];
-    sandbox.testPatchItem = item;
-    const calls = {stats: 0, save: 0, render: 0};
-    sandbox.updateStats = () => { calls.stats++; };
-    sandbox.saveQueue = () => { calls.save++; };
-    sandbox.renderQueue = () => { calls.render++; };
-    const completedAt = '2026-07-17T01:02:03.000Z';
-    sandbox.testCompletedAt = completedAt;
-    const result = vm.runInContext(`window.PixivBatch.queue.commitQueueItemPatch(testPatchItem, {
-        status: 'failed',
-        rawStatus: 'failed',
-        failureCode: 'example.queue-failed',
-        statusMessageKey: 'example-download:error.queue',
-        downloadedCount: 0,
-        totalImages: 1,
-        cancelWorkKey: ' authoritative/work:key ',
-        endTime: testCompletedAt
-    })`, sandbox);
-    ok('12: patch 绑定并返回活动队列项', result === item && item.status === 'failed');
-    ok('12: 机器状态、命名空间文案键和 ISO 时间按既有口径写入',
-        item.rawStatus === 'failed'
-        && item.failureCode === 'example.queue-failed'
-        && item.statusMessageKey === 'example-download:error.queue'
-        && item.cancelWorkKey === ' authoritative/work:key '
-        && item.endTime === completedAt);
-    ok('12: 每次有效 patch 立即统计、持久化并渲染',
-        calls.stats === 1 && calls.save === 1 && calls.render === 1);
-
-    const snapshot = JSON.stringify(item);
-    assert.throws(() => vm.runInContext(
-        "window.PixivBatch.queue.commitQueueItemPatch(testPatchItem, {status:'completed',title:'forged'})",
-        sandbox), /unsupported queue item patch field/);
-    assert.throws(() => vm.runInContext(
-        "window.PixivBatch.queue.commitQueueItemPatch(testPatchItem, {status:'completed',endTime:'not-an-iso-time'})",
-        sandbox), /ISO-8601/);
-    assert.throws(() => vm.runInContext(
-        "window.PixivBatch.queue.commitQueueItemPatch(testPatchItem, {cancelWorkKey:'   '})",
-        sandbox), /cancelWorkKey/);
-    ok('12: 任一非法字段会在写入前原子拒绝', JSON.stringify(item) === snapshot);
-    ok('12: 非法 patch 不触发统计、持久化或渲染',
-        calls.stats === 1 && calls.save === 1 && calls.render === 1);
-    assert.throws(() => vm.runInContext(
-        "window.PixivBatch.queue.commitQueueItemPatch({id:'detached'}, {status:'failed'})", sandbox),
-    /not active/);
-    ok('12: 脱离当前队列的对象不可跨代回写', calls.stats === 1 && calls.save === 1 && calls.render === 1);
+    const {queue} = load();
+    ok('download types cannot patch the persisted queue from the browser', queue.commitQueueItemPatch === undefined);
 }
-
 // ===== 13) 队列卡片动态翻译 statusMessageKey，并按 canonicalUrl / Pixiv fallback 决定链接 =====
 {
     const {sandbox, queue} = load();
@@ -487,6 +335,7 @@ function relationMergeBehavior(reasons) {
     };
     sandbox.state.queue = [item];
     let cancelledItem = null;
+    sandbox.window.PixivBatch.packets = {command: async (action, row) => { cancelledItem = row; return action === 'cancel'; }};
     sandbox.window.PixivBatch.queueTypes = {
         canCancel() { return true; },
         async cancel(candidate) { cancelledItem = candidate; }
@@ -508,18 +357,9 @@ function relationMergeBehavior(reasons) {
     await new Promise(resolve => setImmediate(resolve));
     ok('14: 委托点击把真实队列 item 交给 queueTypes.cancel，由 bridge 读取 raw key',
         cancelledItem === item && cancelledItem.cancelWorkKey === 'raw/work-key');
-    ok('14: 取消请求成功只显示瞬时 i18n 状态提示',
-        calls.statuses.at(-1).tone === 'success'
-        && calls.statuses.at(-1).message.key === 'status.cancel-requested'
-        && !Object.prototype.hasOwnProperty.call(item, 'cancelRequested'));
+    ok('the receipt leaves row status authoritative', !Object.hasOwn(item, 'cancelRequested')
+        && item.status === 'downloading');
 
-    sandbox.window.PixivBatch.queueTypes.cancel = async () => { throw new Error('HTTP 503'); };
-    clickHandler({target: button, preventDefault() {}, stopPropagation() {}});
-    await new Promise(resolve => setImmediate(resolve));
-    ok('14: HTTP 失败只显示错误提示且不留下永久请求态',
-        calls.statuses.at(-1).tone === 'error'
-        && calls.statuses.at(-1).message.key === 'status.cancel-failed'
-        && !Object.prototype.hasOwnProperty.call(item, 'cancelRequested'));
 }
 
 // ===== 15) 不透明作品 id / 小说 id / 行键只能作为转义文本或编码 URL 输出 =====
@@ -564,9 +404,10 @@ function relationMergeBehavior(reasons) {
         getAttribute(name) { return name === 'data-queue-remove-id' ? opaqueId : null; }
     };
     queue.bindQueueActions(root);
+    let removed;
+    sandbox.window.PixivBatch.packets = {command: async (action, row) => { removed = [action, row.id]; return true; }};
     clickHandler({target: removeButton, preventDefault() {}, stopPropagation() {}});
-    ok('15: 含空白、斜杠、引号和 HTML 的原始 id 经委托属性精确移除',
-        sandbox.state.queue.length === 0);
+    ok('opaque IDs reach removal without HTML interpretation', removed[0] === 'delete' && removed[1] === opaqueId);
 }
 
 // 下载完成后的收藏结果按状态决定标签、原因与色调，未知状态保留诊断。

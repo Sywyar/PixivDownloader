@@ -80,6 +80,7 @@ public record ScheduleTaskSnapshot(
                 intOrNull(download.path("imageDelayMs")),
                 intOrNull(download.path("pageDelayMs")),
                 download.path("verifyFiles").asBoolean(DOWNLOAD_VERIFY_FILES),
+                download.path("skipHistory").asBoolean(true),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
                 download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE),
@@ -166,7 +167,7 @@ public record ScheduleTaskSnapshot(
      */
     public record Download(String fileNameTemplate, boolean bookmark, Long collectionId,
                            int concurrent, Long intervalMs, Integer imageDelayMs, Integer pageDelayMs, boolean verifyFiles,
-                           boolean redownloadDeleted,
+                           boolean skipHistory, boolean redownloadDeleted,
                            String novelFormat, boolean novelMerge, String novelMergeFormat,
                            boolean novelAutoTranslate, String novelTranslateLanguage,
                            Integer novelTranslateSegmentSize, DownloadPathAction pathOverflowAction,

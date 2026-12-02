@@ -52,7 +52,12 @@ function updateStats() {
     state.stats.success = state.stats.failed = state.stats.active = state.stats.skipped = 0;
     let pending = 0;
     let hasPackableArtwork = false;
-    for (const item of state.queue) {
+    const packet = window.PixivBatch?.packets?.selectedPacket?.();
+    if (packet) {
+        Object.assign(state.stats, {success: packet.completed, failed: packet.failed, active: packet.active, skipped: packet.skipped});
+        pending = packet.pending;
+        hasPackableArtwork = packet.completedByType?.illust > 0;
+    } else for (const item of state.queue) {
         switch (item.status) {
             case 'completed':
                 state.stats.success++;
@@ -129,7 +134,9 @@ function updateButtonsState(stats, hasPackableArtwork) {
     const packBtn = document.getElementById('abBtnPack');
     if (packBtn) {
         packBtn.hidden = !isAdmin;
-        packBtn.disabled = !(hasPackableArtwork ?? state.queue.some(q => q.status === 'completed' && q.kind === 'illust'));
+        const packet = window.PixivBatch?.packets?.selectedPacket?.();
+        packBtn.disabled = !(packet ? packet.completedByType?.illust > 0
+            : hasPackableArtwork ?? state.queue.some(q => q.status === 'completed' && q.kind === 'illust'));
     }
     const retryBtn = document.getElementById('abBtnRetry');
     if (retryBtn) retryBtn.disabled = stats ? stats.failed === 0 : !state.queue.some(q => q.status === 'failed');
@@ -178,10 +185,6 @@ function renderDock() {
     btnRow.appendChild(pauseBtn);
     controls.appendChild(btnRow);
     body.appendChild(controls);
-    const recovery = el('div');
-    recovery.id = 'queue-recovery';
-    recovery.dataset.buttonClass = 'ab-btn ab-btn--ghost ab-btn--sm';
-    body.appendChild(recovery);
 
     // 归档
     const archiveBox = el('div', 'ab-archive card');
@@ -234,6 +237,7 @@ function renderDock() {
     // 首屏已由上方命令式渲染即时出图；随后尝试把统计 / 当前卡 / 队列列表升级为 Vue 主渲染
     //（异步懒加载运行时，失败即保持命令式，不影响本函数返回）。
     ensureDockVue();
+    window.PixivBatch.packets.renderPanel();
 }
 
 // 当前下载卡：进度环 + 字节进度 + 动图阶段
@@ -669,7 +673,6 @@ function renderQueue(changedItem, statusChanged = false) {
         if (altQueueVueActive('list')) altQueueVue().syncOrder();
         else changedItem = null;
     }
-    if (!changedItem || statusChanged || orderChanged) renderQueueRecovery();
     if (changedItem && !altQueueVueActive('list')) {
         altQueueProgressRows.add(changedItem);
         if (!altQueueProgressScheduled) {
@@ -748,9 +751,9 @@ function queueItemRow(q, options = {}) {
         remove.type = 'button';
         remove.title = bt('queue.remove', '移除');
         remove.appendChild(abIconEl('x'));
-        remove.addEventListener('click', e => {
+        remove.addEventListener('click', async e => {
             e.stopPropagation();
-            if (removeFromQueue(q.id)) {
+            if (await removeFromQueue(q.id)) {
                 abToast('info', bt('queue.toast.removed', '已从队列移除'));
             } else {
                 abToast('warning', bt('queue.toast.remove-blocked', '无法移除：正在下载中'));
@@ -837,8 +840,8 @@ function updateArchiveCountdown() {
 window.PixivBatchAlt.queue = Object.assign(window.PixivBatchAlt.queue, {
     queueHas, pct, queueStatusText, queueSourceText, queueAcquisitionMode,
     queueItemDisplayTitle, queueItemCanonicalUrl, dedupeQueueItems,
-    addItemsToQueue, removeFromQueue, buildQueueExportLines, commitQueueItemPatch,
-    handleExport, handleExportFailed, saveQueue, loadQueueForMode, clearSavedQueue,
+    buildQueueExportLines,
+    handleExport, handleExportFailed,
     setDockStatus, updateStats, renderDownloadSpeed, updateButtonsState,
     renderDock, renderQueue, renderCurrent, progressExtras, miniProgress,
      renderArchiveCard, updateArchiveCountdown, queueItemCard: queueItemRow,

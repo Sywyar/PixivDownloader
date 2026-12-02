@@ -22,71 +22,6 @@ function notifyFirstDownloadCompleted() {
 /* ============================================================
    下载提交（POST /api/download/pixiv，payload 与现行引擎一致）
    ============================================================ */
-async function sendDownload(artworkId, imageUrls, title, isUserDownload, username, authorId, authorName, xRestrict, isAi, ugoiraData, description, tags, seriesInfo, illustType, rawMetaJson, invocation, acquisitionMode) {
-    const delayMs = getImageDelayMs();
-    const collectionId = state.settings.collectionId;
-    const fileNameTemplate = normalizeFileNameTemplate(state.settings.fileNameTemplate);
-    const fileNameTimestamp = Date.now();
-    const fileNames = buildDownloadFileNames(fileNameTemplate, {
-        ...collectionFileNameVariables(collectionId, batchCollections),
-        ...seriesInfo,
-        username,
-        artworkId,
-        title,
-        authorId: normalizeAuthorId(authorId),
-        authorName,
-        xRestrict,
-        isAi,
-        timestamp: fileNameTimestamp
-    }, imageUrls.length);
-    const other = {
-        userDownload: isUserDownload,
-        acquisitionMode: acquisitionMode || null,
-        username: username || '',
-        authorId: normalizeAuthorId(authorId),
-        authorName: authorName || null,
-        xRestrict: Number(xRestrict) || 0,
-        isAi: !!isAi,
-        delayMs,
-        bookmark: !!state.settings.bookmark,
-        collectionId,
-        description: description ?? null,
-        tags: Array.isArray(tags) && tags.length ? tags : null,
-        fileNameTemplate,
-        ...window.PixivMediaSettings.snapshot(state.settings),
-        fileNames,
-        fileNameTimestamp
-    };
-    if (seriesInfo && seriesInfo.seriesId) {
-        other.seriesId = Number(seriesInfo.seriesId);
-        other.seriesOrder = seriesInfo.seriesOrder == null ? null : Number(seriesInfo.seriesOrder);
-        other.seriesTitle = seriesInfo.seriesTitle || null;
-        if (seriesInfo.seriesDescription) other.seriesDescription = seriesInfo.seriesDescription;
-        if (seriesInfo.seriesCoverUrl) other.seriesCoverUrl = seriesInfo.seriesCoverUrl;
-    }
-    if (illustType != null && Number.isFinite(Number(illustType))) {
-        other.illustType = Number(illustType);
-    }
-    if (rawMetaJson) {
-        other.rawMetaJson = rawMetaJson;
-    }
-    if (ugoiraData) {
-        other.isUgoira = true;
-        other.ugoiraZipUrl = ugoiraData.zipUrl;
-        other.ugoiraDelays = ugoiraData.delays;
-    }
-    const payload = {
-        artworkId: parseInt(artworkId),
-        imageUrls,
-        title,
-        referer: 'https://www.pixiv.net/',
-        cookie: getCookie(),
-        other
-    };
-    const {res, data} = await submitWithPathAction(`${BASE}/api/download/pixiv`, payload, invocation, window.PixivCredentials?.headers() || undefined);
-    if (!res.ok) throw new Error(data.error || data.message || bt('status.backend-failure', '后端返回失败'));
-    return data;
-}
 
 /* ============================================================
    配额 & 压缩包
@@ -105,7 +40,9 @@ function showArchiveCard(token, expireSeconds, ready, title) {
 
 
 async function triggerAdminPack() {
-    const ids = state.queue
+    const rows = await window.PixivBatch.packets.allWorks();
+    if (!rows) return;
+    const ids = rows
         .filter(q => q.status === 'completed' && q.kind === 'illust')
         .map(q => Number(q.id))
         .filter(Number.isFinite);
@@ -166,3 +103,5 @@ async function triggerAdminPack() {
         updateButtonsState();
     }
 }
+
+Object.assign(window.PixivBatchAlt.engine, {triggerAdminPack});

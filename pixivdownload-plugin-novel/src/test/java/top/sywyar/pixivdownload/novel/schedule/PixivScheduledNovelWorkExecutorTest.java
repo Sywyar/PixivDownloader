@@ -47,6 +47,9 @@ import top.sywyar.pixivdownload.core.work.service.WorkQueryService;
 
 import java.io.IOException;
 import java.net.URI;
+import top.sywyar.pixivdownload.novel.download.NovelDownloadStatus;
+import top.sywyar.pixivdownload.core.work.WorkActionResult;
+
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
@@ -248,6 +251,9 @@ class PixivScheduledNovelWorkExecutorTest {
                 completeDefinition(),
                 ScheduledNetworkRoute.proxy("proxy.local", 7890, null),
                 secret);
+        var translationJob = java.util.UUID.randomUUID();
+        when(novelAutoTranslateService.submitTracked(123L, 42L, "english", 35, true, "html"))
+                .thenReturn(translationJob);
         AtomicInteger fetches = new AtomicInteger();
         when(pixivAjaxProxyClient.get(any(URI.class), eq("PHPSESSID=test")))
                 .thenAnswer(invocation -> {
@@ -269,6 +275,11 @@ class PixivScheduledNovelWorkExecutorTest {
             return true;
         });
 
+        var downloadStatus = new NovelDownloadStatus(123L, "title", "epub", null);
+        downloadStatus.setBookmarkResult(WorkActionResult.failed("private account detail"));
+        downloadStatus.setCollectionResult(WorkActionResult.exists("private collection title"));
+        when(novelDownloader.getScheduleStatus(123L, "7")).thenReturn(downloadStatus);
+
         ScheduledWorkResult result = executor().execute(work("123"), fixture.context());
 
         assertThat(result.outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
@@ -276,7 +287,9 @@ class PixivScheduledNovelWorkExecutorTest {
         assertThat(result.attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "title", "标题",
                 "xRestrict", "1",
-                "ai", "true"));
+                "ai", "true",
+                "bookmarkStatus", "failed", "collectionStatus", "exists", "downloadedCount", "1",
+                "translationJobId", translationJob.toString()));
         assertThat(result.liveStatusAvailable()).isTrue();
         assertThat(fetches).hasValue(2);
         assertThat(OutboundProxyOverride.isActive()).isFalse();
@@ -332,7 +345,7 @@ class PixivScheduledNovelWorkExecutorTest {
         ArgumentCaptor<String> sidecarBody = ArgumentCaptor.forClass(String.class);
         verify(workMetaCaptureService).capture(
                 eq(WorkType.NOVEL), eq(123L), sidecarBody.capture(), eq("schedule"));
-        verify(novelAutoTranslateService).submit(
+        verify(novelAutoTranslateService).submitTracked(
                 123L, 42L, "english", 35, true, "html");
         assertThat(objectMapper.readTree(sidecarBody.getValue()))
                 .isEqualTo(objectMapper.readTree(completeNovelResponse()).path("body"));
@@ -360,7 +373,7 @@ class PixivScheduledNovelWorkExecutorTest {
                         : completeNovelResponse());
         when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(true);
         org.mockito.Mockito.doThrow(new IllegalStateException("private submission failure"))
-                .when(novelAutoTranslateService).submit(123L, 42L, "english", 35, true, "html");
+                .when(novelAutoTranslateService).submitTracked(123L, 42L, "english", 35, true, "html");
         when(novelAutoTranslateService.getStatus(123L)).thenReturn(
                 new NovelAutoTranslateService.StatusView(
                         "DONE", 99L, 0, "en", true, false, "old run"));
@@ -773,8 +786,50 @@ class PixivScheduledNovelWorkExecutorTest {
         assertThat(options.getFormat()).isEqualTo("epub");
         assertThat(options.directoryMode()).isEqualTo("user");
         assertThat(options.getUsername()).isEqualTo("reader");
-        verify(novelAutoTranslateService).submit(123L, 42L, "english", 35, true, "html");
+        verify(novelAutoTranslateService).submitTracked(123L, 42L, "english", 35, true, "html");
         if (requestedSeries.equals("42")) verify(novelMergeService).merge(42L, NovelDownloadService.NovelFormat.HTML);
+        else verifyNoInteractions(novelMergeService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"user-new", "explicit-list"})
+    void mergesDiscoveredSeriesOnceAcrossCompletedNovels(String sourceType) throws Exception {
+        String source = sourceType.equals("user-new") ? """
+                "kind":"novel","source":{"userId":"8","username":"reader"}""" : """
+                "kind":"mixed","source":{"acquisitionMode":"single-import",
+                  "works":[{"kind":"novel","id":"123"},{"kind":"novel","id":"124"}]}""";
+        var task = task(sourceType, """
+                {%s,"download":{"novelMerge":true,"skipHistory":false,
+                 "novelMergeDiscoveredSeries":true,"novelMergeFormat":"epub"}}
+                """.formatted(source));
+        when(pixivAjaxProxyClient.get(any(URI.class), isNull())).thenReturn(
+                completeNovelResponse(), completeSeriesResponse(), completeNovelResponse());
+        when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(true);
+        var executor = executor();
+        for (String id : List.of("123", "124")) {
+            executor.execute(work(id), context(task, ScheduledNetworkRoute.direct(), null).context());
+        }
+        executor.finishRun(runContext(2, task));
+        verify(novelMergeService).merge(42L, NovelDownloadService.NovelFormat.EPUB);
+        verifyNoInteractions(workQueryService, workAssets);
+    }
+
+    @org.junit.jupiter.params.provider.CsvSource({"true,false,txt", "false,true,epub"})
+    @ParameterizedTest
+    void translationMergeUsesItsOwnSettings(boolean original, boolean translated, String format) throws Exception {
+        var task = task("series", """
+                {"kind":"novel","source":{"seriesId":"42"},"download":{
+                  "novelMerge":%s,"novelMergeFormat":"html","novelAutoTranslate":true,
+                  "novelTranslateLanguage":"english","novelTranslateSegmentSize":35,
+                  "novelTranslateMerge":%s,"novelTranslateMergeFormat":"%s"}}
+                """.formatted(original, translated, format));
+        when(pixivAjaxProxyClient.get(any(URI.class), isNull())).thenReturn(completeNovelResponse(), completeSeriesResponse());
+        when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(true);
+        var executor = executor();
+        executor.execute(work("123"), context(task, ScheduledNetworkRoute.direct(), null).context());
+        executor.finishRun(runContext(1, task));
+        verify(novelAutoTranslateService).submitTracked(123L, 42L, "english", 35, translated, format);
+        if (original) verify(novelMergeService).merge(42L, NovelDownloadService.NovelFormat.HTML);
         else verifyNoInteractions(novelMergeService);
     }
 

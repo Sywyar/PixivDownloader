@@ -303,9 +303,11 @@ public class NovelDownloadService implements NovelDownloader {
         NovelFormat format = NovelFormat.parse(other.getFormat());
         String title = request.getTitle() == null ? String.valueOf(novelId) : request.getTitle();
         NovelDownloadStatus status = new NovelDownloadStatus(novelId, title, format.ext(), userUuid);
+        status.setScheduleRunIdentity(other.getScheduleRunIdentity());
         java.util.function.Consumer<DownloadTaskProgress> reportProgress =
                 progress -> downloadLifecycle.reportProgress(attempt, task, progress);
-        String statusKey = statusKey(novelId, userUuid);
+        String statusKey = other.getScheduleRunIdentity() == null ? statusKey(novelId, userUuid)
+                : scheduleStatusKey(novelId, other.getScheduleRunIdentity());
         AtomicLong remainingImageBytes = new AtomicLong(PixivImageTransferObserver.MAX_TASK_BYTES);
         task.onCancellation(() -> cancelTrackedStatus(status));
         if (!task.publishIfActive(() -> statusMap.put(statusKey, status))) {
@@ -547,6 +549,15 @@ public class NovelDownloadService implements NovelDownloader {
 
     public NovelDownloadStatus getStatus(Long novelId) {
         return findAnyStatus(novelId);
+    }
+
+    @Override
+    public NovelDownloadStatus getScheduleStatus(Long novelId, String runIdentity) {
+        return statusMap.get(scheduleStatusKey(novelId, runIdentity));
+    }
+
+    private String scheduleStatusKey(Long novelId, String runIdentity) {
+        return "scheduler:" + novelId + ":" + runIdentity;
     }
 
     public NovelDownloadStatus getStatus(Long novelId, String ownerUuid) {

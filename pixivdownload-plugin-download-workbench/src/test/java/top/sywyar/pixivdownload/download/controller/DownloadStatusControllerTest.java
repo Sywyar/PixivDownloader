@@ -53,6 +53,20 @@ class DownloadStatusControllerTest {
     @DisplayName("GET /api/download/status/{artworkId}")
     class GetDownloadStatusTests {
 
+        @Test
+        void keyedProgressDoesNotFallBackToAnUnrelatedDownload() throws Exception {
+            when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.adminScope());
+            var task = new DownloadStatus(5L, "exact run", 2);
+            when(artworkDownloadExecutor.getScheduleStatus(5L, "9223372036854775800")).thenReturn(task);
+            mockMvc.perform(get("/api/download/status/5").param("scheduleRunIdentity", "9223372036854775800"))
+                    .andExpect(jsonPath("$.title").value("exact run"));
+            mockMvc.perform(get("/api/download/status/5").param("scheduleRunIdentity", "1"))
+                    .andExpect(jsonPath("$.success").value(false));
+            when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.owner("another"));
+            mockMvc.perform(get("/api/download/status/5").param("scheduleRunIdentity", "9223372036854775800"))
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+
         @Test @DisplayName("目录错误在轮询请求语言下展开，保留稳定错误码")
         void directoryErrorUsesRequestLocale() throws Exception {
             var task = new DownloadStatus(12345L, "title", 1);

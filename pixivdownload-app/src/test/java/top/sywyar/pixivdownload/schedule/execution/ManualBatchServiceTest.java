@@ -140,11 +140,16 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             service.queuePaused(false);
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(calls).containsExactlyInAnyOrder("alpha", "bravo");
+            assertThat(service.get(ids.getFirst()).active()).isOne();
+            assertThat(service.get(ids.getFirst()).pending()).isZero();
             assertThat(service.get(ids.getLast()).state()).isEqualTo(ManualBatchService.State.QUEUED);
             release.countDown();
             awaitCompleted(service, ids.getLast());
             for (var id : ids) awaitCompleted(service, id);
             assertThat(peak).hasValue(2);
+            var completed = service.get(ids.getLast());
+            assertThat(completed.completedByType()).containsEntry(work("charlie").key().workType(), 1L);
+            assertThat(completed.active()).isZero();
             assertThat(calls.getLast()).isEqualTo("charlie");
         } finally { release.countDown(); service.stop(); }
     }
@@ -235,6 +240,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             awaitCompleted(service, packet);
             assertThat(calls).containsExactly("one","two","three","one","two");
             assertThat(service.get(packet).total()).isEqualTo(2);
+            assertThat(service.get(packet).completedByType()).containsEntry(work("one").key().workType(), 2L);
         } finally { service.stop(); }
     }
 

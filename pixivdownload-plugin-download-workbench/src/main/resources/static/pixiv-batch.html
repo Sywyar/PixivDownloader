@@ -33,7 +33,7 @@
     <link rel="stylesheet" href="/pixiv-batch/filename-template-presets.css">
     <link rel="stylesheet" href="/pixiv-batch/download-profiles.css">
     <link rel="stylesheet" href="/pixiv-batch/pixiv-batch-components.css">
-    <link rel="stylesheet" href="/pixiv-batch/pixiv-batch-queue-recovery.css">
+    <link rel="stylesheet" href="/pixiv-batch/packet-controls.css">
     <link rel="stylesheet" href="/pixiv-batch/pixiv-batch-navigation.css">
     <link rel="stylesheet" href="/pixiv-batch/pixiv-batch-search.css">
     <link rel="stylesheet" href="/pixiv-batch/pixiv-batch-schedule.css">
@@ -754,7 +754,6 @@
                         <button id="admin-pack-btn" style="display:none;padding:6px 12px;font-size:12px;"
                                 class="btn btn-blue layout-touch" data-pixiv-click="triggerAdminPack()" data-i18n="button.pack-completed">打包队列中已完成作品</button>
                     </div>
-                    <div id="queue-recovery" data-button-class="btn btn-blue layout-touch"></div>
                     <div id="queue-list">
                         <div class="queue-empty" data-i18n="status.queue-empty">队列为空</div>
                     </div>
@@ -832,6 +831,7 @@
 <script src="/pixiv-batch/batch-schedule-sources-runtime.js"></script>
 <script src="/pixiv-batch/batch-schedule-sources.js"></script>
 <script src="/pixiv-batch/batch-download-defaults.js"></script>
+<script src="/pixiv-batch/packet-queue.js"></script>
 <script src="/pixiv-batch/batch-state.js"></script>
 <script src="/pixiv-batch/batch-pagination.js"></script>
 <script src="/pixiv-batch/batch-onboarding.js"></script>
@@ -857,8 +857,6 @@
 <script src="/pixiv-batch/batch-queue-actions.js"></script>
 <script src="/pixiv-batch/download-speed.js"></script>
 <script src="/pixiv-batch/batch-queue-view.js"></script>
-<script src="/pixiv-batch/batch-queue-recovery.js"></script>
-<script src="/pixiv-batch/batch-queue-tasks.js"></script>
 <script src="/pixiv-batch/batch-queue.js"></script>
 <script src="/pixiv-batch/queue-row-sync.js"></script>
 <script src="/pixiv-batch/batch-queue-vue.js"></script>
@@ -866,11 +864,7 @@
 <script src="/pixiv-batch/batch-sse.js"></script>
 <script src="/pixiv-batch/batch-archive.js"></script>
 <script src="/pixiv-batch/batch-admin-archive.js"></script>
-<script src="/pixiv-batch/batch-artwork-requests.js"></script>
-<script src="/pixiv-batch/batch-download-artwork.js"></script>
 <script src="/pixiv-batch/batch-path-actions.js"></script>
-<script src="/pixiv-batch/download-workers.js"></script>
-<script src="/pixiv-batch/batch-download-workers.js"></script>
 <script src="/pixiv-batch/batch-download.js"></script>
 <script src="/pixiv-batch/modes/quick-fetch-core.js"></script>
 <script src="/pixiv-batch/modes/quick-fetch-outer.js"></script>

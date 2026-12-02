@@ -179,37 +179,35 @@
         });
     }
 
-    function addSeriesItemToQueue(idx) {
+    async function addSeriesItemToQueue(idx) {
         const item = seriesState.items[idx];
         if (!item) return;
         const queueId = getSeriesQueueId(item);
         const meta = buildSeriesQueueMeta(item, idx);
-        if (toggleExistingQueueItem(queueId, meta, item.title)) return;
-        const added = addItemsToQueue(
+        const added = await addItemsToQueue(
             [queueId],
             [meta],
             seriesQueueSource(),
             ''
         );
-        setStatus(added > 0
-                ? {key: 'status.added-to-queue', fallback: '已加入队列：{title}', args: {title: item.title}}
-                : {key: 'status.already-in-queue', fallback: '已在队列中：{title}', args: {title: item.title}},
-            added > 0 ? 'success' : 'info');
+        if (!added) return;
+        setStatus({key: 'status.added-to-queue', fallback: '已加入队列：{title}', args: {title: item.title}}, 'success');
         syncSeriesResultsQueueState();
     }
 
-    function addSeriesItemsToQueue(items, fallbackOrderBase = 0) {
+    async function addSeriesItemsToQueue(items, fallbackOrderBase = 0) {
         const ids = items.map(r => getSeriesQueueId(r));
         const metas = items.map((r, idx) => buildSeriesQueueMeta(r, idx, fallbackOrderBase + idx + 1));
-        const added = addItemsToQueue(ids, metas, seriesQueueSource(), '');
+        const added = await addItemsToQueue(ids, metas, seriesQueueSource(), '');
+        if (!added) return;
         syncSeriesResultsQueueState();
         return {added, total: ids.length, existing: ids.length - added};
     }
 
-    function addCurrentSeriesPageToQueue() {
+    async function addCurrentSeriesPageToQueue() {
         if (!seriesState.items.length) return;
         const fallbackOrderBase = (Math.max(1, seriesState.currentPage) - 1) * getSeriesPageSize();
-        const result = addSeriesItemsToQueue(seriesState.items, fallbackOrderBase);
+        const result = await addSeriesItemsToQueue(seriesState.items, fallbackOrderBase);
         setStatus(
             {key: 'status.added-current-series-page-to-queue', fallback: '已将当前页 {added} 个作品加入队列（本页 {total} 个，{existing} 个已在队列中）', args: result},
             result.added > 0 ? 'success' : 'info'
@@ -235,48 +233,5 @@
     }
 
     async function addAllSeriesResultsToQueue() {
-        if (!seriesState.seriesId || (!seriesState.items.length && !seriesState.allItems.length)) return;
-        const loadedPages = seriesState.itemsByPage.size;
-        const operation = beginSeriesOperation();
-        const lease = window.PixivBatch.queueTypes.acquisitionLease(seriesState.kind, 'series');
-        const requestSeq = operation.sequence;
-        const confirmed = await uiConfirmKey(
-            'dialog.series-add-all-warning',
-            '全部加入队列会额外请求当前数据来源的所有分页，大型系列或合集可能耗时并增加上游请求量。当前已加载 {loaded} / {total} 页，确认继续？',
-            {loaded: loadedPages, total: seriesState.totalPages}
-        );
-        if (!operation.isCurrent() || requestSeq !== seriesState.requestSeq || !lease.isCurrent()) return;
-        operation.assertCurrent();
-        lease.assertCurrent();
-        if (!confirmed) return;
-        updateSeriesQueueButtons(true);
-        try {
-            await ensureAllSeriesPagesLoaded(operation);
-            operation.assertCurrent();
-            lease.assertCurrent();
-            if (requestSeq !== seriesState.requestSeq) return;
-            const rawAll = seriesState.allItems.length ? seriesState.allItems : seriesState.rawItems;
-            // 附加筛选已开启时，全部入队也只入符合筛选条件的成员（与当前页预览的过滤口径一致）
-            let toAdd = rawAll;
-            if (hasExtraSearchFilter()) {
-                const filters = normalizeSearchFilters(getSearchFiltersFromUI());
-                const res = await computeFilteredItems(rawAll, filters, seriesState.kind, () => false);
-                operation.assertCurrent();
-                lease.assertCurrent();
-                if (requestSeq !== seriesState.requestSeq) return;
-                if (res) toAdd = res.filtered;
-            }
-            const result = addSeriesItemsToQueue(toAdd, 0);
-            setStatus(
-                {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: result},
-                result.added > 0 ? 'success' : 'info'
-            );
-            renderSeriesResults();
-        } catch (e) {
-            if (!operation.isCurrent() || requestSeq !== seriesState.requestSeq || !lease.isCurrent()) return;
-            setStatus({key: 'status.series-load-failed', fallback: '加载失败：{message}', args: {message: e.message}}, 'error');
-        } finally {
-            if (!operation.isCurrent() || requestSeq !== seriesState.requestSeq || !lease.isCurrent()) return;
-            updateSeriesQueueButtons();
-        }
+        return window.PixivBatch.packets.whole();
     }

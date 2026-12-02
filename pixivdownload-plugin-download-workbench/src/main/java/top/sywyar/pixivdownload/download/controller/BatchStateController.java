@@ -50,6 +50,12 @@ public class BatchStateController {
     public void loadState() throws IOException {
         if (Files.exists(stateFile)) {
             cachedState = Files.readString(stateFile, StandardCharsets.UTF_8);
+            var saved = JsonMapper.shared().readTree(cachedState);
+            if (saved instanceof tools.jackson.databind.node.ObjectNode object && object.has("pixiv_batch_queue")) {
+                object.remove("pixiv_batch_queue");
+                writeState(object.toString());
+                log.info("Removed legacy browser download queue from workbench state");
+            }
             log.info("Loaded batch state from {}", stateFile);
         }
         migrateAcquisitionDefault();
@@ -91,7 +97,13 @@ public class BatchStateController {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(
                     "error.request.param.invalid", messages.get("error.request.param.invalid")));
         }
-        String state = request.getState().toString();
+        var preferences = (tools.jackson.databind.node.ObjectNode) request.getState();
+        preferences.remove("pixiv_batch_queue");
+        writeState(preferences.toString());
+        return ResponseEntity.ok().build();
+    }
+
+    private void writeState(String state) throws IOException {
         Files.createDirectories(stateFile.getParent());
         Path temporary = Files.createTempFile(stateFile.getParent(), "batch-state-", ".tmp");
         try {
@@ -105,6 +117,5 @@ public class BatchStateController {
         } finally {
             Files.deleteIfExists(temporary);
         }
-        return ResponseEntity.ok().build();
     }
 }

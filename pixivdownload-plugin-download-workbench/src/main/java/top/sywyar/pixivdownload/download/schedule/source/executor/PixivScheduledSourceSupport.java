@@ -225,8 +225,9 @@ public final class PixivScheduledSourceSupport {
             String searchMode = source.path("sMode").asString(SOURCE_S_MODE);
             int maxPages = source.path("maxPages").asInt(SOURCE_MAX_PAGES);
             String workType = workType(definition);
+            int firstPage = source.path("startPage").asInt(1);
             SearchPageLoader pages = page -> fetchService.fetchSearchPage(definition.snapshot().novel(),
-                    word, order, mode, searchMode, page, cookie);
+                    word, order, mode, searchMode, Math.addExact(firstPage, page - 1), cookie);
             long defaultInterval = discoveryMode == SearchMode.FULL ? SEARCH_FIXED_PAGE_DELAY_MS : searchPageDelayMillis;
             Integer configuredInterval = definition.snapshot().download().pageDelayMs();
             long interval = configuredInterval == null ? defaultInterval : configuredInterval;
@@ -530,7 +531,8 @@ public final class PixivScheduledSourceSupport {
     }
 
     private boolean alreadyCompleted(ParsedDefinition definition, ScheduledWork work) {
-        return localWorkLookup.isAlreadyCompleted(work.key(), definition.snapshot().download());
+        return definition.snapshot().download().skipHistory()
+                && localWorkLookup.isAlreadyCompleted(work.key(), definition.snapshot().download());
     }
 
     private ScheduledWork createWork(String workType, String id) {

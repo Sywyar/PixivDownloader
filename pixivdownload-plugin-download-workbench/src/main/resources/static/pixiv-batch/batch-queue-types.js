@@ -165,7 +165,7 @@ window.PixivBatch.queueTypes = (function () {
             }
             return normalizedQueueTags(value);
         } catch (e) {
-            console.warn('[queueTypes] 队列类型标签贡献失败：', type, e);
+            console.warn('[queueTypes] Queue type label provider failed:', type, e);
             return EMPTY_QUEUE_TAGS;
         }
     }
@@ -185,7 +185,7 @@ window.PixivBatch.queueTypes = (function () {
             return normalizedQueueLiveStatus(value);
         } catch (e) {
             // 插件异常对象可能夹带私有运行态；只记录 owner 类型，不把异常内容泄漏到浏览器控制台。
-            console.warn('[queueTypes] 队列类型实时状态贡献失败：', type);
+            console.warn('[queueTypes] Queue type live status provider failed:', type);
             return null;
         }
     }
@@ -281,7 +281,7 @@ window.PixivBatch.queueTypes = (function () {
             try {
                 if (candidate.accepts(requested)) matches.push(candidate.type);
             } catch (e) {
-                console.warn('[queue-types] 取得模式选择钩子失败：', candidate.type, e);
+                console.warn('[queue-types] Acquisition mode selection failed:', candidate.type, e);
             }
         });
         if (matches.length === 1) return matches[0];
@@ -380,14 +380,14 @@ window.PixivBatch.queueTypes = (function () {
     }
 
     function canCancel(item) {
-        if (item && item.taskId) return window.PixivBatch.queueTasks?.canCancel(item) === true;
+        if (item?.packetId) return !!item.workKey;
         const type = text(item && item.kind);
         const entry = activeEntry(type);
         return !!entry && entry.descriptor.cancelSupported === true && cancelWorkKey(item) !== null;
     }
 
     async function cancel(item) {
-        if (item && item.taskId) return window.PixivBatch.queueTasks.cancel(item);
+        if (item?.packetId) return window.PixivBatch.packets.command('cancel', item);
         const type = text(item && item.kind);
         const entry = activeEntry(type);
         const workKey = cancelWorkKey(item);
@@ -456,7 +456,7 @@ window.PixivBatch.queueTypes = (function () {
             if (existing.displayNamespace !== candidate.displayNamespace
                 || existing.displayI18nKey !== candidate.displayI18nKey
                 || existing.order !== candidate.order) {
-                console.warn('[queueTypes] 同一数据来源的展示元数据不一致，保留先声明的元数据：', candidate.id);
+                console.warn('[queueTypes] Conflicting source presentation metadata, keeping the first declaration:', candidate.id);
             }
         });
         const sources = Array.from(byId.values()).map(source => {
@@ -563,7 +563,7 @@ window.PixivBatch.queueTypes = (function () {
                 liveStatus: rawLiveStatus
             });
         } catch (e) {
-            console.warn('[queueTypes] 计划队列项类型映射失败：', normalizedType, e);
+            console.warn('[queueTypes] Scheduled queue item mapping failed:', normalizedType, e);
             return fallback;
         }
     }
@@ -671,7 +671,7 @@ window.PixivBatch.queueTypes = (function () {
                     if (!byTarget.has(target)) byTarget.set(target, []);
                     byTarget.get(target).push(contribution);
                 } catch (e) {
-                    console.warn('[queueTypes] 下载页槽位贡献失败：', type, target, e);
+                    console.warn('[queueTypes] Download slot provider failed:', type, target, e);
                 }
             });
         });
@@ -722,11 +722,11 @@ window.PixivBatch.queueTypes = (function () {
         if (!record) return;
         record.anchors.forEach(anchor => {
             if (anchor.app) {
-                try { anchor.app.unmount(); } catch (e) { console.warn('[queueTypes] Vue 槽位卸载失败：', e); }
+                try { anchor.app.unmount(); } catch (e) { console.warn('[queueTypes] Vue slot unmount failed:', e); }
                 anchor.app = null;
             }
             (anchor.cleanups || []).splice(0).reverse().forEach(cleanup => {
-                try { cleanup(); } catch (e) { console.warn('[queueTypes] 命令式槽位清理失败：', e); }
+                try { cleanup(); } catch (e) { console.warn('[queueTypes] Imperative slot cleanup failed:', e); }
             });
             clearSlotHost(anchor.host);
         });
@@ -799,7 +799,7 @@ window.PixivBatch.queueTypes = (function () {
                 return true;
             }
         } catch (e) {
-            console.warn('[queueTypes] 命令式槽位贡献挂载失败：', e);
+            console.warn('[queueTypes] Imperative slot mount failed:', e);
         }
         return false;
     }
@@ -873,7 +873,7 @@ window.PixivBatch.queueTypes = (function () {
             .then(() => renderSlotsNow(snapshot, sequence));
         // 后续渲染必须等前一次迟到 mount 完成清理，避免旧 app 卸载清空新 publication 的共享 host。
         slotRenderTail = queued.catch(error => {
-            console.warn('[queueTypes] 下载页槽位渲染失败：', error);
+            console.warn('[queueTypes] Download slot render failed:', error);
         });
         return queued;
     }

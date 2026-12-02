@@ -19,7 +19,7 @@ function saveSettings() {
     window.PixivDownloadProfiles?.refresh();
     if (scheduleState.editing) return;
     // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
-    const {collectionId, ...persisted} = state.settings;
+    const {collectionId, concurrent, interval, ...persisted} = state.settings;
     storeSet('pixiv_batch_settings', JSON.stringify(persisted));
 }
 
@@ -29,6 +29,8 @@ function loadSettings() {
         if (raw) {
             const parsed = JSON.parse(raw);
             delete parsed.collectionId;
+            delete parsed.concurrent;
+            delete parsed.interval;
             Object.assign(state.settings, parsed);
         }
     } catch {
@@ -287,8 +289,8 @@ function buildSettingsDrawerBody() {
     pace.appendChild(settingsRow(
         bt('settings.work-interval', '作品间隔'),
         numberWithUnit(s.interval, s.intervalUnit,
-            v => { s.interval = v; saveSettings(); },
-            (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); })
+            v => { s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); },
+            (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); })
     ));
     pace.appendChild(settingsRow(
         bt('settings.image-interval', '图片间隔'),
@@ -323,7 +325,7 @@ function buildSettingsDrawerBody() {
     concurrentInput.addEventListener('change', () => {
         s.concurrent = Math.max(1, parseInt(concurrentInput.value, 10) || 1);
         saveSettings();
-        if (!scheduleState.editing && state.isRunning) ensureWorkers();
+        if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs());
     });
     pace.appendChild(settingsRow(bt('settings.concurrent', '最大并发数'), concurrentInput));
 

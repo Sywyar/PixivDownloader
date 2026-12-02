@@ -99,7 +99,7 @@
             return normalizeQueueDataSource(
                 queueTypes.dataSourceForType(kind, queueAcquisitionMode(source)));
         } catch (e) {
-            console.warn('[queue] 队列数据来源解析失败：', kind, e);
+            console.warn('[queue] Queue source resolution failed:', kind, e);
             return null;
         }
     }
@@ -132,57 +132,6 @@
         if (mode === legacyMode) return SINGLE_IMPORT_MODE;
         if (mode === legacyMode + '-novel') return SINGLE_IMPORT_NOVEL_SOURCE;
         return mode;
-    }
-
-    function actionOutcomePart(action, labels) {
-        if (!action) return '';
-        const status = String(action.status || '').toLowerCase();
-        const reason = action.message ? String(action.message) : '';
-        let text = labels.unknown;
-        if (status === 'success') text = labels.success;
-        else if (status === 'failed') text = labels.failed;
-        else if (status === 'skipped') text = labels.skipped;
-        else if (status === 'exists') text = labels.exists;
-
-        if (reason && status !== 'success' && status !== 'exists') {
-            text = text + punct('colon') + reason;
-        }
-        const tone = status === 'success' || status === 'exists'
-            ? 'success'
-            : status === 'failed' || status === 'skipped'
-                ? 'error'
-                : 'warning';
-        return {text, tone};
-    }
-
-    function postDownloadOutcomeParts(data) {
-        const parts = [];
-        if (data && data.bookmarkResult) {
-            parts.push(actionOutcomePart(data.bookmarkResult, {
-                success: bt('queue.outcome.pixiv-bookmark.success', 'Pixiv 收藏成功'),
-                failed: bt('queue.outcome.pixiv-bookmark.failed', 'Pixiv 收藏失败'),
-                skipped: bt('queue.outcome.pixiv-bookmark.skipped', 'Pixiv 收藏跳过'),
-                exists: bt('queue.outcome.pixiv-bookmark.exists', 'Pixiv 已收藏'),
-                unknown: bt('queue.outcome.pixiv-bookmark.unknown', 'Pixiv 收藏状态未知')
-            }));
-        }
-        if (data && data.collectionResult) {
-            parts.push(actionOutcomePart(data.collectionResult, {
-                success: bt('queue.outcome.collection.success', '加入收藏夹成功'),
-                failed: bt('queue.outcome.collection.failed', '加入收藏夹失败'),
-                skipped: bt('queue.outcome.collection.skipped', '收藏夹加入跳过'),
-                exists: bt('queue.outcome.collection.exists', '已在收藏夹中'),
-                unknown: bt('queue.outcome.collection.unknown', '收藏夹状态未知')
-            }));
-        }
-        return parts.filter(Boolean);
-    }
-
-    function appendPostDownloadOutcome(base, data) {
-        const parts = postDownloadOutcomeParts(data);
-        if (!parts.length) return base;
-        const sep = punct('semicolon');
-        return base + sep + parts.map(p => p.text).join(sep);
     }
 
     function buildPostDownloadMessageParts(base, baseTone, data) {
@@ -483,7 +432,7 @@
                 reprocessExisting: result.reprocessExisting === true && changed
             };
         } catch (e) {
-            console.warn('[queue] 队列类型数据合并失败：', kind, e);
+            console.warn('[queue] Queue type data merge failed:', kind, e);
             return {typeData: fallback, keepExisting: false, changed: false, reprocessExisting: false};
         }
     }
@@ -533,7 +482,6 @@
             existingItem.startTime = null;
             existingItem.endTime = null;
             requeued = true;
-            if (state.isRunning && typeof ensureWorkers === 'function') ensureWorkers();
         }
         return Object.assign({}, result, {requeued});
     }

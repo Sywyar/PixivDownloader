@@ -72,6 +72,19 @@ class BatchStateControllerTest {
     }
 
     @Test
+    void migratesOnlyTheObsoleteQueueAndRejectsItOnSubsequentSaves() throws Exception {
+        Path file = directory.resolve("batch_state.json");
+        Files.writeString(file, "{\"pixiv_batch_queue\":\"old\",\"pixiv_mode\":\"user\"}", StandardCharsets.UTF_8);
+        var controller = controller(file);
+        controller.loadState();
+        assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"user\"}");
+        controller.saveState(request("{\"pixiv_batch_queue\":[],\"pixiv_mode\":\"series\"}"));
+        controller.loadState();
+        assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"series\"}");
+        assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(state(controller));
+    }
+
+    @Test
     @DisplayName("父路径不可写时传播失败，查询不发布未保存的状态")
     void failedDirectoryCreationDoesNotPublishCache() throws Exception {
         Path blocker = directory.resolve("blocked");

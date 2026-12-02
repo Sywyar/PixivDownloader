@@ -10,7 +10,6 @@ window.PixivBatch.queueTypes.registerModule(async function (context) {
     });
     for (const moduleUrl of [
         './novel-queue-acquisition.js',
-        './novel-queue-download.js',
         './novel-queue-search.js',
         './novel-queue-view.js'
     ]) {

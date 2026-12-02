@@ -44,7 +44,7 @@ function previewContext(localStorage) {
     return {context, root};
 }
 
-test('User 单张卡片及跨页选择入队保存目标用户名，切换页面不会改成作者或新用户', () => {
+test('User 单张卡片及跨页选择入队保存目标用户名，切换页面不会改成作者或新用户', async () => {
     const {context, root} = previewContext();
     const stage = context.document.createElement('div');
     stage.id = 'abUserStage'; root.appendChild(stage);
@@ -72,7 +72,13 @@ test('User 单张卡片及跨页选择入队保存目标用户名，切换页面
         context.userState.page++;
         stage.children.slice().forEach(child => stage.removeChild(child));
     }
-    context.enqueueSelectedWorks();
+    context.PixivBatch = {packets: {enqueue: async items => {
+        context.state.queue.push(...items);
+        return items.length;
+    }}};
+    context.addItemsToQueue = (ids, meta, source, username) => context.PixivBatch.packets.enqueue(
+        meta.map((item, index) => ({...item, id: ids[index], source, username})));
+    await context.enqueueSelectedWorks();
     assert.equal(context.state.queue.length, 2);
     assert.ok(context.state.queue.every(item => item.username === 'Target user' && item.authorName === 'Work author'));
     context.userState.items = [{id: '44', kind: 'illust', userId: '99', userName: 'Another author'}];
@@ -123,7 +129,7 @@ test('入队提示跟随真实队列状态，小说卡片保留元数据和可�
     assert.match(details, /tag-a/);
     context.queueHas = () => true;
     context.syncAllResultsQueueState();
-    assert.notEqual(enqueue.title, enqueueLabel);
+    assert.equal(enqueue.title, enqueueLabel);
     assert.equal(enqueue.title, enqueue.getAttribute('aria-label'));
     assert.equal(enqueue.getAttribute('aria-pressed'), 'true');
     context.queueHas = () => false;
@@ -175,17 +181,15 @@ test('已知总页数可跳页，非法页码不请求，游标分页只允许�
     assert.equal(context.paginationBar({page: 2, hasNext: true, onPage() {}}).querySelector('.ab-page-jump'), null);
 });
 
-test('操作模式切换不提交选择，直接模式的复选框与卡片均切换入队且跟随真实结果', () => {
+test('操作模式切换不提交选择，直接模式的复选框与卡片每次提交一个 Packet', async () => {
     const {context, root} = previewContext();
     const queued = new Set();
     const added = [];
     const notices = [];
     let accept = true;
-    let removable = true;
     context.queueHas = id => queued.has(id);
     context.normalizeAuthorId = id => id || null;
     context.abToast = (level, message) => notices.push({level, message});
-    context.removeFromQueue = id => removable && queued.delete(id);
     context.addItemsToQueue = (ids, metadata) => {
         if (!accept) return 0;
         ids.forEach(id => queued.add(id));
@@ -221,40 +225,29 @@ test('操作模式切换不提交选择，直接模式的复选框与卡片均�
     assert.ok(cards.every(card => card.querySelector('.ab-work-enqueue').hidden));
     choose(cards[1]);
     click(cards[2]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([...queued], ['2', 'n3']);
     assert.equal(added[1].kind, 'novel');
     assert.equal(added[1].seriesOrder, 3);
     assert.equal(cards[2].querySelector('.ab-work-select').checked, true);
-    assert.equal(cards[2].querySelector('.ab-work-select').disabled, false);
-    assert.match(cards[2].querySelector('.ab-work-select').title, /queue\.remove/);
-    click(cards[2]);
-    assert.deepEqual([...queued], ['2'], '再次点击卡片移出队列');
-    assert.equal(cards[2].querySelector('.ab-work-select').checked, false);
     assert.match(cards[2].querySelector('.ab-work-select').title, /card\.enqueue/);
     choose(cards[2]);
-    assert.equal(queued.has('n3'), true);
-    choose(cards[2]);
-    assert.equal(queued.has('n3'), false, '再次点击复选框移出队列');
-    assert.equal(cards[2].querySelector('.ab-work-select').checked, false);
-    removable = false;
-    click(cards[1]);
-    assert.equal(queued.has('2'), true);
-    assert.equal(cards[1].querySelector('.ab-work-select').checked, true, '拒绝移除时恢复勾选');
-    choose(cards[1]);
-    assert.equal(queued.has('2'), true);
-    assert.equal(cards[1].querySelector('.ab-work-select').checked, true);
-    assert.equal(notices.at(-1).level, 'warning');
+    click(cards[2]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(added.map(item => item.id), ['2', 'n3', 'n3', 'n3']);
     cards[2].dispatchEvent({type: 'click', target: cards[2].querySelector('summary')});
-    assert.equal(queued.has('n3'), false, '展开作品详情不触发入队');
+    assert.equal(added.length, 4, '展开详情不提交 Packet');
     accept = false;
-    choose(cards[2]);
-    assert.equal(cards[2].querySelector('.ab-work-select').checked, false, '入队失败不假报勾选成功');
+    choose(cards[0]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cards[0].querySelector('.ab-work-select').checked, false);
+    assert.equal(notices.filter(note => note.level === 'success').length, 4);
     const nextPage = context.workCard({id: '4'});
     assert.equal(nextPage.querySelector('.ab-work-enqueue').hidden, true);
     click(modes[0]);
     assert.equal(root.querySelector('#abSelectionBar').hidden, false);
     assert.equal(cards[0].querySelector('.ab-work-select').checked, true);
-    assert.equal(cards[1].querySelector('.ab-work-select').disabled, true, '批量模式仍禁止重复选择已入队作品');
+    assert.equal(cards[1].querySelector('.ab-work-select').disabled, false, '作品可随另一次入队动作重新选择');
     assert.equal(cards[1].querySelector('.ab-work-enqueue').hidden, false);
 });
 

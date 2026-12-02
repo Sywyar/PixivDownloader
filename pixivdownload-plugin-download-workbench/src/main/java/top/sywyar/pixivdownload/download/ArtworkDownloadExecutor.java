@@ -242,6 +242,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         Set<Integer> selected = other.getSelectedPages();
         int requestedCount = selected.isEmpty() ? imageUrls.size() : selected.size();
         DownloadStatus status = new DownloadStatus(artworkId, title, requestedCount, userUuid);
+        status.setScheduleRunIdentity(other.getScheduleRunIdentity());
         java.util.function.IntConsumer recordPages = completed -> {
             status.setDownloadedCount(completed);
             if (requestedCount > 0) downloadLifecycle.reportProgress(attempt, task,
@@ -254,7 +255,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             presentationAttributes.put("illustType", Integer.toString(other.getIllustType()));
         }
         status.setPresentationAttributes(Map.copyOf(presentationAttributes));
-        String statusKey = statusKey(artworkId, userUuid);
+        String statusKey = other.getScheduleRunIdentity() == null ? statusKey(artworkId, userUuid)
+                : scheduleStatusKey(artworkId, other.getScheduleRunIdentity());
         task.onCancellation(() -> cancelTrackedStatus(status));
         if (!task.publishIfActive(() -> downloadStatusMap.put(statusKey, status))) {
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.CANCELLED));
@@ -885,6 +887,15 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
     // 获取下载状态
     public DownloadStatus getDownloadStatus(Long artworkId) {
         return findAnyStatus(artworkId);
+    }
+
+    @Override
+    public DownloadStatus getScheduleStatus(Long artworkId, String runIdentity) {
+        return downloadStatusMap.get(scheduleStatusKey(artworkId, runIdentity));
+    }
+
+    private String scheduleStatusKey(Long artworkId, String runIdentity) {
+        return "scheduler:" + artworkId + ":" + runIdentity;
     }
 
     public DownloadStatus getDownloadStatus(Long artworkId, String ownerUuid, boolean admin) {

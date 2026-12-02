@@ -81,7 +81,9 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                        @Schema(types = {"string", "null"}) String programPermission,
                        @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable String field,
                        @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable String reason, int run,
-                       long createdTime, int total, long completed, long skipped, long failed) {}
+                       @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable String runIdentity,
+                       long createdTime, int total, long completed, long skipped, long failed,
+                       long active, long pending, Map<String, Long> completedByType) {}
     public record Queue(boolean paused, PacketStore.Settings settings, int offset, int total, List<View> packets) {}
     public synchronized Queue queue(int offset, int limit, ProgramIdentity program) {
         load();
@@ -772,8 +774,9 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     private static boolean active(Batch batch) { return batch.runs.get(batch.taskId) != null; }
     private static View view(Batch batch) {
         var counts = batch.counts();
-        return new View(batch.id, batch.request.name(), batch.request.sourceType(), batch.state, batch.code, batch.retryAfterMillis, batch.programPermission, batch.field, batch.reason, batch.run, batch.created,
-                counts.total(), counts.completed(), counts.skipped(), counts.failed());
+        return new View(batch.id, batch.request.name(), batch.request.sourceType(), batch.state, batch.code, batch.retryAfterMillis, batch.programPermission, batch.field, batch.reason, batch.run,
+                batch.run == 0 || batch.taskId == 0 ? null : Long.toString(batch.taskId), batch.created,
+                counts.total(), counts.completed(), counts.skipped(), counts.failed(), counts.active(), counts.pending(), counts.completedByType());
     }
 
     private void load() {
@@ -802,7 +805,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             b.field = h.field(); b.reason = h.reason(); b.restored = true;
             b.memoryMissing = h.memoryCredential() && b.state != State.COMPLETED;
             if (b.memoryMissing && b.state != State.CANCELLED) { b.state = State.SUSPENDED; b.code = "batch.credentials-required"; }
-            b.storedCounts = BatchWorkLedger.storedCounts(store.counts(b.id));
+            b.storedCounts = BatchWorkLedger.storedCounts(store.counts(b.id), store.completedByType(b.id));
             packets.put(b.id, b);
             store.save(b.header());
         }
@@ -848,7 +851,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         ProgramIdentity program;
         final ScheduleRunState runs = new ScheduleRunState();
         BatchWorkLedger ledger;
-        BatchWorkLedger.Counts storedCounts = new BatchWorkLedger.Counts(0, 0, 0, 0, 0);
+        BatchWorkLedger.Counts storedCounts = BatchWorkLedger.storedCounts(Map.of(), Map.of());
         long position, taskId, credentialRevision;
         String schema, packageId, policyOwner, policyId, fixedAccount;
         int version;

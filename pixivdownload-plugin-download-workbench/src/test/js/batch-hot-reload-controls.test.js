@@ -247,7 +247,7 @@ ok('AI setting reload 后 input 仍触发 autosave', autosaves === 2);
     assert.equal(h.state.results.length, 0);
     assert.equal(elements['search-mode-actions'].style.display, 'none');
     assert.equal(elements['batch-mode-actions'].style.display, '');
-    assert.equal(elements['btn-batch-add-all'].disabled, true);
+    assert.equal(elements['btn-batch-add-page'].disabled, true);
     ok('搜索子模式替换标签后仍响应嵌套点击，同值重复点击不保存',
         switcher.labels[1].input.checked && !switcher.labels[0].input.checked);
 }
@@ -313,12 +313,12 @@ ok('AI setting reload 后 input 仍触发 autosave', autosaves === 2);
         && elements['user-pagination'].style.display === 'none'
         && elements['user-pagination'].innerHTML === '');
     ok('真实 user reconcile 禁用旧预览入队按钮',
-        elements['btn-user-add-page'].disabled && elements['btn-user-add-all'].disabled);
+        elements['btn-user-add-page'].disabled);
     h.state.items = [{id: 'B-1'}];
     h.state.allIds = ['B-1'];
     h.sandbox.updateUserQueueButtons();
     ok('publication B 新结果可重新启用 user 入队按钮',
-        !elements['btn-user-add-page'].disabled && !elements['btn-user-add-all'].disabled);
+        !elements['btn-user-add-page'].disabled);
 }
 
 {
@@ -369,13 +369,12 @@ ok('AI setting reload 后 input 仍触发 autosave', autosaves === 2);
         && elements['search-pagination'].style.display === 'none'
         && elements['search-pagination'].innerHTML === '');
     ok('真实 search reconcile 禁用旧预览入队按钮',
-        elements['btn-add-all'].disabled
-        && elements['btn-batch-add-page'].disabled && elements['btn-batch-add-all'].disabled);
+        elements['btn-batch-add-page'].disabled);
     h.state.submode = 'batch';
     h.state.results = [{id: 'B-1'}];
     h.sandbox.updateBatchQueueButtons();
     ok('publication B 新结果可重新启用 search 入队按钮',
-        !elements['btn-batch-add-page'].disabled && !elements['btn-batch-add-all'].disabled);
+        !elements['btn-batch-add-page'].disabled);
 }
 
 {
@@ -670,12 +669,12 @@ ok('AI setting reload 后 input 仍触发 autosave', autosaves === 2);
         && elements['series-pagination'].style.display === 'none'
         && elements['series-pagination'].innerHTML === '');
     ok('真实 series reconcile 禁用旧预览入队按钮',
-        elements['btn-series-add-page'].disabled && elements['btn-series-add-all'].disabled);
+        elements['btn-series-add-page'].disabled);
     h.state.seriesId = 'B-88';
     h.state.items = [{id: 'B-1'}];
     h.sandbox.updateSeriesQueueButtons();
     ok('publication B 新结果可重新启用 series 入队按钮',
-        !elements['btn-series-add-page'].disabled && !elements['btn-series-add-all'].disabled);
+        !elements['btn-series-add-page'].disabled);
 
 }
 
@@ -1009,3 +1008,35 @@ ok('类型变更事件只重绘 UI，不再请求 manifest', manifestRequests.le
     console.error(error && error.stack ? error.stack : error);
     process.exit(1);
 });
+
+
+{
+    const controls = new Map();
+    const ids = ['search-word', 'btn-add-all', 'btn-batch-add-all', 'user-id-input', 'btn-user-add-all', 'series-input-url', 'btn-series-add-all'];
+    for (const id of ids) controls.set(id, {value: '', disabled: true});
+    const listeners = {};
+    let active = false;
+    const scope = {state: {mode: 'search'}, QUICK_FETCH_MODE: 'quick-fetch', parseSeriesInput: () => null,
+        document: {addEventListener: (name, listener) => { listeners[name] = listener; },
+            getElementById: id => controls.get(id)},
+        window: {PixivBatch: {scheduleSources: {previewForMode: () => active ? {sourceType: 'fixture'} : null}}}};
+    vm.createContext(scope);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../main/resources/static/pixiv-batch/modes/schedule-core.js'), 'utf8'), scope);
+    for (const [mode, input, ...buttons] of [
+        ['search', 'search-word', 'btn-add-all', 'btn-batch-add-all'],
+        ['user', 'user-id-input', 'btn-user-add-all'], ['series', 'series-input-url', 'btn-series-add-all']
+    ]) {
+        scope.state.mode = mode;
+        active = true;
+        controls.get(input).value = 'source input';
+        listeners.input({target: {id: input}});
+        assert.ok(buttons.every(id => !controls.get(id).disabled));
+        active = false;
+        scope.updateWholeSourceControls();
+        assert.ok(buttons.every(id => controls.get(id).disabled));
+        active = true;
+        controls.get(input).value = ' ';
+        listeners.input({target: {id: input}});
+        assert.ok(buttons.every(id => controls.get(id).disabled));
+    }
+}

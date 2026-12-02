@@ -691,7 +691,7 @@
             const queueKey = scheduleQueueItemKey(q);
             if (handlers[queueKey]) return; // 已注册
             const fn = data => {
-                if (scheduleSseHandlers[id] !== handlers) return;
+                if (scheduleSseHandlers[id] !== handlers || data.scheduleRunIdentity && data.scheduleRunIdentity !== String(id)) return;
                 const eventWorkType = data && data.workType != null
                     ? String(data.workType).trim() : '';
                 const eventQueueKey = eventWorkType

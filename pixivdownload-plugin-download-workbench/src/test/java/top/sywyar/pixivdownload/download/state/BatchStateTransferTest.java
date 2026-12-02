@@ -27,13 +27,10 @@ class BatchStateTransferTest {
                 "old-process-id", "not-state", "stale", "private");
         var document = json.readTree(exported);
         assertThat(json.readTree(document.path("pixiv_batch_settings").stringValue()).path("autoStartOnEnqueue").booleanValue()).isFalse();
-        var queue = json.readTree(document.path("pixiv_batch_queue").stringValue());
-        assertThat(queue.path("isPaused").booleanValue()).isTrue();
-        assertThat(queue.path("queue").size()).isEqualTo(2);
-        assertThat(queue.path("queue").get(0).path("status").stringValue()).isEqualTo("idle");
-        assertThat(queue.path("queue").get(1).path("status").stringValue()).isEqualTo("completed");
-        byte[] restored = copy(new String(exported, StandardCharsets.UTF_8), "{\"pixiv_cookie\":\"target-secret\",\"local\":7}", true);
+        assertThat(document.has("pixiv_batch_queue")).isFalse();
+        byte[] restored = copy(new String(exported, StandardCharsets.UTF_8), "{\"pixiv_cookie\":\"target-secret\",\"local\":7,\"pixiv_batch_queue\":\"obsolete\"}", true);
         assertThat(json.readTree(restored).path("pixiv_cookie").stringValue()).isEqualTo("target-secret");
+        assertThat(json.readTree(restored).has("pixiv_batch_queue")).isFalse();
         assertThat(json.readTree(restored).path("local").intValue()).isEqualTo(7);
         assertThat(copy(new String(exported, StandardCharsets.UTF_8), null, false)).isEqualTo(exported);
     }
@@ -42,7 +39,7 @@ class BatchStateTransferTest {
     void rejectsInvalidStateAndIncludesOnlyChosenCredentials() throws Exception {
         assertThat(new String(copy("{\"pixiv_cookie\":\"chosen-secret\"}", null, true), StandardCharsets.UTF_8))
                 .contains("chosen-secret");
-        assertThatThrownBy(() -> copy("{\"pixiv_batch_queue\":\"bad-json\"}", null, false)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> copy("{\"pixiv_batch_settings\":\"bad-json\"}", null, false)).isInstanceOf(IOException.class);
         assertThatThrownBy(() -> copy("{\"a\":1,\"a\":2}", null, false)).isInstanceOf(IOException.class);
         assertThatThrownBy(() -> copy(" ".repeat(8 * 1024 * 1024 + 1), null, false)).isInstanceOf(IOException.class);
     }

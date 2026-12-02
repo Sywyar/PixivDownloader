@@ -56,11 +56,11 @@ function runtime(variant, loadCore = false) {
         handleStart() {}, handlePause() {}, handleRetry() {}, handleClear() {},
         applyCookieHint() {}, syncCookieToggleLabel() {},
         setStatus() {}, updateAdminPackButton() {}, isAdmin: true, updateAuthButtons() {}, renderAuthButton() {},
-        PixivBatch: {}, PixivBatchAlt: {state: {}, queue: {}}
+        PixivBatch: {}, PixivBatchAlt: {state: {}, queue: {}, engine: {}}
     });
     context.window = context;
     const run = code => vm.runInContext(code, context);
-    run("let state = {queue: []};");
+    run("let state = {queue: []}; PixivBatch.packets = {allWorks: async () => state.queue, renderPanel() {}};");
     if (!loadCore) run("const BASE = '';");
     const html = fs.readFileSync(path.join(resources, variant === 'alt' ? 'pixiv-batch-alt.html' : 'pixiv-batch.html'), 'utf8');
     const names = ['batch-archive.js', 'queue-display.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-engine.js', 'batch-admin-archive.js'];
@@ -138,6 +138,7 @@ for (const variant of ['classic', 'alt']) {
             {id:'35',kind:'illust',status:'skipped'}
         ];`);
         const packing = r.context.triggerAdminPack();
+        await flush();
         assert.equal(r.requests.length, 1);
         assert.equal(r.requests[0].url, '/api/archive/pack-artworks');
         assert.equal(r.requests[0].options.method, 'POST');
@@ -158,6 +159,7 @@ for (const variant of ['classic', 'alt']) {
         r.run("state.queue = [{id:'31',kind:'novel',status:'completed'}," +
             "{id:'32',kind:'plugin-work',status:'completed'}, {id:'33',kind:'illust',status:'failed'}];");
         const packing = r.context.triggerAdminPack();
+        await flush();
         if (r.requests.length) r.requests[0].resolve({status:204});
         await packing;
         assert.equal(r.requests.length, 0);
@@ -172,6 +174,7 @@ for (const variant of ['classic', 'alt']) {
             r.context.updateAdminPackButton = r.context.updateButtonsState = () => refreshed++;
             r.run("state.queue = [{id:'31',kind:'illust',status:'completed'}];");
             const packing = r.context.triggerAdminPack();
+        await flush();
             if (failure === 'network') r.requests[0].reject(new Error('offline'));
             else r.requests[0].resolve({
                 status: failure === 'unauthorized' ? 401 : failure === 'missing' ? 204 : 500,

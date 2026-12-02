@@ -91,8 +91,8 @@
     }
 
     function sanitizeBehavior(descriptor, backend, activation, moduleScope, publishedSlotTargets) {
-        if (!isPlainObject(descriptor) || typeof descriptor.process !== 'function') {
-            throw new Error('queue type module misses process(item)');
+        if (!isPlainObject(descriptor) || typeof descriptor.packetDefinition !== 'function' || !text(descriptor.packetSource)) {
+            throw new Error('queue type module requires packetSource and packetDefinition(items)');
         }
         const ownedFields = [
             'type', 'pluginId', 'ownerPluginId', 'packageId', 'pluginGeneration',
@@ -113,31 +113,6 @@
                 behavior[key] = descriptor[key];
             }
         });
-        const processSignals = new WeakMap();
-        behavior.process = function (item, queueSignal) {
-            let signal = moduleScope.controller.signal;
-            if (queueSignal) {
-                if (!processSignals.has(queueSignal)) {
-                    const controller = new AbortController();
-                    const moduleSignal = signal;
-                    const abort = () => {
-                        controller.abort();
-                        moduleSignal.removeEventListener('abort', abort);
-                        queueSignal.removeEventListener('abort', abort);
-                    };
-                    if (moduleSignal.aborted || queueSignal.aborted) abort();
-                    else {
-                        moduleSignal.addEventListener('abort', abort, {once: true});
-                        queueSignal.addEventListener('abort', abort, {once: true});
-                    }
-                    processSignals.set(queueSignal, controller.signal);
-                }
-                signal = processSignals.get(queueSignal);
-            }
-            const processContext = processInvocationContext(backend, activation, moduleScope, item, signal);
-            processContext.assertActive();
-            return descriptor.process.call(this, item, processContext);
-        };
         behavior.contractVersion = CONTRACT_VERSION;
         behavior.type = backend.type;
         behavior.owner = Object.freeze({
@@ -185,44 +160,6 @@
         behavior.filters = declaredContributionMap(descriptor.filters, backend.filters);
         behavior.settings = declaredContributionMap(descriptor.settings, backend.settings);
         return guardValue(behavior, activation, new Map());
-    }
-
-    function processInvocationContext(backend, activation, moduleScope, item, signal) {
-        const active = () => !signal.aborted && moduleScope.valid && isContextActive(activation);
-        const i18nNamespace = text(backend.i18nNamespace || backend.displayNamespace);
-        return Object.freeze({
-            type: backend.type,
-            signal,
-            isActive() { return active(); },
-            assertActive() {
-                if (!active()) throw staleQueueTypeError();
-            },
-            bindTask(taskId) {
-                if (!active()) throw staleQueueTypeError();
-                return window.PixivBatch.queueTasks.bind(item, taskId);
-            },
-            updateItem(patch) {
-                if (!active()) throw staleQueueTypeError();
-                if (!isPlainObject(patch)) throw new Error('queue item patch must be a plain object');
-                const normalized = Object.assign(Object.create(null), patch);
-                if (Object.prototype.hasOwnProperty.call(normalized, 'statusMessageKey')) {
-                    const key = text(normalized.statusMessageKey);
-                    if (!key) {
-                        normalized.statusMessageKey = null;
-                    } else {
-                        if (!i18nNamespace || !key.startsWith(i18nNamespace + ':')) {
-                            throw new Error('statusMessageKey must belong to the queue type i18n namespace');
-                        }
-                        normalized.statusMessageKey = key;
-                    }
-                }
-                const queue = window.PixivBatch && window.PixivBatch.queue;
-                if (!queue || typeof queue.commitQueueItemPatch !== 'function') {
-                    throw new Error('queue item patch bridge is unavailable');
-                }
-                return queue.commitQueueItemPatch(item, normalized);
-            }
-        });
     }
 
     function publishedTypeSlotTargets(manifest, backend) {
@@ -497,7 +434,7 @@
             if (typeof result === 'function') result();
             else if (result && typeof result.dispose === 'function') result.dispose();
         } catch (e) {
-            console.warn('[queueTypes] 过期 initializer 返回值清理失败：', label, e);
+            console.warn('[queueTypes] Stale initializer cleanup failed:', label, e);
         }
     }
 
@@ -566,7 +503,7 @@
 
             let settled = false;
             let loadTimer = setTimeout(() => {
-                console.warn('[queueTypes] 作品类型行为模块加载超时：', descriptor.moduleUrl);
+                console.warn('[queueTypes] Work type module load timed out:', descriptor.moduleUrl);
                 finish();
             }, SCRIPT_LOAD_TIMEOUT_MS);
             const finish = () => {
@@ -581,7 +518,7 @@
                 resolve();
             };
             script.onerror = () => {
-                console.warn('[queueTypes] 作品类型行为模块加载失败：', descriptor.moduleUrl);
+                console.warn('[queueTypes] Work type module load failed:', descriptor.moduleUrl);
                 finish();
             };
             script.onload = async () => {
@@ -593,7 +530,7 @@
                     return;
                 }
                 if (typeof load.initializer !== 'function') {
-                    console.warn('[queueTypes] 作品类型行为模块未登记 initializer：', descriptor.type, descriptor.moduleUrl);
+                    console.warn('[queueTypes] Work type module did not register an initializer:', descriptor.type, descriptor.moduleUrl);
                     finish();
                     return;
                 }
@@ -622,7 +559,7 @@
                 } catch (e) {
                     candidate.delete(descriptor.type);
                     module.fail();
-                    console.warn('[queueTypes] 作品类型行为模块初始化失败：', descriptor.type, e);
+                    console.warn('[queueTypes] Work type module initialization failed:', descriptor.type, e);
                 }
                 finish();
             };
@@ -635,7 +572,7 @@
         if (snapshot.activation) snapshot.activation.valid = false;
         try { snapshot.controller.abort(); } catch (e) { /* best effort */ }
         snapshot.disposers.splice(0).reverse().forEach(dispose => {
-            try { dispose(); } catch (e) { console.warn('[queueTypes] 作品类型模块清理失败：', e); }
+            try { dispose(); } catch (e) { console.warn('[queueTypes] Work type module cleanup failed:', e); }
         });
     }
 
@@ -758,7 +695,7 @@
             pendingLoads.set(token, load);
             let settled = false;
             let loadTimer = setTimeout(() => {
-                console.warn('[queueTypes] 下载页 UI 模块加载超时：', descriptor.moduleUrl);
+                console.warn('[queueTypes] Download UI module load timed out:', descriptor.moduleUrl);
                 finish();
             }, SCRIPT_LOAD_TIMEOUT_MS);
             const finish = () => {
@@ -773,7 +710,7 @@
                 resolve();
             };
             script.onerror = () => {
-                console.warn('[queueTypes] 下载页 UI 模块加载失败：', descriptor.moduleUrl);
+                console.warn('[queueTypes] Download UI module load failed:', descriptor.moduleUrl);
                 finish();
             };
             script.onload = async () => {
@@ -785,7 +722,7 @@
                     return;
                 }
                 if (typeof load.initializer !== 'function') {
-                    console.warn('[queueTypes] 下载页 UI 模块未登记 initializer：', descriptor.moduleUrl);
+                    console.warn('[queueTypes] Download UI module did not register an initializer:', descriptor.moduleUrl);
                     finish();
                     return;
                 }
@@ -803,7 +740,7 @@
                 } catch (e) {
                     activated.delete(descriptor.identity);
                     module.fail();
-                    console.warn('[queueTypes] 下载页 UI 模块初始化失败：', descriptor.moduleUrl, e);
+                    console.warn('[queueTypes] Download UI module initialization failed:', descriptor.moduleUrl, e);
                 }
                 finish();
             };
@@ -922,7 +859,7 @@
         try {
             return await refreshPromise;
         } catch (e) {
-            console.warn('[queueTypes] 拉取下载页扩展点失败：', e);
+            console.warn('[queueTypes] Download extension discovery failed:', e);
             return current;
         } finally {
             refreshPromise = null;
@@ -941,7 +878,7 @@
                             prefetchedData = data;
                             return data;
                         } catch (e) {
-                            console.warn('[queueTypes] 预取下载页扩展点失败：', e);
+                            console.warn('[queueTypes] Download extension prefetch failed:', e);
                             return null;
                         } finally {
                             prefetchPromise = null;

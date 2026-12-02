@@ -231,7 +231,8 @@ function subscribeScheduleQueue(task, entry) {
     const listeners = entry.listeners;
     eligible.forEach(item => {
         const listener = data => {
-            if (altScheduleQueues.get(task.id) !== entry || entry.listeners !== listeners) return;
+            if (altScheduleQueues.get(task.id) !== entry || entry.listeners !== listeners
+                    || data.scheduleRunIdentity && data.scheduleRunIdentity !== String(task.id)) return;
             const type = String(data.workType || '').trim();
             if (type ? runtime.queueKey(type, item.workId) !== item.queueKey
                 : identities.get(item.workId).size > 1) return;

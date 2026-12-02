@@ -243,7 +243,6 @@
         if (bookmarkFilterActive && needsBookmarkMeta && sourceItems.length) {
             document.getElementById('search-results-area').innerHTML =
                 `<div class="search-spinner"><span class="search-spinner-icon"></span>${esc(bt('status.search-reading-bookmarks', '读取当前页收藏数中...'))}</div>`;
-            document.getElementById('btn-add-all').disabled = true;
         }
 
         const result = await computeFilteredItems(sourceItems, filters, kind,
@@ -262,7 +261,6 @@
 
         renderSearchResults();
         renderSearchPagination();
-        document.getElementById('btn-add-all').disabled = searchState.results.length === 0;
         updateBatchQueueButtons();
 
         if (options.setStatus && searchState.currentWord) {

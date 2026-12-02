@@ -31,6 +31,7 @@ import top.sywyar.pixivdownload.download.schedule.snapshot.ScheduleWorkFilter;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -121,7 +122,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         }
         ScheduleTaskSnapshot snapshot = parseSnapshot(context);
         JsonNode item = snapshot.explicitItems().getOrDefault(id, snapshot.source());
-        boolean complete = localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download());
+        boolean complete = snapshot.download().skipHistory() && localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download());
         if (complete && !(snapshot.download().verifyFiles() && backfill.needsMetadata(artworkId))) {
             return ScheduledWorkResult.alreadyCompleted();
         }
@@ -232,6 +233,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         ScheduleTaskSnapshot.Download download = snapshot.download();
         DownloadRequest.Other other = new DownloadRequest.Other();
         other.setResolvedPageList(true);
+        other.setScheduleRunIdentity(Long.toString(context.task().taskId()));
         other.setSourceUploadDate(capture.uploadDate());
         var pages = new java.util.HashSet<Integer>();
         for (JsonNode page : item.path("pages")) {
@@ -292,10 +294,18 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK,
                     "pixiv.illust.download-failed");
         }
+        var completedAttributes = new LinkedHashMap<>(attributes);
+        var status = artworkDownloader.getScheduleStatus(artworkId, other.getScheduleRunIdentity());
+        if (status != null) {
+            completedAttributes.put("downloadedCount", Integer.toString(status.getDownloadedCount()));
+            completedAttributes.put("totalImages", Integer.toString(status.getTotalImages()));
+            if (status.getBookmarkResult() != null) completedAttributes.put("bookmarkStatus", status.getBookmarkResult().getStatus());
+            if (status.getCollectionResult() != null) completedAttributes.put("collectionStatus", status.getCollectionResult().getStatus());
+        }
         captureMetadata(artworkId, capture.body(), pagesBody);
         return new ScheduledWorkResult(
                 ScheduledWorkResult.Outcome.COMPLETED,
-                "pixiv.illust.completed", attributes);
+                "pixiv.illust.completed", completedAttributes);
     }
 
     @Override

@@ -37,12 +37,16 @@ public class DownloadStatusController {
 
     //获取作品下载状态
     @Operation(extensions = @Extension(properties = @ExtensionProperty(name = "x-program-alternative", value = "GET /api/download/tasks/{taskId}")))
+    @io.swagger.v3.oas.annotations.Parameter(name = "scheduleRunIdentity", in = io.swagger.v3.oas.annotations.enums.ParameterIn.QUERY,
+            schema = @io.swagger.v3.oas.annotations.media.Schema(type = "string", pattern = "[1-9][0-9]{0,18}"))
     @GetMapping("/download/status/{artworkId}")
     public ResponseEntity<DownloadStatusResponse> getDownloadStatus(@PathVariable Long artworkId,
                                                                     HttpServletRequest httpRequest) {
         RequestOwnerIdentity identity = requestOwnerIdentityResolver.resolve(httpRequest);
-        DownloadStatus status = identity.admin()
-                ? artworkDownloadExecutor.getDownloadStatus(artworkId)
+        String runIdentity = httpRequest.getParameter("scheduleRunIdentity");
+        DownloadStatus status;
+        if (runIdentity != null) status = identity.admin() ? artworkDownloadExecutor.getScheduleStatus(artworkId, runIdentity) : null;
+        else status = identity.admin() ? artworkDownloadExecutor.getDownloadStatus(artworkId)
                 : artworkDownloadExecutor.getDownloadStatus(artworkId, identity.ownerUuid(), false);
         if (status == null) {
             return ResponseEntity.ok(DownloadStatusResponse.builder()

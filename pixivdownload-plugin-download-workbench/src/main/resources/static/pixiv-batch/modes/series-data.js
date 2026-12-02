@@ -140,7 +140,7 @@
                 const r = acq.parseUrl ? acq.parseUrl(text) : null;
                 if (r) return Object.assign({type: acq.type, resolveSeriesId: acq.resolveSeriesId}, r);
             } catch (e) {
-                console.warn('[series] 系列输入解析钩子失败：', acq.type, e);
+                console.warn('[series] Series input parser failed:', acq.type, e);
             }
         }
         return null;
@@ -185,6 +185,7 @@
             : null;
         seriesState.ownerIdentity = seriesOwnerIdentity(seriesState.kind);
         seriesState.seriesId = null;
+        seriesState.resolvedInput = null;
         seriesState.seriesTitle = '';
         seriesState.seriesAuthorId = null;
         seriesState.seriesAuthorName = '';
@@ -387,9 +388,7 @@
 
     function updateSeriesQueueButtons(isLoading = false) {
         const pageBtn = document.getElementById('btn-series-add-page');
-        const allBtn = document.getElementById('btn-series-add-all');
         if (pageBtn) pageBtn.disabled = isLoading || seriesState.items.length === 0;
-        if (allBtn) allBtn.disabled = isLoading || !seriesState.seriesId || (seriesState.items.length === 0 && seriesState.allItems.length === 0);
     }
 
     async function loadSeriesPreviewPage(page, operation = null) {
@@ -470,6 +469,7 @@
             seriesState.kind = selectedKind;
             seriesState.ownerIdentity = seriesOwnerIdentity(selectedKind);
             seriesState.seriesId = seriesId;
+            seriesState.resolvedInput = {value: selection.input || '', kind: selectedKind, seriesId};
             seriesState.seriesTitle = parsed.seriesTitle || String(seriesId);
             initializeSeriesPageCursors();
             await loadSeriesPreviewPage(1, operation);
@@ -495,7 +495,7 @@
             setStatus({key: 'status.series-url-invalid', fallback: '请输入当前数据来源支持的系列、合集或关联作品 URL'}, 'error');
             return;
         }
-        return loadSeriesSelection(parsed.type, parsed);
+        return loadSeriesSelection(parsed.type, {...parsed, input: input.value.trim()});
     }
 
     // 系列预览的实时附加筛选：对当前页 rawItems 套同一套 matchSearchFilters，结果写回 items 再渲染。

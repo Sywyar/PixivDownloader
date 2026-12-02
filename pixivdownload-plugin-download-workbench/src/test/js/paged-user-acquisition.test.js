@@ -199,43 +199,15 @@ test('user 空态钩子获得 variant 上下文并替换通用文案', async () 
     assert.match(h.elements['user-results-area'].innerHTML, /status.user-no-artworks/);
 });
 
-test('user 单项与全部入队 meta 上下文均传递 variant', async () => {
-    const itemContexts = [];
-    const idContexts = [];
-    const acquisition = {
-        pageSize: 2,
-        queueId(item) { return String(item.id); },
-        cardId(index) { return `card-${index}`; },
-        render() {},
-        buildQueueMeta(item, context) {
-            itemContexts.push({item: item.id, context: {...context}});
-            return {id: item.id};
-        },
-        buildQueueMetaFromId(id, context) {
-            idContexts.push({id, context: {...context}});
-            return {id};
-        }
-    };
-    const h = userHarness(acquisition, () => {
-        throw new Error('legacy allIds fast path must not call fetch');
-    });
-    Object.assign(h.state, {
-        variant: 'demo-secondary',
-        pagedAcquisition: false,
-        allIds: ['1', '2'],
-        total: 2
-    });
-
-    h.buildMeta({id: 'single'});
-    await h.addAll();
-
-    const expected = {userId: 'user-1', username: 'User', variant: 'demo-secondary'};
-    assert.deepStrictEqual(itemContexts, [{item: 'single', context: expected}]);
-    assert.deepStrictEqual(idContexts, [
-        {id: '1', context: expected},
-        {id: '2', context: expected}
-    ]);
-    assert.deepStrictEqual(h.addCalls[0].ids, ['1', '2']);
+test('画师单卡片按贡献的变体构建元数据，整源入队不枚举预览 ID', async () => {
+    const h = userHarness({buildQueueMeta(item, context) { return {id: item.id, ...context}; }});
+    Object.assign(h.state, {variant: 'demo-secondary', allIds: ['1', '2']});
+    let calls = 0;
+    h.sandbox.window.PixivBatch.packets = {whole() { calls++; return true; }};
+    assert.deepEqual(h.buildMeta({id: 'single'}), {id: 'single', userId: 'user-1', username: 'User', variant: 'demo-secondary'});
+    assert.equal(await h.addAll(), true);
+    assert.equal(calls, 1);
+    assert.equal(h.addCalls.length, 0);
 });
 
 test('中性 user fetchPage 的旧响应不会覆盖后发分页结果', async () => {
@@ -821,38 +793,6 @@ test('经典外层翻页保留正在全部取得的按钮禁用状态', async ()
     assert.strictEqual(h.elements.get('quick-add-all').disabled, true);
 });
 
-for (const collection of [false, true]) {
-    test(`经典${collection ? '珍藏集' : '用户'}全部取得的旧完成不能解锁新操作`, async () => {
-        const old = deferred(), current = deferred();
-        const body = (id, hasMore) => ({items: [{id, kind: 'demo'}], total: 3,
-            nextCursor: hasMore ? 'next' : '', hasMore});
-        const h = quickHarness([body('old-first', true), old, body('new-first', true), current], []);
-        Object.assign(h.acquisition, {queueId: item => item.id, buildQueueMeta: () => ({kind: 'demo'})});
-        h.acquisition.actions.collections.buildCollectionWorksPageRequest = () => '/api/collection/page';
-        const added = [];
-        Object.assign(h.sandbox, {setStatus() {}, uiConfirmKey: async () => true,
-            addItemsToQueue(ids) { added.push(Array.from(ids)); return ids.length; }});
-        h.quickState.action = collection ? 'collections' : 'following';
-        h.quickState.items = [{id: 'old'}, {id: 'new'}];
-        h.quickState.followingAll = [{userId: 'old'}, {userId: 'new'}];
-        const enter = collection ? h.quickEnterCollection : h.quickEnterFollowingUser;
-        await enter(0);
-        const first = h.sandbox.quickInnerAddAllToQueue();
-        await new Promise(resolve => setImmediate(resolve));
-        await enter(1);
-        assert.strictEqual(h.elements.get('quick-inner-add-all').disabled, false);
-        const second = h.sandbox.quickInnerAddAllToQueue();
-        await new Promise(resolve => setImmediate(resolve));
-        old.resolve(body('old-last', false));
-        await first;
-        assert.strictEqual(h.elements.get('quick-inner-add-all').disabled, true);
-        current.resolve(body('new-last', false));
-        await second;
-        assert.strictEqual(h.elements.get('quick-inner-add-all').disabled, false);
-        assert.deepStrictEqual(added, [['new-first', 'new-last']]);
-    });
-}
-
 test('quick user-page hook 连续两页推进 cursor 且外层陈旧请求被拒绝', async () => {
     const contexts = [];
     const stale = deferred();
@@ -909,223 +849,11 @@ test('quick collection-page hook 连续两页推进 cursor 且只消费页内 wo
     ]);
 });
 
-function quickAddAllHarness(pageResponses, fetchImpl) {
-    const requests = [];
-    const addCalls = [];
-    const statuses = [];
-    const button = element();
-    const action = {
-        viewType: 'works-list', kind: 'douyin', cursorPaging: true, initialCursor: '0',
-        buildPageRequest(context) {
-            return {endpoint: `/api/douyin/me/liked?cursor=${encodeURIComponent(context.cursor)}&pageSize=${context.limit}`};
-        },
-        load() {}
-    };
-    const douyin = {
-        type: 'douyin', pageSize: 2,
-        dataSource: {id: 'douyin', displayNamespace: 'douyin', displayI18nKey: 'source.douyin'},
-        actions: {'douyin-liked': action},
-        queueId(item) { return String(item.id); },
-        gridCardId(_prefix, index) { return `quick-${index}`; },
-        buildQueueMeta(item) { return {kind: 'douyin', title: item.title || '', typeData: {douyinId: item.id}}; },
-        buildQueueMetaFromId(id, context) {
-            return {kind: 'douyin', typeData: {douyinId: String(id), accountId: context.accountId}};
-        }
-    };
-    const illust = {
-        type: 'illust', pageSize: 2,
-        dataSource: {id: 'pixiv', displayNamespace: 'batch', displayI18nKey: 'data-source.pixiv'},
-        actions: {},
-        buildUserIdsRequest() {}, buildCardsRequest() {}
-    };
-    const novel = {
-        type: 'novel', pageSize: 2,
-        dataSource: {id: 'pixiv', displayNamespace: 'batch', displayI18nKey: 'data-source.pixiv'},
-        actions: {},
-        buildUserPageRequest() {}
-    };
-    const acquisitions = [illust, novel, douyin];
-    const registry = {
-        acquisitionList() { return acquisitions; },
-        acquisition(type) { return acquisitions.find(candidate => candidate.type === type) || null; },
-        resolveTypeForMode(value) { return value; },
-        supports(type) { return acquisitions.some(candidate => candidate.type === type); },
-        prepareAcquisitionRequest(_type, _mode, url) {
-            return {url, init: {}, assertCurrent() {}, isCurrent() { return true; }};
-        }
-    };
-    const sandbox = {
-        window: {PixivBatch: {queueTypes: registry, modes: {}}},
-        document: {
-            addEventListener() {},
-            getElementById(id) { return id === 'quick-add-all' ? button : null; },
-            querySelectorAll() { return []; }
-        },
-        state: {mode: 'quick-fetch', settings: {}, queue: []},
-        console: {warn() {}, log() {}, error() {}},
-        Map, Set, Promise, URL, URLSearchParams, AbortController,
-        BASE: '', QUICK_FETCH_MODE: 'quick-fetch',
-        fetch(url) {
-            requests.push(String(url));
-            if (fetchImpl) return fetchImpl(url);
-            const body = pageResponses.shift() || {};
-            return Promise.resolve({ok: true, json: () => Promise.resolve(body)});
-        },
-        bt(_key, fallback, args) {
-            let text = fallback;
-            Object.entries(args || {}).forEach(([key, value]) => {
-                text = text.replace(`{${key}}`, String(value));
-            });
-            return text;
-        },
-        esc(value) { return String(value); },
-        uiConfirmKey: async () => true,
-        setStatus(message, level) { statuses.push({message, level}); },
-        addItemsToQueue(ids, metas) {
-            addCalls.push({ids: Array.from(ids), metas: Array.from(metas)});
-            return ids.length;
-        },
-        resetPreviewCollapse() {},
-        updateExtraFiltersCardVisibility() {},
-        updateSaveScheduleCardVisibility() {},
-        applyNovelSettingsVisibility() {}
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(QUICK_SOURCE + '\nwindow.__quickAddAllTest = '
-        + '{quickState, quickAddAllToQueue, quickUserAcquisitionsForAction};', sandbox);
-    const exposed = sandbox.window.__quickAddAllTest;
-    Object.assign(exposed.quickState, {
-        action: 'douyin-liked', ownerType: 'douyin', kind: 'douyin',
-        rawItems: [{id: 'current'}], items: [{id: 'current'}], allIds: [],
-        total: 4, page: 1, pageSize: 2, viewType: null
-    });
-    return {exposed, requests, addCalls, statuses, action, registry, button};
-}
-
-test('cursor quick 全部加入顺序推进真实游标、去重并只在完整成功后入队', async () => {
-    const h = quickAddAllHarness([
-        {items: [{id: '1'}, {id: '2'}], total: 4, nextCursor: 'c2', hasMore: true},
-        {items: [{id: '2'}, {id: '3'}], total: 4, nextCursor: 'c3', hasMore: true},
-        {items: [{id: '4'}], total: 4, nextCursor: '', hasMore: false}
-    ]);
-    await h.exposed.quickAddAllToQueue();
-
-    assert.deepStrictEqual(h.requests.map(url => new URL(url, 'https://local.test').searchParams.get('cursor')),
-        ['0', 'c2', 'c3']);
-    assert.strictEqual(h.addCalls.length, 1);
-    assert.deepStrictEqual(h.addCalls[0].ids, ['1', '2', '3', '4']);
-});
-
-test('经典按页全部加入期间翻页不会遗漏后来显示的页面', async () => {
-    const reading = deferred();
-    let started;
-    const ready = new Promise(resolve => { started = resolve; });
-    const h = quickAddAllHarness([], url => {
-        const page = Number(new URL(url, 'https://local.test').searchParams.get('page'));
-        if (page === 2) {
-            started();
-            return reading.promise.then(body => ({ok: true, json: async () => body}));
-        }
-        return Promise.resolve({ok: true, json: async () => ({items: [{id: String(page)}]})});
-    });
-    h.action.cursorPaging = false;
-    h.action.buildPageRequest = context => ({endpoint: `/api/fixture?page=${context.page}`});
-    Object.assign(h.exposed.quickState, {total: 6, rawItems: [{id: '1'}], items: [{id: '1'}]});
-    const pending = h.exposed.quickAddAllToQueue();
-    await ready;
-    Object.assign(h.exposed.quickState, {page: 3, rawItems: [{id: '3'}], items: [{id: '3'}]});
-    reading.resolve({items: [{id: '2'}]});
-    await pending;
-    assert.deepStrictEqual(h.addCalls.map(call => call.ids), [['1', '2', '3']]);
-});
-
-test('经典按页全部加入在页响应交付时失效也不得提交旧结果', async () => {
-    const h = quickAddAllHarness([{items: [{id: 'stale'}]}]);
-    h.action.cursorPaging = false;
-    h.registry.prepareAcquisitionRequest = (_type, _mode, url) => ({url, init: {},
-        assertCurrent() { queueMicrotask(() => { h.exposed.quickState.loadSeq++; }); }});
-    await h.exposed.quickAddAllToQueue();
-    assert.deepStrictEqual(h.addCalls, []);
-    assert.strictEqual(h.statuses.some(status => status.level === 'error'), false);
-});
-
-for (const cursor of [false, true]) {
-    test(`经典${cursor ? '游标' : '按页'}全部加入的旧操作结束不能解锁新操作按钮`, async () => {
-        const old = deferred(), current = deferred();
-        const reads = [old, current];
-        const h = quickAddAllHarness([], () => reads.shift().promise.then(body => ({ok: true, json: async () => body})));
-        h.action.cursorPaging = cursor;
-        const first = h.exposed.quickAddAllToQueue();
-        await new Promise(resolve => setImmediate(resolve));
-        h.exposed.quickState.loadSeq++;
-        const second = h.exposed.quickAddAllToQueue();
-        await new Promise(resolve => setImmediate(resolve));
-        assert.strictEqual(h.requests.length, 2);
-        assert.strictEqual(h.button.disabled, true);
-        old.resolve({items: [{id: 'old'}], hasMore: false});
-        await first;
-        assert.strictEqual(h.button.disabled, true);
-        current.resolve({items: [{id: 'current'}], hasMore: false});
-        await second;
-        assert.strictEqual(h.button.disabled, false);
-        assert.strictEqual(h.addCalls.length, 1);
-    });
-}
-
-test('cursor quick 游标重复或为空时不会把部分结果加入队列', async () => {
-    for (const badNextCursor of ['c2', '']) {
-        const responses = badNextCursor
-            ? [
-                {items: [{id: '1'}], nextCursor: 'c2', hasMore: true},
-                {items: [{id: '2'}], nextCursor: badNextCursor, hasMore: true}
-            ]
-            : [{items: [{id: '1'}], nextCursor: '', hasMore: true}];
-        const h = quickAddAllHarness(responses);
-        await h.exposed.quickAddAllToQueue();
-        assert.strictEqual(h.addCalls.length, 0);
-        assert.ok(h.statuses.some(status => status.level === 'error'));
-    }
-});
-
-test('cursor quick 全部加入在来源切换后静默丢弃旧请求结果', async () => {
-    const pending = deferred();
-    const h = quickAddAllHarness([], () => pending.promise.then(body => ({
-        ok: true,
-        json: () => Promise.resolve(body)
-    })));
-    const operation = h.exposed.quickAddAllToQueue();
-    await Promise.resolve();
-    h.exposed.quickState.loadSeq++;
-    h.exposed.quickState.action = null;
-    pending.resolve({items: [{id: 'stale'}], nextCursor: '', hasMore: false});
-
-    await operation;
-
-    assert.strictEqual(h.addCalls.length, 0);
-    assert.strictEqual(h.statuses.some(status => status.level === 'error'), false);
-});
-
-test('quick allIds 快路径不再分页请求并把 owner 账号上下文写入全部 meta', async () => {
-    const h = quickAddAllHarness([]);
-    h.action.cursorPaging = false;
-    h.action.allIdsFastPath = true;
-    Object.assign(h.exposed.quickState, {
-        accountOwner: 'douyin', uid: 'douyin-owner',
-        rawItems: [], items: [], allIds: ['1', '2', '3'], total: 3
-    });
-
-    await h.exposed.quickAddAllToQueue();
-
-    assert.strictEqual(h.requests.length, 0);
-    assert.strictEqual(h.addCalls.length, 1);
-    assert.deepStrictEqual(h.addCalls[0].ids, ['1', '2', '3']);
-    assert.deepStrictEqual(h.addCalls[0].metas.map(meta => meta.typeData.accountId),
-        ['douyin-owner', 'douyin-owner', 'douyin-owner']);
-});
-
 test('Pixiv 关注用户钻取只选择 action 显式允许的类型，不混入 Douyin user acquisition', () => {
-    const h = quickAddAllHarness([]);
-    const selected = h.exposed.quickUserAcquisitionsForAction({
+    const h = quickHarness([], []);
+    h.sandbox.window.PixivBatch.queueTypes.acquisitionList = () => ['illust', 'novel', 'douyin'].map(type =>
+        ({type, buildUserPageRequest() {}}));
+    const selected = h.quickUserAcquisitionsForAction({
         ownerType: 'illust', userWorkTypes: ['illust', 'novel']
     });
     assert.deepStrictEqual(Array.from(selected, acquisition => acquisition.type), ['illust', 'novel']);

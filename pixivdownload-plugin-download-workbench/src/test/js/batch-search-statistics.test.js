@@ -165,11 +165,11 @@ test('Pixiv 行为模块拥有二层快捷计划来源映射', () => {
     });
 
     assert.deepStrictEqual(JSON.parse(JSON.stringify(followingIllust)), {
-        sourceType: 'user-new', type: 'USER_NEW', source: {userId: '42'},
+        sourceType: 'user-new', type: 'USER_NEW', source: {userId: '42', username: 'Painter'},
         kind: 'illust', label: JSON.stringify(['quick.schedule.source.user', {name: 'Painter', id: '42'}])
     });
     assert.deepStrictEqual(JSON.parse(JSON.stringify(followingNovel)), {
-        sourceType: 'user-new', type: 'USER_NEW', source: {userId: '43'},
+        sourceType: 'user-new', type: 'USER_NEW', source: {userId: '43', username: 'Writer'},
         kind: 'novel', label: JSON.stringify(['quick.schedule.source.user', {name: 'Writer', id: '43'}])
     });
     assert.deepStrictEqual(JSON.parse(JSON.stringify(collection)), {

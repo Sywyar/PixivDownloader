@@ -113,7 +113,7 @@ function pageHarness(...files) {
     }
     const context = vm.createContext({document, console, AbortController,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
-        state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
+        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null}}, state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
         appMode: 'solo', addEventListener() {},
         PixivUserscriptDetection: {probe() {}}
     });
@@ -371,7 +371,7 @@ test('Web 与 Compose 色板来自同一输入，文本及控件对比度通过'
     });
 });
 
-test('作品选择跨页保留，按查询和插件换代清理，批量入队保留作品元数据', () => {
+test('作品选择跨页保留，按查询和插件换代清理，批量入队保留作品元数据', async () => {
     const handlers = {};
     const batches = [];
     const context = vm.createContext({AbortController,
@@ -380,7 +380,7 @@ test('作品选择跨页保留，按查询和插件换代清理，批量入队�
         document: {getElementById: () => null},
         addEventListener: (name, handler) => { handlers[name] = handler; },
         buildQueueMeta: (item, kind, options) => ({...item, kind, seriesId: options.seriesId}),
-        addItemsToQueue: (ids, meta, ...options) => { batches.push({ids, meta, options}); return ids.length; },
+        PixivBatch: {packets: {enqueue: async items => { batches.push(items); return items.length; }}},
         syncAllResultsQueueState() {}, abToast() {}, bt: (_, fallback) => fallback,
     });
     context.window = context;
@@ -391,12 +391,12 @@ test('作品选择跨页保留，按查询和插件换代清理，批量入队�
     for (const id of ['n1', 'n2']) selection.set(id, {item: {id, title: id}, kind: 'novel', options});
     context.searchState.page = 2;
     assert.equal(context.currentWorkSelection(), selection);
-    context.enqueueSelectedWorks();
-    assert.equal(batches.length, 1, '一批选择只触发一次队列持久化和重绘');
-    assert.deepEqual(Array.from(batches[0].ids), ['n1', 'n2']);
-    assert.equal(batches[0].meta[1].seriesId, 42);
-    assert.equal(batches[0].meta[1].kind, 'novel');
-    assert.equal(batches[0].options[0], 'search');
+    await context.enqueueSelectedWorks();
+    assert.equal(batches.length, 1, '一次多选提交一个 Packet');
+    assert.deepEqual(Array.from(batches[0], row => row.id), ['n1', 'n2']);
+    assert.equal(batches[0][1].seriesId, 42);
+    assert.equal(batches[0][1].kind, 'novel');
+    assert.equal(batches[0][0].source, 'search');
     assert.equal(context.currentWorkSelection().size, 0);
     selection.set('n3', {});
     context.searchState.word = 'dog';

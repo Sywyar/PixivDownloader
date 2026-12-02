@@ -1,0 +1,34 @@
+.packet-controls {
+    display: grid;
+    gap: .5rem;
+    margin-block: .75rem;
+    min-inline-size: 0;
+}
+.packet-controls fieldset {
+    margin: 0;
+    min-inline-size: 0;
+    padding: .5rem;
+    border: 1px solid var(--line, currentColor);
+    border-radius: .5rem;
+}
+.packet-controls legend {
+    padding-inline: .25rem;
+    font-weight: 600;
+}
+.packet-controls fieldset > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .375rem;
+}
+.packet-controls select {
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 2.5rem;
+    font: inherit;
+    color: inherit;
+    background: var(--surface, Canvas);
+}
+.packet-controls output {
+    overflow-wrap: anywhere;
+}

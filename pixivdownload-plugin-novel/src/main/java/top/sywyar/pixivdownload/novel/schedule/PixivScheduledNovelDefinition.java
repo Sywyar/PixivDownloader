@@ -77,14 +77,19 @@ record PixivScheduledNovelDefinition(
 
     private static Download parseDownload(JsonNode download) {
         String template = download.path("fileNameTemplate").asString(DOWNLOAD_FILE_NAME_TEMPLATE);
+        boolean merge = download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE);
+        String mergeFormat = download.path("novelMergeFormat").asString(DOWNLOAD_NOVEL_MERGE_FORMAT);
         return new Download(
                 template.isBlank() ? null : template,
                 download.path("bookmark").asBoolean(DOWNLOAD_BOOKMARK),
                 longOrNull(download.path("collectionId")),
+                download.path("skipHistory").asBoolean(true),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
-                download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE),
-                download.path("novelMergeFormat").asString(DOWNLOAD_NOVEL_MERGE_FORMAT),
+                merge, mergeFormat,
+                download.path("novelMergeDiscoveredSeries").asBoolean(false),
+                download.path("novelTranslateMerge").asBoolean(merge),
+                download.path("novelTranslateMergeFormat").asString(mergeFormat),
                 download.path("novelAutoTranslate").asBoolean(DOWNLOAD_NOVEL_AUTO_TRANSLATE),
                 download.path("novelTranslateLanguage").asString(DOWNLOAD_NOVEL_TRANSLATE_LANGUAGE),
                 intOrNull(download.path("novelTranslateSegmentSize")),
@@ -149,10 +154,13 @@ record PixivScheduledNovelDefinition(
             String fileNameTemplate,
             boolean bookmark,
             Long collectionId,
-            boolean redownloadDeleted,
+            boolean skipHistory, boolean redownloadDeleted,
             String novelFormat,
             boolean novelMerge,
             String novelMergeFormat,
+            boolean novelMergeDiscoveredSeries,
+            boolean novelTranslateMerge,
+            String novelTranslateMergeFormat,
             boolean novelAutoTranslate,
             String novelTranslateLanguage,
             Integer novelTranslateSegmentSize,

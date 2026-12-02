@@ -98,6 +98,10 @@ window.PixivBatch.scheduleSources = (function () {
             mode: text(raw.mode),
             quickSource: quickSourceSnapshot(raw.quickSource)
         };
+        if (raw.manualPacket === true) {
+            out.manualPacket = true;
+            if (raw.pageRange) out.pageRange = Object.freeze({start: raw.pageRange.start, end: raw.pageRange.end});
+        }
         if (raw.savedCredentialSelection) out.savedCredentialSelection = quickSourceSnapshot(raw.savedCredentialSelection);
         const task = raw.editingTask || raw.task;
         // 原定义只交给同一来源，保留未知字段和字段缺席语义。
@@ -273,6 +277,7 @@ window.PixivBatch.scheduleSources = (function () {
 
     function matchingEntry(mode, context) {
         const normalizedMode = normalizeAcquisitionMode(mode);
+        if (context?.manualPacket && normalizedMode !== 'quick' && !requestedWorkTypes(context).length) return null;
         const exact = exactContextEntry(normalizedMode, context);
         if (exact !== undefined) return exact;
         const matchesFound = [];
@@ -298,7 +303,7 @@ window.PixivBatch.scheduleSources = (function () {
                 if (matched === true) matchesFound.push(entry);
             } catch (e) {
                 if (!isEntryCurrent(entry)) return null;
-                console.warn('[scheduleSources] 来源 matches 钩子失败：', source.sourceType, e);
+                console.warn('[scheduleSources] Source matching failed:', source.sourceType, e);
             }
         }
         if (matchesFound.length > 1) {

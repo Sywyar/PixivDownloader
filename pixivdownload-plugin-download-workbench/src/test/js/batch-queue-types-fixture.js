@@ -12,8 +12,8 @@ const SOURCE = [
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 const SETTINGS_SOURCE = ['settings-context.js', 'batch-settings.js'].map(name => fs.readFileSync(path.join(STATIC, name), 'utf8')).join('\n');
 const DOWNLOAD_SOURCE = [
-    'batch-archive.js', 'batch-admin-archive.js', 'filename-template.js', 'batch-artwork-requests.js', 'batch-download-artwork.js',
-    'download-workers.js', 'batch-download-workers.js', 'batch-download.js'
+    'batch-archive.js', 'batch-admin-archive.js', 'filename-template.js',
+    'packet-queue.js', 'batch-download.js'
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 const SSE_SOURCE = ['download-sse.js', 'batch-sse.js']
     .map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
@@ -337,7 +337,7 @@ const BASIC_INITIALIZER = `(function (context) {
     testState.contexts.push(context);
     return {
         descriptor: {
-            process: function () { return 'v' + context.manifest.pluginGeneration; },
+            packetSource: 'demo.ids', packetDefinition: function () { return 'v' + context.manifest.pluginGeneration; },
             slots: {'cookie-tools': '<span data-slot-generation="' + context.manifest.pluginGeneration + '"></span>'},
             scheduledSse: false,
             scheduledQueueItem: function (item) {
@@ -479,31 +479,6 @@ const PENDING_INITIALIZER = `(function (context) {
     return new Promise(function () {});
 })`;
 
-const IN_FLIGHT_PROCESS_INITIALIZER = `(function (context) {
-    testState.contexts.push(context);
-    return {descriptor: {process: function (item, invocation) {
-        testState.processInvocations = testState.processInvocations || [];
-        testState.processInvocations.push(invocation);
-        item.started = true;
-        return new Promise(function (resolve, reject) {
-            var abort = function () {
-                try { invocation.assertActive(); }
-                catch (error) { reject(error); }
-            };
-            if (invocation.signal.aborted) abort();
-            else invocation.signal.addEventListener('abort', abort, {once: true});
-        });
-    }}};
-})`;
-
-const PATCH_PROCESS_INITIALIZER = `(function () {
-    return {descriptor: {process: function (item, invocation) {
-        testState.patchItem = item;
-        testState.patchInvocation = invocation;
-        return invocation.type;
-    }}};
-})`;
-
 const LATE_QUEUE_INITIALIZER = `(function (context) {
     testState.lateQueueContext = context;
     return new Promise(function (resolve) {
@@ -516,7 +491,7 @@ const LATE_QUEUE_INITIALIZER = `(function (context) {
                 testState.lateQueueCleanupRejected = (testState.lateQueueCleanupRejected || 0) + 1;
             }
             resolve({
-                descriptor: {process: function () {}},
+                descriptor: {packetSource: "demo.ids", packetDefinition: function () { return {}; }},
                 dispose: function () {
                     testState.lateQueueDispose = (testState.lateQueueDispose || 0) + 1;
                 }
@@ -586,8 +561,6 @@ module.exports = {
     REQUEST_OWNER_INITIALIZER,
     FAILING_INITIALIZER,
     PENDING_INITIALIZER,
-    IN_FLIGHT_PROCESS_INITIALIZER,
-    PATCH_PROCESS_INITIALIZER,
     LATE_QUEUE_INITIALIZER,
     UI_INITIALIZER,
     quickActionInitializer,

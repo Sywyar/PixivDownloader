@@ -29,4 +29,7 @@ public interface NovelDownloader {
      * @return 服务完成且未进入顶层失败 / 取消分支时返回 {@code true}
      */
     boolean downloadBlocking(NovelDownloadRequest request, String userUuid);
+
+    /** 按作品和服务端执行 ID 取得此次下载的状态及后置动作结果。 */
+    NovelDownloadStatus getScheduleStatus(Long novelId, String runIdentity);
 }

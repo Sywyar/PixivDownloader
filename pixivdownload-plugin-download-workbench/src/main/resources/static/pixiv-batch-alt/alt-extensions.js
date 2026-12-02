@@ -2,9 +2,6 @@
 /* Reuse the production extension registries without importing the legacy page DOM. */
 window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.queue = Object.assign(window.PixivBatch.queue || {}, {
-    commitQueueItemPatch,
-    addItemsToQueue,
-    removeFromQueue,
     renderQueue,
     updateStats,
     syncAllResultsQueueState
@@ -79,7 +76,7 @@ async function refreshAltI18n() {
         try {
             window.PixivLayoutFeedback.refreshLanguage(pageI18n);
         } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查语言刷新失败：', e);
+            console.warn('[batch-alt] Layout preference survey language refresh failed:', e);
         }
     }
 }
@@ -230,7 +227,7 @@ function altQuickScheduleSource() {
     });
 }
 
-function altScheduleSourceContext(fetchLimit) {
+function altScheduleSourceContext(fetchLimit, manual = false) {
     state.settings.userKind = userState.kind;
     state.settings.searchKind = searchState.kind;
     if (seriesState.info && seriesState.info.seriesId != null) {
@@ -252,7 +249,7 @@ function altScheduleSourceContext(fetchLimit) {
 
     const mode = state.mode;
     const quickSource = mode === QUICK_FETCH_MODE
-        ? altQuickScheduleSource() || scheduleState.editing?.quickSource : null;
+        ? altQuickScheduleSource() || (!manual && scheduleState.editing?.quickSource) : null;
     let workType = null;
     if (mode === 'user') {
         const acquisition = altAcquisition('user', userState.source, userState.kind);
@@ -269,7 +266,7 @@ function altScheduleSourceContext(fetchLimit) {
         : workType ? [workType] : [];
     return Object.freeze({
         mode,
-        editingTask: scheduleState.editing?.task || null,
+        editingTask: manual ? null : scheduleState.editing?.task || null,
         quickSource,
         workType: workTypes[0] || null,
         workTypes: Object.freeze(workTypes)
@@ -352,10 +349,10 @@ function refreshAltSlots() {
     try {
         const pending = runtime.renderSlots();
         if (pending && typeof pending.catch === 'function') {
-            pending.catch(e => console.warn('[batch-alt] 槽位重渲染失败：', e));
+            pending.catch(e => console.warn('[batch-alt] Slot render failed:', e));
         }
     } catch (e) {
-        console.warn('[batch-alt] 槽位重渲染失败：', e);
+        console.warn('[batch-alt] Slot render failed:', e);
     }
 }
 
@@ -403,7 +400,7 @@ function altParseImportText(text) {
                     const match = contribution.matchUrl && contribution.matchUrl(line);
                     if (match != null) matches.push({contribution, match});
                 } catch (e) {
-                    console.warn('[batch-alt] 单作品解析钩子失败：', contribution.type, e);
+                    console.warn('[batch-alt] Single-work parser failed:', contribution.type, e);
                 }
             });
         }

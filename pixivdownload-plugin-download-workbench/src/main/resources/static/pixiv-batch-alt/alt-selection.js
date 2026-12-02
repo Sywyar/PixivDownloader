@@ -92,28 +92,23 @@ function selectVisibleWorks() {
     const selection = currentWorkSelection();
     document.querySelectorAll('#abModePanel .ab-work[data-work-id]').forEach(card => {
         const data = workSelectionItems.get(card);
-        if (data && !queueHas(card.dataset.workId)) selection.set(card.dataset.workId, data);
+        if (data) selection.set(card.dataset.workId, data);
     });
     syncWorkSelection();
 }
 
-function enqueueSelectedWorks() {
+async function enqueueSelectedWorks() {
     const selection = currentWorkSelection();
-    const groups = new Map();
-    for (const [id, data] of selection) {
+    const captured = Array.from(selection);
+    const items = captured.map(([id, data]) => {
         const opts = data.options;
-        const args = [opts.source || state.mode, opts.username || '', opts.authorId, opts.authorName];
-        const key = JSON.stringify(args);
-        if (!groups.has(key)) groups.set(key, {ids: [], meta: [], args});
-        const group = groups.get(key);
-        group.ids.push(id);
-        group.meta.push(buildQueueMeta(data.item, data.kind, opts));
-    }
-    selection.clear();
-    let added = 0;
-    for (const group of groups.values()) added += addItemsToQueue(group.ids, group.meta, ...group.args);
+        return {...buildQueueMeta(data.item, data.kind, opts), id, source: opts.source || state.mode, username: opts.username};
+    });
+    const added = await window.PixivBatch.packets.enqueue(items);
+    if (!added) return;
+    for (const [id, data] of captured) if (selection.get(id) === data) selection.delete(id);
     syncAllResultsQueueState();
-    abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
+    abToast('success', bt('queue.toast.batch-added', null, {count: added}));
 }
 
 window.addEventListener('pixivbatch:queuetypeschanged', () => {
@@ -132,7 +127,6 @@ function syncWorkSelection() {
     });
     document.querySelectorAll('.ab-select-page').forEach(button => { button.hidden = direct; });
     const selected = currentWorkSelection();
-    for (const id of selected.keys()) if (queueHas(id)) selected.delete(id);
     document.querySelectorAll('.ab-work[data-work-id]').forEach(card => {
         const check = card.querySelector('.ab-work-select');
         const queued = queueHas(card.dataset.workId);
@@ -140,10 +134,10 @@ function syncWorkSelection() {
         card.classList.toggle('is-selected', active);
         if (check) {
             check.checked = direct ? queued : active;
-            check.disabled = !direct && queued;
+            check.disabled = false;
             const title = workSelectionItems.get(card)?.item.title || card.dataset.workId;
             const label = direct
-                ? bt(queued ? 'queue.remove' : 'card.enqueue', queued ? '从队列移除' : '直接加入队列') + ': ' + title
+                ? bt('card.enqueue', '直接加入队列') + ': ' + title
                 : bt('selection.work', '选择 {title}', {title});
             check.setAttribute('aria-label', label);
             check.title = label;

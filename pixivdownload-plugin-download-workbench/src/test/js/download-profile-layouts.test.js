@@ -11,7 +11,7 @@ function harness(layout) {
     let filters = {tagsExact: ['manual']}, adapter;
     const live = {interval: 1, intervalUnit: 's', concurrent: 1, imageFormats: 'jpg', collectionId: 9};
     const context = vm.createContext({
-        window: {PixivBatch: {queueTypes: {contributionsOf: () => contributions}}, PixivBatchAlt: {settings: {}}},
+        window: {PixivBatch: {packets: {settingsChanged: () => true, settings: (count, intervalMs) => saved.set('pacing', [count, intervalMs])}, queueTypes: {contributionsOf: () => contributions}}, PixivBatchAlt: {settings: {}}},
         document: {getElementById: () => ({replaceChildren() {}}), querySelectorAll: () => []},
         state: {settings: live, isRunning: true}, scheduleState: {editing: null}, isAdmin: true,
         extraFilters: filters, structuredClone, console,
@@ -73,7 +73,8 @@ for (const layout of ['classic', 'alt']) {
         h.live.concurrent = 7;
         h.context.saveSettings();
         assert.equal(profile.settings.concurrent, 3);
-        assert.equal(JSON.parse(h.saved.get('pixiv_batch_settings')).concurrent, 7);
+        assert.equal(JSON.parse(h.saved.get('pixiv_batch_settings')).concurrent, undefined);
+        assert.deepEqual(h.saved.get('pacing'), [3, 4000]);
     });
 
     test(layout + '：计划草稿切换及直接编辑不改手动设置、保存值或正在运行队列，退出后恢复手动目标', async () => {

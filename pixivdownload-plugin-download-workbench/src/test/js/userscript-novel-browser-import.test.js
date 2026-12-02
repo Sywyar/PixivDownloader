@@ -88,12 +88,9 @@ test('队列在取得导入令牌期间清空时不再上传小说正文', async
     assert.equal(requests.length, 1);
 });
 
-test('四个独立下载脚本在小说元数据中保留导入票据', async () => {
+test('单作品脚本在小说元数据中保留导入票据', async () => {
     const scripts = [
-        'Pixiv 单作品图片下载器(Java后端版).user.js',
-        'Pixiv User 批量下载器(User Batch).user.js',
-        'Pixiv URL 批量导入单作品下载器(URL Batch).user.js',
-        'Pixiv 页面批量下载器(Page Scrape).user.js'
+        'Pixiv 单作品图片下载器(Java后端版).user.js'
     ];
     for (const name of scripts) {
         const source = fs.readFileSync(path.join(repositoryRoot, name), 'utf8');
@@ -104,14 +101,8 @@ test('四个独立下载脚本在小说元数据中保留导入票据', async ()
             buildNovelMetaFromPixivBody: id => ({novelId: Number(id)}),
             NovelBrowserImport: {importResponse: async (...args) => { imports.push(args); return 'fetch-ticket'; }}
         });
-        vm.runInContext(fs.readFileSync(path.join(repositoryRoot, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
-        if (name.includes('Java')) {
-            vm.runInContext(source.slice(source.indexOf('    async function getNovelMeta('),
+        vm.runInContext(source.slice(source.indexOf('    async function getNovelMeta('),
                 source.indexOf('    // 小说三态判重')), context);
-        } else {
-            vm.runInContext(source.slice(source.indexOf('    const Api = {'),
-                source.indexOf('    // >>> SHARED:sse-manager.js')) + '\nthis.getNovelMeta = id => Api.getNovelMeta(id);', context);
-        }
         const operation = context.getNovelMeta('42');
         const responseText = '{"body":{"id":"42","content":"正文"}}';
         requests[0].onload({status: 200, responseText});

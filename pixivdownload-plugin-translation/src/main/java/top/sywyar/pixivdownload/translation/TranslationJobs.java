@@ -278,6 +278,16 @@ public final class TranslationJobs {
         Job job = active == null ? require(id) : active.job;
         synchronized (job) { return view(job); }
     }
+    synchronized View findForNovel(long novelId, UUID id) {
+        recover();
+        var execution = running.get(id);
+        Job job = execution == null ? store.get(id) : execution.job;
+        if (job == null) return null;
+        synchronized (job) {
+            if (job.submission.request().novelId() != novelId && !job.novelIds.contains(novelId)) return null;
+            return view(execution == null && active(job.state) ? require(id) : job);
+        }
+    }
     public synchronized List<View> find(long novelId, Long seriesId) {
         recover();
         return store.all().stream().filter(j -> seriesId != null

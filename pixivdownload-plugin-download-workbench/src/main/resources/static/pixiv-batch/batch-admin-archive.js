@@ -37,7 +37,9 @@
 
 
     async function triggerAdminPack() {
-        const ids = state.queue
+        const rows = await window.PixivBatch.packets.allWorks();
+        if (!rows) return;
+        const ids = rows
             .filter(q => q.status === 'completed' && q.kind === 'illust')
             .map(q => Number(q.id))
             .filter(Number.isFinite);

@@ -8,8 +8,7 @@ const vm = require('node:vm');
 
 const workbench = resolve(__dirname,
     '../../../../pixivdownload-plugin-download-workbench/src/main/resources/static');
-const download = readFileSync(resolve(__dirname,
-    '../../main/resources/static/pixiv-novel-download/novel-queue-download.js'), 'utf8');
+const {packetPage} = require('../../../../pixivdownload-plugin-download-workbench/src/test/js/pixiv-packet-fixture');
 
 function pageContext(page, fetch) {
     const context = vm.createContext({
@@ -31,87 +30,28 @@ function pageContext(page, fetch) {
 }
 
 for (const page of ['pixiv-batch.html', 'pixiv-batch-alt.html']) {
-  for (const source of [undefined, 'user', 'series', 'search', 'quick-fetch', 'single-import', 'schedule']) {
-    test(`${page} 小说下载按队列来源 ${source} 提交票据并完成队列`, async () => {
-        const controller = new AbortController();
-        const meta = {title: '中文小说', fetchToken: 'test-ticket'};
-        const bytes = new TextEncoder().encode(JSON.stringify(meta));
-        const progress = [];
-        const coverProgress = [];
-        const submitted = [];
-        const authRefreshes = [];
-        let polls = 0;
-        const context = pageContext(page, async (url, options) => {
-            assert.equal(options.credentials, 'same-origin');
-            assert.equal(options.signal, controller.signal);
-            if (url === '/api/collections') {
-                return Response.json({collections: [{id: 7, name: 'Test'}]});
-            }
-            if (url === '/api/novel/series/8/merge?format=epub') {
-                assert.equal(options.method, 'POST');
-                return Response.json({error: 'expired'}, {status: 401});
-            }
-            if (url === '/api/pixiv/novel/42/meta') {
-                assert.equal(options.headers['X-Test-Credential'], 'test-only');
-                return new Response(new ReadableStream({start(stream) {
-                    // 字节逐个到达，包含被拆开的 UTF-8 字符。
-                    bytes.forEach(byte => stream.enqueue(new Uint8Array([byte])));
-                    stream.close();
-                }}), {headers: {'Content-Length': String(bytes.length)}});
-            }
-            assert.equal(url, '/api/novel/status/42');
-            if (++polls === 1) return Response.json({
-                stage: 'downloading-cover', coverTotalBytes: 20, coverDownloadedBytes: 10
-            });
-            return Response.json({completed: true, failed: false});
-        });
-        const item = {id: 'n42', novelId: '42', kind: 'novel', source, username: 'source reader', authorName: 'work author', status: 'downloading', mergeAfterSeriesId: 8};
-        const shared = {novelAcquisitionCredentialHeaders: () => ({'X-Test-Credential': 'test-only'})};
-        Object.assign(context, {
-            window: {PixivBatch: {
-                queueTypes: {registerSubmodule: init => init(shared)},
-                pathActions: {
-                    async submit(url, body, invocation, headers) {
-                        submitted.push({url, body, headers});
-                        assert.equal(invocation.signal, controller.signal);
-                        return {res: {ok: true, status: 202}, data: {}};
-                    },
-                    handleError: () => false
-                }
-            }},
-            BASE: '', STATUS_TIMEOUT_MS: 10000, isAdmin: true, appMode: 'solo',
-            state: {settings: {collectionId: 7, mergeNovelSeries: true}, queue: [item]},
-            bt: key => key, setCurrent() {}, getCookie: () => '',
-            renderQueue() {
-                if (item.novelText) progress.push({...item.novelText});
-                if (item.novelCover) coverProgress.push({...item.novelCover});
-            },
-            updateStats() {}, saveQueue() {}, evaluateDownloadFilterSkip: () => null,
-            updateAuthButtons: () => authRefreshes.push('auth'),
-            updateAdminPackButton: () => authRefreshes.push('actions'), setStatus() {},
-            defaultNovelTranslateLang: () => 'en', setTimeout, clearTimeout
-        });
-        vm.runInContext(download, context);
-        await shared.processNovelItem(item, {
-            signal: controller.signal, assertActive() {controller.signal.throwIfAborted();}
-        });
-        assert.equal(item.status, 'completed');
-        assert.equal(item.title, meta.title);
-        assert.equal(item.downloadedCount, 1);
-        assert.equal(item.novelText, null);
-        assert.ok(progress.some(value => value.done > 0 && value.total === bytes.length));
-        assert.equal(submitted.length, 1);
-        assert.equal(submitted[0].url, '/api/novel/download');
-        assert.equal(submitted[0].body.fetchToken, meta.fetchToken);
-        assert.equal(submitted[0].body.other.collectionId, 7);
-        assert.equal(submitted[0].body.other.acquisitionMode,
-            source === 'quick-fetch' ? 'quick' : !source || source === 'schedule' ? null : source);
-        assert.equal(submitted[0].body.other.username, 'source reader');
-        assert.ok(coverProgress.some(value => value.done === 10 && value.total === 20));
-        assert.deepEqual(authRefreshes, ['auth', 'actions']);
-        assert.equal(context.isAdmin, false);
+    test(page + ' binds the novel source, format, series and translation options once per submission', async t => {
+        const f = await packetPage(page);
+        t.after(f.close);
+        const item = {id: 'n42', novelId: '42', kind: 'novel', source: 'series-novel', mergeAfterSeriesId: 8};
+        const settings = f.c.state.settings;
+        Object.assign(settings, {collectionId: 7, mergeNovelSeries: true, mergeNovelFormat: 'epub',
+            novelAutoTranslate: true, novelTranslateLang: 'en-US', novelTranslateSeg: 80});
+        for (const format of ['epub', 'html', 'txt']) {
+            settings.novelFormat = format;
+            assert.equal(await f.batch.packets.enqueue([item]), 1);
+            const {source, download} = f.writes.at(-1).data.definition;
+            assert.deepEqual(source.works, [{id: '42', kind: 'novel', mergeAfterSeriesId: '8', acquisitionMode: 'series'}]);
+            assert.equal(download.collectionId, 7);
+            assert.equal(download.novelFormat, format);
+            assert.equal(download.novelMerge, true);
+            assert.equal(download.novelMergeFormat, 'epub');
+            assert.equal(download.novelAutoTranslate, true);
+            assert.equal(download.novelTranslateLanguage, 'en-US');
+            assert.equal(download.novelTranslateSegmentSize, 80);
+        }
+        assert.ok(f.writes.every(r => r.url === '/api/download/batches'));
     });
-  }
 }
 
 test('流式 JSON 保留错误响应与取消信号，不把失败读取当成成功', async () => {

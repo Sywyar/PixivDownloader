@@ -61,6 +61,30 @@ class NovelDownloadControllerIdentityTest {
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void translationStatusUsesBothWorkAndJobAndRetainsTheReadPermission() {
+        var id = java.util.UUID.randomUUID();
+        var done = new NovelAutoTranslateService.StatusView("DONE", 3, 0, "en", true, false, null);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
+        when(novelAutoTranslateService.getStatus(7L, id)).thenReturn(done);
+        assertThat(controller().getTranslateStatus(7L, id, httpRequest).getBody()).isEqualTo(done);
+        assertThat(controller().getTranslateStatus(8L, id, httpRequest).getStatusCode().value()).isEqualTo(204);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.owner("reader"));
+        assertThat(controller().getTranslateStatus(7L, id, httpRequest).getStatusCode().value()).isEqualTo(403);
+        verify(novelAutoTranslateService).getStatus(7L, id);
+    }
+
+    @Test
+    void keyedStatusIsLimitedToTheSelectedAdministratorRun() {
+        var status = new NovelDownloadStatus(7L, "exact run", "txt", null);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
+        when(httpRequest.getParameter("scheduleRunIdentity")).thenReturn("9223372036854775800");
+        when(novelDownloadService.getScheduleStatus(7L, "9223372036854775800")).thenReturn(status);
+        assertThat(controller().getStatus(7L, httpRequest).getBody().title()).isEqualTo("exact run");
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.owner("another"));
+        assertThat(controller().getStatus(7L, httpRequest).getBody().success()).isFalse();
+    }
+
+    @Test
     @DisplayName("查询期间下载失败不混用前后终态与提示")
     void statusUsesOneStateDuringConcurrentFailure() {
         NovelDownloadStatus status = new NovelDownloadStatus(7L, "title", "txt", "owner");

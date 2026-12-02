@@ -23,6 +23,9 @@
             }
             if (event.type === 'input' && el.type !== 'number' && el.type !== 'text') return;
             save();
+            if (event.type === 'change' && !scheduleSettingsDraft && ['s-concurrent', 's-interval'].includes(el.id)) {
+                window.PixivBatch.packets.settings(state.settings.concurrent, getIntervalMs());
+            }
         };
         root.addEventListener('change', delegatedSave);
         root.addEventListener('input', delegatedSave);
@@ -106,7 +109,7 @@
         window.PixivDownloadProfiles?.refresh();
         if (scheduleSettingsDraft) return;
         // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
-        const {collectionId, ...persisted} = state.settings;
+        const {collectionId, concurrent, interval, ...persisted} = state.settings;
         storeSet('pixiv_batch_settings', JSON.stringify(persisted));
     }
 
@@ -117,6 +120,8 @@
                 const parsed = JSON.parse(raw);
                 // 「收藏到」不从存储恢复：忽略历史遗留的持久化值，始终回到默认。
                 delete parsed.collectionId;
+            delete parsed.concurrent;
+            delete parsed.interval;
                 Object.assign(state.settings, parsed);
             }
         } catch {
@@ -334,8 +339,7 @@
         updateNovelTranslateVisibility();
         toggleSkipHistoryOptions();
         saveSettings();
-        // 下载设置实时生效：运行中调高并发数时立即补足 worker（调低由 workerLoop 自行收敛）。
-        if (!scheduleSettingsDraft && state.isRunning) ensureWorkers();
+
     }
 
     // 合订本格式选择仅在勾选「生成合订本」时可见

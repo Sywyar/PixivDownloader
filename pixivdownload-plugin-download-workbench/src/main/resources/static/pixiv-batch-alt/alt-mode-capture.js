@@ -412,92 +412,7 @@ function renderQuickWorks(stage, action) {
 }
 
 async function enqueueQuickAll(action) {
-    const requestState = quickState;
-    const source = quickState.source, kind = quickState.kind, seq = quickState.loadSeq;
-    const isCurrent = () => quickState === requestState && source === quickState.source && kind === quickState.kind
-        && action.id === quickState.action && seq === quickState.loadSeq;
-    if (!await abConfirm('quick.enqueue-all.confirm',
-        '将全部 {count} 个作品加入队列？需要逐页抓取约 {pages} 页，会产生较多请求。',
-        {count: quickState.total || quickState.items.length, pages: quickState.totalPages || 1}) || !isCurrent()) return;
-    if (action.descriptor) {
-        const acquisition = quickAcquisition();
-        const descriptor = action.descriptor;
-        const lease = altQueueTypes().acquisitionLease(acquisition.type, 'quick');
-        if (descriptor.allIdsFastPath) {
-            try {
-                if (!quickState.uid) await loadQuickUid();
-                if (!isCurrent()) return;
-                lease.assertCurrent();
-                if (!quickState.uid) throw new Error(bt('quick.error.no-uid', '无法解析当前账号'));
-                const context = {action: action.id, uid: quickState.uid,
-                    accountId: quickState.uid, accountOwner: quickState.source};
-                if (!quickState.allIds.length) {
-                    const data = await altAcquisitionJson(acquisition.type, 'quick',
-                        (descriptor.buildIdsRequest || acquisition.buildMyWorksIdsRequest)(quickState.uid), 'ids', context);
-                    if (!isCurrent()) return;
-                    lease.assertCurrent();
-                    quickState.allIds = (data.ids || []).map(String);
-                }
-                lease.assertCurrent();
-                if (!isCurrent()) return;
-                const items = quickState.allIds.map(id => {
-                    const owned = acquisition.buildQueueMetaFromId
-                        ? acquisition.buildQueueMetaFromId(id, context) : {};
-                    const queueId = acquisition.queueId ? acquisition.queueId({id}) : id;
-                    return Object.assign({id: String(queueId), kind: acquisition.type}, owned || {}, {
-                        __queueMeta: owned || {}
-                    });
-                });
-                const added = enqueueItems(items, null, {source: QUICK_FETCH_MODE, silent: true});
-                abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
-            } catch (e) {
-                if (isCurrent()) abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-            }
-            return;
-        }
-        const limit = Math.max(1, Number(descriptor.pageSize || acquisition.pageSize) || 24);
-        const all = [];
-        let cursor = descriptor.initialCursor ?? acquisition.initialCursor ?? null;
-        for (let page = 1; ; page++) {
-            const context = {
-                action: action.id, page, offset: (page - 1) * limit, limit, cursor,
-                rest: quickRest(action), uid: quickState.uid,
-                accountId: quickState.uid, accountOwner: quickState.source
-            };
-            let data;
-            try {
-                lease.assertCurrent();
-                if (!isCurrent()) return;
-                data = await altAcquisitionJson(acquisition.type, 'quick',
-                    descriptor.buildPageRequest(context), 'page', context);
-                lease.assertCurrent();
-                if (!isCurrent()) return;
-            } catch (e) {
-                if (isCurrent()) abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-                return;
-            }
-            all.push(...normalizeAcquisitionItems(data.items || data.works || [], acquisition, context, 'quick'));
-            let hasMore;
-            try {
-                hasMore = window.PixivBatch.pagination.continueScan(data, page, limit, (data.items || data.works || []).length);
-            } catch (error) {
-                abToast('error', error.message);
-                return;
-            }
-            if (!hasMore) break;
-            if (descriptor.cursorPaging) {
-                try { cursor = altNextCursor(data, cursor, hasMore); }
-                catch (error) {
-                    abToast('error', String(error && error.message || bt('common.request-failed', '请求失败')));
-                    return;
-                }
-            }
-        }
-        const added = enqueueItems(all, null, {source: QUICK_FETCH_MODE, silent: true});
-        abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
-        return;
-    }
-    abToast('error', bt('quick.error.unknown-action', null));
+    return window.PixivBatch.packets.whole();
 }
 
 async function loadQuickFollowing(action, offset) {
@@ -705,32 +620,7 @@ async function applyQuickDrillFilters(drill) {
 }
 
 async function enqueueQuickDrillAll() {
-    const drill = quickState.drill;
-    if (!drill) return;
-    const seq = drill.loadSeq;
-    const isCurrent = () => quickState.drill === drill && seq === drill.loadSeq;
-    if (!await abConfirm('quick.confirm.add-all-paged',
-        '将逐页抓取 {pages} 页（共 {total} 个）并加入队列，请求较多，确认继续？',
-        {pages: Math.max(1, Math.ceil(drill.total / drill.limit)), total: drill.total}) || !isCurrent()) return;
-    const lease = altQueueTypes().acquisitionLease(drill.kind, 'quick');
-    const all = [];
-    try {
-        for (let page = 1; ; page++) {
-            if (!isCurrent()) return;
-            lease.assertCurrent();
-            const data = await fetchQuickDrillPage(drill, page, isCurrent);
-            lease.assertCurrent();
-            if (!isCurrent()) return;
-            all.push(...data.items);
-            if (!data.hasMore) break;
-            if (!data.knownTotal && page >= 1000) throw new Error(bt('pagination.error.page-limit', '分页数量超出安全上限，未加入不完整结果'));
-        }
-        // 与现行快捷获取一致：全量入队后由下载执行阶段应用附加筛选。
-        const added = enqueueItems(all, null, {source: QUICK_FETCH_MODE, silent: true});
-        abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
-    } catch (error) {
-        if (isCurrent()) abToast('error', String(error?.message || bt('common.request-failed', '请求失败')));
-    }
+    return window.PixivBatch.packets.whole();
 }
 
 async function loadQuickCollections(action) {
@@ -860,7 +750,7 @@ function renderQuickDrill(stage) {
 }
 
 // 统一入队 + 反馈（kind=null 时按条目自身 kind）
-function enqueueItems(items, kind, opts) {
+async function enqueueItems(items, kind, opts) {
     const options = opts || {};
     const list = (items || []).filter(Boolean);
     if (!list.length) {
@@ -869,8 +759,9 @@ function enqueueItems(items, kind, opts) {
     }
     const ids = list.map(item => String(item.id));
     const metas = list.map(item => buildQueueMeta(item, kind || item.kind || 'illust', options));
-    const added = addItemsToQueue(ids, metas, options.source || state.mode,
+    const added = await addItemsToQueue(ids, metas, options.source || state.mode,
         options.username || '', options.authorId, options.authorName);
+        if (!added) return;
     if (!options.silent) {
         if (added > 0) {
             abToast('success', list.length === 1

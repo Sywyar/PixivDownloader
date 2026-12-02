@@ -61,7 +61,7 @@
                         const match = it.matchUrl ? it.matchUrl(ln) : null;
                         if (match != null) urlMatches.push({type: it, match});
                     } catch (e) {
-                        console.warn('[singleImport] 单作品解析钩子失败：', it.type, e);
+                        console.warn('[singleImport] Single-work parser failed:', it.type, e);
                     }
                 }
             }
@@ -76,7 +76,7 @@
                     const item = buildImportItem(matched.type, matched.match, titleRaw, ln);
                     if (item) bucket(matched.type.type, item.source || matched.type.source).items.push(item);
                 } catch (e) {
-                    console.warn('[singleImport] 单作品构造钩子失败：', matched.type.type, e);
+                    console.warn('[singleImport] Single-work item creation failed:', matched.type.type, e);
                 }
                 continue;
             }
@@ -92,7 +92,7 @@
                         const item = buildImportItem(currentSection, id, titleRaw, ln);
                         if (item) bucket(currentSection.type, item.source || currentSection.source).items.push(item);
                     } catch (e) {
-                        console.warn('[singleImport] 单作品构造钩子失败：', currentSection.type, e);
+                        console.warn('[singleImport] Single-work item creation failed:', currentSection.type, e);
                     }
                 }
             }
@@ -115,14 +115,13 @@
         return {items, groups, skippedUnavailable, rejected};
     }
 
-    function parseSingleImport() {
+    async function parseSingleImport() {
         const text = document.getElementById('single-import-textarea').value;
         const parsed = parseSingleImportText(text);
         const total = parsed.items.length;
-        let added = 0;
-        parsed.groups.forEach(group => {
-            added += addItemsToQueue(group.items.map(x => x.id), group.items, group.source, '');
-        });
+        const added = await window.PixivBatch.packets.enqueue(parsed.groups.flatMap(group =>
+            group.items.map(item => ({...item, source: group.source}))));
+        if (total && !added) return;
         if (!total) {
             setStatus(
                 parsed.rejected.length > 0
@@ -141,8 +140,7 @@
 
     async function parseSingleImportFresh() {
         if (!await uiConfirmKey('dialog.confirm-reparse', '确认清除当前队列并重新解析？')) return;
-        stopAndClear();
-        parseSingleImport();
+        if (await stopAndClear()) await parseSingleImport();
     }
 
 

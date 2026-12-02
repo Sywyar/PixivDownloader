@@ -31,8 +31,8 @@ test('两版手动下载使用同一默认设置，加载个人偏好时保留�
             c.storeGet = key => key === 'pixiv_batch_settings'
                 ? JSON.stringify({concurrent:10,interval:7,skipHistory:true}) : null;
             c.loadSettings();
-            assert.equal(run(c, 'state.settings.concurrent'), 10);
-            assert.equal(run(c, 'state.settings.interval'), 7);
+            assert.equal(run(c, 'state.settings.concurrent'), c.PixivBatch.downloadDefaults.concurrent);
+            assert.equal(run(c, 'state.settings.interval'), c.PixivBatch.downloadDefaults.interval);
             assert.equal(run(c, 'state.settings.skipHistory'), true);
         }
     }
@@ -115,25 +115,16 @@ for (const page of ['pixiv-batch.html', 'pixiv-batch-alt.html']) {
     });
 }
 
-test('旧版关注新作超过500页继续扫描，未知第1000页仍有后续时整批拒绝', async () => {
-    for (const end of [501,1000,1001]) {
-        const c = context(), batches = [], statuses = [];
-        let pages = 0;
-        c.quickState = {rawItems:[{}],allIds:[],action:'my-following-new',loadSeq:0,kind:'illust',pageSize:1};
-        load(c, 'pixiv-batch/batch-pagination.js');
-        load(c, 'pixiv-batch/modes/quick-fetch-outer.js');
-        Object.assign(c, {QUICK_FETCH_MODE:'quick-fetch', uiConfirmKey:async()=>true,
-            setQuickBtnLoading() {}, buildQuickQueueMeta:item=>item, setStatus:(message,tone)=>statuses.push(tone),
-            currentQuickAction:()=>({ownerType:'illust',buildPageRequest:ctx=>ctx}),
-            quickRequestUrl:value=>value,
-            quickFetchJson:async ctx=>{pages++; return {items:[{id:String(ctx.page)}],hasNext:ctx.page<end};},
-            addItemsToQueue:ids=>{batches.push(ids);return ids.length;}, syncQuickQueueState() {},
-            shouldIgnoreQuickOperationError:()=>false});
-        await c.quickAddAllToQueue();
-        assert.equal(pages, Math.min(end,1000));
-        assert.equal(batches.length, end>1000 ? 0 : 1);
-        assert.equal(statuses.includes('error'), end>1000);
-    }
+test('经典快捷按钮在不同预览页都使用完整来源，提交失败不退回当前页', async () => {
+    const c = context();
+    load(c, 'pixiv-batch/modes/quick-fetch-outer.js');
+    const calls = [];
+    c.quickState = {action: 'my-following-new', page: 501, rawItems: [{id: 'cached'}]};
+    c.PixivBatch.packets = {whole: () => { calls.push(c.quickState.action); return calls.length === 1; }};
+    assert.equal(await c.quickAddAllToQueue(), true);
+    c.quickState.page = 1001;
+    assert.equal(await c.quickAddAllToQueue(), false);
+    assert.deepEqual(calls, ['my-following-new', 'my-following-new']);
 });
 
 test('引导按类型与ID识别作品，重试只移除未在下载的示例项', () => {
@@ -202,4 +193,32 @@ test('计划列表只在前台每4秒刷新，暂停撤销请求，返回立即�
     assert.equal(renders,1);
     run(c,"state.mode='user'");c.stopSchedulePolling();
     assert.equal(timers.size,0);
+});
+
+
+test('经典画师按钮可从当前输入直接提交，复用名称前校验当前目标', async t => {
+    const {packetSession} = require('./batch-alt-schedule-session-support');
+    const h = packetSession(t);
+    h.context.altScheduleSourceContext = undefined;
+    h.context.PixivBatch.pixivScheduleCapture = undefined;
+    const core = readFileSync(resolve(root, 'pixiv-batch/modes/schedule-core.js'), 'utf8');
+    h.run('(() => {\n' + core + '\nwindow.scheduleSourceContext = scheduleSourceContext; })()');
+    h.load('../pixiv-batch/modes/user-view.js');
+    const input = h.context.document.createElement('input');
+    input.id = 'user-id-input';
+    h.context.document.body.append(input);
+    const lookups = [];
+    h.context.currentModeKind = () => 'illust';
+    Object.assign(h.context.PixivBatch.queueTypes, {
+        acquisition: () => ({fetchMeta: async id => { lookups.push(id); return 'New user'; }}),
+        acquisitionLease: () => ({assertCurrent() {}, signal: new AbortController().signal})
+    });
+    h.run("state.mode='user';state.settings.userKind='illust';userState.userId='55';userState.username='Old user';userState.verifiedUsername=true;");
+    input.value = '55';
+    assert.equal(await h.context.addAllUserResultsToQueue(), true, h.errors.join());
+    input.value = '66';
+    assert.equal(await h.context.addAllUserResultsToQueue(), true, h.errors.join());
+    assert.deepEqual(lookups, ['66']);
+    assert.deepEqual(h.posts.map(p => [p.definition.source.userId, p.definition.source.username]),
+        [['55', 'Old user'], ['66', 'New user']]);
 });

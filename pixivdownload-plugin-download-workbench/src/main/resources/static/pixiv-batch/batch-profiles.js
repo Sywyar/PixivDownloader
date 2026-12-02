@@ -22,6 +22,9 @@ function mountDownloadProfiles() {
             renderSettings();
             setSearchFiltersUI(values.filters);
             syncSettings();
+            if (!draft && window.PixivBatch.packets.settingsChanged(state.settings.concurrent, getIntervalMs())) {
+                await window.PixivBatch.packets.settings(state.settings.concurrent, getIntervalMs());
+            }
             await handleSearchFilterChange();
             if (!draft) await flushServerState();
         },

@@ -99,7 +99,7 @@
             try {
                 return typeof candidate.accepts === 'function' && candidate.accepts(kind);
             } catch (e) {
-                console.warn('[search] 作品类型选择钩子失败：', candidate.type, e);
+                console.warn('[search] Work type selection failed:', candidate.type, e);
                 return false;
             }
         });
@@ -161,7 +161,7 @@
                 const formatted = acq.formatStats(metric, context);
                 if (typeof formatted === 'string' && formatted.trim()) return formatted.trim();
             } catch (e) {
-                console.warn('[search] 来源统计文案格式化失败，使用中性文案：', e);
+                console.warn('[search] Source statistics formatting failed, using default text:', e);
             }
         }
         const displayCount = safeCount.toLocaleString();
@@ -241,8 +241,6 @@
         };
         renderSearchResults();
         renderSearchPagination();
-        const addAll = document.getElementById('btn-add-all');
-        if (addAll) addAll.disabled = true;
         updateBatchQueueButtons();
     }
 
@@ -286,7 +284,6 @@
         document.getElementById('search-results-area').innerHTML =
             `<div class="search-spinner"><span class="search-spinner-icon"></span>${esc(bt('status.searching', '搜索中...'))}</div>`;
         document.getElementById('search-pagination').style.display = 'none';
-        document.getElementById('btn-add-all').disabled = true;
 
         let request = null;
         try {
@@ -579,28 +576,21 @@
         });
     }
 
-    function addSearchItemToQueue(idx) {
+    async function addSearchItemToQueue(idx) {
         const item = searchState.results[idx];
         if (!item) return;
         const queueId = searchQueueId(item);
         const meta = searchQueueMeta(item);
-        if (toggleExistingQueueItem(queueId, meta, item.title)) return;
-        const added = addItemsToQueue([queueId], [meta], searchQueueSource(), '');
-        setStatus(added > 0
-                ? {key: 'status.added-to-queue', fallback: '已加入队列：{title}', args: {title: item.title}}
-                : {key: 'status.already-in-queue', fallback: '已在队列中：{title}', args: {title: item.title}},
-            added > 0 ? 'success' : 'info');
+        const added = await addItemsToQueue([queueId], [meta], searchQueueSource(), '');
+        if (!added) return;
+        setStatus({key: 'status.added-to-queue', fallback: '已加入队列：{title}', args: {title: item.title}}, 'success');
     }
 
     function addAllSearchResultsToQueue() {
-        if (!searchState.results.length) return;
-        const ids = searchState.results.map(searchQueueId);
-        const metas = searchState.results.map(searchQueueMeta);
-        const added = addItemsToQueue(ids, metas, searchQueueSource(), '');
-        setStatus(
-            {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
-            'success'
-        );
+        if (searchState.submode === 'batch') return window.PixivBatch.packets.whole(getBatchRange());
+        const input = document.getElementById('search-word');
+        const page = input && input.value.trim() !== searchState.currentWord ? 1 : searchState.currentPage || 1;
+        return window.PixivBatch.packets.whole({start: page, end: page});
     }
 
     function renderSearchPagination() {
@@ -726,7 +716,6 @@
             invalidateSearchRequest();
             renderSearchResults();
             renderSearchPagination();
-            document.getElementById('btn-add-all').disabled = true;
             updateBatchQueueButtons();
         }
         // 切换 🔍 搜索 / 📦 批量子模式会改变 maxPages 口径，刷新首次抓取上限字段显隐。
@@ -797,9 +786,7 @@
 
     function updateBatchQueueButtons() {
         const addPage = document.getElementById('btn-batch-add-page');
-        const addAll = document.getElementById('btn-batch-add-all');
         const hasResults = searchState.submode === 'batch' && searchState.results.length > 0;
-        if (addAll) addAll.disabled = !hasResults;
         if (addPage) {
             const view = hasResults ? getSearchView() : null;
             addPage.disabled = !(view && view.items.length > 0);
@@ -844,7 +831,6 @@
             `<div class="search-spinner"><span class="search-spinner-icon"></span>${esc(bt('status.batch-fetching', '批量获取第 {start}–{end} 页中...', {start, end: effEnd}))}</div>`;
         document.getElementById('search-pagination').style.display = 'none';
         document.getElementById('btn-batch-add-page').disabled = true;
-        document.getElementById('btn-batch-add-all').disabled = true;
 
         let request = null;
         try {
@@ -906,13 +892,14 @@
         }
     }
 
-    function addCurrentBatchPageToQueue() {
+    async function addCurrentBatchPageToQueue() {
         if (searchState.submode !== 'batch') return;
         const view = getSearchView();
         if (!view.items.length) return;
         const ids = view.items.map(searchQueueId);
         const metas = view.items.map(searchQueueMeta);
-        const added = addItemsToQueue(ids, metas, searchQueueSource(), '');
+        const added = await addItemsToQueue(ids, metas, searchQueueSource(), '');
+        if (!added) return;
         setStatus(
             {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
             'success'

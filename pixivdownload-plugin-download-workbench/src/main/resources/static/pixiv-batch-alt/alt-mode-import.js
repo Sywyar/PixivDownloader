@@ -196,21 +196,13 @@ function runImportParse(clearFirst) {
     commitImport(!!clearFirst);
 }
 
-function commitImport(clearFirst) {
-    if (clearFirst) stopAndClear();
+async function commitImport(clearFirst) {
+    if (clearFirst && !await stopAndClear()) return;
     const items = importState.parsed;
     if (!items.length) return;
-    let added = 0;
-    const groups = new Map();
-    items.forEach(item => {
-        const source = item.source || SINGLE_IMPORT_MODE;
-        if (!groups.has(source)) groups.set(source, []);
-        groups.get(source).push(item);
-    });
-    groups.forEach((group, source) => {
-        added += addItemsToQueue(group.map(item => item.id),
-            group.map(item => buildQueueMeta(item, item.kind, {})), source);
-    });
+    const added = await window.PixivBatch.packets.enqueue(items.map(item => ({...item,
+        ...buildQueueMeta(item, item.kind, {}), source: item.source || SINGLE_IMPORT_MODE})));
+    if (!added) return;
     abToast('success', bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
         {total: items.length, added}));
 }

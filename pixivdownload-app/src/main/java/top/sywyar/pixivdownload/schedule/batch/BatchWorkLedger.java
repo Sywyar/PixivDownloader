@@ -43,12 +43,14 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
         run.pauseUndispatched(taskId, codec, pending);
     }
-    record Counts(int total, long completed, long skipped, long failed, long undispatched) {}
-    static Counts storedCounts(Map<String, Long> counts) {
+    record Counts(int total, long completed, long skipped, long failed, long undispatched, long active, long pending, Map<String, Long> completedByType) {}
+    static Counts storedCounts(Map<String, Long> counts, Map<String, Long> completedByType) {
         return new Counts(Math.toIntExact(counts.values().stream().mapToLong(Long::longValue).sum() - counts.getOrDefault("removed", 0L)),
                 counts.getOrDefault(STATUS_DOWNLOADED, 0L), counts.getOrDefault(STATUS_SKIPPED_DOWNLOADED, 0L)
                 + counts.getOrDefault(STATUS_SKIPPED_FILTER, 0L) + counts.getOrDefault(STATUS_CANCELLED, 0L),
-                counts.getOrDefault(STATUS_FAILED, 0L) + counts.getOrDefault(STATUS_PAUSED, 0L), 0);
+                counts.getOrDefault(STATUS_FAILED, 0L) + counts.getOrDefault(STATUS_PAUSED, 0L), 0,
+                counts.getOrDefault("running", 0L) + counts.getOrDefault("pausing", 0L) + counts.getOrDefault("cancelling", 0L),
+                counts.getOrDefault(STATUS_PENDING, 0L), Map.copyOf(completedByType));
     }
     Counts counts() { return run.counts(); }
     ManualBatchService.Items page(int offset, int limit) { return run.page(offset, limit); }
@@ -60,7 +62,8 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         private final UUID id;
         private final PacketStore store;
         private final Consumer<Item> changed;
-        private int completed, skipped, failed, undispatched, removed;
+        private final Map<String, Long> completedByType = new LinkedHashMap<>();
+        private int completed, skipped, failed, undispatched, removed, active, waiting;
         private long bytes;
         private volatile boolean capacityExceeded;
 
@@ -81,7 +84,13 @@ final class BatchWorkLedger extends ScheduleRunQueue {
 
         private void count(Item item, int delta) {
             switch (item.status()) {
-                case STATUS_DOWNLOADED -> completed += delta;
+                case STATUS_DOWNLOADED -> {
+                    completed += delta;
+                    if (completedByType.merge(item.key().workType(), (long) delta, Long::sum) == 0L)
+                        completedByType.remove(item.key().workType());
+                }
+                case STATUS_PENDING -> waiting += delta;
+                case "running", "pausing", "cancelling" -> active += delta;
                 case STATUS_SKIPPED_DOWNLOADED, STATUS_SKIPPED_FILTER, STATUS_CANCELLED -> skipped += delta;
                 case STATUS_FAILED, STATUS_PAUSED -> {
                     failed += delta;
@@ -181,7 +190,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         @Override public boolean truncated() { return false; }
 
         synchronized Counts counts() {
-            return new Counts(items.size() - removed, completed, skipped, failed, undispatched);
+            return new Counts(items.size() - removed, completed, skipped, failed, undispatched, active, waiting, Map.copyOf(completedByType));
         }
 
         synchronized void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {

@@ -35,19 +35,6 @@ function harness(inner, {existing = false, downloading = false, keep = false, ch
         },
         state: {queue}, QUICK_FETCH_MODE: 'quick-fetch',
         setStatus(message, level) { statuses.push({key: message.key, title: message.args.title, level}); },
-        reconcileQueueItemTypeData(item, meta, reason) {
-            calls.push(['merge', item.id, meta.kind, reason]);
-            return {keepExisting: keep, changed};
-        },
-        updateStats() { calls.push('stats'); },
-        saveQueue() { calls.push('save'); },
-        renderQueue() { calls.push('render'); },
-        removeFromQueue(value) {
-            calls.push(['remove', value]);
-            if (downloading) return false;
-            queue.splice(0, 1);
-            return true;
-        },
         addItemsToQueue(ids, metas, mode, username, authorId, authorName) {
             calls.push(['add', ids[0], metas[0].kind, mode, username, authorId, authorName]);
             queue.push({id: ids[0]});
@@ -91,9 +78,9 @@ for (const inner of [false, true]) {
 
 for (const inner of [false, true]) {
     const label = inner ? '内层' : '外层';
-    test(`${label}切换按自身类型加入队列并同步两层卡片`, () => {
+    test(`${label}切换按自身类型加入队列并同步两层卡片`, async () => {
         const h = harness(inner);
-        h.toggle(0);
+        await h.toggle(0);
         assert.deepEqual(h.calls, [['add', h.id, inner ? 'item-type' : 'outer-type',
             'quick-fetch', '', 'author', 'Author']]);
         assert.deepEqual(h.queue, [{id: h.id}]);
@@ -103,35 +90,15 @@ for (const inner of [false, true]) {
     });
 
     for (const downloading of [false, true]) {
-        test(`${label}已有项${downloading ? '下载中禁止移除' : '可移除并刷新卡片'}`, () => {
+        test(label + '已有作品的下一次操作重新提交且不修改旧行', async () => {
             const h = harness(inner, {existing: true, downloading});
-            h.toggle(0);
-            assert.deepEqual(h.calls, [['merge', h.id, inner ? 'item-type' : 'outer-type', 'toggle'], ['remove', h.id]]);
-            assert.equal(h.queue.length, downloading ? 1 : 0);
-            assert.equal(h.statuses[0].key, downloading ? 'status.cannot-remove-downloading' : 'status.removed-from-queue');
-            assert.equal(h.statuses[0].level, downloading ? 'warning' : 'info');
-            assert.equal(h.cards.get(inner ? 'quick-inner-card-0:in-queue' : 'quick-0:in-queue'), downloading);
+            const original = {...h.queue[0]};
+            await h.toggle(0);
+            assert.deepEqual(h.queue[0], original);
+            assert.equal(h.queue.length, 2);
+            assert.equal(h.calls.length, 1);
+            assert.equal(h.calls[0][0], 'add');
+            assert.equal(h.cards.get(inner ? 'quick-inner-card-0:in-queue' : 'quick-0:in-queue'), true);
         });
     }
-
-    for (const changed of [false, true]) {
-        test(`${label}类型合并保留已有项且${changed ? '只保存刷新一次' : '无变化不保存刷新'}`, () => {
-            const h = harness(inner, {existing: true, keep: true, changed});
-            h.toggle(0);
-            assert.deepEqual(h.calls, [['merge', h.id, inner ? 'item-type' : 'outer-type', 'toggle'],
-                ...(changed ? ['stats', 'save', 'render'] : [])]);
-            assert.equal(h.queue.length, 1);
-            assert.equal(h.statuses[0].key, 'status.already-in-queue');
-            assert.equal(h.cards.size, 0);
-        });
-    }
-
-    test(`${label}不存在的卡片不改变队列或提示`, () => {
-        const h = harness(inner);
-        h.toggle(3);
-        assert.deepEqual(h.calls, []);
-        assert.deepEqual(h.statuses, []);
-        assert.equal(h.queue.length, 0);
-        assert.equal(h.cards.size, 0);
-    });
 }

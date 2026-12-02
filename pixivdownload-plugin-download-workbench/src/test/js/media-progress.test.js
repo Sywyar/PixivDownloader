@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const {packetPage, observe} = require('./pixiv-packet-fixture');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,39 +20,28 @@ const textOf = node => node ? node.text + node.children.map(textOf).join(' ') : 
 const nodesOf = node => node ? [node, ...node.children.flatMap(nodesOf)] : [];
 
 function fixture(alt) {
-    const timers = new Map(), intervals = new Map();
-    let next = 0, queries = 0;
     const q = {id: '123', kind: 'illust', status: 'downloading', totalImages: 1, downloadedCount: 0};
     const context = vm.createContext({
         window: {PixivBatch: {}, PixivBatchAlt: {engine: {}, queue: {}}},
-        STATUS_TIMEOUT_MS: 1000,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
         state: {queue: [q], settings: {}, sseListeners: {}},
         document: {createTextNode: text => element('#text', '', text)}, el: element,
         bt: (key, fallback, args) => key + (args ? ' ' + Object.values(args).join('/') : ''),
         esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
         formatBytes: n => n + ' B', formatDurationMs: n => n + ' ms',
-        renderQueue() {}, setCurrent() {}, renderCurrent() {},
-        setTimeout: fn => { timers.set(++next, fn); return next; },
-        clearTimeout: id => timers.delete(id),
-        setInterval: fn => { intervals.set(++next, fn); return next; },
-        clearInterval: id => intervals.delete(id),
-        getDownloadStatus: async () => { queries++; return null; }
     }, {codeGeneration: {strings: false, wasm: false}});
-    for (const file of ['pixiv-batch/download-sse.js', 'pixiv-batch/queue-display.js', 'pixiv-batch/download-speed.js', 'pixiv-batch/batch-media-progress.js', 'pixiv-batch/batch-queue-model.js',
-        ...(alt ? ['pixiv-batch-alt/alt-queue-model.js', 'pixiv-batch-alt/alt-queue.js'] : []),
-        alt ? 'pixiv-batch-alt/alt-engine-stream.js' : 'pixiv-batch/batch-sse.js']) {
+    for (const file of ['pixiv-batch/queue-display.js', 'pixiv-batch/batch-media-progress.js', 'pixiv-batch/batch-queue-model.js',
+        ...(alt ? ['pixiv-batch-alt/alt-queue-model.js', 'pixiv-batch-alt/alt-queue.js'] : [])]) {
         vm.runInContext(read(file), context);
     }
     Object.assign(context, {renderQueue() {}, setCurrent() {}, renderCurrent() {}});
     const render = () => alt ? textOf(context.progressExtras(q))
             : context.formatImageDownloadProgressHtml(q.imageProgress, q.status)
                 + context.formatUgoiraProgressHtml(q.ugoiraProgress, q.status);
-    return {context, q, timers, intervals, queries: () => queries, render,
+    return {context, q, render,
         bars: () => alt ? nodesOf(context.progressExtras(q)).filter(n => n.attributes.role === 'progressbar').map(n => n.attributes)
             : [...render().matchAll(/<div\b[^>]*role="progressbar"[^>]*>/g)]
-                .map(match => Object.fromEntries([...match[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]))),
-        emit: data => [...(context.state.sseListeners['123'] || [])].forEach(fn => fn(data))};
+                .map(match => Object.fromEntries([...match[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]])))};
 }
 
 test('alt：所有媒体固定主、子两条，成功保留最后步骤，失败与重试不继承成功', () => {
@@ -174,29 +164,24 @@ test('alt：动图切换格式不会沿用子进度，综合进度涵盖解压�
     assert.equal(bars()[1]['aria-label'], 'batch:queue.message.completed');
 });
 
-test(`classic：下载和并行转码分别显示，等待传输结束不残留字节进度`, async () => {
+test(`classic：下载和并行转码分别显示，等待传输结束不残留字节进度`, () => {
     const f = fixture(false);
-    const waiting = f.context.waitForFinalStatusBySSE('123', 1000);
-    f.emit({downloadedCount: 0, imageProgress: {imageNumber: 2, totalImages: 3, downloadedBytes: 25, totalBytes: 100, progress: 25,
-        processing: [{imageNumber: 1, totalImages: 3, phase: 'ffmpeg', outputFormat: 'png'}]}});
+    f.q.imageProgress = {imageNumber: 2, totalImages: 3, downloadedBytes: 25, totalBytes: 100, progress: 25,
+        processing: [{imageNumber: 1, totalImages: 3, phase: 'ffmpeg', outputFormat: 'png'}]};
     assert.equal(f.bars().length, 2);
     assert.equal(f.bars()[0]['aria-valuenow'], '25');
     assert.match(f.bars()[1]['aria-label'], /queue.media.converting.*1\/3/);
     assert.equal(f.bars()[1]['aria-valuenow'], undefined);
-    const poll = [...f.intervals.values()][0];
-    f.context.getDownloadStatus = async () => ({success: true, downloadedCount: 0, imageProgress: {phase: 'processing',
+    f.q.imageProgress = {phase: 'processing',
         processing: [{imageNumber: 1, totalImages: 3, phase: 'ffmpeg-waiting', outputFormat: 'png'},
-            {imageNumber: 2, totalImages: 3, phase: 'ffmpeg', outputFormat: 'png'}]}});
-    await poll();
+            {imageNumber: 2, totalImages: 3, phase: 'ffmpeg', outputFormat: 'png'}]};
     assert.equal(f.bars().length, 2);
     assert.match(f.bars()[0]['aria-label'], /queue.media.waiting/);
     assert.match(f.bars()[1]['aria-label'], /queue.media.converting/);
     assert.doesNotMatch(f.render(), /25 B|25%/);
-    f.emit({downloadedCount: 3, imageProgress: null});
+    f.q.imageProgress = null;
     assert.equal(f.bars().length, 0);
     assert.ok(f.bars().every(bar => bar['aria-busy'] === 'false' && !bar['aria-valuenow']));
-    f.emit({completed: true, downloadedCount: 3, imageProgress: null});
-    assert.equal((await waiting).imageProgress, null);
 });
 
 test(`classic：格式等待与校验显示真实阶段，终态隐藏旧进度，文本安全`, () => {
@@ -246,59 +231,76 @@ test(`classic：多格式 Ugoira 进入下一轮等待时不继承上一格式 1
     assert.equal(f.bars().every(bar => bar['aria-busy'] === 'false'), true);
 });
 
-
-for (const alt of [false, true]) {
-    const layout = alt ? 'alt' : 'classic';
-    test(`${layout}：轮询恢复等待并延长看门狗，同一时刻仅一次查询且晚到响应不覆盖 SSE`, async () => {
-        const f = fixture(alt);
-        const waiting = f.context.waitForFinalStatusBySSE('123', 1000);
-        const poll = [...f.intervals.values()][0];
-        let resolve, count = 0;
-        f.context.getDownloadStatus = () => { count++; return new Promise(r => { resolve = r; }); };
-        const initialTimer = [...f.timers.keys()][0];
-        let pending = poll();
-        await poll();
-        assert.equal(count, 1);
-        resolve({success: true, downloadedCount: 0, imageProgress: {phase: 'ffmpeg-waiting', outputFormat: 'png'}});
-        await pending;
-        assert.equal(f.q.imageProgress.phase, 'ffmpeg-waiting');
-        assert.equal(f.timers.has(initialTimer), false);
-        pending = poll();
-        f.emit({downloadedCount: 0, imageProgress: {phase: 'ffmpeg', outputFormat: 'png'}});
-        resolve({success: true, downloadedCount: 0, imageProgress: {phase: 'ffmpeg-waiting'}});
-        await pending;
-        assert.equal(f.q.imageProgress.phase, 'ffmpeg');
-        f.emit({downloadedCount: 0, imageProgress: null, ugoiraProgress: null});
-        assert.equal(f.q.imageProgress, null);
-        pending = poll();
-        f.emit({cancelled: true, completed: true});
-        resolve({success: true, downloadedCount: 0, imageProgress: {phase: 'ffmpeg'}});
-        await pending;
-        assert.equal((await waiting).cancelled, true);
-        assert.equal(f.q.imageProgress, null);
-        assert.equal(f.timers.size + f.intervals.size, 0);
-        assert.equal(Object.keys(f.context.state.sseListeners).length, 0);
+for (const page of ['pixiv-batch.html', 'pixiv-batch-alt.html']) {
+    test(page + ' accepts live media only for the selected run and typed work', async t => {
+        const f = await packetPage(page);
+        t.after(f.close);
+        const run = '9223372036854775800';
+        const items = ['illust', 'novel'].map(workType => ({key: {workType, id: '7'}, status: 'running'}));
+        let resolveNovel;
+        const novelStatus = new Promise(resolve => { resolveNovel = resolve; });
+        await observe(f, items, undefined, {
+            header: {state: 'RUNNING', runIdentity: run},
+            readApi: request => {
+                assert.equal(request.url, '/api/novel/status/7?scheduleRunIdentity=' + run);
+                return novelStatus;
+            }
+        });
+        const [art, novel] = f.c.state.queue;
+        const sse = f.streams.find(s => s.url === '/api/sse/download');
+        const packet = f.streams.find(s => s.url === '/api/download/batches/events');
+        const emit = (workType, scheduleRunIdentity, count) => sse.emit('download-status', {workType,
+            artworkId: 7, scheduleRunIdentity, downloadedCount: count, totalImages: 3, imageProgress: {progress: 22}});
+        emit('novel', run, 6);
+        emit('illust', '9223372036854775801', 5);
+        assert.equal(art.downloadedCount, undefined);
+        emit('illust', run, 1);
+        assert.equal(art.downloadedCount, 1);
+        assert.equal(art.imageProgress.progress, 22);
+        assert.equal(novel.downloadedCount, undefined);
+        packet.emit('change', {packetId: 'packet-7', work: novel.workKey, status: 'failed'});
+        resolveNovel(Response.json({success: true, novelId: 7, stage: 'writing'}));
+        await new Promise(done => setImmediate(done));
+        assert.equal(novel.novelStage, undefined);
+        items[0].status = 'cancelled';
+        packet.emit('change', {packetId: 'packet-7', work: art.workKey, status: 'cancelled'});
+        emit('illust', run, 2);
+        assert.equal(art.downloadedCount, 1);
+        assert.deepEqual(Object.keys(f.c.state.sseListeners), []);
+        f.batch.packets.close();
+        emit('illust', run, 3);
+        assert.equal(art.downloadedCount, 1);
     });
 
-    for (const terminal of [{cancelled: true, completed: true}, {failed: true, completed: true}]) {
-        test(`${layout}：媒体取消或失败优先于 completed 标志`, async () => {
-            const f = fixture(alt), c = f.context;
-            Object.assign(c, {
-                normalizeAuthorId: () => null, evaluateDownloadFilterSkip: () => null,
-                getArtworkMeta: async () => ({illustTitle: 'test', illustType: 0}),
-                getArtworkPages: async () => ['https://i.pximg.net/test.jpg'],
-                sendDownload: async () => ({}), waitForFinalStatusBySSE: async () => terminal,
-                openSSE() {}, closeSSE() {}, setStatus() {}, setDockStatus() {},
-                saveQueue() {}, updateStats() {}, handlePathActionError: () => false,
-                assertProcessInvocation() {}, notifyFirstDownloadCompleted() { assert.fail('unexpected success'); }
-            });
-            const name = alt ? 'pixiv-batch-alt/alt-engine-workers.js' : 'pixiv-batch/batch-download-workers.js';
-            const source = read(name), start = source.indexOf('async function processIllustItem(');
-            const end = alt ? source.indexOf('\nfunction pause()', start) : source.indexOf('\n    }', start) + 6;
-            vm.runInContext(source.slice(start, end), c);
-            await c.processIllustItem(f.q);
-            assert.equal(f.q.status, terminal.cancelled ? 'paused' : 'failed', f.q.lastMessage);
-            if (terminal.cancelled) assert.equal(f.q.statusMessageKey, 'queue.stage.cancelled');
+    test(page + ' restores only persisted outcomes and the exact translation job after reopening', async t => {
+        const f = await packetPage(page);
+        t.after(f.close);
+        const job = 'abbd0195-118a-49d5-aa88-8a91f43cd8fe';
+        const items = [{key: {workType: 'illust', id: '8'}, status: 'downloaded',
+            result: {attributes: {bookmarkStatus: 'skipped', collectionStatus: 'exists', downloadedCount: '2', totalImages: '2'}}},
+            {key: {workType: 'novel', id: '8'}, status: 'downloaded', result: {liveStatusAvailable: true,
+                attributes: {bookmarkStatus: 'failed', collectionStatus: 'success', downloadedCount: '1', translationJobId: job}}},
+            {key: {workType: 'novel', id: '10'}, status: 'downloaded', result: {attributes: {downloadedCount: '1'}}}];
+        const reads = [];
+        await observe(f, items, undefined, {
+            header: {state: 'COMPLETED', runIdentity: '9223372036854775800'},
+            readApi: request => {
+                reads.push(request.url);
+                return Response.json({phase: 'DONE', done: true, elapsedSeconds: 17, seriesPending: 0, failureReason: 'private'});
+            }
         });
-    }
+        const [art, novel, otherNovel] = f.c.state.queue;
+        assert.equal(art.downloadedCount, 2);
+        assert.equal(art.bookmarkResult.status, 'skipped');
+        assert.equal(art.collectionResult.status, 'exists');
+        assert.equal(novel.bookmarkResult.status, 'failed');
+        assert.equal(novel.collectionResult.status, 'success');
+        assert.equal(novel.downloadedCount, 1);
+        assert.equal(otherNovel.liveStatus, null);
+        assert.deepEqual(reads, ['/api/novel/translate-status/8?jobId=' + job]);
+        assert.equal(novel.liveStatus.phase, 'DONE');
+        assert.equal(novel.liveStatus.elapsedSeconds, 17);
+        assert.equal(novel.liveStatus.failureReason, undefined);
+        assert.equal(f.batch.queueTypes.queueLiveStatus(novel).tone, 'success');
+    });
 }

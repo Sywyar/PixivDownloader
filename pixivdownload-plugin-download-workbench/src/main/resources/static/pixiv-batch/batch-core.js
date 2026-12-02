@@ -134,7 +134,7 @@ window.PixivBatch.modes = window.PixivBatch.modes || {};
                 const dynamicNamespaces = await qt.i18nNamespaces();
                 (dynamicNamespaces || []).forEach(ns => addI18nNamespace(out, seen, ns));
             } catch (e) {
-                console.warn('[batch] 读取下载类型 i18n namespace 失败：', e);
+                console.warn('[batch] Unable to read download type namespaces:', e);
             }
         }
         const scheduleSources = window.PixivBatch && window.PixivBatch.scheduleSources;
@@ -145,7 +145,7 @@ window.PixivBatch.modes = window.PixivBatch.modes || {};
                     await scheduleSources.refresh(false);
                 } catch (e) {
                     if (!/HTTP 40[13]/.test(String(e && e.message || e))) {
-                        console.warn('[batch] 预取计划来源 i18n namespace 失败：', e);
+                        console.warn('[batch] Schedule source namespace prefetch failed:', e);
                     }
                 }
             }
@@ -154,7 +154,7 @@ window.PixivBatch.modes = window.PixivBatch.modes || {};
                     const sourceNamespaces = scheduleSources.i18nNamespaces();
                     (sourceNamespaces || []).forEach(ns => addI18nNamespace(out, seen, ns));
                 } catch (e) {
-                    console.warn('[batch] 读取计划来源 i18n namespace 失败：', e);
+                    console.warn('[batch] Unable to read schedule source namespaces:', e);
                 }
             }
         }
@@ -179,6 +179,7 @@ window.PixivBatch.modes = window.PixivBatch.modes || {};
     async function applyPageLanguageViews() {
         applyStaticPageTranslations();
         window.PixivCredentials?.refresh();
+        window.PixivBatch?.packets?.renderPanel?.();
         if (window.PixivBatch && window.PixivBatch.modeControls
             && typeof window.PixivBatch.modeControls.renderSupportedImportSources === 'function') {
             window.PixivBatch.modeControls.renderSupportedImportSources(true);

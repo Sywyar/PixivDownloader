@@ -71,6 +71,7 @@ function renderUserMode(panel) {
     row.appendChild(input);
     row.appendChild(kindSeg);
     row.appendChild(loadBtn);
+    row.appendChild(wholeSourceButton(input, enqueueUserAll));
     composer.appendChild(row);
     panel.appendChild(composer);
 
@@ -107,6 +108,10 @@ async function loadUserWorks(page) {
         renderUserStage();
         return;
     }
+    if (userState.userId !== userId) {
+        userState.username = '';
+        userState.verifiedUsername = false;
+    }
     userState.userId = userId;
     userState.loading = true;
     userState.error = '';
@@ -120,7 +125,8 @@ async function loadUserWorks(page) {
             ? await acquisition.fetchMeta(userId, {signal: lease.signal}) : null;
         if (!isCurrent()) return;
         lease.assertCurrent();
-        userState.username = typeof name === 'string' && name ? name : String(userId);
+        userState.verifiedUsername = typeof name === 'string' && !!name.trim();
+        userState.username = userState.verifiedUsername ? name : String(userId);
         userState.pageSize = Math.max(1, Number(acquisition.pageSize) || 30);
         const context = {variant, userId, username: userState.username};
         let rawItems;
@@ -245,10 +251,8 @@ function renderUserStage() {
             {page: userState.page, count: userState.items.length}),
         filterSummary: userFilterSummaryText() ? userFilterSummaryText : '',
         pageEnabled: userState.items.length > 0,
-        allEnabled: userState.total > 0,
         onEnqueuePage: () => enqueueItems(userState.items, null,
-            {source: 'user', username: userState.username, authorId: userState.userId, authorName: userState.username}),
-        onEnqueueAll: enqueueUserAll
+            {source: 'user', username: userState.username, authorId: userState.userId, authorName: userState.username})
     }));
     stage.appendChild(worksGrid(userState.items, {
         source: 'user', username: userState.username,
@@ -264,102 +268,7 @@ function renderUserStage() {
 }
 
 async function enqueueUserAll() {
-    const filtered = hasExtraSearchFilter();
-    const totalPages = Math.max(1, Math.ceil(userState.total / userState.pageSize));
-    const needFetch = totalPages > 1 || filtered;
-    if (needFetch && !await abConfirm('user.enqueue-all.confirm',
-        '将逐页请求该画师全部 {total} 个作品条目并加入队列？', {total: userState.total})) return;
-
-    const acquisition = altAcquisition('user', userState.source, userState.kind);
-    if (!acquisition) return;
-    if (typeof acquisition.fetchPage === 'function') {
-        const source = userState.source;
-        const kind = userState.kind;
-        const userId = userState.userId;
-        const username = userState.username;
-        const variant = typeof acquisition.detectVariant === 'function'
-            ? acquisition.detectVariant(userState.input, kind) || kind : kind;
-        const lease = altQueueTypes().acquisitionLease(acquisition.type, 'user');
-        const matched = [];
-        let cursor = acquisition.initialCursor ?? null;
-        try {
-            for (let page = 1; page <= 1000; page++) {
-                const context = {variant, userId, username};
-                const data = await acquisition.fetchPage(userId, {
-                    variant, signal: lease.signal, page,
-                    offset: (page - 1) * userState.pageSize,
-                    limit: userState.pageSize, cursor
-                });
-                lease.assertCurrent();
-                if (userState.source !== source || userState.kind !== kind || userState.userId !== userId) return;
-                const pageItems = normalizeAcquisitionItems(
-                    Array.isArray(data && data.items) ? data.items : [], acquisition, context, 'user');
-                if (filtered) {
-                    const result = await computeFilteredItems(pageItems, extraFilters, acquisition.type,
-                        () => userState.source !== source || userState.kind !== kind || userState.userId !== userId);
-                    lease.assertCurrent();
-                    if (!result) return;
-                    matched.push(...result.filtered);
-                } else {
-                    matched.push(...pageItems);
-                }
-                const hasMore = !!(data && data.hasMore);
-                if (!hasMore || !pageItems.length) break;
-                // ponytail: 防止失控循环；原子失败，避免静默加入不完整账号。
-                if (page === 1000) {
-                    throw new Error(bt('pagination.error.page-limit', '分页数量超出安全上限，未加入不完整结果'));
-                }
-                cursor = altNextCursor(data, cursor, hasMore);
-            }
-        } catch (e) {
-            abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-            return;
-        }
-        const added = enqueueItems(matched, null, {
-            source: 'user', username: userState.username,
-            authorId: userState.userId, authorName: userState.username, silent: true
-        });
-        abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
-        return;
-    }
-    const ids = userState.ids.slice();
-    const context = {variant: userState.kind, userId: userState.userId, username: userState.username};
-    const source = userState.source, kind = userState.kind;
-    const isStale = () => source !== userState.source || kind !== userState.kind || context.userId !== userState.userId;
-    const lease = altQueueTypes().acquisitionLease(acquisition.type, 'user');
-    let items = ids.map(id => {
-        const owned = acquisition.buildQueueMetaFromId ? acquisition.buildQueueMetaFromId(id, context) : {};
-        return Object.assign({id: String(acquisition.queueId ? acquisition.queueId({id}) : id), kind: acquisition.type},
-            owned, {__queueMeta: owned});
-    });
-    try {
-        if (filtered) {
-            const matched = [];
-            for (let offset = 0; offset < ids.length; offset += userState.pageSize) {
-                if (isStale()) return;
-                lease.assertCurrent();
-                const pageIds = ids.slice(offset, offset + userState.pageSize);
-                const data = await altAcquisitionJson(acquisition.type, 'user', {
-                    endpoint: acquisition.cardsEndpoint(context.userId), params: {ids: pageIds}
-                }, 'cards', context);
-                lease.assertCurrent();
-                const result = await computeFilteredItems(
-                    normalizeAcquisitionItems(data.items || [], acquisition, context, 'user'),
-                    extraFilters, acquisition.type, isStale);
-                if (!result || isStale()) return;
-                matched.push(...result.filtered);
-            }
-            items = matched;
-        }
-        lease.assertCurrent();
-    } catch (e) {
-        if (!isStale()) abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-        return;
-    }
-    if (isStale()) return;
-    const added = enqueueItems(items, null, {source: 'user', username: context.username,
-        authorId: context.userId, authorName: context.username, silent: true});
-    abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
+    return window.PixivBatch.packets.whole();
 }
 
 /* ============================================================
@@ -423,6 +332,7 @@ function renderSearchMode(panel) {
     searchBtn.addEventListener('click', () => runSearch(1));
     row.appendChild(input);
     row.appendChild(searchBtn);
+    row.appendChild(wholeSourceButton(input, enqueueSearchAll));
     composer.appendChild(row);
 
     const options = el('details', 'ab-search-options');
@@ -554,6 +464,16 @@ function normalizeAltBatchRange() {
     }
     searchState.startPage = start;
     searchState.endPage = end;
+}
+
+function enqueueSearchAll() {
+    if (searchState.submode === 'batch') {
+        normalizeAltBatchRange();
+        return window.PixivBatch.packets.whole({start: searchState.startPage, end: searchState.endPage});
+    }
+    const input = document.getElementById('abSearchInput');
+    const page = input && input.value.trim() !== searchState.word ? 1 : searchState.page || 1;
+    return window.PixivBatch.packets.whole({start: page, end: page});
 }
 
 function searchApiMode() {
@@ -700,9 +620,7 @@ function renderSearchStage() {
     stage.appendChild(enqueueBar({
         summary: searchSummaryText,
         pageEnabled: visibleResults.length > 0,
-        allEnabled: searchState.results.length > 0,
-        onEnqueuePage: () => enqueueItems(visibleResults, null, {source: 'search'}),
-        onEnqueueAll: () => enqueueItems(searchState.results, null, {source: 'search'})
+        onEnqueuePage: () => enqueueItems(visibleResults, null, {source: 'search'})
     }));
     if (!searchState.results.length) {
         const empty = el('div', 'ab-empty');

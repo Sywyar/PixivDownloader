@@ -180,10 +180,18 @@ public class PacketStore {
 
     Map<String, Long> counts(UUID id) {
         var status = column(ITEMS, "status");
-        var q = new Query(ITEMS, Map.of("status", status, "count", call(COUNT)),
-                eq(ITEMS,"packet_id",id.toString()), List.of(status), List.of(), 32, 0);
+        return groupCounts(status, eq(ITEMS, "packet_id", id.toString()), 32);
+    }
+
+    Map<String, Long> completedByType(UUID id) {
+        var downloaded = call(AND, eq(ITEMS, "packet_id", id.toString()), eq(ITEMS, "status", "downloaded"));
+        return groupCounts(column(ITEMS, "work_type"), downloaded, BatchWorkLedger.MAX_ITEMS);
+    }
+
+    private Map<String, Long> groupCounts(Expression field, Expression where, int limit) {
+        var q = new Query(ITEMS, Map.of("bucket", field, "count", call(COUNT)), where, List.of(field), List.of(), limit, 0);
         return database.read(s -> s.query(q).stream().collect(java.util.stream.Collectors.toMap(
-                row -> (String)row.get("status"), row -> (Long)row.get("count"))));
+                row -> (String)row.get("bucket"), row -> (Long)row.get("count"))));
     }
 
     private static Expression key(UUID id, ScheduledWorkKey key) {

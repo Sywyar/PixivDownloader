@@ -12,7 +12,11 @@
     function updateStats() {
         state.stats.success = state.stats.failed = state.stats.active = state.stats.skipped = 0;
         let pending = 0;
-        for (const item of state.queue) {
+        const packet = window.PixivBatch?.packets?.selectedPacket?.();
+        if (packet) {
+            Object.assign(state.stats, {success: packet.completed, failed: packet.failed, active: packet.active, skipped: packet.skipped});
+            pending = packet.pending;
+        } else for (const item of state.queue) {
             switch (item.status) {
                 case 'completed': state.stats.success++; break;
                 case 'failed': state.stats.failed++; break;
@@ -143,7 +147,6 @@
     let queueProgressScheduled = false;
 
     function renderQueue(changedItem, statusChanged = false) {
-        if (!changedItem || statusChanged) renderQueueRecovery();
         if (changedItem && !downloadQueueVueActive('list')) {
             if (statusChanged) updateAdminPackButton();
             queueProgressRows.add(changedItem);
@@ -197,31 +200,11 @@
         try {
             return queueTypes.canCancel(item) === true;
         } catch (e) {
-            console.warn('[queue] 队列单项取消能力检查失败：', item.kind, e);
+            console.warn('[queue] Queue item cancellation capability check failed:', item.kind, e);
             return false;
         }
     }
 
-    async function requestQueueItemCancel(id) {
-        const item = state.queue.find(candidate => String(candidate.id) === String(id));
-        const queueTypes = window.PixivBatch && window.PixivBatch.queueTypes;
-        if (!item || item.status !== 'downloading' || !queueTypes
-            || typeof queueTypes.cancel !== 'function' || !canCancelQueueItem(item)) {
-            setStatus({key: 'status.cancel-failed', fallback: '取消下载请求失败'}, 'error');
-            renderQueue();
-            return false;
-        }
-        try {
-            await queueTypes.cancel(item);
-            setStatus({key: 'status.cancel-requested', fallback: '已请求取消下载'}, 'success');
-            return true;
-        } catch (e) {
-            console.warn('[queue] 队列单项取消请求失败：', item.kind, e);
-            setStatus({key: 'status.cancel-failed', fallback: '取消下载请求失败'}, 'error');
-            renderQueue();
-            return false;
-        }
-    }
 
     function bindQueueActions(root) {
         if (!root || typeof root.addEventListener !== 'function' || queueActionRoots.has(root)) return false;
@@ -320,7 +303,7 @@
         const removable = !opts || opts.removable !== false;
         const desc = q.statusMessageKey
             ? bt(q.statusMessageKey, q.lastMessage || queueStatusText(q.status), {count: q.downloadedCount})
-            : (q.lastMessage || queueStatusText(q.status));
+            : (q.packetId && window.PixivBatch.packets.failureText(q) || q.lastMessage || queueStatusText(q.status));
         const tags = queueItemTags(q);
         const canRemove = removable && q.status !== 'downloading';
         const canCancel = removable && canCancelQueueItem(q);

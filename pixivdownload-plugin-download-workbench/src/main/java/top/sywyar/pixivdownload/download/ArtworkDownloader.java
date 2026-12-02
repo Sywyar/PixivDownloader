@@ -46,4 +46,7 @@ public interface ArtworkDownloader {
      * @return {@code true} 表示已下载、应跳过
      */
     boolean isArtworkDownloaded(long artworkId, boolean verifyFiles);
+
+    /** 按作品和服务端执行 ID 取得此次下载的状态及后置动作结果。 */
+    DownloadStatus getScheduleStatus(Long artworkId, String runIdentity);
 }

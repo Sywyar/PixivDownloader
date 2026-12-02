@@ -53,6 +53,7 @@ function renderSeriesMode(panel) {
     loadBtn.addEventListener('click', () => loadSeries(1));
     row.appendChild(input);
     row.appendChild(loadBtn);
+    row.appendChild(wholeSourceButton(input, enqueueSeriesAll));
     composer.appendChild(row);
     const browserAcquisition = altQueueTypes().acquisitionList('series')
         .find(item => item.browser
@@ -164,13 +165,7 @@ async function openSeriesBrowser(acquisition) {
     await showPage(1);
 }
 
-async function loadSeries(page) {
-    const requestState = seriesState;
-    const seq = seriesState.requestSeq = (seriesState.requestSeq || 0) + 1;
-    const source = seriesState.source;
-    const input = document.getElementById('abSeriesInput');
-    const raw = input ? input.value : seriesState.url;
-    seriesState.url = raw;
+function altSeriesSelection(raw) {
     const candidates = altQueueTypes().acquisitionList('series')
         .filter(item => altTypesForSource('series', seriesState.source).some(type => type.type === item.type));
     const selected = seriesState.browserSelection && seriesState.browserSelection.type === seriesState.kind
@@ -185,14 +180,25 @@ async function loadSeries(page) {
             return null;
         }
     }).filter(Boolean);
-    if (matches.length !== 1) {
+    return matches.length === 1 ? matches[0] : null;
+}
+
+async function loadSeries(page) {
+    const requestState = seriesState;
+    const seq = seriesState.requestSeq = (seriesState.requestSeq || 0) + 1;
+    const source = seriesState.source;
+    const input = document.getElementById('abSeriesInput');
+    const raw = input ? input.value : seriesState.url;
+    seriesState.url = raw;
+    const match = altSeriesSelection(raw);
+    if (!match) {
         seriesState.loading = false;
         seriesState.error = bt('series.status.no-url', '请先粘贴有效的系列链接');
         renderSeriesStage();
         return;
     }
-    const acquisition = matches[0].acquisition;
-    const parsed = matches[0].parsed;
+    const acquisition = match.acquisition;
+    const parsed = match.parsed;
     const isCurrent = () => seriesState === requestState && seriesState.requestSeq === seq
         && seriesState.source === source && seriesState.kind === acquisition.type;
     seriesState.kind = acquisition.type;
@@ -323,9 +329,7 @@ function renderSeriesStage() {
         }),
         filterSummary,
         pageEnabled: seriesState.items.length > 0,
-        allEnabled: seriesState.rawItems.length > 0 || Number(info.total) > 0,
-        onEnqueuePage: () => enqueueSeriesItems(seriesState.items),
-        onEnqueueAll: enqueueSeriesAll
+        onEnqueuePage: () => enqueueSeriesItems(seriesState.items)
     }));
     stage.appendChild(worksGrid(seriesState.items, {
         source: 'series',
@@ -352,72 +356,7 @@ function enqueueSeriesItems(items) {
 }
 
 async function enqueueSeriesAll() {
-    const requestState = seriesState;
-    const {info, source, kind, requestSeq} = requestState;
-    if (!info) return;
-    const isStale = () => seriesState !== requestState || seriesState.requestSeq !== requestSeq
-        || seriesState.info !== info || source !== seriesState.source || kind !== seriesState.kind;
-    if (!await abConfirm('series.enqueue-all.confirm',
-        '将抓取并加入该系列全部作品（已加载第 {page} 页）？', {page: seriesState.page}) || isStale()) return;
-    const acquisition = altAcquisition('series', source, kind);
-    if (!acquisition) return;
-    const seriesId = info.seriesId;
-    const lease = altQueueTypes().acquisitionLease(acquisition.type, 'series');
-    const all = [];
-    let cursor = typeof acquisition.initialCursor === 'function'
-        ? acquisition.initialCursor(seriesId) : acquisition.initialCursor ?? null;
-    for (let page = 1; ; page++) {
-        const context = {
-            seriesId, seriesTitle: info.title || '', page, cursor,
-            limit: Number(acquisition.pageSize) || 12
-        };
-        let data;
-        try {
-            if (isStale()) return;
-            lease.assertCurrent();
-            data = await altAcquisitionJson(acquisition.type, 'series',
-                acquisition.apiPath(seriesId, page, context), 'page', context);
-            if (typeof acquisition.normalizePage === 'function') data = acquisition.normalizePage(data, context);
-            lease.assertCurrent();
-            if (isStale()) return;
-        } catch (e) {
-            if (!isStale()) abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-            return;
-        }
-        all.push(...normalizeAcquisitionItems(data.items || [], acquisition, {
-            seriesId, seriesTitle: info.title,
-            orderOffset: all.length,
-            seriesAuthorId: info.authorId,
-            seriesAuthorName: info.authorName
-        }, 'series'));
-        const totalPages = Number(data.totalPages) > 0 ? Number(data.totalPages)
-            : Math.ceil(Number(data.series?.total ?? data.total ?? info.total) / context.limit);
-        const knownTotal = Number.isFinite(totalPages) && totalPages > 0;
-        if (data.isLastPage === true || data.hasMore === false
-            || (knownTotal ? page >= totalPages : !(data.items || []).length)) break;
-        if (!knownTotal && page >= 1000) {
-            abToast('error', bt('pagination.error.page-limit', '分页数量超出安全上限，未加入不完整结果'));
-            return;
-        }
-        if (data.hasMore === true) {
-            try { cursor = altNextCursor(data, cursor, true); }
-            catch (error) {
-                abToast('error', String(error && error.message || bt('common.request-failed', '请求失败')));
-                return;
-            }
-        }
-    }
-    let result;
-    try {
-        result = await computeFilteredItems(all, extraFilters, acquisition.type, isStale);
-        lease.assertCurrent();
-    } catch (e) {
-        if (!isStale()) abToast('error', String(e && e.message || bt('common.request-failed', '请求失败')));
-        return;
-    }
-    if (!result || isStale()) return;
-    const added = enqueueSeriesItems(result.filtered);
-    abToast('success', bt('queue.toast.batch-added', '已批量加入 {count} 个作品', {count: added}));
+    return window.PixivBatch.packets.whole();
 }
 
 /* ============================================================

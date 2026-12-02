@@ -10,8 +10,7 @@ const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
 const root = path.resolve(__dirname, '../../../..');
 const singleSource = fs.readFileSync(path.join(root, 'Pixiv 单作品图片下载器(Java后端版).user.js'), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const batchFiles = ['Pixiv URL 批量导入单作品下载器(URL Batch).user.js',
-    'Pixiv User 批量下载器(User Batch).user.js', 'Pixiv 页面批量下载器(Page Scrape).user.js'];
+const {batchFiles, packetHarness, packetId, entry} = require('./userscript-packet-fixture');
 
 test('单作品面板重建后，旧后端查询不能覆盖当前状态', async () => {
     const pending = [], document = {};
@@ -53,95 +52,6 @@ test('单作品面板重建后，旧后端查询不能覆盖当前状态', async
     assert.equal(document.getElementById('backend-status').textContent, 'single.backend.checking');
 });
 
-for (const file of batchFiles) {
-    const source = fs.readFileSync(path.join(root, file), 'utf8');
-    test(`${file}：小说提交遇到损坏响应时结算失败，保留鉴权和限流错误`, async () => {
-        for (const [status, responseText, outcome] of [
-            [500, 'null', 'failed'], [429, 'null', 'failed'],
-            [200, '<html>error</html>', 'failed'], [200, '[]', 'failed'],
-            [200, 'null', 'failed'], [200, '{"ok":true}', 'success'],
-            [401, 'null', 'unauthorized'], [429, '{"message":"queue full"}', 'failed']
-        ]) {
-            const requests = [];
-            let unauthorized = false, settled = false, actual;
-            const context = vm.createContext({
-                URL, serverBase: 'http://localhost:8101',
-                GM_xmlhttpRequest: request => requests.push(request),
-                t: key => key, handleUnauthorized: () => { unauthorized = true; }
-            });
-            vm.runInContext(fs.readFileSync(path.join(root, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
-            vm.runInContext(source.slice(source.indexOf('    const Api = {'),
-                source.indexOf('    // >>> SHARED:sse-manager.js')) + '\nthis.api = Api;', context);
-            const operation = context.api.sendNovelDownloadRequest({novelId: 123}).then(
-                () => { actual = 'success'; },
-                () => { actual = 'failed'; }
-            ).finally(() => { settled = true; });
-            assert.doesNotThrow(() => requests[0].onload({status, responseText}));
-            await flush();
-            assert.equal(settled, true, '响应回调不得遗留未结算的下载请求');
-            await operation;
-            assert.equal(unauthorized ? 'unauthorized' : actual, outcome);
-        }
-    });
-}
-
-function queueHarness(file, api) {
-    const source = fs.readFileSync(path.join(root, file), 'utf8');
-    const calls = {submitted: 0, statuses: [], renders: 0, cleared: 0};
-    const ui = new Proxy({
-        elements: {concurrent: {value: 1}, interval: {value: 0}, imageDelay: {value: 0}},
-        setStatus: status => calls.statuses.push(status),
-        updateStats: stats => { calls.stats = {...stats}; },
-        setCurrent: item => { calls.current = item; },
-        renderQueue: () => calls.renders++
-    }, {get: (target, key) => target[key] || (() => {})});
-    const context = vm.createContext({
-        URL, console, AbortController, DOMException, setTimeout, clearTimeout, setInterval, clearInterval,
-        CONFIG: {STATUS_TIMEOUT_MS: 300000}, serverBase: 'http://localhost:8101', username: 'test',
-        GM_getValue: (_key, fallback) => fallback,
-        GM_setValue() {}, GM_deleteValue() {}, confirm: () => true, alert() {},
-        t: key => key, buildForwardMetaJson: () => null,
-        UserscriptDownloadOptions: {matches: () => true, other: async () => ({}), text: key => key},
-        SSEManager: class {openShared() {} closeAll() {} close() {}},
-        Api: {
-            _seriesMetaPromises: new Map(),
-            checkBackend: async () => true,
-            clearQueue: async () => { calls.cleared++; },
-            sendDownloadRequest: async () => { calls.submitted++; return {alreadyDownloaded: true}; },
-            sendNovelDownloadRequest: async () => { calls.submitted++; return {alreadyDownloaded: true}; },
-            ...api
-        }
-    });
-    vm.runInContext(fs.readFileSync(path.join(root, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
-    vm.runInContext(source.slice(source.indexOf('    class DownloadManager {'),
-        source.indexOf('    class UI {')) + '\nthis.Manager = DownloadManager;', context);
-    const manager = new context.Manager(ui);
-    manager.queue = [{id: '123', novelId: '123', title: 'test', status: 'idle'}];
-    return {manager, calls, context};
-}
-
-function apiHarness(file) {
-    const requests = [];
-    let unauthorized = false, aborted = 0;
-    const context = vm.createContext({
-        URL,
-        serverBase: 'http://localhost:8101',
-        CONFIG: {BACKEND_URL: 'http://localhost:8101/api/download/pixiv'},
-        GM_xmlhttpRequest: request => {
-            requests.push(request);
-            return {abort: () => { aborted++; request.onabort?.(); }};
-        },
-        t: key => key.endsWith('need-login') ? 'Login required' : key,
-        handleUnauthorized: () => { unauthorized = true; },
-        UserscriptDownloadOptions: {other: async () => ({}), text: key => key}
-    });
-    const source = fs.readFileSync(path.join(root, file), 'utf8');
-    vm.runInContext(fs.readFileSync(path.join(root, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
-    vm.runInContext(source.slice(source.indexOf('    const Api = {'),
-        source.indexOf('    // >>> SHARED:sse-manager.js')) + '\nthis.api = Api;', context);
-    return {context, requests, get unauthorized() { return unauthorized; }, get aborted() { return aborted; }};
-}
-
 test('单作品脚本的插画和小说请求使用单作品目录模式', async () => {
     const requests = [];
     const context = vm.createContext({
@@ -172,224 +82,6 @@ test('单作品脚本的插画和小说请求使用单作品目录模式', async
     }
     assert.equal(requests.length, 2);
 });
-
-for (const file of batchFiles) {
-    test(`${file}：后端写请求携带目标来源，清空保留捕获地址`, async () => {
-        const r = apiHarness(file);
-        r.context.serverBase = 'https://downloads.example:8443/pixiv';
-        r.context.CONFIG.BACKEND_URL = r.context.serverBase + '/api/download/pixiv';
-        const novel = r.context.api.sendNovelDownloadRequest({novelId: 42});
-        assert.equal(r.requests[0].headers.Origin, 'https://downloads.example:8443');
-        r.requests[0].onload({status: 200, responseText: '{}'});
-        await novel;
-        const clear = r.context.api.clearQueue('http://[::1]:8101/api/download/queue/clear');
-        assert.equal(r.requests[1].headers.Origin, 'http://[::1]:8101');
-        assert.equal(r.requests[1].headers['X-User-UUID'], undefined);
-        r.requests[1].onload({status: 200});
-        await clear;
-    });
-}
-
-for (const file of batchFiles) {
-    test(`${file}：实际下载请求保留脚本来源模式，User 来源名独立于作者`, async () => {
-        for (const kind of ['illust', 'novel']) {
-            const backend = apiHarness(file);
-            const {manager} = queueHarness(file, {
-                getArtworkMeta: async () => ({pageCount: 1, userName: 'Other author', urls: {original: 'https://i.pximg.net/image.jpg'}}),
-                getNovelMeta: async () => ({fetchToken: 'fetch-ticket', authorName: 'Other author'}),
-                sendDownloadRequest: (...args) => backend.context.api.sendDownloadRequest(...args),
-                sendNovelDownloadRequest: (...args) => backend.context.api.sendNovelDownloadRequest(...args)
-            });
-            manager.queue[0].kind = kind;
-            const run = manager.start();
-            await flush();
-            assert.equal(backend.requests.length, 1);
-            const other = JSON.parse(backend.requests[0].data).other;
-            const mode = file === batchFiles[0] ? 'single-import' : file === batchFiles[1] ? 'user' : undefined;
-            assert.equal(other.acquisitionMode, mode);
-            if (mode === 'user') assert.equal(other.username, 'test');
-            backend.requests[0].onload({status: 200, responseText: '{"alreadyDownloaded":true}'});
-            await run;
-        }
-    });
-
-    test(`${file}：清空队列后，迟到的作品信息不能继续提交或覆盖清空状态`, async () => {
-        for (const kind of ['illust', 'novel']) {
-            let completeMeta;
-            const pendingMeta = new Promise(resolve => { completeMeta = resolve; });
-            const {manager, calls} = queueHarness(file, {
-                getArtworkMeta: () => pendingMeta, getNovelMeta: () => pendingMeta
-            });
-            manager.queue[0].kind = kind;
-            const run = manager.start();
-            await flush();
-            assert.equal(manager.queue[0].status, 'downloading');
-            await manager.stopAndClear(true);
-            const status = calls.statuses.at(-1), renders = calls.renders;
-            completeMeta({illustTitle: 'late', pageCount: 1, urls: {original: 'https://i.pximg.net/image.jpg'}});
-            await run;
-            assert.equal(calls.submitted, 0);
-            assert.equal(calls.cleared, 1);
-            assert.equal(calls.statuses.at(-1), status);
-            assert.equal(calls.renders, renders);
-            assert.equal(manager.queue.length, 0);
-        }
-    });
-
-    test(`${file}：英语鉴权失败停止队列，不再领取后续作品`, async () => {
-        for (const kind of ['illust', 'novel']) {
-            const backend = apiHarness(file);
-            const {manager} = queueHarness(file, {
-                getArtworkMeta: async () => ({pageCount: 1, urls: {original: 'https://i.pximg.net/image.jpg'}}),
-                getNovelMeta: async () => ({fetchToken: 'fetch-ticket'}),
-                sendDownloadRequest: (...args) => backend.context.api.sendDownloadRequest(...args),
-                sendNovelDownloadRequest: (...args) => backend.context.api.sendNovelDownloadRequest(...args)
-            });
-            manager.queue[0].kind = kind;
-            manager.queue.push({id: '456', status: 'idle'});
-            const run = manager.start();
-            await flush();
-            assert.equal(backend.requests.length, 1);
-            if (kind === 'novel') assert.equal(JSON.parse(backend.requests[0].data).fetchToken, 'fetch-ticket');
-            backend.requests[0].onload({status: 401, responseText: 'null'});
-            await run;
-            assert.equal(backend.unauthorized, true);
-            assert.equal(manager.stopRequested, true);
-            assert.equal(manager.queue[1].status, 'failed');
-        }
-    });
-
-    test(`${file}：清空等待请求串行完成后才启动新队列，旧 worker 退出不改变新队列`, async () => {
-        let finishOld, finishNew;
-        const oldMeta = new Promise(resolve => { finishOld = resolve; });
-        const newMeta = new Promise(resolve => { finishNew = resolve; });
-        const clears = [];
-        let reads = 0;
-        const {manager, calls} = queueHarness(file, {
-            getArtworkMeta: () => ++reads === 1 ? oldMeta : newMeta,
-            clearQueue: () => new Promise(resolve => clears.push(resolve))
-        });
-        const oldRun = manager.start();
-        await flush();
-        await manager.stopAndClear(true);
-        await manager.stopAndClear(true);
-        assert.equal(clears.length, 1);
-        manager.queue.push({id: '456', title: 'new', status: 'idle'});
-        const newRun = manager.start();
-        await flush();
-        assert.equal(reads, 1);
-        clears[0](true);
-        await flush();
-        assert.equal(clears.length, 2);
-        assert.equal(reads, 1);
-        clears[1](true);
-        await flush();
-        assert.equal(reads, 2);
-        finishOld({});
-        await oldRun;
-        assert.equal(manager.isRunning, true);
-        assert.equal(manager.queue[0].status, 'downloading');
-        assert.equal(calls.submitted, 0);
-        finishNew({pageCount: 1, urls: {original: 'https://i.pximg.net/image.jpg'}});
-        await newRun;
-        assert.equal(manager.queue[0].status, 'skipped');
-        assert.equal(calls.submitted, 1);
-    });
-
-    test(`${file}：清空撤销实际作品读取，旧响应不再交付给队列`, async () => {
-        const backend = apiHarness(file);
-        const {manager, calls} = queueHarness(file, {
-            getArtworkMeta: (...args) => backend.context.api.getArtworkMeta(...args)
-        });
-        const run = manager.start();
-        await flush();
-        assert.equal(backend.requests.length, 1);
-        await manager.stopAndClear(true);
-        await run;
-        assert.equal(backend.aborted, 1);
-        const renders = calls.renders;
-        backend.requests[0].onload({status: 200, responseText: '{"body":{"pageCount":1}}'});
-        await flush();
-        assert.equal(calls.renders, renders);
-        assert.equal(calls.submitted, 0);
-    });
-
-    test(`${file}：清空发生在下载设置复验期间时不再发送插画命令`, async () => {
-        const backend = apiHarness(file);
-        let finishOptions;
-        backend.context.UserscriptDownloadOptions.other = () => new Promise(resolve => { finishOptions = resolve; });
-        const controller = new AbortController();
-        const args = ['123', ['https://i.pximg.net/image.jpg'], 'test'];
-        if (file.includes('User Batch')) args.push('user');
-        args.push(42, 'author', 0, false, null, 0, false, '', [], null, null, controller.signal);
-        const operation = backend.context.api.sendDownloadRequest(...args);
-        const rejected = assert.rejects(operation, {name: 'AbortError'});
-        controller.abort();
-        finishOptions({});
-        await rejected;
-        assert.equal(backend.requests.length, 0);
-    });
-
-    test(`${file}：插画提交按 HTTP 状态处理鉴权并拒绝损坏成功响应`, async () => {
-        for (const [status, responseText] of [[401, '<html>login</html>'], [200, 'null'], [200, '[]'], [200, 'broken']]) {
-            const backend = apiHarness(file);
-            const operation = backend.context.api.sendDownloadRequest('123', [], 'test');
-            const rejected = assert.rejects(operation);
-            await flush();
-            backend.requests[0].onload({status, responseText});
-            await rejected;
-            assert.equal(backend.unauthorized, status === 401);
-        }
-    });
-}
-
-test('终态等待只保留一个补查，撤销后释放等待并忽略旧事件与旧响应', async () => {
-    const timers = new Map(), intervals = new Map();
-    let id = 0, queries = 0, completeQuery, listener, closed = 0;
-    const {manager, context, calls} = queueHarness(batchFiles[0], {
-        getDownloadStatus: () => { queries++; return new Promise(resolve => { completeQuery = resolve; }); }
-    });
-    context.setTimeout = fn => { timers.set(++id, fn); return id; };
-    context.clearTimeout = key => timers.delete(key);
-    context.setInterval = fn => { intervals.set(++id, fn); return id; };
-    context.clearInterval = key => intervals.delete(key);
-    manager.sse = {addListener: (_id, fn) => { listener = fn; }, close: () => closed++};
-    const controller = new AbortController();
-    const wait = context.waitForUserscriptDownload(manager, '123', 300000, controller.signal);
-    const poll = [...intervals.values()][0];
-    const inFlight = poll();
-    await poll();
-    assert.equal(queries, 1);
-    listener({downloadedCount: 2});
-    assert.equal(manager.queue[0].downloadedCount, 2);
-    controller.abort();
-    assert.equal(await wait, null);
-    assert.equal(timers.size, 0);
-    assert.equal(intervals.size, 0);
-    assert.equal(closed, 1);
-    manager.queue = [{id: '123', downloadedCount: 0}];
-    const renders = calls.renders;
-    listener({downloadedCount: 9});
-    completeQuery({completed: true, downloadedCount: 9});
-    await inFlight;
-    assert.equal(manager.queue[0].downloadedCount, 0);
-    assert.equal(calls.renders, renders);
-    assert.equal(closed, 1);
-});
-
-for (const file of batchFiles) {
-    test(`${file}：清空同时刷新统计和当前下载卡，不等待旧 worker 退出`, async () => {
-        const {manager, calls} = queueHarness(file, {});
-        manager.queue[0].status = 'downloading';
-        manager.updateStats();
-        manager.ui.setCurrent(manager.queue[0]);
-        assert.equal(calls.stats.active, 1);
-        await manager.stopAndClear(true);
-        assert.equal(manager.queue.length, 0);
-        assert.equal(calls.stats.active, 0);
-        assert.equal(calls.current, null);
-    });
-}
 
 test('单作品小说下载拒绝损坏响应，且不显示提交成功', async () => {
     for (const [status, responseText, outcome] of [
@@ -452,152 +144,7 @@ test('单作品插画按 HTTP 状态处理登录失败，并保留成功和限�
     }
 });
 
-for (const file of batchFiles.slice(1)) {
-    test(`${file}：清空后的系列合订回执不再更新当前队列`, async () => {
-        const {manager, context, calls} = queueHarness(file);
-        let request;
-        context.GM_xmlhttpRequest = options => { request = options; };
-        manager.globalSettings.mergeNovelSeries = true;
-        manager.queue[0] = {kind: 'novel', status: 'completed', seriesId: 42};
-        manager._mergeFinishedNovelSeries();
-        assert.equal(request.method, 'POST');
-        assert.equal(request.headers.Origin, 'http://localhost:8101');
-        await manager.stopAndClear(true);
-        const statuses = calls.statuses.length;
-        request.onload({status: 200, responseText: '{"success":true}'});
-        assert.equal(calls.statuses.length, statuses);
-    });
-}
-
-for (const file of batchFiles) {
-    test(`${file}：排队的清空命令保持发起时的后端地址`, async () => {
-        const backend = apiHarness(file);
-        Object.defineProperty(backend.context.CONFIG, 'CLEAR_QUEUE_URL', {
-            get: () => backend.context.serverBase + '/api/download/queue/clear'
-        });
-        const {manager, context} = queueHarness(file, {
-            clearQueue: (...args) => backend.context.api.clearQueue(...args)
-        });
-        Object.defineProperty(context.CONFIG, 'CLEAR_QUEUE_URL', {
-            get: () => context.serverBase + '/api/download/queue/clear'
-        });
-        let release;
-        manager._clearRequest = new Promise(resolve => { release = resolve; });
-        await manager.stopAndClear(true);
-        context.serverBase = backend.context.serverBase = 'http://localhost:8102';
-        release();
-        await flush();
-        assert.equal(backend.requests[0].url, 'http://localhost:8101/api/download/queue/clear');
-        assert.equal(backend.requests[0].headers['X-User-UUID'], undefined);
-        backend.requests[0].onload({status: 200});
-        await manager._clearRequest;
-    });
-}
-
-test('重新解析 URL 队列时，取消保留活动任务，确认后撤回旧任务再替换', async t => {
-    let completeMeta;
-    const {manager, context, calls} = queueHarness(batchFiles[0], {
-        getArtworkMeta: () => new Promise(resolve => { completeMeta = resolve; })
-    });
-    const run = manager.start();
-    await flush();
-    t.after(async () => {
-        await manager.stopAndClear(true);
-        completeMeta?.({});
-        await run;
-    });
-    context.confirm = () => false;
-    await manager.parseAndSetFromText('https://www.pixiv.net/artworks/456');
-    assert.equal(manager.queue[0].id, '123');
-    context.confirm = () => true;
-    await manager.parseAndSetFromText('https://www.pixiv.net/artworks/456');
-    completeMeta({pageCount: 1, urls: {original: 'https://i.pximg.net/image.jpg'}});
-    await run;
-    assert.equal(calls.submitted, 0);
-    assert.equal(calls.cleared, 1);
-    assert.equal(manager.queue[0].id, '456');
-    assert.equal(manager.queue[0].status, 'idle');
-});
-
-test('用户页切换或清空后，旧作品列表不能加入当前队列或自动开始下载', async () => {
-    const source = fs.readFileSync(path.join(root, batchFiles[1]), 'utf8');
-    for (const change of ['user', 'clear']) {
-        let finish;
-        const {manager, context, calls} = queueHarness(batchFiles[1], {
-            getAllUserArtworkIds: () => new Promise(resolve => { finish = resolve; })
-        });
-        manager.userId = '11';
-        vm.runInContext('this.actions = {' + source.slice(source.indexOf('        async handleFetch(onlyNew)'),
-            source.indexOf('        handleStart()', source.indexOf('        async handleFetch(onlyNew)'))) + '};', context);
-        let starts = 0;
-        const ui = {manager, setStatus: (...args) => manager.ui.setStatus(...args),
-            elements: {skipHistory: {}}, updateSkipHistoryVisibility() {}, handleStart: () => starts++};
-        const operation = context.actions.handleFetch.call(ui, true);
-        if (change === 'user') manager.initForUser('22');
-        else manager.stopAndClear();
-        const statuses = calls.statuses.length;
-        finish(['456']);
-        await operation;
-        assert.equal(manager.queue.length, 0);
-        assert.equal(starts, 0);
-        assert.equal(calls.statuses.length, statuses);
-    }
-});
-
-test('返回同一用户页保留活动队列，换用户后旧名称不能覆盖新用户', async () => {
-    const source = fs.readFileSync(path.join(root, batchFiles[1]), 'utf8');
-    const {manager, context} = queueHarness(batchFiles[1]);
-    let uid = '11', tick;
-    const pending = [];
-    context.manager = manager;
-    context.ui = manager.ui;
-    context.getCurrentUserId = () => uid;
-    context.Api.getUserMeta = id => new Promise(resolve => pending.push({id, resolve}));
-    context.setInterval = fn => { tick = fn; };
-    context.console = {log() {}, warn() {}};
-    vm.runInContext(source.slice(source.indexOf('    let lastUid = null;'),
-        source.indexOf('    GM_registerMenuCommand', source.indexOf('    let lastUid = null;'))), context);
-    tick();
-    manager.queue.push({id: '123', status: 'downloading'});
-    manager.isRunning = true;
-    const queue = manager.queue;
-    uid = null;
-    tick();
-    uid = '11';
-    tick();
-    assert.equal(manager.queue, queue);
-    assert.equal(manager.queue[0].status, 'downloading');
-    uid = '22';
-    tick();
-    pending.at(-1).resolve('new-name');
-    await flush();
-    pending[0].resolve('old-name');
-    await flush();
-    assert.equal(manager.userId, '22');
-    assert.equal(manager.userName, 'new-name');
-});
-
-test('页面相关作品查询在清空后不再加入队列，当前查询仍去重加入', async () => {
-    const source = fs.readFileSync(path.join(root, batchFiles[2]), 'utf8');
-    for (const clear of [false, true]) {
-        let finish;
-        const {manager, context, calls} = queueHarness(batchFiles[2], {
-            getRelatedArtworks: () => new Promise(resolve => { finish = resolve; })
-        });
-        context.location = {pathname: '/artworks/123'};
-        vm.runInContext('this.actions = {' + source.slice(source.indexOf('        async handleScrapeRelated()'),
-            source.indexOf('        updateSinglePageButtonsVisibility()')) + '};', context);
-        const operation = context.actions.handleScrapeRelated.call({manager, setStatus: manager.ui.setStatus});
-        if (clear) manager.stopAndClear();
-        const statuses = calls.statuses.length;
-        finish({illusts: [{id: '123'}, {id: '456'}], nextIds: ['456', '789']});
-        await operation;
-        assert.deepEqual(Array.from(manager.queue, item => item.id), clear ? [] : ['123', '456', '789']);
-        assert.equal(calls.statuses.length, statuses + (clear ? 0 : 1));
-    }
-});
-
-for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js', ...batchFiles]) {
+for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js']) {
     test(`${file}：收藏必须收到有效成功响应，损坏正文不能显示成功`, async () => {
         const source = fs.readFileSync(path.join(root, file), 'utf8');
         for (const [responseText, expected] of [
@@ -611,7 +158,6 @@ for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js', ...
                 GM_xmlhttpRequest: options => { request = options; },
                 t: key => key, UserscriptDownloadOptions: {text: key => key}
             });
-            vm.runInContext(fs.readFileSync(path.join(root, 'scripts/shared/download-queue-runner.js'), 'utf8'), context);
             vm.runInContext(source.slice(source.indexOf('    async function _pixivBookmark('),
                 source.indexOf('    function pixivBookmarkArtwork(')), context);
             const operation = context._pixivBookmark('https://www.pixiv.net/ajax/illusts/bookmarks/add', {illust_id: '123'});
@@ -620,22 +166,6 @@ for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js', ...
             assert.equal((await operation).status, expected);
             if (responseText.includes('denied')) assert.equal(resets, 1);
         }
-    });
-}
-
-for (const file of batchFiles) {
-    test(`${file}：取得小说票据后更换服务器，旧票据不能提交到新地址`, async () => {
-        const {manager, context, calls} = queueHarness(file, {
-            getNovelMeta: async () => ({fetchToken: 'old-server-ticket'})
-        });
-        context.UserscriptDownloadOptions.other = async () => {
-            context.serverBase = 'http://localhost:8102';
-            return {};
-        };
-        manager.queue[0].kind = 'novel';
-        await manager.start();
-        assert.equal(calls.submitted, 0);
-        assert.equal(manager.queue[0].status, 'failed');
     });
 }
 
@@ -675,7 +205,7 @@ test('页面缩略图未变时保留勾选文字，队列移除仍更新标记',
     const method = source.slice(source.indexOf('        updateOverlays() {'),
         source.indexOf('    /* ========== 初始化 ========== */')).trim();
     vm.runInContext('this.actions = {' + method.slice(0, method.lastIndexOf('}')) + '};', context);
-    const ui = {manager: {queue: [{id: '123'}], globalSettings: {}}, _injectOverlayStyles() {}};
+    const ui = {manager: {thumbnailMembership: {ids: new Set(['123']), complete: true}, globalSettings: {}}, _injectOverlayStyles() {}};
     context.actions.updateOverlays.call(ui);
     const overlay = anchor.querySelector('.pixiv-queue-overlay');
     assert.equal(overlay.textContent, '✓');
@@ -683,28 +213,27 @@ test('页面缩略图未变时保留勾选文字，队列移除仍更新标记',
     context.actions.updateOverlays.call(ui);
     assert.equal(writes, before);
     assert.equal(anchor.querySelector('.pixiv-queue-overlay'), overlay);
-    ui.manager.queue = [];
+    ui.manager.thumbnailMembership.ids.clear();
     context.actions.updateOverlays.call(ui);
     assert.equal(overlay.textContent, '');
     assert.equal(anchor.querySelector('.pixiv-queue-frame'), null);
 });
 
-for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js', ...batchFiles]) {
+for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js']) {
     test(`${file}：小说准备期间更换服务器，不向新地址导入正文`, async () => {
         const source = fs.readFileSync(path.join(root, file), 'utf8');
-        const backend = apiHarness(file.includes('Java后端版') ? batchFiles[0] : file);
+        const requests = [];
+        const backend = {requests, context: vm.createContext({serverBase: 'http://localhost:8101', URL,
+            GM_xmlhttpRequest: options => requests.push(options)})};
         let imports = 0;
         Object.assign(backend.context, {
             buildNovelMetaFromPixivBody: () => ({}),
             NovelBrowserImport: {importResponse: async () => { imports++; return 'ticket'; }},
             UserscriptDownloadOptions: {text: key => key}
         });
-        if (file.includes('Java后端版')) {
-            vm.runInContext(source.slice(source.indexOf('    async function getNovelMeta('),
-                source.indexOf('    // 小说三态判重')), backend.context);
-        }
-        const operation = (file.includes('Java后端版')
-            ? backend.context.getNovelMeta('123') : backend.context.api.getNovelMeta('123'));
+        vm.runInContext(source.slice(source.indexOf('    async function getNovelMeta('),
+            source.indexOf('    // 小说三态判重')), backend.context);
+        const operation = backend.context.getNovelMeta('123');
         const rejected = assert.rejects(operation);
         backend.context.serverBase = 'http://localhost:8102';
         await backend.requests[0].onload({status: 200, responseText: '{"body":{"id":"123"}}'});
@@ -713,96 +242,6 @@ for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js', ...
     });
 }
 
-
-for (const phase of ['before-poll', 'after-poll', 'event']) {
-    test(`服务器切换 ${phase} 后停止旧作品观察，不读取或接受新服务器的同名任务`, async () => {
-        const timers = new Map(), intervals = new Map();
-        let id = 0, queries = 0, finishQuery, listener;
-        const {manager, context} = queueHarness(batchFiles[0], {
-            getDownloadStatus: () => { queries++; return new Promise(resolve => { finishQuery = resolve; }); }
-        });
-        context.setTimeout = fn => { timers.set(++id, fn); return id; };
-        context.clearTimeout = key => timers.delete(key);
-        context.setInterval = fn => { intervals.set(++id, fn); return id; };
-        context.clearInterval = key => intervals.delete(key);
-        manager.sse = {addListener: (_id, fn) => { listener = fn; }, close() {}};
-        const result = context.waitForUserscriptDownload(manager, '123', 300000, new AbortController().signal)
-            .then(value => ({value}), error => ({error}));
-        const poll = [...intervals.values()][0];
-        let inFlight;
-        if (phase === 'after-poll') inFlight = poll();
-        context.serverBase = 'http://localhost:8102';
-        if (phase === 'before-poll') {
-            inFlight = poll();
-            await flush();
-            assert.equal(queries, 0);
-            await inFlight;
-        } else if (phase === 'after-poll') {
-            finishQuery({completed: true, downloadedCount: 1});
-            await inFlight;
-        } else listener({completed: true, downloadedCount: 1});
-        assert.equal(timers.size, 0);
-        assert.equal(intervals.size, 0);
-        assert.ok((await result).error);
-    });
-}
-
-
-for (const file of batchFiles) {
-    test(`${file}：切换服务器后丢弃旧提交和状态结果，不对新服务器触发登录提示`, async () => {
-        for (const method of ['sendDownloadRequest', 'sendNovelDownloadRequest', 'getDownloadStatus', 'getNovelStatus']) {
-            const r = apiHarness(file);
-            const operation = method === 'sendDownloadRequest' ? r.context.api[method]('123', [], 'test')
-                : r.context.api[method](method === 'sendNovelDownloadRequest' ? {novelId: 123} : '123');
-            const rejected = assert.rejects(operation);
-            await flush();
-            r.context.serverBase = 'http://localhost:8102';
-            r.requests[0].onload({status: 401, responseText: '{"completed":true}'});
-            await rejected;
-            assert.equal(r.unauthorized, false);
-        }
-    });
-}
-
-
-for (const file of batchFiles) {
-    test(`${file}：系列资料在批次内复用，下一批重新查询先前失败的系列`, async () => {
-        const r = apiHarness(file);
-        const {manager} = queueHarness(file, {_seriesMetaPromises: r.context.api._seriesMetaPromises});
-        manager._processSingle = async ({item}, signal) => {
-            const first = r.context.api.getSeriesEnrichment(42, signal);
-            const reused = r.context.api.getSeriesEnrichment(42, signal);
-            assert.equal(r.requests.length, expectedRequests);
-            r.requests.at(-1).onerror(new Error('temporary failure'));
-            assert.equal(await first, null);
-            assert.equal(await reused, null);
-            item.status = 'completed';
-        };
-        let expectedRequests = 1;
-        await manager.start();
-        manager.queue[0].status = 'idle';
-        expectedRequests = 2;
-        await manager.start();
-        assert.equal(r.requests.length, 2);
-    });
-}
-
-test('新服务器作品忽略旧 SSE 同名事件，仍可通过状态补查完成', async () => {
-    let listener, poll, closed = false;
-    const {manager, context} = queueHarness(batchFiles[0], {getDownloadStatus: async () => ({completed: true, downloadedCount: 1})});
-    context.setTimeout = () => 1;
-    context.clearTimeout = () => {};
-    context.setInterval = fn => { poll = fn; return 2; };
-    context.clearInterval = () => {};
-    context.CONFIG.SSE_BASE = 'http://localhost:8102/events';
-    manager.sse = {url: 'http://localhost:8101/events', addListener: (_id, fn) => { listener = fn; }, close: () => { closed = true; }};
-    const result = context.waitForUserscriptDownload(manager, '123', 300000, new AbortController().signal);
-    listener({completed: true, downloadedCount: 9});
-    assert.equal(closed, false);
-    await poll();
-    assert.equal((await result).downloadedCount, 1);
-    assert.equal(closed, true);
-});
 
 test('单作品小说切换服务器后不提交旧票据，旧响应不触发新地址的登录或配额状态', async () => {
     for (const phase of ['options', 'response']) {
@@ -865,4 +304,333 @@ test('单作品插画准备或等待回执时换址，不向新地址提交或�
         await rejected;
         assert.equal(unauthorized, false);
     }
+});
+
+
+function deferred() {
+    let resolve, reject;
+    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+    return {promise, resolve, reject};
+}
+
+function method(r, name) {
+    const start = r.source.indexOf('        async ' + name + '(');
+    const end = r.source.indexOf('\n        }', start);
+    assert.ok(start >= 0 && end > start, name);
+    return vm.runInContext('({' + r.source.slice(start, end + 10) + '}).' + name, r.context);
+}
+
+for (const file of batchFiles) {
+    test(file + ' seals one mixed Packet using only the selected library ID and source activation', async () => {
+        const r = packetHarness(file);
+        const settings = r.manager.globalSettings || r.manager;
+        Object.assign(settings, {skipHistory: true, verifyHistoryFiles: true, redownloadDeleted: true, bookmark: true,
+            novelFormat: 'html', mergeNovelSeries: true, mergeNovelFormat: 'txt'});
+        r.values.set('options', {tagsExact: 'wind,rain', bookmarkMin: 7, autoTranslate: true,
+            autoTranslateMerge: true, autoTranslateMergeFormat: 'html', fileNameTemplate: '{title}'});
+        r.context.options.other = async () => ({fileNameTemplate: '{title}', collectionId: 3, autoTranslate: true,
+            autoTranslateLanguage: 'en', autoTranslateSegmentSize: 22, autoTranslateMerge: true,
+            autoTranslateMergeFormat: 'html'});
+        r.context.document.cookie = 'sensitive-test-value';
+        const works = [{kind: 'illust', id: '42'}, {kind: 'novel', id: '42'}];
+        assert.equal(await r.manager.explicit(works), 2);
+        settings.novelFormat = 'epub';
+        const writes = r.requests.filter(req => req.method === 'POST');
+        assert.equal(writes.length, 1);
+        const command = JSON.parse(writes[0].data);
+        assert.equal(command.sourceType, 'explicit-list');
+        assert.equal(command.activationToken, 'live-source');
+        assert.equal(command.definition.kind, 'mixed');
+        assert.deepEqual(command.definition.source.works, works);
+        assert.deepEqual(command.definition.filters.tagsExact, ['wind', 'rain']);
+        assert.equal(command.definition.filters.bookmarksMin, 7);
+        const d = command.definition.download;
+        assert.deepEqual([d.novelFormat,d.skipHistory,d.verifyFiles,d.redownloadDeleted,d.bookmark], ['html',true,true,true,true]);
+        assert.deepEqual([d.novelMergeFormat,d.novelTranslateMergeFormat,d.collectionId,d.novelTranslateSegmentSize], ['txt','html',3,22]);
+        assert.equal(d.concurrent, undefined);
+        assert.equal(d.intervalMs, undefined);
+        assert.deepEqual({...writes[0].headers}, {Accept:'application/json', 'X-Acquisition-Credentials':'primary',
+            Origin:'http://localhost:8101', 'Content-Type':'application/json'});
+        assert.ok(r.requests.every(req => new URL(req.url).origin === 'http://localhost:8101'));
+        assert.doesNotMatch(JSON.stringify(r.requests), /sensitive-test-value/);
+        assert.deepEqual(Array.from(r.manager.queue), []);
+    });
+
+    for (const [status, body, text] of [[400,{error:'invalid definition',field:'/definition/source/works',reason:'required'}],[401,null,'<html>login</html>'],
+        [403,null],[429,{message:'queue full'}],[503,{error:'database unavailable'}],[202,{}],[200,[]],[202,null,'not-json']]) {
+        test(file + ' refuses a missing or failed Packet receipt ' + status + '/' + JSON.stringify(body), async () => {
+            const r = packetHarness(file, req => req.method === 'POST' ? {status, body, text} : undefined);
+            assert.equal(await r.manager.explicit([{kind:'novel',id:'42'}]), 0);
+            assert.equal(r.manager.packetId, null);
+            assert.equal(r.ui.messages.at(-1).type, 'error');
+            if (body?.error || body?.message) assert.equal(r.ui.messages.at(-1).message, [body.error || body.message, body.field, body.reason].filter(Boolean).join(' · '));
+            else if (status >= 400) assert.equal(r.ui.messages.at(-1).message, 'HTTP ' + status);
+            assert.equal(r.requests.filter(req => req.method === 'POST').length, 1);
+        });
+    }
+    for (const phase of ['catalog', 'credential', 'options', 'receipt']) {
+        for (const invalidate of ['switch', 'leave', 'clear']) {
+            test(file + ' discards delayed ' + phase + ' after ' + invalidate, async () => {
+                const later = deferred();
+                const r = packetHarness(file, req => {
+                    if (phase === 'catalog' && req.url.endsWith('/sources')
+                        || phase === 'credential' && req.url.endsWith('/credentials')
+                        || phase === 'receipt' && req.method === 'POST') return later.promise;
+                });
+                if (phase === 'options') r.context.options.other = () => later.promise;
+                const run = r.manager.explicit([{kind:'novel',id:'42'}]);
+                await flush();
+                if (invalidate === 'switch') { r.context.serverBase = 'http://localhost:8102'; await r.manager.targetChanged(); }
+                if (invalidate === 'leave') r.events.get('pagehide')({});
+                if (invalidate === 'clear') await r.manager.stopAndClear();
+                later.resolve(phase === 'options' ? {} : phase === 'receipt' ? {body:entry()} : undefined);
+                assert.equal(await run, 0);
+                assert.equal(r.manager.packetId, null);
+                assert.equal(r.requests.filter(req => req.method === 'POST').length, phase === 'receipt' ? 1 : 0);
+                assert.ok(r.requests.every(req => !req.url.startsWith('http://localhost:8102')));
+                assert.equal(r.ui.messages.length, 0);
+            });
+        }
+    }
+    test(file + ' traverses the selected Packet for export and keeps observations bounded to a page', async () => {
+        const items = Array.from({length: 207}, (_, i) => ({key:{workType:i%2 ? 'novel':'illust',id:String(i+1)},
+            status:i%2 ? 'downloaded':'failed', message:i%2 ? null:'backend failed', presentation:{title:'work '+(i+1)}}));
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith('/items')) {
+                const offset = +url.searchParams.get('offset'), limit = +url.searchParams.get('limit');
+                return {body:{total:items.length, items:items.slice(offset,offset+limit)}};
+            }
+        });
+        r.mount();
+        await r.manager.refresh();
+        assert.equal(r.manager.queue.length, 50);
+        assert.equal(r.manager.queue[0].lastMessage, 'backend failed');
+        assert.equal(r.manager.queue[1].status, 'completed');
+        const controls = r.manager.pageControls;
+        const option = controls.children[1].options[0];
+        const rows = await r.manager.allWorks();
+        assert.equal(rows.length, 207);
+        assert.equal(rows[206].id, '207');
+        assert.equal(r.manager.queue.length, 50);
+        await r.manager.refresh();
+        assert.equal(r.manager.pageControls, controls);
+        assert.equal(controls.children[1].options[0], option);
+        assert.equal(r.timers.size, 1);
+        r.events.get('pagehide')({});
+        assert.equal(r.timers.size, 0);
+        assert.equal(r.requests.some(req => req.method !== 'GET'), false);
+    });
+    test(file + ' cancels then deletes only the captured Packet and retains server errors', async () => {
+        const r = packetHarness(file, req => {
+            if (req.url.endsWith('/cancel')) return {body:{...entry(), state:'CANCELLED'}};
+            if (req.method === 'DELETE') return {status:409,body:{error:'still draining'}};
+        });
+        r.manager.packetId = packetId;
+        assert.equal(await r.manager.stopAndClear(), false);
+        assert.equal(r.manager.packetId, packetId);
+        assert.deepEqual(r.requests.map(req => [req.method, new URL(req.url).pathname]), [
+            ['GET','/api/download/batches/'+packetId], ['POST','/api/download/batches/'+packetId+'/cancel'],
+            ['DELETE','/api/download/batches/'+packetId]]);
+        assert.equal(r.ui.messages.at(-1).message, 'still draining');
+    });
+    test(file + ' validates source availability before submitting and does not forward volatile credentials', async () => {
+        const r = packetHarness(file, req => req.url.endsWith('/sources') ? {body:{sources:[]}} : undefined);
+        assert.equal(await r.manager.explicit([{kind:'illust',id:'42'}]), 0);
+        assert.equal(r.requests.some(req => req.method !== 'GET'), false);
+        assert.equal(r.ui.messages.at(-1).message, 'packet.source-unavailable');
+    });
+}
+
+test('URL import appends one mixed Packet on each submission and deduplicates within the input', async () => {
+    const r = packetHarness(batchFiles[0]);
+    const input = 'https://www.pixiv.net/artworks/42\nhttps://www.pixiv.net/novel/show.php?id=42\nhttps://www.pixiv.net/artworks/42';
+    await r.manager.parseAndSetFromText(input);
+    await r.manager.parseAndSetFromText(input);
+    const writes = r.requests.filter(req => req.method !== 'GET');
+    assert.equal(writes.length, 2);
+    assert.ok(writes.every(req => req.url.endsWith('/api/download/batches') && req.method === 'POST'));
+    assert.deepEqual(JSON.parse(writes[1].data).definition.source.works, [{kind:'illust',id:'42'},{kind:'novel',id:'42'}]);
+});
+
+test('User Batch snapshots the target user and sends one whole-source request without enumerating work IDs', async () => {
+    const r = packetHarness(batchFiles[1]);
+    r.manager.initForUser('8');
+    const getName = deferred();
+    r.context.Api = {getUserMeta: () => getName.promise};
+    const operate = method(r, 'handleFetch').bind({manager:r.manager, elements:{skipHistory:{}}});
+    const pending = operate(true);
+    r.manager.initForUser('9');
+    getName.resolve('old user');
+    await pending;
+    assert.equal(r.requests.length, 0);
+    r.manager.setUserName('target user');
+    r.manager.setUserKind('novel');
+    await operate(true);
+    const writes = r.requests.filter(req => req.method === 'POST');
+    assert.equal(writes.length,2);
+    assert.deepEqual(JSON.parse(writes[0].data).definition.source, {userId:'9',username:'target user',acquisitionMode:'user'});
+    assert.equal(JSON.parse(writes[0].data).sourceType,'user-new');
+    assert.equal(JSON.parse(writes[0].data).definition.download.skipHistory,true);
+    assert.ok(writes[1].url.endsWith('/queue/start'));
+});
+
+test('Page Scrape drops a related-work response after clearing and keeps the first valid occurrence', async () => {
+    const r = packetHarness(batchFiles[2]), getIds = deferred();
+    r.context.location = {pathname:'/artworks/12'};
+    r.context.Api = {getRelatedArtworks: () => getIds.promise};
+    const operate = method(r,'handleScrapeRelated').bind({manager:r.manager,setStatus() {}});
+    const pending = operate();
+    await r.manager.stopAndClear();
+    getIds.resolve({illusts:[{id:'14'},{id:'12'}],nextIds:['14','15','invalid']});
+    await pending;
+    assert.equal(r.requests.length,0);
+    await operate();
+    const writes = r.requests.filter(req => req.method === 'POST');
+    assert.equal(writes.length,1);
+    assert.deepEqual(JSON.parse(writes[0].data).definition.source.works,[{id:'14',kind:'illust'},{id:'15',kind:'illust'}]);
+});
+
+for (const file of batchFiles) {
+    test(file + ' polls only visible active Pixiv works using the exact positive run identity', async () => {
+        const identity = '1152921504606846977';
+        const active = workType => ({key:{workType,id:'42'},status:'running',presentation:{title:'scheduled'}});
+        const itemPage = {total:4,items:[active('illust'),active('novel'),active('other'),
+            {...active('illust'), key:{workType:'illust',id:'43'},status:'downloaded',
+                result:{attributes:{downloadedCount:'2',totalImages:'3',bookmarkStatus:'failed',collectionStatus:'exists'}}}]};
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith('/batches')) return {body:{total:1,packets:[{...entry(),runIdentity:identity}],
+                settings:{concurrency:2,intervalMs:100},paused:false}};
+            if (url.pathname.endsWith('/items')) return {body:itemPage};
+            if (url.pathname.includes('/status/')) {
+                assert.equal(url.searchParams.get('scheduleRunIdentity'),identity);
+                assert.ok(url.pathname.endsWith('/42'));
+                return {body: url.pathname.includes('/novel/') ? {success:true,stage:'downloading-cover',
+                    coverDownloadedBytes:75, coverTotalBytes:100} : {success:true,totalImages:3,downloadedCount:1,
+                    imageProgress:{imageNumber:2,progress:22},ugoiraProgress:{phase:'processing'}}};
+            }
+        });
+        r.mount();
+        await r.manager.refresh();
+        const rows = r.manager.queue;
+        assert.deepEqual(rows.map(row => row.id).join(','),'42,n42,other:42,43');
+        assert.equal(rows[0].downloadedCount,1);
+        assert.equal(rows[0].imageProgress.imageNumber,2);
+        assert.equal(rows[0].ugoiraProgress.phase,'processing');
+        assert.equal(rows[1].stage,'downloading-cover');
+        assert.equal(rows[1].coverDownloadedBytes,75);
+        assert.equal(rows[2].url,null);
+        assert.equal(rows[3].totalImages,3);
+        assert.equal(rows[3].downloadedCount,2);
+        assert.equal(rows[3].bookmarkResult.status,'failed');
+        assert.equal(rows[3].collectionResult.status,'exists');
+        assert.equal(r.requests.filter(req => new URL(req.url).pathname.includes('/status/')).length,2);
+        r.events.get('pagehide')({});
+    });
+
+    test(file + ' preserves unmodified work rows and releases removed rows after refresh', () => {
+        const r = packetHarness(file);
+        const host = r.document.createElement('div');
+        const render = vm.runInContext('renderPacketRows',r.context);
+        const fixtures = [{key:{workType:'illust',id:'42'}, status:'pending'},
+            {key:{workType:'novel',id:'42'}, status:'running'}];
+        let rendered = 0;
+        const create = data => {
+            rendered++;
+            const el = r.document.createElement('div');
+            el.textContent = data.status;
+            el.replaceWith = next => { el.parentNode.insertBefore(next,el); el.remove(); };
+            return el;
+        };
+        render(host,fixtures,create);
+        const stable = host.packetList.list.children[0];
+        render(host,fixtures,create);
+        assert.equal(rendered,2);
+        render(host,[fixtures[0],{...fixtures[1],status:'completed'}],create);
+        assert.equal(rendered,3);
+        assert.equal(host.packetList.list.children[0],stable);
+        render(host,[],create);
+        assert.equal(host.packetList.rows.size,0);
+        assert.equal(host.packetList.list.children.length,0);
+    });
+}
+
+
+for (const file of batchFiles) {
+    test(file + ' tracks novel translations by the returned job UUID and releases terminal jobs', async () => {
+        const firstJob = '12345678-1111-4111-8111-123456789abc';
+        const secondJob = '12345678-1111-4111-8111-123456789abd';
+        let currentJob = firstJob, polls = 0;
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith('/batches')) return {body: {total: 1, paused: false,
+                settings: {concurrency: 3, intervalMs: 300}, packets: [{...entry(), completed: 76, pending: 305, active: 8}]}};
+            if (url.pathname.endsWith('/items')) {
+                const row = (workType, id, jobId) => ({key: {workType, id}, status: 'downloaded',
+                    result: {attributes: {translationJobId: jobId}}});
+                return {body: {total: 389, items: [row('novel','42', currentJob), row('illust','42',currentJob),
+                    row('novel','43',null), row('novel','44','999-not-a-job')]}};
+            }
+            if (url.pathname.includes('translate-status')) {
+                assert.equal(url.pathname, '/api/novel/translate-status/42');
+                assert.equal(url.searchParams.get('jobId'), currentJob);
+                polls++;
+                if (currentJob === secondJob) return {status: 204};
+                return {body: polls === 1 ? {phase:'TRANSLATING', elapsedSeconds:16, seriesPending:3}
+                    : {phase:'SAME_LANGUAGE', done:true}};
+            }
+        });
+        r.mount();
+        await r.manager.refresh();
+        assert.equal(polls,1);
+        assert.equal(r.ui.stats.active,8);
+        assert.equal(r.ui.stats.pending,305);
+        assert.equal(r.manager.queue[0].translation.phase,'TRANSLATING');
+        assert.equal(r.manager.queue[0].translation.seconds,16);
+        assert.equal(r.manager.queue[0].translation.pending,3);
+        await r.manager.refresh();
+        await r.manager.refresh();
+        assert.equal(polls,2);
+        assert.equal(r.manager.queue[0].translation.phase,'SAME_LANGUAGE');
+        currentJob = secondJob;
+        await r.manager.refresh();
+        await r.manager.refresh();
+        assert.equal(polls,3);
+        assert.equal(r.manager.queue[0].translation.phase,'UNAVAILABLE');
+        r.events.get('pagehide')({});
+        assert.equal(r.manager.finishedTranslations.size,0);
+    });
+}
+
+test('Page Scrape paginates the selected packet for thumbnails only when needed and discards stale membership', async () => {
+    const rows = Array.from({length: 205}, (_, index) => ({key: {workType: index % 2 ? 'illust' : 'novel', id: String(index)}, status:'pending'}));
+    let delayed = null;
+    const r = packetHarness(batchFiles[2], req => {
+        const url = new URL(req.url);
+        if (url.searchParams.get('limit') === '200') {
+            const offset = Number(url.searchParams.get('offset'));
+            if (delayed) return delayed.promise;
+            return {body: {items: rows.slice(offset, offset + 200), total: rows.length}};
+        }
+    });
+    r.manager.packetId = packetId;
+    const visible = rows.slice(0,50).map(row => r.manager.project(row));
+    r.manager.syncThumbnailMembership(entry(), 205, visible);
+    const view = r.manager.thumbnailMembership;
+    assert.equal(r.requests.length, 0);
+    await r.manager.loadThumbnailMembership(view);
+    await r.manager.loadThumbnailMembership(view);
+    assert.deepEqual(r.requests.map(req => new URL(req.url).searchParams.get('offset')), ['0','200']);
+    assert.ok(view.ids.has('203') && view.ids.has('n204'));
+    assert.equal(view.complete,true);
+    delayed = deferred();
+    r.manager.syncThumbnailMembership({...entry(), state:'RUNNING'},205, visible);
+    const loading = r.manager.loadThumbnailMembership(r.manager.thumbnailMembership);
+    r.manager.packetId = null;
+    r.manager.syncThumbnailMembership(null,0,[]);
+    delayed.resolve({body:{items:rows.slice(0,200),total:rows.length}});
+    await loading;
+    assert.equal(r.manager.thumbnailMembership.ids.size,0);
+    assert.equal(r.manager.thumbnailMembership.complete,true);
 });

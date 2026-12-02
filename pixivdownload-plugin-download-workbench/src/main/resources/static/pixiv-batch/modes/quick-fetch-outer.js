@@ -624,35 +624,13 @@
         if (!item) return;
         const id = quickQueueId(item, quickState.kind);
         const meta = buildQuickQueueMeta(item);
-        quickToggleQueueEntry(item, id, meta);
+        return quickToggleQueueEntry(item, id, meta);
     }
 
-    function quickToggleQueueEntry(item, id, meta) {
-        const existing = state.queue.find(q => q.id === id);
-        if (existing) {
-            const merged = reconcileQueueItemTypeData(existing, meta, 'toggle');
-            if (merged.keepExisting) {
-                if (merged.changed) {
-                    updateStats();
-                    saveQueue();
-                    renderQueue();
-                }
-                setStatus({key: 'status.already-in-queue', fallback: '已在队列中：{title}', args: {title: item.title || id}}, 'info');
-                return;
-            }
-            const removed = removeFromQueue(id);
-            setStatus(removed
-                    ? {key: 'status.removed-from-queue', fallback: '已从队列移除：{title}', args: {title: item.title || id}}
-                    : {key: 'status.cannot-remove-downloading', fallback: '无法移除（正在下载中）：{title}', args: {title: item.title || id}},
-                removed ? 'info' : 'warning');
-            syncQuickQueueState();
-            return;
-        }
-        const added = addItemsToQueue([id], [meta], QUICK_FETCH_MODE, '', meta.authorId, meta.authorName);
-        setStatus(added > 0
-                ? {key: 'status.added-to-queue', fallback: '已加入队列：{title}', args: {title: item.title || id}}
-                : {key: 'status.already-in-queue', fallback: '已在队列中：{title}', args: {title: item.title || id}},
-            added > 0 ? 'success' : 'info');
+    async function quickToggleQueueEntry(item, id, meta) {
+        const added = await addItemsToQueue([id], [meta], QUICK_FETCH_MODE, '', meta.authorId, meta.authorName);
+        if (!added) return;
+        setStatus({key: 'status.added-to-queue', args: {title: item.title || id}}, 'success');
         syncQuickQueueState();
     }
 
@@ -704,11 +682,12 @@
         });
     }
 
-    function quickAddCurrentPageToQueue() {
+    async function quickAddCurrentPageToQueue() {
         if (!quickState.items.length) return;
         const ids = quickState.items.map(item => quickQueueId(item, quickState.kind));
         const metas = quickState.items.map(item => buildQuickQueueMeta(item));
-        const added = addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
+        const added = await addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
+        if (!added) return;
         setStatus(
             {key: 'status.added-current-series-page-to-queue', fallback: '已将当前页 {added} 个作品加入队列（本页 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
             added > 0 ? 'success' : 'info'
@@ -717,195 +696,7 @@
     }
 
     async function quickAddAllToQueue() {
-        // 用 rawItems 判空：附加筛选可能把当前页全部过滤掉（items 为空），但仍有全量作品可入队。
-        if (!quickState.rawItems.length && !quickState.allIds.length) return;
-        const action = quickState.action;
-        const loadSeq = quickState.loadSeq;
-        const isCurrent = () => loadSeq === quickState.loadSeq && quickState.action === action;
-        // 「已关注的用户的新作」无总数，从第 1 页逐页抓取直到 hasNext 为 false
-        if (action === 'my-following-new') {
-            const confirmed = await uiConfirmKey('quick.confirm.add-all-follow-new',
-                '将逐页抓取「已关注的用户的新作」直到没有更多并全部加入队列，请求较多，确认继续？');
-            if (!confirmed || !isCurrent()) return;
-            setQuickBtnLoading('quick-add-all', true);
-            const ids = [];
-            const metas = [];
-            const seen = new Set();
-            const acc = (items) => {
-                items.forEach(item => {
-                    const id = String(item.id);
-                    if (seen.has(id)) return;
-                    seen.add(id);
-                    ids.push(id);
-                    metas.push(buildQuickQueueMeta(item, quickState.kind));
-                });
-            };
-            try {
-                let page = 1, hasNext = true;
-                while (hasNext) {
-                    if (!isCurrent()) return;
-                    setStatus({key: 'quick.status.fetching-follow-new', fallback: '正在抓取已关注的用户的新作（第 {page} 页，已收集 {count} 个）…', args: {page, count: ids.length}}, 'info');
-                    const desc = currentQuickAction();
-                    if (!desc || typeof desc.buildPageRequest !== 'function') {
-                        throw new Error(bt('quick.error.unknown-action', '该入口当前不可用'));
-                    }
-                    const data = await quickFetchJson(
-                        quickRequestUrl(desc.buildPageRequest({page})), desc.ownerType);
-                    if (!isCurrent()) return;
-                    acc(data.items || []);
-                    hasNext = window.PixivBatch.pagination.continueScan(
-                        data, page, quickState.pageSize, (data.items || []).length);
-                    page++;
-                }
-                const added = addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
-                setStatus(
-                    {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
-                    added > 0 ? 'success' : 'info'
-                );
-                syncQuickQueueState();
-            } catch (e) {
-                if (shouldIgnoreQuickOperationError(e, isCurrent())) return;
-                setStatus({key: 'status.fetch-failed', fallback: '获取作品列表失败：{message}', args: {message: e.message}}, 'error');
-            } finally {
-                if (isCurrent()) setQuickBtnLoading('quick-add-all', false);
-            }
-            return;
-        }
-        // 可直接按全量 ID 入队的动作（我的作品 / 我的约稿：无须逐页拉 cards），由动作映射的 allIdsFastPath 标记。
-        const allDesc = quickActionMap()[action];
-        if (allDesc && allDesc.allIdsFastPath) {
-            const confirmed = await uiConfirmKey('quick.confirm.add-all-my-works',
-                '将把你的全部 {total} 个作品（含 hide）加入队列，确认继续？',
-                {total: quickState.allIds.length});
-            if (!confirmed || !isCurrent()) return;
-            const acq = window.PixivBatch.queueTypes.acquisition(quickState.kind, 'quick');
-            const ids = quickState.allIds.map(id => quickQueueId({id}, quickState.kind));
-            // 队列模型禁止 bake 翻译文案；title 留空，渲染时由 queueItemDisplayTitle(q) 派生 fallback。
-            // 类型专属裸 id meta（如小说 novelId/kind）由该类型 quick 钩子贡献；插画为空 meta。
-            const queueContext = currentQuickQueueContext();
-            const metas = quickState.allIds.map(id => acq.buildQueueMetaFromId(id, queueContext));
-            const added = addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
-            setStatus(
-                {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
-                added > 0 ? 'success' : 'info'
-            );
-            syncQuickQueueState();
-            return;
-        }
-        // Cursor 型账号列表不能按推算页码跳读。始终从 owner 声明的初始游标顺序推进，
-        // 完整抓取成功后才一次性入队，避免游标停滞时留下半截队列。
-        if (allDesc && allDesc.cursorPaging && typeof allDesc.buildPageRequest === 'function') {
-            const expectedPages = Math.max(1, Math.ceil(quickState.total / quickState.pageSize));
-            const confirmed = await uiConfirmKey('quick.confirm.add-all-paged',
-                '将逐页抓取 {pages} 页（共 {total} 个）并加入队列，请求较多，确认继续？',
-                {pages: expectedPages, total: quickState.total});
-            if (!confirmed || !isCurrent()) return;
-            const ids = [];
-            const metas = [];
-            const collectedIds = new Set();
-            const seenCursors = new Set();
-            let cursor = allDesc.initialCursor == null ? null : String(allDesc.initialCursor);
-            setQuickBtnLoading('quick-add-all', true);
-            try {
-                let page = 1;
-                let hasMore = true;
-                while (hasMore) {
-                    if (page > 1000) {
-                        throw new Error(bt('pagination.error.safety-limit', '分页数量超过安全限制'));
-                    }
-                    const cursorKey = cursor == null ? '' : String(cursor);
-                    if (seenCursors.has(cursorKey)) {
-                        throw new Error(bt('pagination.error.cursor-stalled', '分页游标未推进，已停止继续加载'));
-                    }
-                    seenCursors.add(cursorKey);
-                    const offset = (page - 1) * quickState.pageSize;
-                    const rest = allDesc.scheduleRest
-                        || (action.endsWith('hide') ? 'hide' : 'show');
-                    const data = await quickFetchJson(quickRequestUrl(allDesc.buildPageRequest({
-                        rest,
-                        page,
-                        offset,
-                        limit: quickState.pageSize,
-                        cursor
-                    })), allDesc.ownerType);
-                    if (loadSeq !== quickState.loadSeq || quickState.action !== action) return;
-                    (data.items || []).forEach(item => {
-                        const id = quickQueueId(item, quickState.kind);
-                        if (collectedIds.has(id)) return;
-                        collectedIds.add(id);
-                        ids.push(id);
-                        metas.push(buildQuickQueueMeta(item));
-                    });
-                    hasMore = !!data.hasMore;
-                    if (hasMore) {
-                        const nextCursor = data.nextCursor == null ? '' : String(data.nextCursor);
-                        if (!nextCursor || seenCursors.has(nextCursor)) {
-                            throw new Error(bt('pagination.error.cursor-stalled', '分页游标未推进，已停止继续加载'));
-                        }
-                        cursor = nextCursor;
-                    }
-                    setStatus({key: 'status.user-fetch-all-progress', fallback: '正在抓取画师作品卡片 {done} / {total}...', args: {done: ids.length, total: Math.max(ids.length, quickState.total)}}, 'info');
-                    page++;
-                }
-                if (loadSeq !== quickState.loadSeq || quickState.action !== action) return;
-                const added = addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
-                setStatus(
-                    {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
-                    added > 0 ? 'success' : 'info'
-                );
-                syncQuickQueueState();
-            } catch (e) {
-                if (shouldIgnoreQuickOperationError(e, isCurrent())) return;
-                setStatus({key: 'status.fetch-failed', fallback: '获取作品列表失败：{message}', args: {message: e.message}}, 'error');
-            } finally {
-                if (isCurrent()) setQuickBtnLoading('quick-add-all', false);
-            }
-            return;
-        }
-        // 其它（书签 / 珍藏集内 / 关注用户作品）：逐页抓取
-        const totalPages = Math.max(1, Math.ceil(quickState.total / quickState.pageSize));
-        const confirmed = await uiConfirmKey('quick.confirm.add-all-paged',
-            '将逐页抓取 {pages} 页（共 {total} 个）并加入队列，请求较多，确认继续？',
-            {pages: totalPages, total: quickState.total});
-        if (!confirmed || !isCurrent()) return;
-        const ids = [];
-        const metas = [];
-        const collectedIds = new Set();
-        const acc = (items) => {
-            items.forEach(item => {
-                const id = quickQueueId(item, quickState.kind);
-                if (collectedIds.has(id)) return;
-                collectedIds.add(id);
-                ids.push(id);
-                metas.push(buildQuickQueueMeta(item));
-            });
-        };
-        // 「全部加入队列」入队全量（未过滤）作品，实际不符合附加筛选者在下载时逐作品跳过；预览筛选只影响「当前页加入队列」。
-        // 当前页可能不是第 1 页（用户停在第 N 页才点「全部」），需要遍历 1..totalPages 全部页码，
-        // 当前页直接复用 rawItems 以避免重复请求；collectedIds 兜底去重。
-        const currentPage = quickState.page;
-        acc(quickState.rawItems);
-        setQuickBtnLoading('quick-add-all', true);
-        try {
-            for (let p = 1; p <= totalPages; p++) {
-                if (p === currentPage) continue;
-                setStatus({key: 'status.user-fetch-all-progress', fallback: '正在抓取画师作品卡片 {done} / {total}...', args: {done: ids.length, total: quickState.total}}, 'info');
-                const more = await quickFetchPage(p);
-                if (!isCurrent()) return;
-                acc(more);
-            }
-            const added = addItemsToQueue(ids, metas, QUICK_FETCH_MODE, '', null, '');
-            setStatus(
-                {key: 'status.added-many-to-queue', fallback: '已将 {added} 个作品加入队列（共 {total} 个，{existing} 个已在队列中）', args: {added, total: ids.length, existing: ids.length - added}},
-                added > 0 ? 'success' : 'info'
-            );
-            syncQuickQueueState();
-        } catch (e) {
-            if (shouldIgnoreQuickOperationError(e, isCurrent())) return;
-            setStatus({key: 'status.fetch-failed', fallback: '获取作品列表失败：{message}', args: {message: e.message}}, 'error');
-        } finally {
-            if (isCurrent()) setQuickBtnLoading('quick-add-all', false);
-        }
+        return window.PixivBatch.packets.whole();
     }
 
     // 外层「全部加入队列」按页抓取（仅书签外层会用到；关注 / 珍藏集外层无 add-all）。

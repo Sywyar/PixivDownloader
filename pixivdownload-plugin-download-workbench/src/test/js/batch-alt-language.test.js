@@ -134,28 +134,18 @@ for (const alt of [false, true]) {
         const status = new MiniElement('p');
         status.style = {};
         c.document.getElementById = id => ['abDockStatus', 'status-bar'].includes(id) ? status : null;
-        for (const name of ['sendDownload', 'ensureSharedSSE', 'closeAllSSE', 'openSSE', 'closeSSE',
-            'initQuota', 'showArchiveCard', 'triggerAdminPack']) c[name] = () => {};
         if (alt) {
             c.load('../pixiv-batch/batch-download-defaults.js'); c.load('../pixiv-batch/state-storage.js'); c.load('alt-state.js');
-            c.load('alt-queue-model.js');
-            c.load('alt-queue.js');
-            c.load('../pixiv-batch/download-workers.js');
-            c.load('alt-engine-workers.js');
-        } else {
-            c.state = {queue: [], isRunning: true};
-            c.quotaInfo = {enabled: false};
-            vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-download-workers.js'), 'utf8'), c);
+            c.load('alt-queue-model.js'); c.load('alt-queue.js');
         }
-        for (const name of ['endPathActionBatch', 'closeAllSSE', 'saveQueue', 'updateButtonsState']) c[name] = () => {};
+        const setStatus = alt ? c.setDockStatus : c.setStatus;
         c.client = client('zh-CN'); c.run('pageI18n=client');
-        c.finishBatch();
-        assert.equal(status.textContent, c.client.t('batch:status.batch-finished'));
+        setStatus({key: 'batch:packet.state.completed'}, 'success');
+        assert.equal(status.textContent, c.client.t('batch:packet.state.completed'));
         c.client = client('en-US'); c.run('pageI18n=client');
         if (alt) c.renderDockStatus();
         else c.renderStatus();
-        assert.equal(status.textContent, c.client.t('batch:status.batch-finished'));
-        const setStatus = alt ? c.setDockStatus : c.setStatus;
+        assert.equal(status.textContent, c.client.t('batch:packet.state.completed'));
         setStatus({key: 'status.start-download', args: {concurrent: 2, intervalMs: 300}}, 'warning');
         assert.equal(status.textContent, c.client.t((alt ? 'batch-alt:' : 'batch:') + 'status.start-download', null,
             {concurrent: 2, intervalMs: 300}));
@@ -233,59 +223,65 @@ test('扩展词典加载与切换语言并发时保留最新语言和扩展 name
 });
 
 for (const alt of [false, true]) {
-    for (const outcome of ['completed', 'confirmed']) {
-        const confirmed = outcome === 'confirmed';
-        test(`${alt ? '新版' : '经典'}插画处理结果保存消息键并在重载后按当前语言显示：${outcome}`, async () => {
-            const c = harness();
-            c.client = client('zh-CN'); c.run('pageI18n=client');
-            const result = {completed: true, downloadedCount: 2,
-                bookmarkResult: {status: 'success'}, collectionResult: {status: 'exists'}};
-            Object.assign(c, {state: {settings: {}}, quotaInfo: {enabled: false},
-                dockState: {quota: {enabled: false}}, STATUS_TIMEOUT_MS: 1000,
-                getArtworkMeta: async () => ({illustTitle: 'fixture', illustType: 0}),
-                getArtworkPages: async () => ['image1', 'image2'], normalizeAuthorId: value => value,
-                evaluateDownloadFilterSkip: () => null, sendDownload: async () => {
-                    return {};
-                },
-                waitForFinalStatusBySSE: async () => confirmed ? null : result,
-                getDownloadStatus: async () => result, mergeUgoiraProgress: () => null,
-                handlePathActionError: () => false, assertProcessInvocation() {}});
-            for (const name of ['renderQueue', 'setCurrent', 'setStatus', 'setDockStatus', 'saveQueue',
-                'openSSE', 'closeSSE', 'ensureSharedSSE', 'closeAllSSE', 'initQuota', 'showArchiveCard',
-                'triggerAdminPack', 'updateStats', 'renderCurrent', 'notifyFirstDownloadCompleted',
-                'loadQueueForMode', 'clearSavedQueue', 'ensureDockVue', 'altQueueVueActive']) c[name] = () => {};
-            vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/download-workers.js'), 'utf8'), c);
-            vm.runInContext(readFileSync(resolve(resources, 'static', alt ? 'pixiv-batch-alt/alt-engine-workers.js'
-                : 'pixiv-batch/batch-download-workers.js'), 'utf8'), c);
-            const item = {id: '42', status: 'downloading', statusMessageKey: 'stale:key'};
-            await c.processIllustItem(item);
-            const restored = JSON.parse(JSON.stringify(item));
-            assert.equal(restored.status, 'completed');
-            assert.equal(restored.statusMessageKey, 'batch:queue.message.' + (confirmed ? 'completed-confirmed' : 'completed-images'));
-            assert.equal(restored.lastMessage, '');
-            c.client = client('en-US'); c.run('pageI18n=client');
-            const expected = c.client.t(restored.statusMessageKey, '', {count: 2});
-            if (alt) {
-                c.load('alt-queue-model.js');
-                c.load('alt-queue.js');
-                assert.equal(c.queueItemMessage(restored), expected);
-            } else {
-                vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-queue-model.js'), 'utf8'), c);
-                c.statusColor = () => 'color'; c.punct = () => '; ';
-                const parts = c.queueMessageModel(restored, expected);
-                assert.equal(parts[0].text, expected + '; ');
-                assert.equal(parts[1].text, c.bt('queue.outcome.pixiv-bookmark.success') + '; ');
-                assert.equal(parts[2].text, c.bt('queue.outcome.collection.exists'));
+    test((alt ? '新版' : '经典') + '后端队列终态按当前语言重绘并保留原始机器状态', async () => {
+        const c = harness(alt);
+        const items = ['downloaded', 'skipped-filter', 'cancelled', 'failed'].map((status, index) =>
+            ({key: {workType: 'illust', id: String(index + 1)}, status,
+                message: status === 'failed' ? 'provider.unavailable' : null,
+                result: status === 'downloaded' ? {attributes: {bookmarkStatus: 'success',
+                    collectionStatus: 'exists', downloadedCount: '2', totalImages: '2'}} : null}));
+        const packet = {id: 'P', sourceType: 'work-list', runIdentity: 'R', state: 'COMPLETED'};
+        let rendered;
+        const firstRender = new Promise(resolve => { rendered = resolve; });
+        Object.assign(c, {EventSource: class {addEventListener() {} close() {}}, addEventListener() {},
+            state: {queue: [], settings: {}}, renderQueue: rendered, updateStats() {},
+            updateButtonsState() {}, syncAllResultsQueueState() {}, refreshCurrentCard() {},
+            setDockStatus: message => assert.fail(message), queueStatusText: status => c.bt('queue.status.' + status),
+            fetch: async url => {
+                const response = url.includes('/P/items?') ? {total: items.length, items}
+                    : {total: 1, paused: true, packets: [packet], settings: {concurrency: 1, intervalMs: 0}};
+                return {ok: true, headers: {get: () => null}, text: async () => JSON.stringify(response)};
+            }});
+        let descriptor;
+        c.PixivBatch.queueTypes = {
+            registerModule(initializer) { descriptor = initializer({type: 'illust', onCleanup() {}}).descriptor; },
+            manifestDescriptor: () => ({}), scheduledQueueItem: (kind, item, context) => ({
+                ...descriptor.scheduledQueueItem(item, context), queueKey: kind + ':' + item.workId,
+                resultAttributes: item.resultAttributes
+            })
+        };
+        Object.assign(c, {renderPixivSearchResults() {}, renderQuickIllustGrid() {}, pixivQuickInnerCard() {},
+            QUICK_PAGE_SIZE_ILLUST: 60, QUICK_PAGE_SIZE_NOVEL: 24});
+        c.load('../pixiv-batch/pixiv-queue-type.js');
+        if (!alt) delete c.PixivBatchAlt;
+        c.load('../pixiv-batch/packet-queue.js');
+        if (alt) c.load('alt-queue-model.js');
+        else {
+            c.load('../pixiv-batch/batch-queue-model.js');
+            c.load('../pixiv-batch/batch-queue-view.js');
+            Object.assign(c, {queueItemTags: () => [], queueItemDisplayTitle: () => '', queueItemCanonicalUrl: () => ''});
+        }
+        Object.assign(c, {renderQueue: rendered, updateButtonsState() {}, updateStats() {}, refreshCurrentCard() {}});
+        c.client = client('zh-CN'); c.run('pageI18n=client');
+        c.PixivBatch.packets.open();
+        try {
+            await firstRender;
+            const rows = await c.PixivBatch.packets.allWorks();
+            assert.deepEqual(Array.from(rows, row => row.rawStatus), items.map(item => item.status));
+            assert.equal(rows[0].downloadedCount, 2);
+            assert.equal(rows[0].bookmarkResult.status, 'success');
+            assert.equal(rows[0].collectionResult.status, 'exists');
+            for (const lang of ['zh-CN', 'en-US']) {
+                c.client = client(lang); c.run('pageI18n=client');
+                const message = row => alt ? c.queueItemMessage(row)
+                    : c.queueItemModel(row, {removable: false}).message.map(part => part.text).join('');
+                assert.ok(message(rows[0]).includes(c.bt('queue.message.completed')));
+                assert.ok(message(rows[0]).includes(c.bt('queue.outcome.pixiv-bookmark.success')));
+                assert.ok(message(rows[0]).includes(c.bt('queue.outcome.collection.exists')));
+                assert.equal(message(rows[1]), c.bt('schedule.queue.status.skipped-filter'));
+                assert.equal(message(rows[2]), c.bt('queue.stage.cancelled'));
+                assert.equal(message(rows[3]), 'provider.unavailable');
             }
-            c.PixivBatch.queueTypes = {get: () => ({process: async value => {
-                value.statusMessageKey = 'batch:queue.message.completed';
-                throw Object.assign(new Error('withdrawn'), {code: 'STALE_QUEUE_TYPE'});
-            }})};
-            c.updateStats = () => {}; c.renderQueue = () => {}; c.saveQueue = () => {};
-            await c.processSingle(restored);
-            assert.equal(restored.status, 'paused');
-            assert.equal(restored.statusMessageKey, null);
-            assert.equal(restored.lastMessage, c.bt('queue.message.type-unavailable'));
-        });
-    }
+        } finally { c.PixivBatch.packets.close(); }
+    });
 }

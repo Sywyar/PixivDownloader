@@ -288,13 +288,14 @@ function novelCanonicalQueueItemUrl(item) {
 
 function buildNovelDescriptor(context) {
     const {
-        NOVEL_SLOTS, processNovelItem, renderNovelSearchResults, syncNovelSearchQueueState,
+        NOVEL_SLOTS, renderNovelSearchResults, syncNovelSearchQueueState,
         renderNovelUserResults, renderNovelSeriesResults, renderQuickNovelGrid,
         novelQuickInnerCard, loadQuickNovelBookmarks
     } = shared;
 const NOVEL_DESCRIPTOR = {
     slots: NOVEL_SLOTS,
-    process: processNovelItem,
+    packetSource: 'explicit-list',
+    packetDefinition: items => window.PixivBatch.pixivExplicitDefinition(items),
     queueTags: novelQueueTags,
     queueLiveStatus: novelQueueLiveStatus,
     canonicalUrl: novelCanonicalQueueItemUrl,
@@ -568,6 +569,24 @@ const NOVEL_DESCRIPTOR = {
 };
         const descriptor = Object.assign({}, NOVEL_DESCRIPTOR, {
             scheduledSse: false,
+            async packetWorkProgress(id, runIdentity, signal) {
+                const path = '/api/novel/status/' + encodeURIComponent(id)
+                    + '?scheduleRunIdentity=' + encodeURIComponent(runIdentity);
+                const data = await novelPreviewJson(path, {signal, requestInit: {}});
+                if (!data.success || String(data.novelId) !== String(id)) return null;
+                return {novelStage: data.stage, novelEmbedded: {done: data.embeddedDone, total: data.embeddedTotal},
+                    novelCover: {done: data.coverDownloadedBytes, total: data.coverTotalBytes}};
+            },
+            async packetResultProgress(row, signal) {
+                const jobId = row.resultAttributes?.translationJobId;
+                if (!jobId) return null;
+                const path = '/api/novel/translate-status/' + encodeURIComponent(row.workKey.id)
+                    + '?jobId=' + encodeURIComponent(jobId);
+                const status = await novelPreviewJson(path, {signal, requestInit: {}});
+                if (!status.phase) return null;
+                return {liveStatus: {phase: status.phase, elapsedSeconds: status.elapsedSeconds,
+                    seriesPending: status.seriesPending}, done: status.done === true};
+            },
             scheduledQueueItem(item, ctx) {
                 const rawId = String(item.workId != null ? item.workId : (item.id == null ? '' : item.id));
                 const presentation = item.presentation && typeof item.presentation === 'object'
@@ -600,6 +619,10 @@ const NOVEL_DESCRIPTOR = {
                             ? 'user' : 'schedule';
                 return {
                     id: 'n' + rawId,
+                    bookmarkResult: resultAttributes.bookmarkStatus ? {status: resultAttributes.bookmarkStatus} : null,
+                    collectionResult: resultAttributes.collectionStatus ? {status: resultAttributes.collectionStatus} : null,
+                    ...(resultAttributes.downloadedCount != null
+                        ? {downloadedCount: Number(resultAttributes.downloadedCount), totalImages: 1} : {}),
                     novelId: rawId,
                     kind: context.type,
                     rawTitle: item.title && String(item.title).trim()

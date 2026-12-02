@@ -374,24 +374,11 @@ function workCard(item, opts) {
     return card;
 }
 
-function toggleWorkInQueue(item, kind, options) {
+async function toggleWorkInQueue(item, kind, options) {
     const opts = options || {};
-    const id = String(item.id);
-    if (queueHas(id)) {
-        if (removeFromQueue(id)) {
-            abToast('info', bt('queue.toast.removed', '已从队列移除'));
-        } else {
-            abToast('warning', bt('queue.toast.remove-blocked', '无法移除：该作品正在下载中'));
-        }
-    } else {
-        const added = addItemsToQueue([id], [buildQueueMeta(item, kind, opts)],
-            opts.source || state.mode, opts.username || '', opts.authorId, opts.authorName);
-        if (added > 0) {
-            abToast('success', bt('queue.toast.added', '已加入队列'));
-        } else {
-            abToast('info', bt('queue.toast.in-queue', '已在队列中'));
-        }
-    }
+    const added = await addItemsToQueue([item.id], [buildQueueMeta(item, kind, opts)],
+        opts.source || state.mode, opts.username || '', opts.authorId, opts.authorName);
+    if (added) abToast('success', bt('queue.toast.added'));
     syncAllResultsQueueState();
 }
 
@@ -564,6 +551,20 @@ function paginationBar(opts) {
     return bindPreview(bar, opts, false);
 }
 
+function wholeSourceButton(input, action) {
+    const button = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('common.enqueue-all', '全部入队'));
+    button.type = 'button';
+    const refresh = () => {
+        const runtime = window.PixivBatch.scheduleSources;
+        button.disabled = !input.value.trim() || !runtime?.previewForMode(state.mode,
+            {...altScheduleSourceContext(0, true), manualPacket: true});
+    };
+    refresh();
+    input.addEventListener('input', refresh);
+    button.addEventListener('click', action);
+    return button;
+}
+
 function enqueueBar(opts) {
     const bar = el('div', 'ab-enqueue-bar');
     const summary = el('span', 'ab-enqueue-summary', opts.summary || '');
@@ -599,11 +600,12 @@ function enqueueBar(opts) {
     pageBtn.hidden = workInteractionMode === 'direct';
     pageBtn.disabled = !opts.pageEnabled;
     pageBtn.addEventListener('click', () => selectVisibleWorks());
+    bar.appendChild(pageBtn);
+    if (!opts.onEnqueueAll) return bar;
     const allBtn = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('common.enqueue-all', '全部入队'));
     allBtn.type = 'button';
     allBtn.disabled = !opts.allEnabled;
     allBtn.addEventListener('click', opts.onEnqueueAll);
-    bar.appendChild(pageBtn);
     bar.appendChild(allBtn);
     return bar;
 }
@@ -619,7 +621,7 @@ function syncAllResultsQueueState() {
             btn.hidden = workInteractionMode === 'direct';
             btn.classList.toggle('is-queued', inQueue);
             btn.setAttribute('aria-pressed', String(inQueue));
-            btn.setAttribute('aria-label', bt(inQueue ? 'queue.remove' : 'card.enqueue', inQueue ? '从队列移除' : '直接加入队列'));
+            btn.setAttribute('aria-label', bt('card.enqueue', '直接加入队列'));
             btn.title = btn.getAttribute('aria-label');
             const icon = inQueue ? 'check' : 'plus';
             if (btn.dataset.icon !== icon) {

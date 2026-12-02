@@ -343,7 +343,9 @@
             if (!inner || inner.type !== 'following-user' || !inner.userId) return null;
             const kind = window.PixivBatch.queueTypes.resolveTypeForMode(inner.kind, 'quick');
             if (!kind) return null;
-            return scheduleSource('user-new', 'USER_NEW', {userId: String(inner.userId)}, kind,
+            return scheduleSource('user-new', 'USER_NEW', {
+                userId: String(inner.userId), ...(inner.name ? {username: String(inner.name)} : {})
+            }, kind,
                 bt('quick.schedule.source.user', '画师 {name}（ID {id}）', {
                     name: inner.name || inner.userId,
                     id: inner.userId
@@ -365,7 +367,8 @@
         }
 
         const descriptor = {
-            process: processIllustItem,
+            packetSource: 'explicit-list',
+            packetDefinition: items => window.PixivBatch.pixivExplicitDefinition(items),
             async queryDownloadStatus(item, signal) {
                 context.assertActive();
                 const response = await fetch(
@@ -421,6 +424,10 @@
                 }
                 return {
                     id: rawId,
+                    bookmarkResult: resultAttributes.bookmarkStatus ? {status: resultAttributes.bookmarkStatus} : null,
+                    collectionResult: resultAttributes.collectionStatus ? {status: resultAttributes.collectionStatus} : null,
+                    ...(resultAttributes.downloadedCount != null
+                        ? {downloadedCount: Number(resultAttributes.downloadedCount), totalImages: Number(resultAttributes.totalImages)} : {}),
                     kind: type,
                     cancelWorkKey: pixivCancelWorkKey(rawId),
                     rawTitle: resultAttributes.title && String(resultAttributes.title).trim()

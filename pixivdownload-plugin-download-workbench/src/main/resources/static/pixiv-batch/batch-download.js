@@ -1,80 +1,4 @@
 'use strict';
-    function pause() {
-        if (!state.isRunning) return;
-        state.isPaused = true;
-        state.queue.forEach(q => {
-            if (q.status === 'pending') q.status = 'paused';
-        });
-        saveQueue();
-        const active = state.queue.filter(q => q.status === 'downloading').length;
-        setStatus(
-            active > 0
-                ? {key: 'status.pausing-active', fallback: '正在暂停... (等待 {count} 个任务完成)', args: {count: active}}
-                : {key: 'status.paused', fallback: '已暂停'},
-            'warning'
-        );
-        updateButtonsState();
-        // 暂停时清除当前下载状态（回退 idle「无」）；恢复后由 resume 的渲染门面自动重新派生队首。
-        refreshCurrentCard();
-    }
-
-    function resume() {
-        if (!state.isRunning) {
-            start();
-            return;
-        }
-        state.isPaused = false;
-        state.queue.forEach(q => {
-            if (q.status === 'paused' && !q.recoveryState) q.status = 'pending';
-        });
-        saveQueue();
-        setStatus({key: 'status.resume-download', fallback: '继续下载'}, 'info');
-        updateButtonsState();
-        // 恢复后经渲染门面重新派生队首（暂停期间当前卡已回退 idle「无」）。
-        refreshCurrentCard();
-    }
-
-    function stopAndClear() {
-        clearDownloadQueue();
-        setStatus({key: 'status.queue-cleared', fallback: '队列已清除'}, 'info');
-    }
-
-    /* ============================================================
-       按钮处理
-    ============================================================ */
-    async function handleStart() {
-        syncSettings();
-        start();
-    }
-
-    function handlePause() {
-        if (state.isPaused) resume(); else pause();
-    }
-
-    async function handleRetry() {
-        const failed = state.queue.filter(q => q.status === 'failed');
-        if (!failed.length) {
-            await uiAlertKey('alert.no-failed', '当前没有失败的作品');
-            return;
-        }
-        failed.forEach(q => {
-            q.status = 'pending';
-            q.statusMessageKey = null;
-            q.lastMessage = '';
-            q.startTime = null;
-            q.endTime = null;
-        });
-        saveQueue();
-        renderQueue();
-        syncSettings();
-        await start();
-    }
-
-    async function handleClear() {
-        if (!await uiConfirmKey('dialog.confirm-clear-queue', '确认清除队列？')) return;
-        stopAndClear();
-    }
-
     function updateButtonsState() {
         document.getElementById('btn-start').disabled = state.isRunning;
         document.getElementById('btn-pause').disabled = !state.isRunning;
@@ -93,9 +17,10 @@
             return;
         }
         btn.style.display = 'inline-flex';
-        btn.disabled = !state.queue.some(q => q.status === 'completed' && q.kind === 'illust');
+        const packet = window.PixivBatch?.packets?.selectedPacket?.();
+        btn.disabled = !(packet ? packet.completedByType?.illust > 0 : state.queue.some(q => q.status === 'completed' && q.kind === 'illust'));
     }
 
 // ---- PixivBatch facade ----
 window.PixivBatch.download = window.PixivBatch.download || {};
-window.PixivBatch.download = Object.assign(window.PixivBatch.download, { start, pause, resume, stopAndClear, handleStart, handlePause, handleRetry, handleClear, sendDownload, triggerAdminPack, processSingle, processIllustItem });
+window.PixivBatch.download = Object.assign(window.PixivBatch.download, { triggerAdminPack });

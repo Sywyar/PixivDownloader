@@ -40,7 +40,7 @@
         pendingJobs.forEach(function (fn) { fns.push(fn); });
         pendingJobs.clear();
         for (var i = 0; i < fns.length; i++) {
-            try { fns[i](); } catch (e) { warn('合批任务执行失败', e); }
+            try { fns[i](); } catch (e) { warn('Batched update failed', e); }
         }
     }
 
@@ -73,7 +73,7 @@
     }
     function callG(name, args, fallback) {
         var fn = g(name);
-        if (typeof fn === 'function') { try { return fn.apply(null, args || []); } catch (e) { warn(name + ' 调用失败', e); } }
+        if (typeof fn === 'function') { try { return fn.apply(null, args || []); } catch (e) { warn(name + ' failed', e); } }
         return fallback;
     }
     function rowHtmlOf(q, opts) { return callG('buildQueueItemHtml', [q, opts], ''); }
@@ -348,7 +348,7 @@
             });
         }).catch(function (e) {
             dlMounting = false;
-            warn('下载队列岛挂载失败，沿用命令式渲染', e);
+            warn('Download queue Vue mount failed, using the existing renderer', e);
             return false;
         });
     }
@@ -368,7 +368,7 @@
                 setCurrent(cur);
             }
             flushNow();
-        } catch (e) { warn('下载队列岛回灌失败', e); }
+        } catch (e) { warn('Download queue synchronization failed', e); }
     }
 
     function isDownloadActive(kind) {
@@ -505,7 +505,7 @@
             });
         }).catch(function (e) {
             entry.mounting = false; entry.failed = true;
-            warn('计划队列详情挂载失败，沿用命令式渲染', e);
+            warn('Schedule queue details mount failed, using the existing renderer', e);
         });
     }
 

@@ -40,6 +40,9 @@ import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkRunContext;
 import top.sywyar.pixivdownload.download.schedule.persistence.PixivSchedulePersistenceCodec;
 
+import top.sywyar.pixivdownload.download.DownloadStatus;
+import top.sywyar.pixivdownload.core.work.WorkActionResult;
+
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -282,6 +285,41 @@ class PixivScheduledIllustWorkExecutorTest {
                 .fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret");
     }
 
+    @Test
+    void concurrentSeriesLookupsShareOneRequestAndRetryMissingDetailsOnTheNextRun() throws Exception {
+        stubSeriesArtwork();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(fetchService.fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret"))
+                .thenAnswer(invocation -> {
+                    entered.countDown();
+                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Series lookup timed out");
+                    throw new IllegalStateException("Series unavailable");
+                }).thenReturn(new PixivFetchService.IllustSeriesMeta("restored", ""));
+        when(artworkDownloader.downloadImagesBlocking(anyLong(), anyString(), anyList(), anyString(),
+                any(DownloadRequest.Other.class), anyString(), isNull())).thenReturn(true);
+        var task = task();
+        var executor = executor();
+        var first = context(task, ScheduledNetworkRoute.direct()).context();
+        var second = context(task, ScheduledNetworkRoute.direct()).context();
+        try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var firstResult = threads.submit(() -> executor.execute(work("123"), first));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var secondResult = threads.submit(() -> executor.execute(work("124"), second));
+            release.countDown();
+            assertThat(firstResult.get().outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
+            assertThat(secondResult.get().outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
+        }
+        verify(fetchService).fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret");
+        executor.finishRun(runContext(task));
+        executor.execute(work("125"), context(task, ScheduledNetworkRoute.direct()).context());
+        var requests = ArgumentCaptor.forClass(DownloadRequest.Other.class);
+        verify(artworkDownloader, times(3)).downloadImagesBlocking(anyLong(), anyString(), anyList(), anyString(),
+                requests.capture(), anyString(), isNull());
+        assertThat(requests.getAllValues()).extracting(DownloadRequest.Other::getSeriesDescription)
+                .containsExactly(null, null, "restored");
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @DisplayName("结束一轮后重新抓取系列信息且保留其它任务的缓存")
@@ -347,12 +385,20 @@ class PixivScheduledIllustWorkExecutorTest {
                     return true;
                 });
 
+        var downloadStatus = new DownloadStatus(123L, "title", 6);
+        downloadStatus.setDownloadedCount(3);
+        downloadStatus.setBookmarkResult(WorkActionResult.failed("private account detail"));
+        downloadStatus.setCollectionResult(WorkActionResult.exists("private collection title"));
+        when(artworkDownloader.getScheduleStatus(123L, "7")).thenReturn(downloadStatus);
+
         ScheduledWorkResult result = executor().execute(work("123"), fixture.context());
 
         assertThat(result.outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
         assertThat(result.attributes()).containsEntry("title", "标题")
                 .containsEntry("xRestrict", "0").containsEntry("ai", "false")
-                .containsEntry("illustType", "0");
+                .containsEntry("illustType", "0").containsEntry("downloadedCount", "3")
+                .containsEntry("totalImages", "6").containsEntry("bookmarkStatus", "failed")
+                .containsEntry("collectionStatus", "exists").doesNotContainValue("private account detail");
         assertThat(fixture.credential().lastCopy()).containsOnly('\0');
         assertThat(OutboundProxyOverride.isActive()).isFalse();
         assertThat(OutboundProxyOverride.current()).isNull();

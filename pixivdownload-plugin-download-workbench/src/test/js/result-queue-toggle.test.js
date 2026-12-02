@@ -11,12 +11,12 @@ const scripts = path.join(__dirname, '../../main/resources/static/pixiv-batch');
 for (const mode of ['search', 'series', 'user', 'user-id']) {
     const userMode = mode.startsWith('user');
     const username = mode === 'user' ? 'Author' : '';
-    for (const action of ['add', 'duplicate', 'keep', 'merge', 'remove', 'downloading', 'missing']) {
-        test(`${mode} 结果卡片切换：${action}`, () => {
+    for (const action of ['add', 'rejected', 'already-queued', 'downloading', 'missing']) {
+        test(`${mode} 结果卡片提交：${action}`, async () => {
             const calls = [];
             const item = {id: '42', title: 'Title'};
             const meta = {kind: 'fixture', title: item.title};
-            const existing = !['add', 'duplicate', 'missing'].includes(action);
+            const existing = ['already-queued', 'downloading'].includes(action);
             const queue = existing ? [{id: 'fixture:42'}] : [];
             const acq = {
                 queueId(value) { assert.equal(value, item); return 'fixture:42'; },
@@ -39,15 +39,6 @@ for (const mode of ['search', 'series', 'user', 'user-id']) {
                 state: {queue}, defaultSearchFilters: () => ({}),
                 seriesState: {items: [item], seriesId: 'series-id'},
                 seriesAcq: () => acq, getSeriesFallbackOrder: index => index + 1,
-                reconcileQueueItemTypeData(value, incoming, reason) {
-                    assert.equal(value, queue[0]);
-                    assert.equal(incoming, meta);
-                    assert.equal(reason, 'toggle');
-                    calls.push('merge');
-                    return {keepExisting: ['keep', 'merge'].includes(action), changed: action === 'merge'};
-                },
-                updateStats: () => calls.push('stats'), saveQueue: () => calls.push('save'),
-                renderQueue: () => calls.push('render'),
                 setStatus(message, level) {
                     assert.equal(message.args.title, item.title);
                     calls.push([message.key, level]);
@@ -67,10 +58,7 @@ for (const mode of ['search', 'series', 'user', 'user-id']) {
                     assert.equal(authorId, 'author-id');
                     assert.equal(authorName, username || 'author-id');
                 }
-                calls.push('add'); return action === 'duplicate' ? 0 : 1;
-            };
-            sandbox.removeFromQueue = id => {
-                assert.equal(id, 'fixture:42'); calls.push('remove'); return action !== 'downloading';
+                calls.push('add'); return action === 'rejected' ? 0 : 1;
             };
             sandbox.syncSeriesResultsQueueState = () => calls.push('sync-series');
             sandbox.syncUserResultsQueueState = () => calls.push('sync-user');
@@ -82,20 +70,16 @@ for (const mode of ['search', 'series', 'user', 'user-id']) {
             }
             const toggle = userMode ? sandbox.addUserItemToQueue
                 : mode === 'search' ? sandbox.addSearchItemToQueue : sandbox.addSeriesItemToQueue;
-            toggle(action === 'missing' ? 1 : 0);
-            const expected = {
-                add: ['source', 'add', ['status.added-to-queue', 'success']],
-                duplicate: ['source', 'add', ['status.already-in-queue', 'info']],
-                keep: ['merge', ['status.already-in-queue', 'info']],
-                merge: ['merge', 'stats', 'save', 'render', ['status.already-in-queue', 'info']],
-                remove: ['merge', 'remove', ['status.removed-from-queue', 'info']],
-                downloading: ['merge', 'remove', ['status.cannot-remove-downloading', 'warning']],
-                missing: []
-            }[action];
-            if (mode === 'series' && ['add', 'duplicate'].includes(action)) expected.push('sync-series');
-            if (userMode && ['add', 'duplicate'].includes(action)) {
-                expected.shift();
-                expected.push('sync-user');
+            await toggle(action === 'missing' ? 1 : 0);
+            const expected = [];
+            if (action !== 'missing') {
+                if (!userMode) expected.push('source');
+                expected.push('add');
+                if (action !== 'rejected') {
+                    expected.push(['status.added-to-queue', 'success']);
+                    if (mode === 'series') expected.push('sync-series');
+                    if (userMode) expected.push('sync-user');
+                }
             }
             assert.deepEqual(calls, expected);
         });

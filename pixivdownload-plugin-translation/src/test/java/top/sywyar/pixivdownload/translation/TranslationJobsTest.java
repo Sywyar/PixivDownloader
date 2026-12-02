@@ -110,6 +110,28 @@ class TranslationJobsTest {
     private TranslationJobs jobs() {
         return new TranslationJobs(store, translations, documents, new SyncTaskExecutor(), new QueueTaskTracker("translation"));
     }
+    @Test
+    void tracksTheActualNewOrReusedTranslationAcrossLaterSubmissions() {
+        var pending = new ArrayList<Runnable>();
+        var jobs = new TranslationJobs(store, translations, documents, pending::add, new QueueTaskTracker("translation"));
+        var operations = new TranslationOperations(translations, documents, jobs);
+        var request = new NovelTranslationOperations.AutoRequest(7, null, "zh-CN", 0, false, null);
+        UUID first = operations.submitTracked(request);
+        assertThat(operations.submitTracked(request)).isEqualTo(first);
+        assertThat(operations.status(7, first).phase()).isEqualTo("QUEUED");
+        assertThat(operations.status(8, first)).isNull();
+        assertThat(operations.status(7, UUID.randomUUID())).isNull();
+
+        jobs.stop(first, true);
+        pending.removeFirst().run();
+        UUID next = operations.submitTracked(request);
+        assertThat(next).isNotEqualTo(first);
+        assertThat(operations.status(7, first).failed()).isTrue();
+        assertThat(operations.status(7, next).done()).isFalse();
+        jobs.discard(first);
+        assertThat(operations.status(7, first)).isNull();
+    }
+
     private TranslationJobs.Submission request() {
         return new TranslationJobs.Submission(UUID.randomUUID(), new NovelTranslationOperations.Request(7, "zh-CN", 0,
                 true, null, null, true, false, false, "libretranslate"), null, false, false, null);

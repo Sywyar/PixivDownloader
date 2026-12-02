@@ -178,9 +178,12 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     const sections = drawer.querySelector('.ab-download-sections').querySelectorAll('button');
     click(sections[1]);
     const interval = drawer.querySelector('.ab-settings').querySelectorAll('input').find(input => input.type === 'number');
+    const pacing = [];
+    context.PixivBatch.packets = {settingsChanged: () => false, settings: (...args) => pacing.push(args)};
     interval.value = '7';
     interval.dispatchEvent({type: 'change'});
-    assert.equal(h.writes.at(-1).interval, 7);
+    assert.equal(h.writes.at(-1).interval, undefined);
+    assert.equal(pacing.at(-1)[1], 7000);
     click(sections[0]);
     const tags = drawer.querySelector('[data-filter-field="tagsExact"]');
     tags.value = 'cat';

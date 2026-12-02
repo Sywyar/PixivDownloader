@@ -32,7 +32,7 @@ function aqvRunJobs() {
     aqvJobs.forEach(fn => fns.push(fn));
     aqvJobs.clear();
     fns.forEach(fn => {
-        try { fn(); } catch (e) { aqvWarn('合批任务执行失败', e); }
+        try { fn(); } catch (e) { aqvWarn('Batched update failed', e); }
     });
 }
 
@@ -297,9 +297,9 @@ function aqvListComponent() {
                 cancelRow(r) {
                     if (typeof requestQueueItemCancel === 'function') requestQueueItemCancel(r.ref.id);
                 },
-                removeRow(r) {
+                async removeRow(r) {
                     if (typeof removeFromQueue !== 'function') return;
-                    if (removeFromQueue(r.ref.id)) {
+                    if (await removeFromQueue(r.ref.id)) {
                         abToast('info', aqvT('queue.toast.removed', '已从队列移除'));
                     } else {
                         abToast('warning', aqvT('queue.toast.remove-blocked', '无法移除：正在下载中'));
@@ -357,7 +357,7 @@ function aqvRefreshFromState() {
         }
         aqvFlush();
     } catch (e) {
-        aqvWarn('下载坞回灌失败', e);
+        aqvWarn('Download dock synchronization failed', e);
     }
 }
 
@@ -393,7 +393,7 @@ function aqvEnsure() {
         });
     }).catch(e => {
         aqvMounting = false;
-        aqvWarn('下载坞 Vue 岛挂载失败，沿用命令式渲染', e);
+        aqvWarn('Download dock Vue mount failed, using the existing renderer', e);
         return false;
     });
 }
@@ -536,7 +536,7 @@ function aqvSchedKickMount(id, ctx) {
         });
     }).catch(e => {
         entry.mounting = false; entry.failed = true;
-        aqvWarn('计划队列详情挂载失败，沿用命令式渲染', e);
+        aqvWarn('Schedule queue details mount failed, using the existing renderer', e);
     });
 }
 

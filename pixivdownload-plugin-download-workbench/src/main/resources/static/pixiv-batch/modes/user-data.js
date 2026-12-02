@@ -140,6 +140,7 @@
         cleanupUserBlobUrls();
         userState.userId = '';
         userState.username = '';
+        userState.verifiedUsername = false;
         resetUserResults();
         const area = document.getElementById('user-results-area');
         if (area) {
@@ -197,7 +198,8 @@
                 if (requestSeq !== userState.requestSeq) return;
                 name = null;
             }
-            userState.username = name || userId;
+            userState.verifiedUsername = typeof name === 'string' && !!name.trim();
+            userState.username = userState.verifiedUsername ? name : userId;
             state.username = userState.username;
             document.getElementById('user-info-display').textContent = name
                 ? bt('status.user-display', '用户：{name}（ID: {id}）', {name: userState.username, id: userId})

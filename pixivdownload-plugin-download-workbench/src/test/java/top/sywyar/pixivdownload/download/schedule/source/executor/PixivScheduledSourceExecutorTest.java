@@ -567,6 +567,21 @@ class PixivScheduledSourceExecutorTest {
     }
 
     @Test
+    void manualRangeStartsAtRequestedPageAndCanRedownloadExistingWork() throws Exception {
+        var task = definition("search", """
+                {"kind":"illust","source":{"word":"range","startPage":7,"maxPages":1},
+                 "download":{"skipHistory":false},"fetchLimit":0}
+                """);
+        when(fetchService.fetchSearchPage(eq(false), eq("range"), any(), any(), any(), eq(7), any()))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("31"), 0));
+        completeLocally("illust:31");
+        var context = context(task, null);
+        new PixivSearchScheduledSourceExecutor(support).discover(context);
+        assertThat(context.sink.submittedKeys()).containsExactly("illust:31");
+        assertThat(context.sink.localKeys()).isEmpty();
+    }
+
+    @Test
     @DisplayName("固定页搜索每轮只提交限额内的未下载作品并支持零值不限量")
     void limitsFixedPageSearchPerRun() throws Exception {
         List<String> ids = java.util.stream.IntStream.range(0, 60)

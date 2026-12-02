@@ -218,7 +218,6 @@
             invalidateSearchRequest();
             renderSearchResults();
             renderSearchPagination();
-            document.getElementById('btn-add-all').disabled = true;
             updateBatchQueueButtons();
         });
         window.PixivBatch.modeControls.onChange(
@@ -268,8 +267,7 @@
         applyCookieDependentUi();
 
         // Queue
-        loadQueueForMode();
-        initQueueRecovery();
+        window.PixivBatch.packets.open();
         window.PixivBatch.queue.bindQueueActions(document);
         updateButtonsState();
         updateStats();
@@ -329,7 +327,7 @@
             modes && modes.quick && modes.quick.reconcileQuickTypeAvailability
         ].forEach(reconcile => {
             if (typeof reconcile !== 'function') return;
-            try { reconcile(ready); } catch (e) { console.warn('[batch] 作品类型 UI 收敛失败：', e); }
+            try { reconcile(ready); } catch (e) { console.warn('[batch] Work type UI reconciliation failed:', e); }
         });
         applyCookieHint();
         updateBatchLimitNote();
@@ -341,7 +339,7 @@
         if (state.mode === 'schedule') loadScheduleTasks();
         if (state.mode === QUICK_FETCH_MODE) updateQuickAccountBar();
         refreshPageI18nNamespaces().catch(e => {
-            console.warn('[batch] 刷新扩展 i18n namespace 失败：', e);
+            console.warn('[batch] Extension namespace refresh failed:', e);
         });
     }
 
@@ -354,7 +352,7 @@
         updateSaveScheduleCardVisibility();
         if (state.mode === 'schedule') loadScheduleTasks();
         refreshPageI18nNamespaces().catch(e => {
-            console.warn('[batch] 刷新计划来源 i18n namespace 失败：', e);
+            console.warn('[batch] Schedule source namespace refresh failed:', e);
         });
     });
     document.addEventListener('change', event => {

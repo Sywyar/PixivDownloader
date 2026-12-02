@@ -105,10 +105,13 @@ public final class PixivScheduledDefinitionValidator {
         validateEnum(source, "order", Set.of("date_d", "date", "popular_d"));
         validateEnum(source, "mode", Set.of("all", "safe", "r18"));
         validateEnum(source, "sMode", Set.of("s_tag", "s_tc"));
+        JsonNode first = source.get("startPage");
+        Integer firstPage = optionalInteger(first);
+        if (first != null && (firstPage == null || firstPage < 1)) throw invalidDefinition();
         JsonNode rawMaxPages = source.get("maxPages");
         Integer maxPages = optionalInteger(rawMaxPages);
         if (hasNonBlankValue(rawMaxPages)
-                && (maxPages == null || maxPages != -1 && maxPages < 1)) {
+                && (maxPages == null || maxPages != -1 && (maxPages < 1 || firstPage != null && (long) firstPage + maxPages - 1 > Integer.MAX_VALUE))) {
             throw invalidDefinition();
         }
     }
@@ -150,6 +153,10 @@ public final class PixivScheduledDefinitionValidator {
                 throw new ScheduledExecutionException(ScheduledFailure.Category.INVALID_DEFINITION,
                         "schedule.pixiv.page-delay-invalid");
             }
+            for (String flag : java.util.List.of("novelMergeDiscoveredSeries", "novelTranslateMerge", "skipHistory")) {
+                if (download.has(flag) && !download.get(flag).isBoolean()) throw invalidDefinition();
+            }
+            validateEnum(download, "novelTranslateMergeFormat", Set.of("txt", "html", "epub"));
             validateMinimum(download, "concurrent", 1);
             validateLongMinimum(download, "intervalMs", 0L);
             validateMinimum(download, "imageDelayMs", 0);

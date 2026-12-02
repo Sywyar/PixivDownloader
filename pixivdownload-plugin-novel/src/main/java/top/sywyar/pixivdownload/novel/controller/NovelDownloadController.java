@@ -61,6 +61,7 @@ import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 小说下载端点，归小说插件自有前缀 {@code /api/novel/**}（下载执行 / 状态 / 译文状态）。
@@ -269,12 +270,16 @@ public class NovelDownloadController {
         return body;
     }
 
+    @io.swagger.v3.oas.annotations.Parameter(name = "scheduleRunIdentity", in = io.swagger.v3.oas.annotations.enums.ParameterIn.QUERY,
+            schema = @io.swagger.v3.oas.annotations.media.Schema(type = "string", pattern = "[1-9][0-9]{0,18}"))
     @GetMapping("/novel/status/{novelId}")
     public ResponseEntity<NovelDownloadStatusResponse> getStatus(@PathVariable Long novelId,
                                                                  HttpServletRequest httpRequest) {
         RequestOwnerIdentity ownerIdentity = requestOwnerIdentityResolver.resolve(httpRequest);
-        NovelDownloadStatus status = ownerIdentity.admin()
-                ? novelDownloadService.getStatus(novelId)
+        String runIdentity = httpRequest.getParameter("scheduleRunIdentity");
+        NovelDownloadStatus status;
+        if (runIdentity != null) status = ownerIdentity.admin() ? novelDownloadService.getScheduleStatus(novelId, runIdentity) : null;
+        else status = ownerIdentity.admin() ? novelDownloadService.getStatus(novelId)
                 : novelDownloadService.getStatus(novelId, ownerIdentity.ownerUuid());
         if (status == null) {
             return ResponseEntity.ok(new NovelDownloadStatusResponse(
@@ -304,7 +309,7 @@ public class NovelDownloadController {
     }
 
     /**
-     * 「下载即自动翻译」状态轮询（admin-only：solo，或 multi 管理员）。翻译跑在服务端独立队列、生命周期独立于下载，
+     * 管理员或持有翻译读取权限的程序可查询自动翻译状态。翻译任务的生命周期独立于下载，
      * 前端下载完成后据此展示翻译进度与同系列前序章节等待状态。无该小说翻译记录时返回 204。
      */
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
@@ -312,14 +317,15 @@ public class NovelDownloadController {
     @ApiResponse(responseCode = "403", content = @Content)
     @GetMapping("/novel/translate-status/{novelId}")
     public ResponseEntity<NovelAutoTranslateService.StatusView> getTranslateStatus(
-            @PathVariable Long novelId, HttpServletRequest httpRequest) {
+            @PathVariable Long novelId, @RequestParam(required = false) UUID jobId,
+            HttpServletRequest httpRequest) {
         if (!top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity.from(httpRequest.getAttribute(
                 top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity.REQUEST_ATTRIBUTE))
                 .map(identity -> identity.permits(top.sywyar.pixivdownload.novel.NovelPlugin.ID, "translation.read"))
                 .orElseGet(() -> requestOwnerIdentityResolver.resolve(httpRequest).admin())) {
             return ResponseEntity.status(403).build();
         }
-        NovelAutoTranslateService.StatusView view = novelAutoTranslateService.getStatus(novelId);
+        NovelAutoTranslateService.StatusView view = novelAutoTranslateService.getStatus(novelId, jobId);
         if (view == null) {
             return ResponseEntity.noContent().build();
         }

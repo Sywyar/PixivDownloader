@@ -18,6 +18,9 @@ public class NovelDownloadRequest {
 
     @Data
     public static class Other {
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private String scheduleRunIdentity;
+
         private boolean userDownload;
         private String username;
         private String acquisitionMode;

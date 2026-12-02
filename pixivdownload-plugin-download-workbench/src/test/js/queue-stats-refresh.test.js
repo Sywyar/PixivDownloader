@@ -177,3 +177,20 @@ test('新版按钮独立刷新读取最新队列，打包权限仍随身份更�
     assert.equal(h.nodes.get('abBtnPack').disabled, true);
     assert.equal(h.nodes.get('abBtnRetry').disabled, true);
 });
+
+for (const alt of [false, true]) {
+    test((alt ? 'alternate' : 'classic') + ' uses packet-wide counts for hidden pages and artwork exports', () => {
+        const h = harness(alt, true);
+        h.context.state.queue = Array.from({length: 50}, () => ({status: 'pending', kind: 'illust'}));
+        const packet = {completed: 1, pending: 49, active: 1, failed: 0, skipped: 0, completedByType: {novel: 1}};
+        h.context.PixivBatch.packets = {selectedPacket: () => packet};
+        const pack = h.nodes.get(alt ? 'abBtnPack' : 'admin-pack-btn');
+        h.context.updateStats();
+        h.context.updateButtonsState();
+        assert.deepEqual({...h.syncs.at(-1)}, {success: 1, pending: 49, active: 1, failed: 0, skipped: 0});
+        assert.equal(pack.disabled, true);
+        packet.completedByType = {illust: 1};
+        h.context.updateButtonsState();
+        assert.equal(pack.disabled, false);
+    });
+}

@@ -374,29 +374,17 @@ test('计划编辑期间手动下载继续使用原筛选，取消编辑后仍�
     for (const manualContent of ['all', 'r18']) {
         const h = setup({paramsJson: JSON.stringify({source: {word: 'draft', maxPages: 1},
             filters: {content: manualContent === 'all' ? 'r18' : 'all'}})});
-        for (const name of ['renderCurrent', 'setDockStatus', 'saveQueue', 'updateButtonsState',
-            'ensureSharedSSE', 'closeAllSSE', 'openSSE', 'closeSSE']) h.context[name] = () => {};
-        h.load('../pixiv-batch/batch-artwork-requests.js', '../pixiv-batch/batch-archive.js', 'alt-engine.js', '../pixiv-batch/download-workers.js', 'alt-engine-workers.js');
-        h.context.PixivBatch.queueTypes.filtersFor = () => null;
-        h.context.handlePathActionError = () => false;
-        h.context.mergeUgoiraProgress = () => null;
-        h.context.getArtworkPages = async () => ['https://i.pximg.net/example.jpg'];
-        h.context.waitForFinalStatusBySSE = async () => ({completed: true, downloadedCount: 1});
-        const submitted = [];
-        h.context.sendDownload = async id => { submitted.push(id); return {}; };
-        let resolveMeta;
-        h.context.getArtworkMeta = () => new Promise(resolve => { resolveMeta = resolve; });
-        h.run(`extraFilters.content=${JSON.stringify(manualContent)};state.settings.skipHistory=false;state.isRunning=true;`);
-        const item = {id: '123', kind: 'illust', status: 'downloading'};
-        const running = h.context.processIllustItem(item);
+        h.context.queueDownloadMode = () => 'user';
+        h.run("extraFilters.content='" + manualContent + "'; state.settings.fileNameTemplate='manual-name';");
+        const definition = () => h.context.PixivBatch.pixivExplicitDefinition([{id: '123', kind: 'illust', username: 'Chosen user'}]);
+        const before = definition();
         h.context.openScheduleEditor(h.task);
-        assert.equal(h.run('state.isRunning'), true);
         assert.equal(h.context.altCaptureScheduleSource(0).params.filters.content,
             manualContent === 'all' ? 'r18' : 'all');
-        resolveMeta({xRestrict: 0, illustType: 0, pageCount: 1, tags: []});
-        await running;
-        assert.equal(item.status, manualContent === 'all' ? 'completed' : 'skipped');
-        assert.deepEqual(submitted, manualContent === 'all' ? ['123'] : []);
+        const during = definition();
+        assert.equal(during.filters.content, manualContent);
+        assert.equal(during.download.fileNameTemplate, 'manual-name');
+        assert.deepEqual(during, before);
         h.confirm(true);
         await h.context.cancelScheduleEdit();
         assert.equal(h.run('extraFilters.content'), manualContent);

@@ -103,8 +103,8 @@
         return true;
     }
 
-    function scheduleSourceContext() {
-        let quickSource = scheduleEditingQuickSource;
+    function scheduleSourceContext(manual = false) {
+        let quickSource = manual ? null : scheduleEditingQuickSource;
         if (!quickSource && state.mode === QUICK_FETCH_MODE && typeof quickScheduleSource === 'function') {
             quickSource = quickScheduleSource();
         }
@@ -117,7 +117,9 @@
         }
         if (!workTypes.length && state.mode !== QUICK_FETCH_MODE
                 && typeof currentModeKind === 'function') {
-            const currentType = currentModeKind();
+            const series = manual && state.mode === 'series'
+                ? parseSeriesInput(document.getElementById('series-input-url')?.value) : null;
+            const currentType = series?.type || currentModeKind();
             if (currentType) workTypes.push(currentType);
         }
         workTypes = Array.from(new Set(workTypes.map(value => String(value || '').trim()).filter(Boolean)));
@@ -125,8 +127,8 @@
         return Object.freeze({
             mode: state.mode,
             quickSource: quickSource || null,
-            editingSourceType: scheduleEditingToken ? scheduleEditingToken.sourceType : null,
-            editingTask: scheduleEditingToken ? scheduleTaskById(scheduleEditingToken.taskId) : null,
+            editingSourceType: !manual && scheduleEditingToken ? scheduleEditingToken.sourceType : null,
+            editingTask: !manual && scheduleEditingToken ? scheduleTaskById(scheduleEditingToken.taskId) : null,
             workType: firstType,
             workTypes: Object.freeze(workTypes),
             __scheduleAcquisitionHost: Object.freeze({
@@ -136,11 +138,32 @@
         });
     }
 
-    function currentScheduleSourcePreview() {
+    const wholeSourceControls = {
+        user: ['user-id-input', 'btn-user-add-all'],
+        search: ['search-word', 'btn-add-all', 'btn-batch-add-all'],
+        series: ['series-input-url', 'btn-series-add-all']
+    };
+
+    function updateWholeSourceControls() {
+        const controls = wholeSourceControls[state.mode];
+        if (!controls) return;
+        const [field, ...buttons] = controls;
+        const ready = !!document.getElementById(field)?.value?.trim() && !!currentScheduleSourcePreview(true);
+        for (const id of buttons) {
+            const button = document.getElementById(id);
+            if (button) button.disabled = !ready;
+        }
+    }
+
+    document.addEventListener('input', event => {
+        if (wholeSourceControls[state.mode]?.[0] === event.target.id) updateWholeSourceControls();
+    });
+
+    function currentScheduleSourcePreview(manual = false) {
         const runtime = scheduleSourceRuntime();
         if (!runtime || typeof runtime.previewForMode !== 'function') return null;
         try {
-            return runtime.previewForMode(state.mode, scheduleSourceContext());
+            return runtime.previewForMode(state.mode, {...scheduleSourceContext(manual), ...(manual ? {manualPacket: true} : {})});
         } catch (e) {
             return null;
         }
@@ -330,6 +353,7 @@
     // 「存为计划任务」卡片显隐：非快捷模式沿用「管理员 + 可创建模式」；快捷获取下对管理员**常驻**，
     // 但仅当能解析出来源（已展开的收藏/我的作品/关注新作，或点进的画师/珍藏集；编辑时为锁定来源）才启用「创建」。
     function updateSaveScheduleCardVisibility() {
+        updateWholeSourceControls();
         const autoStart = document.getElementById('s-auto-start-wrap');
         if (autoStart) autoStart.hidden = !isAdmin || scheduleEditingId != null;
         const card = document.getElementById('save-as-schedule-card');

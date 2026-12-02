@@ -1,6 +1,7 @@
 'use strict';
 
 const {test} = require('node:test');
+const {packetPage, observe} = require('./pixiv-packet-fixture');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -47,7 +48,7 @@ async function fixture(alt, size = 300, production = false) {
             getElementById:id => id === 'abDockBody' ? body : get('#'+id), contains:n => n === body || !!n.parent}),
         console:{warn:(...args)=>errors.push(args),error:(...args)=>errors.push(args)},
         requestAnimationFrame:cb=>raf.push(cb), setTimeout, clearTimeout, performance:{now:()=>clock},
-        bt:(key,fallback)=>language+':'+key, abIcon:()=>'<svg></svg>',
+        bt:(key,fallback)=>language+':'+key, punct:key=>key, abIcon:()=>'<svg></svg>',
         esc:value=>String(value == null ? '' : value).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
         formatBytes:value=>String(value), formatDurationMs:value=>String(value),
         queueDataSourceText:()=> 'source', queueSourceText:()=> 'mode',
@@ -130,22 +131,8 @@ async function fixture(alt, size = 300, production = false) {
     async function flush(){for(let i=0;i<20;i++){clock+=1000;raf.splice(0).forEach(cb=>cb());await Vue.nextTick();if(!raf.length)break;}assert.equal(raf.length,0);}
     const sync=item=>alt?api.syncList(item):api.syncDownloadList(item);
     sync();await flush();
-    state.sseListeners = {};
-    sandbox.setInterval = () => 1;
-    sandbox.clearInterval = () => {};
-    sandbox.setTimeout = () => 1;
-    sandbox.clearTimeout = () => {};
-    sandbox.mergeUgoiraProgress = (previous, incoming) => ({...previous, ...incoming});
-    sandbox.renderQueue = sync;
-    sandbox.setCurrent = sandbox.renderCurrent = sync;
-    vm.runInContext(fs.readFileSync(path.join(staticRoot, 'pixiv-batch/download-speed.js'), 'utf8'), sandbox);
-    vm.runInContext(fs.readFileSync(path.join(staticRoot, 'pixiv-batch/download-sse.js'), 'utf8'), sandbox);
-    vm.runInContext(fs.readFileSync(path.join(staticRoot, alt
-        ? 'pixiv-batch-alt/alt-engine-stream.js' : 'pixiv-batch/batch-sse.js'), 'utf8'), sandbox);
     return {api,Vue,state,body,stats,current,list,builds,errors,removed,cancelled,sync,flush,metrics,sandbox,real,
         unmountCurrent: () => currentApp.unmount(),
-        wait: id => sandbox.waitForFinalStatusBySSE(id, 10000),
-        emit: (id, event) => state.sseListeners[id].slice().forEach(listener => listener(event)),
         setLanguage(value){language=value;},rowClass:alt?'ab-queue-item':'q-item-host'};
 }
 
@@ -356,7 +343,7 @@ for(const alt of [false,true]) {
         assert.deepEqual(f.errors,[]);
     });
 
-    test((alt?'侧栏':'经典')+'下载队列在禁止动态编译时挂载，进度仅重新计算变动行',async()=>{
+    test((alt?'侧栏':'经典')+'下载队列在禁止动态编译时挂载，进度仅重新计算变动行',async t=>{
         const f=await fixture(alt);
         const rows=()=>byClass(f.list,f.rowClass);
         assert.equal(rows().length,300);
@@ -376,17 +363,29 @@ for(const alt of [false,true]) {
             assert.deepEqual(f.cancelled,['0']);assert.deepEqual(f.removed,['1']);
             assert.equal(textOf(byClass(rows()[0],'ab-queue-name')[0]),'<unsafe 0>');
         }
+        const client = await packetPage(alt ? 'pixiv-batch-alt.html' : 'pixiv-batch.html');
+        t.after(client.close);
+        const key = {workType: 'illust', id: '0'};
+        await observe(client, [{key, status: 'running', presentation: {title: '<unsafe 0>'}}],
+            undefined, {header: {state: 'RUNNING', runIdentity: '17'}});
+        f.sandbox.PixivBatch.packets = client.batch.packets;
+        f.state.queue[0] = client.c.state.queue[0];
+        client.c.renderQueue = f.sync;
+        f.sync(); await f.flush();
         f.builds.length=0;
-        const completed = f.wait('0');
-        for(let i=0;i<60;i++) f.emit('0', {downloadedCount:i+1});
+        const media = client.streams.find(s => s.url === '/api/sse/download');
+        for (let i = 0; i < 60; i++) media.emit('download-status', {workType: 'illust', artworkId: 0,
+            scheduleRunIdentity: '17', downloadedCount: i + 1, totalImages: 100});
         await f.flush();
         assert.deepEqual(f.builds,['0']);
         assert.equal(rows()[299],stable);
         assert.match(textOf(rows()[0]),/60/);
         assert.match(textOf(f.current),alt?/current:60/:/"downloaded":60/);
-        f.emit('0', {completed:true});
-        assert.equal((await completed).completed, true);
-        assert.equal(Object.keys(f.state.sseListeners).length, 0);
+        client.streams[0].emit('change', {packetId: 'packet-7', work: key, status: 'downloaded'});
+        assert.equal(f.state.queue[0].status, 'completed');
+        assert.equal(Object.keys(client.c.state.sseListeners).length, 0);
+        client.close();
+        await f.flush();
         // 同一批中的不同作品都必须更新，不能因按帧合并而丢掉前一个作品。
         f.builds.length=0;
         f.state.queue[0].downloadedCount=70;f.sync(f.state.queue[0]);
@@ -457,7 +456,7 @@ for(const alt of [false,true]) {
         assert.deepEqual(f.errors,[]);
     });
 
-    if(alt) test('侧栏完成项沉底只移动行节点，不重建其它行',async()=>{
+    if(alt) test('侧栏按服务端新顺序移动行节点，不重建其它行',async()=>{
         const f=await fixture(true,2000,true), done=f.state.queue[0];
         const rows=()=>byClass(f.list,f.rowClass);
         f.sandbox.renderQueueRecovery=()=>{};
@@ -466,9 +465,10 @@ for(const alt of [false,true]) {
         const second=rows()[1], last=rows()[1999];
         f.builds.length=0;
         done.status='completed';
-        vm.runInContext('orderDownloadQueue()',f.sandbox);
+        f.state.queue = [...f.state.queue.slice(1), done];
         assert.equal(f.state.queue[1999],done);
-        f.real.renderQueue(done,true);
+        vm.runInContext('queueOrderChanged = true', f.sandbox);
+        f.real.renderQueue(done, true);
         await f.flush();
         assert.equal(rows().length,2000);
         assert.equal(rows()[0],second,'未变化的行保留原节点并随顺序移动');

@@ -21,39 +21,6 @@ const SOURCE_A_KEY = 'pixiv_batch_user_input:source-a';
 const SOURCE_B_KEY = 'pixiv_batch_user_input:plugin/source:b';
 const SOURCE_SELECTION_KEY = 'pixiv_batch_user_data_source';
 
-function captureQueueSaveKeys() {
-    const writes = [];
-    const sandbox = {
-        window: {PixivBatch: {}},
-        appMode: 'multi',
-        state: {
-            queue: [{id: 'work-1', status: 'idle'}],
-            isRunning: false,
-            isPaused: false,
-            userId: DOUYIN_SEC_UID,
-            username: DOUYIN_SEC_UID,
-            stats: {success: 0, failed: 0, active: 0, skipped: 0}
-        },
-        storeSet(key, value) { writes.push([key, value]); },
-        normalizeAuthorId: value => value,
-        normalizeImportMode: value => value,
-        SINGLE_IMPORT_MODE: 'single-import',
-        SINGLE_IMPORT_NOVEL_SOURCE: 'single-import-novel',
-        syncSearchResultsQueueState() {},
-        syncSeriesResultsQueueState() {},
-        syncUserResultsQueueState() {},
-        syncQuickQueueState() {},
-        updateAdminPackButton() {},
-        document: {getElementById: () => null},
-        console: {warn() {}, log() {}, error() {}}
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(QUEUE_SOURCE, sandbox);
-    vm.runInContext('updateStats = function () {}; renderQueue = function () {};', sandbox);
-    sandbox.window.PixivBatch.queue.removeFromQueue('work-1');
-    return writes.map(([key]) => key);
-}
-
 function createUserDraftHarness(storage, initialSource, availableSources = [SOURCE_A, SOURCE_B]) {
     let selection = {sourceId: initialSource, type: 'owner-type'};
     let scheduleUpdates = 0;
@@ -135,11 +102,7 @@ function createUserDraftHarness(storage, initialSource, availableSources = [SOUR
     };
 }
 
-{
-    const keys = captureQueueSaveKeys();
-    assert.deepEqual(keys, ['pixiv_batch_queue'],
-        '队列保存不得再持久化来源用户标识');
-}
+assert.doesNotMatch(QUEUE_SOURCE + INIT_SOURCE, /storeSet\(\s*['"]pixiv_batch_queue['"]/);
 
 {
     const userInput = (HTML_SOURCE.match(/<input\b[^>]*\bid="user-id-input"[^>]*>/) || [''])[0];

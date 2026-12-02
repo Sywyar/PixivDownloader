@@ -10,6 +10,7 @@ function applyPageLanguageViews(nextClient) {
     document.title = bt('page.title', '下载工作台 · Pixiv 下载助手');
     refreshAltText();
     window.PixivCredentials?.refresh();
+    window.PixivBatch?.packets?.renderPanel?.();
     renderDockStatus();
     renderArchiveCard();
     renderQueue();
@@ -31,7 +32,7 @@ function applyPageLanguageViews(nextClient) {
         try {
             window.PixivLayoutFeedback.refreshLanguage(pageI18n);
         } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查语言刷新失败：', e);
+            console.warn('[batch-alt] Layout preference survey language refresh failed:', e);
         }
     }
 }
@@ -56,7 +57,7 @@ async function initPageI18n() {
                 onChange: applyPageLanguageViews
             });
         } catch (e) {
-            console.warn('[batch-alt] 语言切换挂载失败：', e);
+            console.warn('[batch-alt] Language switcher mount failed:', e);
         }
     }
     const themeAnchor = document.getElementById('abThemeAnchor');
@@ -69,7 +70,7 @@ async function initPageI18n() {
                 titleLight: bt('theme.to-dark', '切换到深色模式')
             });
         } catch (e) {
-            console.warn('[batch-alt] 主题切换挂载失败：', e);
+            console.warn('[batch-alt] Theme switcher mount failed:', e);
         }
     }
 }
@@ -192,13 +193,12 @@ async function init() {
     }
     window.addEventListener('pixivbatch:queuetypeschanged', () => {
         refreshAltI18n().then(() => pageLangSwitcher?.refresh(pageI18n))
-            .catch(error => console.warn('[batch-alt] 扩展语言资源刷新失败：', error));
+            .catch(error => console.warn('[batch-alt] Extension language refresh failed:', error));
     });
 
     // 队列与坞
-    loadQueueForMode();
     renderDock();
-    initQueueRecovery();
+    window.PixivBatch.packets.open();
 
     // 模式（恢复上次；计划任务仅管理员）
     let savedMode = storeGet('pixiv_mode') || SINGLE_IMPORT_MODE;
@@ -222,11 +222,11 @@ async function init() {
         try {
             window.PixivLayoutFeedback.init({page: 'alt', i18n: pageI18n});
         } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查初始化失败：', e);
+            console.warn('[batch-alt] Layout preference survey initialization failed:', e);
         }
     }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    init().catch(e => console.error('[batch-alt] 初始化失败：', e));
+    init().catch(e => console.error('[batch-alt] Initialization failed:', e));
 });
