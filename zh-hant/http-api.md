@@ -88,7 +88,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --program-key-create --key-name=agent --
 | 目錄參照與路徑前綴 | `GET` / `POST /api/tools/directories` · `/api/tools/path-prefixes` |
 | FFmpeg 狀態、安裝與取消，工具歷史與日誌 | `GET /api/tools/ffmpeg`、`POST /api/tools/ffmpeg/tasks`、`POST /api/tools/ffmpeg/tasks/{executionId}/cancel`；`GET /api/tools/history`、`/api/tools/logs/{fileName}` |
 | 系統、控制中心與更新 | `/api/admin/system`、`/api/admin/control-center`；`/api/admin/update/check`、`/last`、`/download`、`/download/progress`、`/install` |
-| AI、郵件、推播與站內信測試 | `/api/admin/ai/test`、`/models`；`/api/admin/mail/test`、`/test-all`；`/api/admin/push/test`、`/test-all`；`/api/admin/notifications/test`、`/test-all` |
+| AI、郵件、推播與站內信測試 | `/api/admin/ai/test`、`/image-test`、`/models`；`/api/admin/mail/test`、`/test-all`；`/api/admin/push/test`、`/test-all`；`/api/admin/notifications/test`、`/test-all` |
 | 單項下載、歷史與背景手動批次 | `/api/download/tasks`、`/api/download/tasks/history`；`/api/download/batches` |
 
 還原狀態傳回 `jobId`。可用此 ID 搜尋應用程式記錄，查看這次還原失敗的詳情。若確認後、執行還原前目標已變更，`failureCode` 為 `transfer.target-changed`，請重新預覽後再確認。
@@ -114,6 +114,8 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 
 `POST /api/settings/validate` 僅驗證草稿，只讀取本次變更涉及的設定和憑證，不儲存設定或遷移憑證。
 
+寫入或清除來源受限的憑證時，將 `GET /api/settings` 傳回的該欄位 `credentialOrigins` 原樣傳入 `expectedOrigins`。服務來源已變更時，驗證和儲存都會傳回 HTTP 409（`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`）。重新讀取欄位並核對目標服務後再送出。
+
 先呼叫 `GET /api/settings` 讀取欄位目錄，再依傳回的 `owner`、`packageId`、`generation` 與 `key` 提交修改（宿主欄位的 `owner` 與 `packageId` 為 `null`、`generation` 為 `0`）。敏感欄位僅回傳 `stored` 布林標記，不回傳明文或預設秘密；提交時透過 `action`（`KEEP`、`SET`、`CLEAR`）明確保留、替換或清除。傳回結果中的 `effect` 標示生效方式（儲存成功不代表已自動重新啟動後端或處理程序）：
 
 ```json
@@ -132,6 +134,8 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 ```
 
 預設透過同一儲存介面套用。修改外掛儲存庫（`PUT /api/settings/repositories`）須攜帶 `GET` 傳回的 `revision`，新增儲存庫或修改信任、位址及網路策略時須明確傳入 `"trustConfirmed": true`（修訂衝突時需重讀，不會覆寫他人修改）。資料庫連線測試與工具單次執行參數僅當次有效，不會寫回設定檔。
+
+`POST /api/admin/system/reload` 從磁碟重新載入已儲存的設定。HTTP 200 的 `appliedKeys` 列出已套用的鍵，`failedKeys` 列出重新載入失敗的鍵。部分失敗時，回應會同時包含兩份清單。
 
 ## 背景手動批次
 
@@ -248,7 +252,7 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 
 | 權限 | 用途 | 方法與路徑 |
 | --- | --- | --- |
-| `ai:connection.test` | 測試 AI 連線（會呼叫模型） | POST `/api/admin/ai/test` |
+| `ai:connection.test` | 測試 AI 連線（會呼叫模型） | POST `/api/admin/ai/image-test`; POST `/api/admin/ai/test` |
 | `ai:models.read` | 查詢可用 AI 模型 | POST `/api/admin/ai/models` |
 | `ai:status.read` | 檢視 AI 設定狀態 | GET `/api/admin/ai/status` |
 | `core:api-reference.read` | 讀取或探測 HTTP 介面目錄 | GET, HEAD `/api/openapi.json` |

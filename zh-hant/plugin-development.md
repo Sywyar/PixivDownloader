@@ -15,7 +15,7 @@ SDK 2.x 基於 JDK 25、Spring Framework 7、Servlet 6.1 與 Jackson 3，對應 
 | 建立並在本地偵錯第一個外掛 | [從範本開始](#從範本開始) · [本地開發](#本地開發) |
 | 新增下載作品類型或獨立畫廊 | [新增下載類型的完整流程](#新增下載類型的完整流程) · [新增外掛自有畫廊](#新增外掛自有畫廊) |
 | 管理設定、加密憑證、檔案與私有資料庫 | [設定、憑證和檔案](#設定、憑證和檔案) · [不依賴 GUI 的憑證與通用操作驗證](#不依賴-gui-的憑證與通用操作驗證) |
-| 宣告跨外掛服務契約或頁面編輯器元件 | [獨立服務契約與組合](#獨立服務契約與組合) · [一般插槽與頁面元件](#一般插槽與頁面元件) |
+| 宣告跨外掛服務契約或頁面編輯器元件 | [獨立服務契約與組合](#獨立服務契約與組合) · [呼叫多模態模型](#呼叫多模態模型) · [一般插槽與頁面元件](#一般插槽與頁面元件) |
 | 升級 SDK、投稿社群市場或自建儲存庫散布 | [維護外部專案與 SDK 升級](#維護外部專案與-sdk-升級) · [投稿市場資料](#投稿市場資料) · [簽署和發布](#簽署和發布) |
 
 下文中的 `SDK_VERSION`、套件名稱、外掛 ID、路徑、SHA-256 與簽章均為預留位置，使用時請替換為實際值。程式碼片段需放入對應範本上下文，並補齊 import 與業務實作，介面可用性以所選 [SDK Release](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases) 及[版本化 Javadoc](https://sywyar.github.io/PixivDownloader-Plugin-SDK/) 為準。
@@ -178,6 +178,10 @@ new NavigationContribution(
 - **存取 Pixiv**：讀取 `www.pixiv.net` 的 JSON 時注入 core-api 的 `PixivAjaxClient`，讀取 `*.pximg.net` 的圖片或動圖封存檔時注入 `PixivMediaClient`，不要用 `OutboundHttpClientFactory` 自行請求 Pixiv。宿主統一加入瀏覽器請求標頭，套用代理設定與回應大小上限，不跟隨重新導向；請求使用已儲存的憑證時，依宿主的憑證重試規則改用候選憑證。`PixivAjaxClient` 接受 `/ajax/**`、`/rpc/**`，以及查詢參數含 `format=json` 的根層級 `*.php` 頁面，失敗時拋出 `PixivAjaxException`。`PixivMediaClient.open(source, referer, maximumBytes)` 只把傳入的 Pixiv 頁面作為 `Referer` 送出，不送出 Cookie；回傳的 `PixivMediaStream` 必須在所有分支關閉，`exceededLimit()` 用於區分超過位元組上限與一般傳輸失敗。宿主不會攔截以通用用戶端發往 Pixiv 的請求，但帶有登入 Cookie 卻缺少瀏覽器請求標頭的請求，可能被 Pixiv 的前置防護直接拒絕（HTTP 403）。
 - **串流回應中止**：回應已開始傳回後，若上游內容截斷、超出位元組上限或轉換失敗，先在預設日誌層級記錄原因與必要的業務上下文，再拋出 core-api 的 `ResponseStreamAbortedException`。宿主只結束連線，不補寫錯誤內容，也不再記為伺服器讀寫錯誤；用戶端中斷連線仍依宿主原有方式處理。
 
+若熱重載時需要一併更新位址、憑證等欄位，可讓宿主行程內的 `@ConfigurationProperties` Bean 實作 `AtomicConfigurationProperties<T>`。建立 Bean 時，使用子上下文的 `Binder` 綁定初始值。`snapshotType()` 傳回不可變類型（例如 record），`publish(T)` 一次替換整份快照。每次呼叫只讀取一次快照，再從中取用各欄位。
+
+儲存桌面設定時，`requiredWhen` 讀取儲存後的有效值，也可檢查同一外掛的憑證。密碼欄留空或只輸入空白時，沿用仍有效的已儲存憑證。透過 `DesktopUiHost` 同時操作應用程式設定和外掛憑證時，先取得 `applicationConfig()` 的寫入鎖定，再鎖定憑證的 owner。
+
 ## 獨立服務契約與組合
 
 SDK 2.x 支援跨外掛型別化服務（參考 `typed-service-plugin` 範本）：
@@ -194,6 +198,88 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 ```
 
 大整數在 record 欄位標註 `@ValueProperty(encoding = ValueEncoding.DECIMAL_STRING)`；`UUID`、`Instant`、`Duration`、`float`、`double` 使用 SDK 固定的無損字串編碼。
+
+### 呼叫多模態模型
+
+AI 外掛自 1.1.0 起透過契約 `multimodal-inference-contract` 提供圖文推理：輸入文字與圖片，傳回文字。推理使用使用者在「AI 模型」頁儲存的服務供應商、模型、憑證與代理，使用方不會接觸金鑰。能否辨識圖片取決於所選模型，使用者可點擊「測試圖片輸入」確認。
+
+執行 AI 外掛 1.1.0 需要宿主 SDK 2.1。
+
+1. 從 `multimodal-inference-contract` 外掛套件取出 `lib/pixivdownload-multimodal-inference-api.jar`，作為 `provided` 相依項目參與編譯，不要打包進自己的外掛。
+2. 在 `plugin.properties` 宣告 `plugin.dependencies=multimodal-inference-contract@>=1.0`。不需要依賴 `ai`，缺少 AI 外掛時自己的外掛仍會啟動。
+3. 在 `serviceImports()` 傳回 `KEY`，注入 `PluginServices`，每次操作前用 `find` 檢查能力。
+
+```java
+static final ServiceKey<MultimodalInference> KEY =
+        new ServiceKey<>(MultimodalInference.CONTRACT_ID, MultimodalInference.class);
+
+static String describe(PluginServices services, byte[] png) throws ServiceAccessException {
+    MultimodalInference inference = services.find(KEY).orElse(null);
+    if (inference == null) return null;
+    var caps = inference.capabilities();
+    String prompt = "Describe this image.";
+    if (!caps.configured() || !caps.mediaTypes().contains("image/png")
+            || caps.maxMediaPerRequest() < 1 || caps.maxMessages() < 1 || caps.maxParts() < 2
+            || png.length == 0 || png.length > caps.maxMediaBytes()
+            || png.length > caps.maxRequestMediaBytes() || prompt.length() > caps.maxTextChars()) {
+        return null;
+    }
+    var upload = inference.open("image/png", png.length);
+    if (upload.status() != MultimodalInference.Status.OK) return null;
+    try {
+        int size = MultimodalInference.CHUNK_BYTES;
+        for (int offset = 0; offset < png.length; offset += size) {
+            byte[] chunk = Arrays.copyOfRange(
+                    png, offset, Math.min(png.length, offset + size));
+            var appended = inference.append(upload.media(), offset, chunk);
+            if (appended != MultimodalInference.Status.OK) return null;
+        }
+        var message = new MultimodalInference.Message(
+                MultimodalInference.Role.USER, List.of(
+                        new MultimodalInference.Part(prompt, null),
+                        new MultimodalInference.Part(null, upload.media())));
+        var result = inference.infer(new MultimodalInference.Request(
+                "example.describe", List.of(message), null, false, caps.fingerprint()));
+        return result.status() == MultimodalInference.Status.OK ? result.text() : null;
+    } finally {
+        try {
+            inference.close(upload.media());
+        } catch (ServiceAccessException failure) {
+            if (failure.reason() != ServiceAccessException.Reason.UNAVAILABLE) throw failure;
+        }
+    }
+}
+```
+
+範例把各種失敗都合併為 `null`，實際功能應依狀態給出不同提示。`find` 在缺少能力時傳回空值；存在多個提供者時擲出 `ServiceAccessException`（原因為 `AMBIGUOUS`），可改用 `findAll` 選擇。提供者撤回後，已取得的代理擲出 `ServiceAccessException`，上傳控制代碼一併失效。
+
+| 狀態 | 處理方式 |
+| --- | --- |
+| `NOT_CONFIGURED` | 提示使用者啟用 AI，並填寫有效的位址與模型 |
+| `REJECTED` | 提示檢查金鑰、模型是否支援圖片以及內容限制；不要自動重試 |
+| `BUSY`、`RATE_LIMITED` | 稍後重試 |
+| `MEDIA_UNAVAILABLE` | 重新上傳圖片 |
+| `LIMIT_EXCEEDED` | 依 `capabilities()` 縮小圖片、減少文字或合併片段 |
+| `CONFIG_CHANGED` | 暫停任務，等待使用者確認 |
+| `INVALID_REQUEST` | 修正請求，並核對圖片內容與宣告的類型一致 |
+| `UNSUPPORTED` | 目前的提供者沒有該能力，改用其他輸入或提供者 |
+| `FAILED` 及無法識別的狀態 | 視為失敗；請求可能已計費 |
+
+宿主先複製請求，提供者再檢查 `capabilities()` 公布的限制。通過複製但超出提供者上限的請求會在呼叫模型前傳回 `LIMIT_EXCEEDED`。宿主的參數與結果共用 1 MiB 估算複製預算、16,384 個值節點及 32 層深度上限。輸入超過宿主預算時，代理會在進入提供者前擲出 `ServiceAccessException`，原因為 `INVALID_VALUE`。傳回值不符合複製契約時也可能收到 `INVALID_VALUE`。請在功能入口捕捉例外，依 `reason()` 與提供者狀態分別處理，避免自動重試。
+
+內容過濾或模型明確拒答時會傳回 `REJECTED`。未經過濾的回覆缺少可用內文，或內文超過 `maxReplyChars` 時，會傳回 `FAILED`。請用 `status` 決定如何處理。`detail` 是提供者產生的即時顯示摘要。
+
+GUI 與 `POST /api/admin/ai/image-test` 共用一個圖片測試名額。若已有測試正在執行，端點會回傳 HTTP 200，內容為 `success: false` 和 `code: "busy"`，這次請求不會呼叫模型。
+
+- 透過 `capabilities()` 讀取提供者的上限。AI 外掛接受 JPEG、PNG 和 WebP，單張圖片最多 6 MiB，單次請求最多 20 張、合計 12 MiB。每次請求最多可包含 256 則訊息、2,048 個片段及 131,072 個 UTF-16 碼元的文字。外掛在呼叫模型前檢查這些上限，並為最多 262,144 個碼元的回覆預留空間。一般推理最多同時執行兩個請求，圖片控制代碼閒置五分鐘後到期。
+- **呼叫方式**：`infer` 同步執行，可能持續數分鐘，不要在持有鎖或介面執行緒中呼叫。圖片控制代碼關閉前可用於多次請求，須在 `finally` 中關閉。圖片只能放在使用者訊息中。`callType` 只用於日誌，最多 64 個字元，限小寫字母、數字、點、底線和連字號。
+- **持久任務**：儲存 `capabilities().fingerprint()`，恢復時作為 `expectedFingerprint` 傳入。位址或模型變更後傳回 `CONFIG_CHANGED`，只更換金鑰不受影響。
+- **使用者資料**：圖片會傳送到使用者設定的模型服務，應由使用者主動啟動相關功能。
+- **相容性**：同一主版本內可能新增方法、狀態和 record 欄位，原有建構子保留。處理狀態的 `switch` 須寫 `default` 分支。
+
+自 SDK 2.1 起，桌面動作把憑據送到可設定的 HTTP 端點時，請以 `GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)` 宣告密碼對應，並將同一 owner 的位址欄位以字串放入請求內容。密碼留空時，Swing 與 Compose 只會在草稿與已儲存位址的通訊協定、主機及有效連接埠相同時重用已儲存憑據。明確輸入的憑據優先。
+
+未通過請求內容驗證的動作不會登記憑據清除關係。儲存不同來源的位址或從環境封存還原該位址時，宿主會清除舊憑據。必填驗證使用儲存後仍可用的憑據。舊版桌面介面會提示升級，獨立的設定與動作仍可使用。
 
 ## 不依賴 GUI 的憑證與通用操作驗證
 

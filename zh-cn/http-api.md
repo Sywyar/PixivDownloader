@@ -88,7 +88,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --program-key-create --key-name=agent --
 | 目录引用与路径前缀 | `GET` / `POST /api/tools/directories` · `/api/tools/path-prefixes` |
 | FFmpeg 状态、安装与取消，工具历史与日志 | `GET /api/tools/ffmpeg`、`POST /api/tools/ffmpeg/tasks`、`POST /api/tools/ffmpeg/tasks/{executionId}/cancel`；`GET /api/tools/history`、`/api/tools/logs/{fileName}` |
 | 系统、控制中心与更新 | `/api/admin/system`、`/api/admin/control-center`；`/api/admin/update/check`、`/last`、`/download`、`/download/progress`、`/install` |
-| AI、邮件、推送与站内信测试 | `/api/admin/ai/test`、`/models`；`/api/admin/mail/test`、`/test-all`；`/api/admin/push/test`、`/test-all`；`/api/admin/notifications/test`、`/test-all` |
+| AI、邮件、推送与站内信测试 | `/api/admin/ai/test`、`/image-test`、`/models`；`/api/admin/mail/test`、`/test-all`；`/api/admin/push/test`、`/test-all`；`/api/admin/notifications/test`、`/test-all` |
 | 单项下载、历史与后台手动批次 | `/api/download/tasks`、`/api/download/tasks/history`；`/api/download/batches` |
 
 恢复状态返回 `jobId`。用该 ID 搜索应用日志，可找到这次恢复失败的详情。若确认后目标在执行恢复前发生变化，`failureCode` 为 `transfer.target-changed`，需重新预览后再确认。
@@ -114,6 +114,8 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 
 `POST /api/settings/validate` 仅校验草稿。它只读取本次变更涉及的设置和凭据，不保存配置或迁移凭据信封。
 
+写入或清除来源受限的凭据时，将 `GET /api/settings` 返回的该字段的 `credentialOrigins` 原样传入 `expectedOrigins`。服务来源已变更时，校验和保存都会返回 HTTP 409（`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`）。重新读取字段并核对目标服务后再提交。
+
 先调用 `GET /api/settings` 读取字段目录，再按返回的 `owner`、`packageId`、`generation` 与 `key` 提交修改（宿主字段的 `owner` 与 `packageId` 为 `null`、`generation` 为 `0`）。敏感字段仅返回 `stored` 布尔标志，不回传明文或默认秘密；提交时通过 `action`（`KEEP`、`SET`、`CLEAR`）明确保留、替换或清除。返回结果中的 `effect` 标明生效方式（保存成功不代表已自动重启后端或进程）：
 
 ```json
@@ -132,6 +134,8 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 ```
 
 预设通过同一保存接口应用。修改插件仓库（`PUT /api/settings/repositories`）须携带 `GET` 返回的 `revision`，新增仓库或修改信任、地址及网络策略时须显式传入 `"trustConfirmed": true`（修订冲突时需重读，不会覆盖他人修改）。数据库连接测试与工具单次运行参数仅当次有效，不会回写配置文件。
+
+`POST /api/admin/system/reload` 从磁盘重载已保存的设置。HTTP 200 的 `appliedKeys` 列出已应用的键，`failedKeys` 列出重载失败的键。部分失败时，两份列表会一同返回。
 
 ## 后台手动批次
 
@@ -248,7 +252,7 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 
 | 权限 | 用途 | 方法与路径 |
 | --- | --- | --- |
-| `ai:connection.test` | 测试 AI 连接（会调用模型） | POST `/api/admin/ai/test` |
+| `ai:connection.test` | 测试 AI 连接（会调用模型） | POST `/api/admin/ai/image-test`; POST `/api/admin/ai/test` |
 | `ai:models.read` | 查询可用 AI 模型 | POST `/api/admin/ai/models` |
 | `ai:status.read` | 查看 AI 配置状态 | GET `/api/admin/ai/status` |
 | `core:api-reference.read` | 读取或探测 HTTP 接口目录 | GET, HEAD `/api/openapi.json` |

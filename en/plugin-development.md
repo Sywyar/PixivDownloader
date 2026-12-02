@@ -15,7 +15,7 @@ SDK 2.x is built on JDK 25, Spring Framework 7, Servlet 6.1 and Jackson 3 for th
 | Create and debug your first plugin locally | [Start from a template](#start-from-a-template) · [Local development](#local-development) |
 | Add a downloadable work type or independent gallery | [Complete workflow for a new download type](#complete-workflow-for-a-new-download-type) · [Add a plugin-owned gallery](#add-a-plugin-owned-gallery) |
 | Manage settings, encrypted credentials, files and private databases | [Configuration, credentials and files](#configuration-credentials-and-files) · [Credentials and general operation verification without a GUI dependency](#credentials-and-general-operation-verification-without-a-gui-dependency) |
-| Declare cross-plugin service contracts or page editor components | [Independent service contracts and composition](#independent-service-contracts-and-composition) · [Ordinary slots and page components](#ordinary-slots-and-page-components) |
+| Declare cross-plugin service contracts or page editor components | [Independent service contracts and composition](#independent-service-contracts-and-composition) · [Call a multimodal model](#call-a-multimodal-model) · [Ordinary slots and page components](#ordinary-slots-and-page-components) |
 | Upgrade the SDK, submit to the community market or distribute from your own repository | [Maintain external projects and upgrade the SDK](#maintain-external-projects-and-upgrade-the-sdk) · [Submit market materials](#submit-market-materials) · [Signing and distribution](#signing-and-distribution) |
 
 `SDK_VERSION`, package names, plugin IDs, paths, SHA-256 values and signatures below are placeholders. Replace them with actual values. Put code snippets into the corresponding template context and add imports and business implementations. Interface availability depends on your selected [SDK Release](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases) and [versioned Javadoc](https://sywyar.github.io/PixivDownloader-Plugin-SDK/).
@@ -178,6 +178,10 @@ new NavigationContribution(
 - **Accessing Pixiv**: inject the core-api `PixivAjaxClient` to read JSON from `www.pixiv.net`, and `PixivMediaClient` to read images or animation archives from `*.pximg.net`. Do not request Pixiv yourself through `OutboundHttpClientFactory`. The host adds browser request headers, applies the proxy settings and response size limits, and does not follow redirects; when a request uses saved credentials, the host switches to candidate credentials according to its credential retry rules. `PixivAjaxClient` accepts `/ajax/**`, `/rpc/**`, and root-level `*.php` pages whose query contains `format=json`, and throws `PixivAjaxException` on failure. `PixivMediaClient.open(source, referer, maximumBytes)` sends only the Pixiv page you pass as `Referer` and never sends cookies; close the returned `PixivMediaStream` on every branch, and use `exceededLimit()` to tell a byte-limit overrun from an ordinary transfer failure. The host does not block requests that a generic client sends to Pixiv, but Pixiv's front-end protection may reject a request that carries a login cookie without browser headers outright (HTTP 403).
 - **Aborting a streamed response**: if upstream content is truncated, exceeds its byte limit or fails to convert after the response has started, first log the reason and the needed business context at the default level, then throw the core-api `ResponseStreamAbortedException`. The host only ends the connection: it writes no error body and does not log the failure again as a server I/O error. The host still handles client disconnects as before.
 
+To update settings such as an endpoint and its credentials together during hot reload, implement `AtomicConfigurationProperties<T>` on an in-process `@ConfigurationProperties` bean. Bind the initial value with the child context's `Binder` when creating the bean. Return an immutable type such as a record from `snapshotType()`, and replace the snapshot in one operation in `publish(T)`. Read the snapshot once per request and use it for every field.
+
+When desktop settings are saved, `requiredWhen` uses the values that will take effect after the save, including credentials owned by the same plugin. Empty and whitespace-only password input keep an existing credential when it still applies. When using `DesktopUiHost` to access both application configuration and plugin credentials, acquire the `applicationConfig()` write lock before any credential owner lock.
+
 ## Independent service contracts and composition
 
 SDK 2.x supports cross-plugin typed services (see the `typed-service-plugin` template):
@@ -194,6 +198,88 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 ```
 
 Annotate large-integer record fields with `@ValueProperty(encoding = ValueEncoding.DECIMAL_STRING)`. `UUID`, `Instant`, `Duration`, `float` and `double` use the SDK's fixed lossless string encoding.
+
+### Call a multimodal model
+
+From version 1.1.0, the AI plugin offers text-and-image inference through the `multimodal-inference-contract` contract: text and images go in, text comes back. Inference uses the provider, model, credentials and proxy that the user saved on the "AI Models" page, so the consumer never handles the API key. Whether images are understood depends on the selected model; users can check with "Test image input".
+
+AI plugin 1.1.0 requires host SDK 2.1.
+
+1. Take `lib/pixivdownload-multimodal-inference-api.jar` from the `multimodal-inference-contract` plugin package and compile against it as a `provided` dependency. Do not package it into your plugin.
+2. Declare `plugin.dependencies=multimodal-inference-contract@>=1.0` in `plugin.properties`. A dependency on `ai` is not needed; your plugin still starts when the AI plugin is absent.
+3. Return `KEY` from `serviceImports()`, inject `PluginServices`, and check the capability with `find` before each operation.
+
+```java
+static final ServiceKey<MultimodalInference> KEY =
+        new ServiceKey<>(MultimodalInference.CONTRACT_ID, MultimodalInference.class);
+
+static String describe(PluginServices services, byte[] png) throws ServiceAccessException {
+    MultimodalInference inference = services.find(KEY).orElse(null);
+    if (inference == null) return null;
+    var caps = inference.capabilities();
+    String prompt = "Describe this image.";
+    if (!caps.configured() || !caps.mediaTypes().contains("image/png")
+            || caps.maxMediaPerRequest() < 1 || caps.maxMessages() < 1 || caps.maxParts() < 2
+            || png.length == 0 || png.length > caps.maxMediaBytes()
+            || png.length > caps.maxRequestMediaBytes() || prompt.length() > caps.maxTextChars()) {
+        return null;
+    }
+    var upload = inference.open("image/png", png.length);
+    if (upload.status() != MultimodalInference.Status.OK) return null;
+    try {
+        int size = MultimodalInference.CHUNK_BYTES;
+        for (int offset = 0; offset < png.length; offset += size) {
+            byte[] chunk = Arrays.copyOfRange(
+                    png, offset, Math.min(png.length, offset + size));
+            var appended = inference.append(upload.media(), offset, chunk);
+            if (appended != MultimodalInference.Status.OK) return null;
+        }
+        var message = new MultimodalInference.Message(
+                MultimodalInference.Role.USER, List.of(
+                        new MultimodalInference.Part(prompt, null),
+                        new MultimodalInference.Part(null, upload.media())));
+        var result = inference.infer(new MultimodalInference.Request(
+                "example.describe", List.of(message), null, false, caps.fingerprint()));
+        return result.status() == MultimodalInference.Status.OK ? result.text() : null;
+    } finally {
+        try {
+            inference.close(upload.media());
+        } catch (ServiceAccessException failure) {
+            if (failure.reason() != ServiceAccessException.Reason.UNAVAILABLE) throw failure;
+        }
+    }
+}
+```
+
+The example folds every failure into `null`; a real feature should show a different message for each status. `find` returns empty when the capability is absent. With several providers it throws `ServiceAccessException` (reason `AMBIGUOUS`); use `findAll` to choose one. After the provider is withdrawn, proxies already obtained throw `ServiceAccessException` and upload handles become invalid.
+
+| Status | What to do |
+| --- | --- |
+| `NOT_CONFIGURED` | Ask the user to enable AI and enter a valid URL and model |
+| `REJECTED` | Ask the user to check the key, image support of the model and content restrictions; do not retry automatically |
+| `BUSY`, `RATE_LIMITED` | Retry later |
+| `MEDIA_UNAVAILABLE` | Upload the image again |
+| `LIMIT_EXCEEDED` | Shrink the images, reduce the text, or combine parts according to `capabilities()` |
+| `CONFIG_CHANGED` | Pause the task until the user confirms |
+| `INVALID_REQUEST` | Correct the request and make sure the image content matches the declared type |
+| `UNSUPPORTED` | The current provider lacks this capability; use another input or provider |
+| `FAILED` and unknown statuses | Treat as a failure; the request may have been billed |
+
+Provider limits apply after the host has copied the request. When a copied request exceeds a limit from `capabilities()`, the provider returns `LIMIT_EXCEEDED` before contacting the model. The host separately shares a 1 MiB estimated copy budget, 16,384 value nodes and a depth limit of 32 between the arguments and the result. An input that exceeds those limits causes `ServiceAccessException` with reason `INVALID_VALUE` before the provider runs. A result that violates the copy contract can also cause `INVALID_VALUE`. Catch the exception at the operation boundary, report the reason separately from provider statuses and avoid automatic retries.
+
+Content filtering and an explicit model refusal return `REJECTED`. An unfiltered reply with no usable text or with text above `maxReplyChars` returns `FAILED`. Use `status` to decide how to handle the failure. `detail` is a summary generated by the provider for immediate display.
+
+Image input tests use a separate slot shared by the GUI and `POST /api/admin/ai/image-test`. While a test is running, the endpoint returns HTTP 200 with `success: false` and `code: "busy"` without contacting the model.
+
+- Use `capabilities()` to read the provider’s limits. The AI plugin accepts JPEG, PNG and WebP, up to 6 MiB per image, 20 images and 12 MiB total per request. Each request can contain up to 256 messages, 2,048 parts and 131,072 UTF-16 code units of text. The plugin checks these limits before calling the model and reserves space for a reply of up to 262,144 code units. It runs up to two inferences at a time. Image handles expire after five idle minutes.
+- **Calling**: `infer` is synchronous and may take several minutes, so do not call it while holding a lock or on a UI thread. An image handle can serve several requests until it is closed; close it in `finally`. Images are allowed only in user messages. `callType` is used only for logs: at most 64 characters of lowercase letters, digits, dots, underscores and hyphens.
+- **Persistent tasks**: save `capabilities().fingerprint()` and pass it as `expectedFingerprint` when resuming. A changed URL or model returns `CONFIG_CHANGED`; replacing only the key has no effect.
+- **User data**: images are sent to the model service the user configured, so the user should start such a feature explicitly.
+- **Compatibility**: methods, statuses and record fields may be added within the same major version, and existing constructors are kept. A `switch` over statuses needs a `default` branch.
+
+For SDK 2.1 or later, when a desktop action sends a credential to a configurable HTTP endpoint, declare the password mapping with `GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)` and include the same owner’s endpoint field as a string in the payload. With the password left blank, Swing and Compose reuse the saved credential only when the draft and saved addresses have the same scheme, host and effective port. An explicitly entered credential takes precedence.
+
+An action with an invalid payload cannot make the host retire credentials. Saving or restoring an address with a different origin clears the old credential. Required-field checks use the values that will be available after saving. Older desktop providers show an upgrade notice and keep independent settings and actions available.
 
 ## Credentials and general operation verification without a GUI dependency
 

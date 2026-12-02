@@ -66,7 +66,7 @@
 
 ### `ai` 與 `translation` 外掛
 
-AI 外掛使用 OpenAI 相容協定：連線測試、小說翻譯和多角色分析，向所選基底位址的 `/chat/completions` 傳送文字、提示詞、模型名稱與 API Key（小說翻譯附帶最多 1,000 筆名詞對照表項目）；在桌面設定點擊取得模型清單時，向草稿基底位址的 `/models` 傳送 GET（先匿名請求，遇到 401/403 且已填金鑰時，攜帶 Bearer 金鑰重試一次；`https://api.anthropic.com/v1` 依 [Anthropic 協定](https://platform.claude.com/docs/en/api/models/list)使用 `anthropic-version`、`x-api-key` 與 `after_id` 分頁）。所有請求不儲存 Cookie、不跟隨重新導向。
+AI 外掛使用 OpenAI 相容協定：連線測試、小說翻譯和多角色分析，向所選基底位址的 `/chat/completions` 傳送文字、提示詞、模型名稱與 API Key（小說翻譯附帶最多 1,000 筆名詞對照表項目）；其他外掛透過 AI 外掛辨識圖片時，還會向同一位址傳送所選圖片，「測試圖片輸入」只傳送程式產生的雙色小圖；在桌面設定點擊取得模型清單時，向草稿基底位址的 `/models` 傳送 GET（先匿名請求，遇到 401/403 且已填金鑰時，攜帶 Bearer 金鑰重試一次；`https://api.anthropic.com/v1` 依 [Anthropic 協定](https://platform.claude.com/docs/en/api/models/list)使用 `anthropic-version`、`x-api-key` 與 `after_id` 分頁）。所有請求不儲存 Cookie、不跟隨重新導向。
 
 | AI 預設組合 | 預設基底位址 | AI 預設組合 | 預設基底位址 |
 | --- | --- | --- | --- |

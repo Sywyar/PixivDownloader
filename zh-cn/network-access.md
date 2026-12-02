@@ -67,7 +67,7 @@
 
 ### `ai` 与 `translation` 插件
 
-AI 插件使用 OpenAI 兼容协议：连接测试、小说翻译和多角色分析向所选基础地址的 `/chat/completions` 发送文本、提示词、模型名与 API Key（小说翻译附带最多 1,000 条名词映射表项）；在桌面设置点击获取模型列表时，向草稿基础地址的 `/models` 发送 GET（先匿名请求，遇 401/403 且已填密钥时携带 Bearer 密钥重试一次；`https://api.anthropic.com/v1` 按 [Anthropic 协议](https://platform.claude.com/docs/en/api/models/list)使用 `anthropic-version`、`x-api-key` 与 `after_id` 分页）。所有请求不保存 Cookie、不跟随重定向。
+AI 插件使用 OpenAI 兼容协议：连接测试、小说翻译和多角色分析向所选基础地址的 `/chat/completions` 发送文本、提示词、模型名与 API Key（小说翻译附带最多 1,000 条名词映射表项）；其它插件通过 AI 插件识别图片时，还会向同一地址发送所选图片，「测试图片输入」只发送程序生成的双色小图；在桌面设置点击获取模型列表时，向草稿基础地址的 `/models` 发送 GET（先匿名请求，遇 401/403 且已填密钥时携带 Bearer 密钥重试一次；`https://api.anthropic.com/v1` 按 [Anthropic 协议](https://platform.claude.com/docs/en/api/models/list)使用 `anthropic-version`、`x-api-key` 与 `after_id` 分页）。所有请求不保存 Cookie、不跟随重定向。
 
 | AI 预设 | 默认基础地址 | AI 预设 | 默认基础地址 |
 | --- | --- | --- | --- |

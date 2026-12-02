@@ -88,7 +88,7 @@ Short paths in the same row share the first path's prefix. See the [Program perm
 | Directory references and path prefixes | `GET` / `POST /api/tools/directories` · `/api/tools/path-prefixes` |
 | FFmpeg status, installation and cancellation, tool history and logs | `GET /api/tools/ffmpeg`, `POST /api/tools/ffmpeg/tasks`, `POST /api/tools/ffmpeg/tasks/{executionId}/cancel`; `GET /api/tools/history`, `/api/tools/logs/{fileName}` |
 | System, control center and updates | `/api/admin/system`, `/api/admin/control-center`; `/api/admin/update/check`, `/last`, `/download`, `/download/progress`, `/install` |
-| AI, mail, push and inbox notification tests | `/api/admin/ai/test`, `/models`; `/api/admin/mail/test`, `/test-all`; `/api/admin/push/test`, `/test-all`; `/api/admin/notifications/test`, `/test-all` |
+| AI, mail, push and inbox notification tests | `/api/admin/ai/test`, `/image-test`, `/models`; `/api/admin/mail/test`, `/test-all`; `/api/admin/push/test`, `/test-all`; `/api/admin/notifications/test`, `/test-all` |
 | Individual downloads, history and manual batches | `/api/download/tasks`, `/api/download/tasks/history`; `/api/download/batches` |
 
 The restore status includes `jobId`. Search the application log for this ID to find details about the failure. When a confirmed target changes before restore, `failureCode` is `transfer.target-changed`. Preview the archive again before confirming.
@@ -114,6 +114,8 @@ Looking up or cancelling an archived task returns `503 DOWNLOAD_TASK_RECEIPT_UNA
 
 `POST /api/settings/validate` checks the draft using only the affected settings and credentials. It leaves configuration files, credential envelopes and installation keys untouched.
 
+To set or clear an origin-scoped credential, copy the field's `credentialOrigins` from `GET /api/settings` into `expectedOrigins`. Both validation and saving return HTTP 409 (`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`) if the service origin has changed. Read the field again and verify the target service before resubmitting.
+
 Read the field catalog with `GET /api/settings` first, then submit changes using each field's `owner`, `packageId`, `generation` and `key` (host fields use `null` for `owner`/`packageId` and `0` for `generation`). Sensitive fields return only a boolean `stored` flag, never plaintext or default secrets; use `action` (`KEEP`, `SET` or `CLEAR`) to retain, replace or clear them. The response's `effect` indicates how changes take effect (saving does not automatically restart the backend or process):
 
 ```json
@@ -132,6 +134,8 @@ Read the field catalog with `GET /api/settings` first, then submit changes using
 ```
 
 Apply presets through the same save endpoint. Repository edits (`PUT /api/settings/repositories`) must carry the `revision` from `GET` and include `"trustConfirmed": true` when adding a repository or changing trust, URLs or network policies (reload on revision conflict rather than overwriting concurrent edits). Database connection checks and per-run tool options apply only to that operation and do not write configuration files.
+
+`POST /api/admin/system/reload` reloads saved settings from disk. The HTTP 200 response lists the keys applied in `appliedKeys` and the keys that failed to reload in `failedKeys`. Check both lists when a reload partially succeeds.
 
 ## Background manual batches
 
@@ -248,7 +252,7 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 
 | Permission | Purpose | Method and path |
 | --- | --- | --- |
-| `ai:connection.test` | Test AI connections (invokes the model) | POST `/api/admin/ai/test` |
+| `ai:connection.test` | Test AI connections (invokes the model) | POST `/api/admin/ai/image-test`; POST `/api/admin/ai/test` |
 | `ai:models.read` | Query available AI models | POST `/api/admin/ai/models` |
 | `ai:status.read` | View AI configuration status | GET `/api/admin/ai/status` |
 | `core:api-reference.read` | Read or probe the HTTP API reference | GET, HEAD `/api/openapi.json` |

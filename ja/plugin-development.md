@@ -15,7 +15,7 @@ SDK 2.x は JDK 25、Spring Framework 7、Servlet 6.1、Jackson 3 を基盤と�
 | 最初のプラグインを作成してローカルでデバッグ | [テンプレートから始める](#テンプレートから始める) · [ローカル開発](#ローカル開発) |
 | ダウンロードする作品の種類や独立ギャラリーを追加 | [新しいダウンロード種類を追加する手順](#新しいダウンロード種類を追加する手順) · [プラグイン専用ギャラリーの追加](#プラグイン専用ギャラリーの追加) |
 | 設定、暗号化した認証情報、ファイル、専用データベースの管理 | [設定、認証情報、ファイル](#設定、認証情報、ファイル) · [GUI に依存しない認証情報と汎用操作検証](#gui-に依存しない認証情報と汎用操作検証) |
-| プラグイン間のサービス契約やページエディターのコンポーネントを宣言 | [独立したサービス契約と組み合わせ](#独立したサービス契約と組み合わせ) · [通常のスロットとページコンポーネント](#通常のスロットとページコンポーネント) |
+| プラグイン間のサービス契約やページエディターのコンポーネントを宣言 | [独立したサービス契約と組み合わせ](#独立したサービス契約と組み合わせ) · [マルチモーダルモデルを呼び出す](#マルチモーダルモデルを呼び出す) · [通常のスロットとページコンポーネント](#通常のスロットとページコンポーネント) |
 | SDK 更新、コミュニティマーケットへの投稿、自前リポジトリでの配布 | [外部プロジェクトの保守と SDK 更新](#外部プロジェクトの保守と-sdk-更新) · [マーケット用資料の投稿](#マーケット用資料の投稿) · [署名と公開](#署名と公開) |
 
 以下の `SDK_VERSION`、パッケージ名、プラグイン ID、パス、SHA-256、署名はプレースホルダーです。実際の値に置き換えてください。コード片は対応するテンプレートの中に配置し、import と業務処理を補う必要があります。利用可能な API は、選択した [SDK Release](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases) と[バージョン別 Javadoc](https://sywyar.github.io/PixivDownloader-Plugin-SDK/)を基準にしてください。
@@ -178,6 +178,10 @@ new NavigationContribution(
 - **Pixiv へのアクセス**：`www.pixiv.net` の JSON を読むときは core-api の `PixivAjaxClient` を、`*.pximg.net` の画像やうごイラのアーカイブを読むときは `PixivMediaClient` を注入します。`OutboundHttpClientFactory` で Pixiv へ直接リクエストしないでください。ホストがブラウザーのリクエストヘッダーを付け、プロキシ設定と応答サイズの上限を適用し、リダイレクトには従いません。保存済みの認証情報を使うリクエストでは、ホストの認証情報リトライ規則に従って候補の認証情報に切り替えます。`PixivAjaxClient` が受け付けるのは `/ajax/**`、`/rpc/**`、およびクエリに `format=json` を含むルート直下の `*.php` ページで、失敗時は `PixivAjaxException` を投げます。`PixivMediaClient.open(source, referer, maximumBytes)` は渡した Pixiv のページだけを `Referer` として送り、Cookie は送りません。返された `PixivMediaStream` はすべての分岐で閉じ、バイト上限の超過と通常の転送失敗は `exceededLimit()` で区別します。汎用クライアントから Pixiv へのリクエストをホストが遮断することはありませんが、ログイン Cookie を付けたままブラウザーのヘッダーがないリクエストは、Pixiv の前段の保護機能にそのまま拒否されることがあります（HTTP 403）。
 - **ストリーミング応答の中断**：応答の送信開始後に、上流の内容が途切れる、バイト上限を超える、または変換に失敗した場合は、まず既定のログレベルで原因と必要な業務上のコンテキストを記録し、その後 core-api の `ResponseStreamAbortedException` を投げます。ホストは接続を終了するだけで、エラー本文は書き込まず、サーバーの入出力エラーとして重ねて記録することもありません。クライアントの切断は従来どおりホストが処理します。
 
+ホットリロード時に接続先と認証情報などをまとめて更新するには、ホストプロセス内の `@ConfigurationProperties` Bean に `AtomicConfigurationProperties<T>` を実装します。Bean の作成時に、子コンテキストの `Binder` で初期値をバインドします。`snapshotType()` は record などの不変型を返し、`publish(T)` はスナップショット全体を一度に置き換えます。リクエストごとにスナップショットを一度読み取り、その値から各フィールドを取得します。
+
+デスクトップ設定を保存するとき、`requiredWhen` は保存後に有効になる値を評価します。同じプラグインの認証情報も条件に含められます。パスワード欄が空か空白文字のみの場合は、引き続き有効な保存済みの認証情報を使用します。`DesktopUiHost` でアプリケーション設定とプラグインの認証情報を一緒に扱う場合は、先に `applicationConfig()` の書き込みロックを取得し、次に認証情報の owner ロックを取得します。
+
 ## 独立したサービス契約と組み合わせ
 
 SDK 2.x はプラグイン間の型付きサービスをサポートします。`typed-service-plugin` テンプレートを参照してください。
@@ -194,6 +198,88 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 ```
 
 大きな整数は record のフィールドに `@ValueProperty(encoding = ValueEncoding.DECIMAL_STRING)` を付けます。`UUID`、`Instant`、`Duration`、`float`、`double` は SDK が定める可逆な文字列エンコーディングを使用します。
+
+### マルチモーダルモデルを呼び出す
+
+AI プラグインは 1.1.0 から、契約 `multimodal-inference-contract` を通じてテキストと画像の推論を提供します。入力はテキストと画像、出力はテキストです。推論にはユーザーが「AI モデル」ページに保存したサービス、モデル、認証情報、プロキシを使うため、利用側が API キーを扱うことはありません。画像を認識できるかどうかは選択したモデルによります。ユーザーは「画像入力をテスト」で確認できます。
+
+AI プラグイン 1.1.0 の実行にはホスト SDK 2.1 が必要です。
+
+1. `multimodal-inference-contract` のプラグインパッケージから `lib/pixivdownload-multimodal-inference-api.jar` を取り出し、`provided` の依存関係としてコンパイルに使います。自分のプラグインには含めないでください。
+2. `plugin.properties` に `plugin.dependencies=multimodal-inference-contract@>=1.0` を宣言します。`ai` への依存は不要で、AI プラグインがなくても自分のプラグインは起動します。
+3. `serviceImports()` で `KEY` を返し、`PluginServices` を注入して、操作のたびに `find` で機能の有無を確認します。
+
+```java
+static final ServiceKey<MultimodalInference> KEY =
+        new ServiceKey<>(MultimodalInference.CONTRACT_ID, MultimodalInference.class);
+
+static String describe(PluginServices services, byte[] png) throws ServiceAccessException {
+    MultimodalInference inference = services.find(KEY).orElse(null);
+    if (inference == null) return null;
+    var caps = inference.capabilities();
+    String prompt = "Describe this image.";
+    if (!caps.configured() || !caps.mediaTypes().contains("image/png")
+            || caps.maxMediaPerRequest() < 1 || caps.maxMessages() < 1 || caps.maxParts() < 2
+            || png.length == 0 || png.length > caps.maxMediaBytes()
+            || png.length > caps.maxRequestMediaBytes() || prompt.length() > caps.maxTextChars()) {
+        return null;
+    }
+    var upload = inference.open("image/png", png.length);
+    if (upload.status() != MultimodalInference.Status.OK) return null;
+    try {
+        int size = MultimodalInference.CHUNK_BYTES;
+        for (int offset = 0; offset < png.length; offset += size) {
+            byte[] chunk = Arrays.copyOfRange(
+                    png, offset, Math.min(png.length, offset + size));
+            var appended = inference.append(upload.media(), offset, chunk);
+            if (appended != MultimodalInference.Status.OK) return null;
+        }
+        var message = new MultimodalInference.Message(
+                MultimodalInference.Role.USER, List.of(
+                        new MultimodalInference.Part(prompt, null),
+                        new MultimodalInference.Part(null, upload.media())));
+        var result = inference.infer(new MultimodalInference.Request(
+                "example.describe", List.of(message), null, false, caps.fingerprint()));
+        return result.status() == MultimodalInference.Status.OK ? result.text() : null;
+    } finally {
+        try {
+            inference.close(upload.media());
+        } catch (ServiceAccessException failure) {
+            if (failure.reason() != ServiceAccessException.Reason.UNAVAILABLE) throw failure;
+        }
+    }
+}
+```
+
+この例ではすべての失敗を `null` にまとめていますが、実際の機能では状態ごとに異なる案内を表示してください。機能がない場合、`find` は空を返します。提供側が複数ある場合は `ServiceAccessException`（理由は `AMBIGUOUS`）を投げるため、`findAll` で選択します。提供側が取り下げられると、取得済みのプロキシは `ServiceAccessException` を投げ、アップロードハンドルも無効になります。
+
+| 状態 | 対処 |
+| --- | --- |
+| `NOT_CONFIGURED` | AI を有効にし、有効なアドレスとモデルを入力するよう案内 |
+| `REJECTED` | キー、モデルの画像対応、コンテンツの制限を確認するよう案内。自動で再試行しない |
+| `BUSY`、`RATE_LIMITED` | しばらくしてから再試行 |
+| `MEDIA_UNAVAILABLE` | 画像を再アップロード |
+| `LIMIT_EXCEEDED` | `capabilities()` に従って画像を縮小するか、テキストを減らすか、パートをまとめる |
+| `CONFIG_CHANGED` | タスクを一時停止し、ユーザーの確認を待つ |
+| `INVALID_REQUEST` | リクエストを修正し、画像の内容が宣言した種類と一致するか確認 |
+| `UNSUPPORTED` | 現在の提供側にその機能がないため、別の入力または提供側を使う |
+| `FAILED` と未知の状態 | 失敗として扱う。課金済みの可能性がある |
+
+ホストがリクエストをコピーしてから、提供側が `capabilities()` の上限を確認します。コピーできても提供側の上限を超えた場合は、モデルを呼び出す前に `LIMIT_EXCEEDED` が返ります。ホストでは引数と結果で、推定コピー容量 1 MiB、値ノード 16,384 個、深さ 32 層の上限を共有します。入力がホストの上限を超えると、提供側の処理が始まる前に `ServiceAccessException` が発生し、理由は `INVALID_VALUE` になります。戻り値がコピー契約に違反した場合にも `INVALID_VALUE` が発生します。機能の入り口で例外を捕捉し、`reason()` と提供側の状態を分けて処理してください。自動再試行は避けてください。
+
+コンテンツフィルターが作動した場合やモデルが明示的に拒否した場合は `REJECTED` を返します。それ以外で利用できる本文がない場合や、本文が `maxReplyChars` を超えた場合は `FAILED` を返します。処理の判断には `status` を使います。`detail` は提供側がその場での表示用に生成する概要です。
+
+GUI と `POST /api/admin/ai/image-test` は画像テストの実行枠を 1 件共有します。テスト実行中にこのエンドポイントを呼び出すと、モデルへのリクエストは送信されず、HTTP 200 と `success: false`、`code: "busy"` が返ります。
+
+- 提供側の上限は `capabilities()` で確認できます。AI プラグインは JPEG、PNG、WebP を受け付けます。画像は 1 枚 6 MiB、1 回のリクエストで最大 20 枚、合計 12 MiB です。1 回のリクエストに含められるのは最大 256 件のメッセージ、2,048 個のパート、131,072 UTF-16 コード単位のテキストです。モデルを呼び出す前に上限を確認し、最大 262,144 コード単位の応答用の領域を確保します。推論は同時に 2 件まで実行でき、画像ハンドルは 5 分間使われないと期限切れになります。
+- **呼び出し方**：`infer` は同期処理で、数分かかることがあります。ロックの保持中や UI スレッドでは呼び出さないでください。画像ハンドルは閉じるまで複数のリクエストに使えます。`finally` で必ず閉じてください。画像を入れられるのはユーザーメッセージだけです。`callType` はログ専用で、小文字の英字、数字、ドット、アンダースコア、ハイフンからなる 64 文字以内の値です。
+- **永続タスク**：`capabilities().fingerprint()` を保存し、再開時に `expectedFingerprint` として渡します。アドレスまたはモデルが変わると `CONFIG_CHANGED` を返します。キーだけの変更は影響しません。
+- **ユーザーデータ**：画像はユーザーが設定したモデルサービスに送信されます。関連機能はユーザーの操作で開始してください。
+- **互換性**：同じメジャーバージョン内では、メソッド、状態、record のフィールドが追加されることがあります。既存のコンストラクターは維持されます。状態を処理する `switch` には `default` 分岐が必要です。
+
+SDK 2.1 以降でデスクトップの操作から設定可能な HTTP エンドポイントに認証情報を送る場合は、`GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)` でパスワードをマッピングし、同じ owner のアドレスフィールドも文字列としてリクエストに含めます。パスワードが空欄の場合、Swing と Compose は入力中のアドレスと保存済みアドレスのスキーム、ホスト、有効ポートが一致するときだけ保存済みの認証情報を再利用します。入力された認証情報が優先されます。
+
+ペイロードの検証に失敗した操作は、認証情報の消去対象を登録しません。異なるオリジンのアドレスを保存または環境アーカイブから復元すると、古い認証情報は消去されます。必須項目の検証には保存後に使える値が適用されます。旧版のデスクトップ UI では更新案内を表示し、独立した設定や操作は引き続き使用できます。
 
 ## GUI に依存しない認証情報と汎用操作検証
 

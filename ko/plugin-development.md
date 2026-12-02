@@ -15,7 +15,7 @@ SDK 2.x는 JDK 25, Spring Framework 7, Servlet 6.1, Jackson 3를 기반으로 �
 | 첫 플러그인 생성 및 로컬 디버깅 | [템플릿으로 시작](#템플릿으로-시작) · [로컬 개발](#로컬-개발) |
 | 새 다운로드 작품 유형 또는 독립 갤러리 추가 | [새 다운로드 유형 추가 전체 흐름](#새-다운로드-유형-추가-전체-흐름) · [플러그인 자체 갤러리 추가](#플러그인-자체-갤러리-추가) |
 | 설정, 암호화된 자격 증명, 파일과 전용 데이터베이스 관리 | [설정, 자격 증명 및 파일](#설정-자격-증명-및-파일) · [GUI에 의존하지 않는 자격 증명 및 일반 작업 검증](#gui에-의존하지-않는-자격-증명-및-일반-작업-검증) |
-| 플러그인 간 서비스 계약 또는 페이지 편집기 컴포넌트 선언 | [독립 서비스 계약 및 조합](#독립-서비스-계약-및-조합) · [일반 슬롯 및 페이지 컴포넌트](#일반-슬롯-및-페이지-컴포넌트) |
+| 플러그인 간 서비스 계약 또는 페이지 편집기 컴포넌트 선언 | [독립 서비스 계약 및 조합](#독립-서비스-계약-및-조합) · [멀티모달 모델 호출](#멀티모달-모델-호출) · [일반 슬롯 및 페이지 컴포넌트](#일반-슬롯-및-페이지-컴포넌트) |
 | SDK 업그레이드, 커뮤니티 마켓 제출 또는 자체 저장소 배포 | [외부 프로젝트 유지 관리 및 SDK 업그레이드](#외부-프로젝트-유지-관리-및-sdk-업그레이드) · [마켓 자료 제출](#마켓-자료-제출) · [서명 및 배포](#서명-및-배포) |
 
 아래 `SDK_VERSION`, 패키지 이름, 플러그인 ID, 경로, SHA-256과 서명은 모두 자리표시자이므로 실제 값으로 바꾸세요. 코드 조각은 해당 템플릿의 문맥에 넣고 import와 업무 구현을 보완해야 합니다. 인터페이스 지원 여부는 선택한 [SDK Release](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases)와 [버전별 Javadoc](https://sywyar.github.io/PixivDownloader-Plugin-SDK/)을 기준으로 합니다.
@@ -178,6 +178,10 @@ new NavigationContribution(
 - **Pixiv 접근**: `www.pixiv.net`의 JSON을 읽을 때는 core-api의 `PixivAjaxClient`를, `*.pximg.net`의 이미지나 우고이라 아카이브를 읽을 때는 `PixivMediaClient`를 주입합니다. `OutboundHttpClientFactory`로 Pixiv에 직접 요청하지 마세요. 호스트가 브라우저 요청 헤더를 붙이고 프록시 설정과 응답 크기 상한을 적용하며, 리디렉션은 따르지 않습니다. 저장된 자격 증명을 쓰는 요청은 호스트의 자격 증명 재시도 규칙에 따라 후보 자격 증명으로 바꿉니다. `PixivAjaxClient`는 `/ajax/**`, `/rpc/**`, 그리고 쿼리에 `format=json`이 있는 루트 경로의 `*.php` 페이지를 받으며, 실패하면 `PixivAjaxException`을 던집니다. `PixivMediaClient.open(source, referer, maximumBytes)`는 전달한 Pixiv 페이지만 `Referer`로 보내고 Cookie는 보내지 않습니다. 반환된 `PixivMediaStream`은 모든 분기에서 닫아야 하며, 바이트 상한 초과와 일반 전송 실패는 `exceededLimit()`로 구분합니다. 범용 클라이언트가 Pixiv로 보내는 요청을 호스트가 막지는 않지만, 로그인 Cookie는 있고 브라우저 헤더가 없는 요청은 Pixiv 앞단의 보호 기능에서 바로 거부될 수 있습니다(HTTP 403).
 - **스트리밍 응답 중단**: 응답 전송이 시작된 뒤 업스트림 내용이 잘리거나 바이트 상한을 넘거나 변환에 실패하면, 먼저 기본 로그 수준으로 원인과 필요한 업무 맥락을 기록한 다음 core-api의 `ResponseStreamAbortedException`을 던집니다. 호스트는 연결만 종료하며 오류 본문을 쓰지 않고, 서버 입출력 오류로 다시 기록하지도 않습니다. 클라이언트 연결 끊김은 기존대로 호스트가 처리합니다.
 
+핫 리로드 중에 접속 주소와 자격 증명 등을 함께 갱신하려면 호스트 프로세스의 `@ConfigurationProperties` Bean에서 `AtomicConfigurationProperties<T>`를 구현합니다. Bean을 만들 때 자식 컨텍스트의 `Binder`로 초깃값을 바인딩합니다. `snapshotType()`은 record와 같은 불변 타입을 반환하고, `publish(T)`는 스냅샷 전체를 한 번에 교체합니다. 요청마다 스냅샷을 한 번 읽고 모든 필드를 그 값에서 가져옵니다.
+
+데스크톱 설정을 저장할 때 `requiredWhen`은 저장 후 적용되는 값으로 평가하며 같은 플러그인의 자격 증명도 조건에 사용할 수 있습니다. 비밀번호 입력란이 비어 있거나 공백만 포함하면 계속 유효한 기존 자격 증명을 유지합니다. `DesktopUiHost`에서 애플리케이션 설정과 플러그인 자격 증명을 함께 다룰 때는 `applicationConfig()` 쓰기 잠금을 먼저 획득한 뒤 자격 증명의 owner 잠금을 획득하세요.
+
 ## 독립 서비스 계약 및 조합
 
 SDK 2.x는 플러그인 간 타입 서비스를 지원합니다. `typed-service-plugin` 템플릿을 참고하세요.
@@ -194,6 +198,88 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 ```
 
 큰 정수는 record 필드에 `@ValueProperty(encoding = ValueEncoding.DECIMAL_STRING)`을 표시합니다. `UUID`, `Instant`, `Duration`, `float`, `double`은 SDK가 정한 고정 무손실 문자열 인코딩을 사용합니다.
+
+### 멀티모달 모델 호출
+
+AI 플러그인은 1.1.0부터 계약 `multimodal-inference-contract`를 통해 텍스트와 이미지 추론을 제공합니다. 텍스트와 이미지를 입력하면 텍스트를 반환합니다. 추론에는 사용자가 'AI 모델' 페이지에 저장한 공급자, 모델, 자격 증명과 프록시를 사용하므로 소비자는 API 키를 다루지 않습니다. 이미지를 인식할 수 있는지는 선택한 모델에 따라 다르며, 사용자는 '이미지 입력 테스트'로 확인할 수 있습니다.
+
+AI 플러그인 1.1.0을 실행하려면 호스트 SDK 2.1이 필요합니다.
+
+1. `multimodal-inference-contract` 플러그인 패키지에서 `lib/pixivdownload-multimodal-inference-api.jar`를 꺼내 `provided` 의존성으로 컴파일에 사용합니다. 자신의 플러그인 패키지에는 포함하지 마세요.
+2. `plugin.properties`에 `plugin.dependencies=multimodal-inference-contract@>=1.0`을 선언합니다. `ai`에는 의존할 필요가 없으며, AI 플러그인이 없어도 자신의 플러그인은 시작됩니다.
+3. `serviceImports()`에서 `KEY`를 반환하고 `PluginServices`를 주입한 뒤, 작업할 때마다 `find`로 기능을 확인합니다.
+
+```java
+static final ServiceKey<MultimodalInference> KEY =
+        new ServiceKey<>(MultimodalInference.CONTRACT_ID, MultimodalInference.class);
+
+static String describe(PluginServices services, byte[] png) throws ServiceAccessException {
+    MultimodalInference inference = services.find(KEY).orElse(null);
+    if (inference == null) return null;
+    var caps = inference.capabilities();
+    String prompt = "Describe this image.";
+    if (!caps.configured() || !caps.mediaTypes().contains("image/png")
+            || caps.maxMediaPerRequest() < 1 || caps.maxMessages() < 1 || caps.maxParts() < 2
+            || png.length == 0 || png.length > caps.maxMediaBytes()
+            || png.length > caps.maxRequestMediaBytes() || prompt.length() > caps.maxTextChars()) {
+        return null;
+    }
+    var upload = inference.open("image/png", png.length);
+    if (upload.status() != MultimodalInference.Status.OK) return null;
+    try {
+        int size = MultimodalInference.CHUNK_BYTES;
+        for (int offset = 0; offset < png.length; offset += size) {
+            byte[] chunk = Arrays.copyOfRange(
+                    png, offset, Math.min(png.length, offset + size));
+            var appended = inference.append(upload.media(), offset, chunk);
+            if (appended != MultimodalInference.Status.OK) return null;
+        }
+        var message = new MultimodalInference.Message(
+                MultimodalInference.Role.USER, List.of(
+                        new MultimodalInference.Part(prompt, null),
+                        new MultimodalInference.Part(null, upload.media())));
+        var result = inference.infer(new MultimodalInference.Request(
+                "example.describe", List.of(message), null, false, caps.fingerprint()));
+        return result.status() == MultimodalInference.Status.OK ? result.text() : null;
+    } finally {
+        try {
+            inference.close(upload.media());
+        } catch (ServiceAccessException failure) {
+            if (failure.reason() != ServiceAccessException.Reason.UNAVAILABLE) throw failure;
+        }
+    }
+}
+```
+
+이 예제는 모든 실패를 `null`로 합치지만, 실제 기능에서는 상태마다 다른 안내를 표시하세요. 기능이 없으면 `find`는 빈 값을 반환합니다. 제공자가 여러 개이면 `ServiceAccessException`(원인 `AMBIGUOUS`)을 던지므로 `findAll`로 선택하세요. 제공자가 철회되면 이미 얻은 프록시는 `ServiceAccessException`을 던지고 업로드 핸들도 무효가 됩니다.
+
+| 상태 | 처리 방법 |
+| --- | --- |
+| `NOT_CONFIGURED` | AI를 활성화하고 유효한 주소와 모델을 입력하도록 안내 |
+| `REJECTED` | 키, 모델의 이미지 지원 여부, 콘텐츠 제한을 확인하도록 안내. 자동으로 재시도하지 않음 |
+| `BUSY`, `RATE_LIMITED` | 잠시 후 재시도 |
+| `MEDIA_UNAVAILABLE` | 이미지를 다시 업로드 |
+| `LIMIT_EXCEEDED` | `capabilities()`에 따라 이미지 크기나 텍스트 양을 줄이거나 파트를 합침 |
+| `CONFIG_CHANGED` | 작업을 일시 중지하고 사용자의 확인을 기다림 |
+| `INVALID_REQUEST` | 요청을 수정하고 이미지 내용이 선언한 형식과 일치하는지 확인 |
+| `UNSUPPORTED` | 현재 제공자에 해당 기능이 없으므로 다른 입력이나 제공자를 사용 |
+| `FAILED` 및 알 수 없는 상태 | 실패로 처리. 요청 비용이 이미 청구되었을 수 있음 |
+
+호스트가 요청을 복사한 뒤 제공자가 `capabilities()`에 공개한 한도를 확인합니다. 복사는 통과했지만 제공자의 한도를 넘은 요청은 모델을 호출하기 전에 `LIMIT_EXCEEDED`를 반환합니다. 호스트의 인수와 결과는 추정 복사 용량 1 MiB, 값 노드 16,384개, 깊이 32단계의 한도를 공유합니다. 입력이 호스트 한도를 넘으면 제공자가 실행되기 전에 `ServiceAccessException`이 발생하며 이유는 `INVALID_VALUE`입니다. 반환값이 복사 계약을 위반해도 `INVALID_VALUE`가 발생할 수 있습니다. 기능 진입점에서 예외를 잡아 `reason()`과 제공자 상태를 구분해 처리하고 자동 재시도는 피하세요.
+
+콘텐츠 필터가 적용되거나 모델이 명시적으로 거부하면 `REJECTED`를 반환합니다. 필터가 적용되지 않았는데 사용할 수 있는 본문이 없거나 본문이 `maxReplyChars`를 넘으면 `FAILED`를 반환합니다. 처리 방법은 `status`로 판단하세요. `detail`은 제공자가 화면에 바로 표시할 수 있도록 생성한 요약입니다.
+
+GUI와 `POST /api/admin/ai/image-test`는 이미지 테스트를 한 번에 한 건만 실행할 수 있습니다. 테스트가 이미 진행 중이면 엔드포인트는 모델을 호출하지 않고 HTTP 200과 `success: false`, `code: "busy"`를 반환합니다.
+
+- 제공자의 한도는 `capabilities()`에서 확인하세요. AI 플러그인은 JPEG, PNG, WebP를 받습니다. 이미지는 장당 최대 6 MiB이며, 한 요청에 최대 20장, 합계 12 MiB까지 보낼 수 있습니다. 요청당 메시지는 최대 256개, 파트는 최대 2,048개, 텍스트는 합계 131,072 UTF-16 코드 단위까지 허용됩니다. 모델을 호출하기 전에 이 한도를 검사하고, 최대 262,144 코드 단위의 응답을 위한 공간을 확보합니다. 추론은 동시에 두 건까지 처리하며 이미지 핸들은 5분 동안 사용하지 않으면 만료됩니다.
+- **호출 방법**: `infer`는 동기식이며 몇 분이 걸릴 수 있으므로 잠금을 보유한 상태나 UI 스레드에서 호출하지 마세요. 이미지 핸들은 닫기 전까지 여러 요청에 사용할 수 있으며 `finally`에서 닫아야 합니다. 이미지는 사용자 메시지에만 넣을 수 있습니다. `callType`은 로그에만 사용되며 소문자, 숫자, 점, 밑줄, 하이픈으로 된 64자 이하 값입니다.
+- **영구 작업**: `capabilities().fingerprint()`를 저장하고 재개할 때 `expectedFingerprint`로 전달하세요. 주소나 모델이 바뀌면 `CONFIG_CHANGED`를 반환하며, 키만 바꾸는 것은 영향을 주지 않습니다.
+- **사용자 데이터**: 이미지는 사용자가 설정한 모델 서비스로 전송되므로 관련 기능은 사용자가 직접 시작해야 합니다.
+- **호환성**: 같은 주 버전 안에서 메서드, 상태, record 필드가 추가될 수 있으며 기존 생성자는 유지됩니다. 상태를 처리하는 `switch`에는 `default` 분기가 필요합니다.
+
+SDK 2.1 이상에서 데스크톱 동작이 설정 가능한 HTTP 엔드포인트로 자격 증명을 보내는 경우 `GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)`로 비밀번호를 매핑하고 같은 소유자의 주소 필드를 문자열로 함께 보내세요. 비밀번호가 비어 있으면 Swing과 Compose는 편집 중인 주소와 저장된 주소의 스킴, 호스트, 유효 포트가 일치할 때만 저장된 자격 증명을 사용합니다. 직접 입력한 자격 증명이 우선합니다.
+
+페이로드 검증에 실패한 동작은 자격 증명 정리 대상으로 등록되지 않습니다. 출처가 다른 주소를 저장하거나 환경 아카이브에서 복원하면 이전 자격 증명이 삭제됩니다. 필수 필드는 저장 후 사용할 수 있는 값으로 검사합니다. 구형 데스크톱 UI는 업데이트 안내를 표시하며 독립적인 설정과 동작은 계속 사용할 수 있습니다.
 
 ## GUI에 의존하지 않는 자격 증명 및 일반 작업 검증
 

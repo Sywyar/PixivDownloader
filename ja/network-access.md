@@ -66,7 +66,7 @@ SDK の `DownloadTasks.submit` や管理者の `POST /api/download/tasks` で送
 
 ### `ai` と `translation` プラグイン
 
-AI プラグインは OpenAI 互換プロトコルを使います。接続テスト、小説翻訳、複数キャラクター分析では、選択したベースアドレスの `/chat/completions` にテキスト、プロンプト、モデル名、API Key を送信します。小説翻訳には最大 1,000 件の用語対応表を添えます。デスクトップ設定でモデル一覧を取得すると、編集中のベースアドレスの `/models` に GET を送ります。最初は匿名で、401/403 かつキーが入力済みの場合は Bearer キーを付けて 1 回再試行します。`https://api.anthropic.com/v1` では [Anthropic のプロトコル](https://platform.claude.com/docs/en/api/models/list)に従い、`anthropic-version`、`x-api-key` と `after_id` によるページ分割を使います。すべてのリクエストで Cookie を保存せず、リダイレクトを追跡しません。
+AI プラグインは OpenAI 互換プロトコルを使います。接続テスト、小説翻訳、複数キャラクター分析では、選択したベースアドレスの `/chat/completions` にテキスト、プロンプト、モデル名、API Key を送信します。小説翻訳には最大 1,000 件の用語対応表を添えます。ほかのプラグインが AI プラグインで画像を認識する場合は、選択した画像も同じアドレスに送信します。「画像入力をテスト」で送信するのは、プログラムが生成した 2 色の小さな画像だけです。デスクトップ設定でモデル一覧を取得すると、編集中のベースアドレスの `/models` に GET を送ります。最初は匿名で、401/403 かつキーが入力済みの場合は Bearer キーを付けて 1 回再試行します。`https://api.anthropic.com/v1` では [Anthropic のプロトコル](https://platform.claude.com/docs/en/api/models/list)に従い、`anthropic-version`、`x-api-key` と `after_id` によるページ分割を使います。すべてのリクエストで Cookie を保存せず、リダイレクトを追跡しません。
 
 | AI プリセット | デフォルトのベースアドレス | AI プリセット | デフォルトのベースアドレス |
 | --- | --- | --- | --- |

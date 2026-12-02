@@ -66,7 +66,7 @@
 
 ### `ai` 및 `translation` 플러그인
 
-AI 플러그인은 OpenAI 호환 프로토콜을 사용합니다. 연결 테스트, 소설 번역과 다중 화자 분석은 선택한 기본 주소의 `/chat/completions`에 텍스트, 프롬프트, 모델 이름과 API Key를 보냅니다. 소설 번역에는 최대 1,000개의 용어 매핑 항목을 포함합니다. 데스크톱 설정에서 모델 목록 가져오기를 누르면 초안 기본 주소의 `/models`에 GET을 보냅니다. 먼저 익명으로 요청하고 401/403을 받았으며 키가 입력되어 있으면 Bearer 키로 한 번 재시도합니다. `https://api.anthropic.com/v1`은 [Anthropic 프로토콜](https://platform.claude.com/docs/en/api/models/list)에 따라 `anthropic-version`, `x-api-key`와 `after_id` 페이지 처리를 사용합니다. 모든 요청은 Cookie를 저장하거나 리디렉션을 따르지 않습니다.
+AI 플러그인은 OpenAI 호환 프로토콜을 사용합니다. 연결 테스트, 소설 번역과 다중 화자 분석은 선택한 기본 주소의 `/chat/completions`에 텍스트, 프롬프트, 모델 이름과 API Key를 보냅니다. 소설 번역에는 최대 1,000개의 용어 매핑 항목을 포함합니다. 다른 플러그인이 AI 플러그인으로 이미지를 인식할 때는 선택한 이미지도 같은 주소로 보냅니다. '이미지 입력 테스트'는 프로그램이 생성한 작은 두 색 이미지만 보냅니다. 데스크톱 설정에서 모델 목록 가져오기를 누르면 초안 기본 주소의 `/models`에 GET을 보냅니다. 먼저 익명으로 요청하고 401/403을 받았으며 키가 입력되어 있으면 Bearer 키로 한 번 재시도합니다. `https://api.anthropic.com/v1`은 [Anthropic 프로토콜](https://platform.claude.com/docs/en/api/models/list)에 따라 `anthropic-version`, `x-api-key`와 `after_id` 페이지 처리를 사용합니다. 모든 요청은 Cookie를 저장하거나 리디렉션을 따르지 않습니다.
 
 | AI 프리셋 | 기본 주소 | AI 프리셋 | 기본 주소 |
 | --- | --- | --- | --- |
