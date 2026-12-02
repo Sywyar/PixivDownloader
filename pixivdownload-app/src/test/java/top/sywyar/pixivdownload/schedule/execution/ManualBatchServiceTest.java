@@ -377,7 +377,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
             var items = get(path + "/items");
             mvc.perform(items).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.items[1].status").value("pending"))
+                    .andExpect(jsonPath("$.items[1].status").value("running"))
                     .andExpect(jsonPath("$.items[1].workExecutorPublicationId").value(replacement.publicationId()));
             release.countDown();
             assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.COMPLETED);
@@ -540,6 +540,48 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.get(accepted.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
         } finally { release.countDown(); service.stop(); }
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void cancellingOneItemPreservesSiblingAndAlreadyCommittedResult(boolean committed) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var executions = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(work("first"));
+            context.workSink().submit(work("second"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> {
+            if (executions.getAndIncrement() == 0) {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("release timeout");
+                } catch (InterruptedException interrupted) {
+                    throw ScheduledExecutionException.cancelled();
+                }
+                assertThat(top.sywyar.pixivdownload.core.download.DownloadCancellation.requested()).isTrue();
+                if (!committed) context.cancellation().throwIfCancellationRequested();
+            } else {
+                assertThat(context.cancellation().isCancellationRequested()).isFalse();
+            }
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        try {
+            var batch = service.create(request(fixture.token()), "fixture-secret");
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(service.cancelWork(batch.id(), work("first").key())).isTrue();
+            release.countDown();
+            var done = awaitIdle(service);
+            assertThat(done.state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            assertThat(done.completed()).isEqualTo(committed ? 2 : 1);
+            assertThat(service.items(batch.id(), 0, 2).items()).extracting(ScheduleRunQueue.Item::status)
+                    .containsExactly(committed ? ScheduleRunQueue.STATUS_DOWNLOADED : ScheduleRunQueue.STATUS_CANCELLED,
+                            ScheduleRunQueue.STATUS_DOWNLOADED);
+            assertThat(executions).hasValue(2);
+        } finally { release.countDown(); service.stop(); }
+    }
+
     private ManualBatchService.View awaitIdle(ManualBatchService service) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {

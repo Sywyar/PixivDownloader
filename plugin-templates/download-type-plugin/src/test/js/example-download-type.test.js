@@ -399,6 +399,13 @@ test('schedule module registers the declared source and captures an opaque id', 
     assert.deepEqual(restored, {
         mode: 'single-import', value: 'https://example.invalid/work/789'
     });
+    context.acquisitionInput = () => '123\nhttps://example.invalid/work/456 | another';
+    const captured = registered.behavior.capture(context);
+    assert.deepEqual(Array.from(captured.params.ids), ['123', '456']);
+    registered.behavior.restore(captured, context);
+    assert.equal(restored.value, 'https://example.invalid/work/123\nhttps://example.invalid/work/456');
+    context.acquisitionInput = () => '123\nbroken';
+    assert.equal(registered.behavior.matches(context), false);
     assert.doesNotMatch(source, /\bdocument\b/);
     assert.doesNotMatch(source, /switchMode/);
 });

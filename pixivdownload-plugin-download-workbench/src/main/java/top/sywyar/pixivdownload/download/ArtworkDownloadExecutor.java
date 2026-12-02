@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationEventPublisher;
@@ -335,7 +336,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                     status.setUgoiraProgress(progress);
                     eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                 };
-                BooleanSupplier cancelled = () -> !database.available() || status.isCancelled();
+                BooleanSupplier cancelled = () -> !database.available() || status.isCancelled() || DownloadCancellation.requested();
                 MediaSink animationSink = !restart && registeredOutputs.isEmpty()
                         ? rebuild.initialPage(downloadPath, fileNamePlan.baseName(0)) : sink;
                 successCount.set(ugoiraService.stageUgoira(artworkId, other, outputDirectory, referer, cookie,
@@ -348,7 +349,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 // === 普通图片下载 ===
                 AtomicLong remainingImageBytes = new AtomicLong(PixivImageTransferObserver.MAX_TASK_BYTES);
                 for (String url : imageUrls) validatePixivUrl(url);
-                try (var pipeline = new ImageOutputPipeline(!"original".equals(mediaSettings.getImageFormats()), () -> !database.available() || status.isCancelled())) {
+                try (var pipeline = new ImageOutputPipeline(!"original".equals(mediaSettings.getImageFormats()), () -> !database.available() || status.isCancelled() || DownloadCancellation.requested())) {
                     int requestIndex = -1;
                     for (int i = 0; i < imageUrls.size(); i++) {
                         if (!selected.isEmpty() && !selected.contains(i)) continue;
@@ -366,7 +367,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                         eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
 
                         try {
-                            BooleanSupplier cancelled = () -> !database.available() || status.isCancelled();
+                            BooleanSupplier cancelled = () -> !database.available() || status.isCancelled() || DownloadCancellation.requested();
                             MediaSink pageSink;
                             if (unresolvedFirstDownload) pageSink = rebuild.initialPage(downloadPath, fileNamePlan.baseName(i));
                             else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard, artworkId, resume.observeRepair(i), downloadPath, sink, cancelled);
@@ -395,7 +396,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                 status.setImageProgress(null);
                                 eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                             }
-                            if (other.getDelayMs() > 0) sleepCancellable(other.getDelayMs(), () -> !database.available() || status.isCancelled());
+                            if (other.getDelayMs() > 0) sleepCancellable(other.getDelayMs(), () -> !database.available() || status.isCancelled() || DownloadCancellation.requested());
                         } catch (Exception e) {
                             if (e instanceof CancellationException || e instanceof LocalizedException
                                     || e instanceof top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException) {
@@ -616,7 +617,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                         java.util.function.IntConsumer recordPages) {
         try {
             ensureNotCancelled(status);
-            extensions.addAll(imageOutputService.process(number - 1, stem, extension, settings, () -> !database.available() || status.isCancelled(), progress -> {
+            extensions.addAll(imageOutputService.process(number - 1, stem, extension, settings, () -> !database.available() || status.isCancelled() || DownloadCancellation.requested(), progress -> {
                 synchronized (status) {
                     ensureNotCancelled(status);
                     status.updateProcessingImage(number, ImageDownloadProgress.builder()
@@ -837,7 +838,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
 
     private void ensureNotCancelled(DownloadStatus status) {
         database.requireAvailable();
-        if (Thread.currentThread().isInterrupted() || status != null && status.isCancelled()) {
+        if (DownloadCancellation.requested() || Thread.currentThread().isInterrupted() || status != null && status.isCancelled()) {
             throw new CancellationException(messages.get("download.cancelled"));
         }
     }

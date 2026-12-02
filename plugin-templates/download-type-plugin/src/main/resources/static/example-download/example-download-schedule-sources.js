@@ -33,8 +33,25 @@
 
     function inputFromContext(context) {
         if (!context || typeof context.acquisitionInput !== 'function') return null;
-        var first = String(context.acquisitionInput('single-import') || '').split(/\r?\n/)[0];
-        return parseId(first && first.split('|')[0]);
+        var lines = String(context.acquisitionInput('single-import') || '').split(/\r?\n/).filter(function (line) {
+            return line.trim();
+        });
+        return validatedIds(lines.map(function (line) { return parseId(line.split('|')[0]); }));
+    }
+
+    function validatedIds(ids) {
+        return Array.isArray(ids) && ids.length && ids.every(function (id) {
+            return typeof id === 'string' && /^[0-9]{1,18}$/.test(id);
+        }) && new Set(ids).size === ids.length ? ids : null;
+    }
+
+    function idsOf(params) {
+        if (!params || Object.keys(params).length !== 1) return null;
+        return validatedIds(params.ids || [params.id]);
+    }
+
+    function definition(ids) {
+        return ids.length === 1 ? {id: ids[0]} : {ids: ids};
     }
 
     runtime.registerModule(MODULE_URL, function (api) {
@@ -47,35 +64,35 @@
                 return context && context.mode === 'single-import' && !!inputFromContext(context);
             },
             capture: function (context) {
-                var id = inputFromContext(context);
-                if (!id) {
+                var ids = inputFromContext(context);
+                if (!ids) {
                     throw new Error(text('schedule.error.input',
                         'The current input cannot be saved as an example schedule'));
                 }
                 return {
-                    params: {id: id},
+                    params: definition(ids),
                     workType: TYPE
                 };
             },
             restore: function (task, context) {
                 var params = paramsOf(task);
-                var id = params && parseId(params.id);
-                if (!id) {
+                var ids = idsOf(params);
+                if (!ids) {
                     throw new Error(text('schedule.error.input',
                         'The example schedule definition is invalid'));
                 }
                 if (!context || typeof context.restoreAcquisition !== 'function'
                         || !context.restoreAcquisition('single-import',
-                            'https://example.invalid/work/' + id)) {
+                            ids.map(function (id) { return 'https://example.invalid/work/' + id; }).join('\n'))) {
                     throw new Error(text('schedule.error.input',
                         'The example schedule input cannot be restored'));
                 }
-                return {mode: 'single-import', params: {id: id}, kind: TYPE};
+                return {mode: 'single-import', params: definition(ids), kind: TYPE};
             },
             summary: function (task) {
                 var params = paramsOf(task);
-                var id = params && parseId(params.id);
-                if (!id) {
+                var ids = idsOf(params);
+                if (!ids) {
                     throw new Error(text('schedule.error.input',
                         'The example schedule definition is invalid'));
                 }
@@ -83,7 +100,7 @@
                     kind: TYPE,
                     sections: [{
                         title: text('schedule.section.source', 'Source snapshot'),
-                        rows: [[text('schedule.field.id', 'Example id'), id]]
+                        rows: [[text('schedule.field.id', 'Example id'), ids.join(', ')]]
                     }]
                 };
             }

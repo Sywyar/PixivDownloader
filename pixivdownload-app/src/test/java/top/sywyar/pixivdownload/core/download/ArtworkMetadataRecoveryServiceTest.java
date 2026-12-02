@@ -49,6 +49,16 @@ class ArtworkMetadataRecoveryServiceTest {
         recoveryService = new ArtworkMetadataRecoveryService(pixivDatabase, authorService, downloadConfig, APP_MESSAGES, directories);
     }
 
+    @Test
+    void backfillDoesNotRecreateWorkRemovedDuringMetadataFetch() {
+        var bare = mock(ArtworkRecord.class);
+        when(pixivDatabase.getArtwork(42L)).thenReturn(bare, (ArtworkRecord) null);
+        assertThat(recoveryService.needsMetadata(42L)).isTrue();
+        recoveryService.fill(42L, "title", 9L, "author", 0, false, "", 1);
+        verify(pixivDatabase, never()).registerRecoveredArtwork(any(), anyList());
+        verifyNoInteractions(authorService);
+    }
+
     @Nested
     @DisplayName("recoverMetadata 两阶段恢复")
     class RecoverMetadataTests {

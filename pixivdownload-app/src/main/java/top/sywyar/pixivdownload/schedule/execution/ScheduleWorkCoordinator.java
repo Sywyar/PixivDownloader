@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.task.TaskExecutor;
 import tools.jackson.core.JacksonException;
@@ -218,6 +219,11 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             if (seen.contains(work.key())) {
                 continue;
             }
+            if (runQueue.workCancelled(work.key())) {
+                store.deletePendingWork(taskId, work.key().workType(), work.key().id());
+                pending.remove(work.key());
+                continue;
+            }
             discover(work);
             if (row.attempts() >= pendingMaxAttempts && !hasUserAction(work.key(), row.reasonCode())) {
                 seen.add(work.key());
@@ -380,8 +386,9 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             ScheduledWork work,
             ScheduledWorkExecutor executor,
             boolean retry, Map<String, String> userActions) {
+        ScheduledCancellation workCancellation = () -> cancellation.isCancellationRequested() || runQueue.workCancelled(work.key());
         try {
-            cancellation.throwIfCancellationRequested();
+            workCancellation.throwIfCancellationRequested();
             try (var handle = credential.openHandle()) {
                 ScheduledWorkContext context = new ScheduledWorkContext() {
                     @Override
@@ -405,16 +412,18 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
 
                     @Override
                     public ScheduledCancellation cancellation() {
-                        return cancellation;
+                        return workCancellation;
                     }
                 };
                 ScheduledWorkResult result;
                 try {
-                    result = credential.call(cancellation::isCancellationRequested, () -> {
+                    result = DownloadCancellation.call(workCancellation::isCancellationRequested, () ->
+                            credential.call(workCancellation::isCancellationRequested, () -> {
                         String workType = work.key().workType();
                         runQueue.dispatched(work.key(), executorOwners.get(workType), executorPublicationIds.get(workType));
+                        workCancellation.throwIfCancellationRequested();
                         return executor.execute(work, context);
-                    });
+                    }));
                 } catch (ScheduledExecutionException failure) {
                     return Completion.failure(
                             work, retry, sanitizeFailure(failure.toFailure()));
@@ -428,6 +437,8 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             }
         } catch (ScheduledExecutionException failure) {
             return Completion.failure(work, retry, sanitizeFailure(failure.toFailure()));
+        } catch (CancellationException cancelled) {
+            return Completion.failure(work, retry, ScheduledExecutionException.cancelled().toFailure());
         } catch (Throwable failure) {
             rethrowFatal(fatalError(failure));
             return Completion.failure(work, retry, new ScheduledFailure(
@@ -607,6 +618,15 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledWork work = completion.work();
         String workType = work.key().workType();
         MutableStatistics typeStatistics = statistics.get(workType);
+        if (runQueue.workCancelled(work.key()) && !cancellation.isCancellationRequested()
+                && completion.failure() != null && (completion.failure().category() == ScheduledFailure.Category.CANCELLED
+                || completion.failure().category() == ScheduledFailure.Category.RETRYABLE_NETWORK)) {
+            store.deletePendingWork(taskId, workType, work.key().id());
+            pending.remove(work.key());
+            typeStatistics.skipped++;
+            runQueue.mark(work.key(), ScheduleRunQueue.STATUS_CANCELLED, "batch.work.cancelled");
+            return;
+        }
         if (completion.result() != null) {
             store.deletePendingWork(taskId, work.key().workType(), work.key().id());
             pending.remove(work.key());

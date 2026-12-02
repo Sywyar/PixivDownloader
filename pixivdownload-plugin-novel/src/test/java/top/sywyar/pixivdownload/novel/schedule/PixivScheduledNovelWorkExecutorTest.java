@@ -752,6 +752,32 @@ class PixivScheduledNovelWorkExecutorTest {
                 downloadExecutionLane, workAssets);
     }
 
+
+    @ParameterizedTest
+    @ValueSource(strings = {"42", "99"})
+    void explicitNovelUsesItemIdentityAndMergesOnlyItsActualSeries(String requestedSeries) throws Exception {
+        var task = task("explicit-list", """
+                {"kind":"mixed","source":{"acquisitionMode":"single-import","works":[
+                  {"kind":"novel","id":"123","acquisitionMode":"user","username":"reader","mergeAfterSeriesId":"%s"}]},
+                 "download":{"novelFormat":"epub","novelAutoTranslate":true,"novelTranslateLanguage":"english",
+                    "novelTranslateSegmentSize":35,"novelMerge":true,"novelMergeFormat":"html"}}
+                """.formatted(requestedSeries));
+        when(pixivAjaxProxyClient.get(any(URI.class), isNull())).thenReturn(completeNovelResponse(), completeSeriesResponse());
+        when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(true);
+        var executor = executor();
+        executor.execute(work("123"), context(task, ScheduledNetworkRoute.direct(), null).context());
+        executor.finishRun(runContext(1, task));
+        var captured = ArgumentCaptor.forClass(NovelDownloadRequest.class);
+        verify(novelDownloader).downloadBlocking(captured.capture(), isNull());
+        var options = captured.getValue().getOther();
+        assertThat(options.getFormat()).isEqualTo("epub");
+        assertThat(options.directoryMode()).isEqualTo("user");
+        assertThat(options.getUsername()).isEqualTo("reader");
+        verify(novelAutoTranslateService).submit(123L, 42L, "english", 35, true, "html");
+        if (requestedSeries.equals("42")) verify(novelMergeService).merge(42L, NovelDownloadService.NovelFormat.HTML);
+        else verifyNoInteractions(novelMergeService);
+    }
+
     private boolean workerRouteOverrideActive() throws Exception {
         FutureTask<Boolean> probe = new FutureTask<>(OutboundProxyOverride::isActive);
         laneTaskExecutor.execute(probe);

@@ -141,6 +141,7 @@ class DownloadWorkbenchScheduleAssemblyTest {
                         mock(PixivFetchService.class),
                         artworkDownloader,
                         mock(PixivScheduledLocalWorkLookup.class),
+                        mock(top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill.class),
                         mock(WorkMetadataCapture.class),
                         persistenceCodec,
                         objectMapper,

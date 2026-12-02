@@ -20,6 +20,7 @@ import top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkAuthorLookup;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadHistory;
+import top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadLookup;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadStatistics;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkSeriesObserver;
@@ -236,12 +237,13 @@ public class DownloadWorkbenchPluginConfiguration {
             PixivFetchService pixivFetchService,
             ArtworkDownloader artworkDownloader,
             PixivScheduledLocalWorkLookup localWorkLookup,
+            ArtworkMetadataBackfill backfill,
             WorkMetadataCapture workMetadataCapture,
             PixivSchedulePersistenceCodec persistenceCodec,
             ObjectMapper objectMapper,
             DownloadSettings downloadSettings) {
         return new PixivScheduledIllustWorkExecutor(
-                pixivFetchService, artworkDownloader, localWorkLookup, workMetadataCapture,
+                pixivFetchService, artworkDownloader, localWorkLookup, backfill, workMetadataCapture,
                 persistenceCodec, objectMapper, downloadSettings);
     }
 
@@ -297,10 +299,13 @@ public class DownloadWorkbenchPluginConfiguration {
             PixivFetchService pixivFetchService,
             PixivSchedulePersistenceCodec persistenceCodec,
             PixivScheduledLocalWorkLookup localWorkLookup,
+            ArtworkMetadataBackfill backfill,
             PixivScheduleSettings settings) {
         return new PixivScheduledSourceSupport(
                 objectMapper, pixivFetchService, persistenceCodec,
-                localWorkLookup, settings::getInboxCheckEvery);
+                (key, options) -> localWorkLookup.isAlreadyCompleted(key, options)
+                        && !(options.verifyFiles() && PixivSchedulePersistenceCodec.WORK_TYPE_ILLUST.equals(key.workType())
+                        && backfill.needsMetadata(Long.parseLong(key.id()))), settings::getInboxCheckEvery);
     }
 
     @Bean

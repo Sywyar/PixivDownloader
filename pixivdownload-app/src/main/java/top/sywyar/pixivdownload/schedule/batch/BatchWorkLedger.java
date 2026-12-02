@@ -26,6 +26,8 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         return run.retryRows(taskId, codec, pending);
     }
 
+    boolean cancelWork(ScheduledWorkKey key) { return run.cancelWork(key); }
+
     boolean capacityExceeded() { return run.capacityExceeded; }
     void resetCapacityFailure() { run.capacityExceeded = false; }
     static final String DISCOVERY_INCOMPLETE = "batch.discovery-incomplete";
@@ -69,8 +71,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
 
         @Override public synchronized void dispatched(ScheduledWorkKey key, ScheduleCapabilityOwner owner, long publicationId) {
             var item = items.get(key);
-            if (!STATUS_PENDING.equals(item.status()) || item.workExecutorPublicationId() != publicationId) {
-                items.put(key, new Item(key, item.presentation(), owner, publicationId, null, STATUS_PENDING, null));
+            if (workCancelled(key)) return;
+            if (!"running".equals(item.status()) || item.workExecutorPublicationId() != publicationId) {
+                items.put(key, new Item(key, item.presentation(), owner, publicationId, null, "running", null));
             }
         }
 
@@ -81,7 +84,22 @@ final class BatchWorkLedger extends ScheduleRunQueue {
 
         @Override public synchronized void markResult(ScheduledWorkKey key, ScheduledWorkResult result, String status, String message) {
             var item = items.get(key);
-            if (item != null) items.put(key, replace(item, result, status, message));
+            if (item != null && !STATUS_CANCELLED.equals(item.status())) items.put(key, replace(item, result, status, message));
+        }
+
+        synchronized boolean cancelWork(ScheduledWorkKey key) {
+            Item item = items.get(key);
+            if (item == null) return false;
+            if (workCancelled(key)) return true;
+            if (alreadyResolved(key)) return false;
+            items.put(key, replace(item, null, "running".equals(item.status()) ? "cancelling" : STATUS_CANCELLED,
+                    "batch.work.cancelled"));
+            return true;
+        }
+
+        @Override public synchronized boolean workCancelled(ScheduledWorkKey key) {
+            Item item = items.get(key);
+            return item != null && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status()));
         }
 
         private static Item replace(Item item, ScheduledWorkResult result, String status, String message) {
@@ -90,7 +108,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
 
         @Override public synchronized boolean alreadyResolved(ScheduledWorkKey key) {
             var item = items.get(key);
-            return item != null && (STATUS_DOWNLOADED.equals(item.status())
+            return item != null && (workCancelled(key) || STATUS_DOWNLOADED.equals(item.status())
                     || STATUS_SKIPPED_DOWNLOADED.equals(item.status()) || STATUS_SKIPPED_FILTER.equals(item.status()));
         }
 
@@ -101,7 +119,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             long completed = 0, skipped = 0, failed = 0, undispatched = 0;
             for (var item : items.values()) {
                 if (STATUS_DOWNLOADED.equals(item.status())) completed++;
-                else if (item.status().startsWith("skipped-")) skipped++;
+                else if (STATUS_CANCELLED.equals(item.status()) || item.status().startsWith("skipped-")) skipped++;
                 else if (STATUS_FAILED.equals(item.status()) || STATUS_PAUSED.equals(item.status())) {
                     failed++;
                     if (STATUS_PAUSED.equals(item.status()) && DISCOVERY_INCOMPLETE.equals(item.message())) undispatched++;
@@ -113,7 +131,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         synchronized void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
             for (var entry : items.entrySet()) {
                 var item = entry.getValue();
-                if (!STATUS_PENDING.equals(item.status())) continue;
+                if (!STATUS_PENDING.equals(item.status()) && !"running".equals(item.status())) continue;
                 pending.computeIfAbsent(item.key(), key -> codec.toPendingWork(taskId, works.get(key), DISCOVERY_INCOMPLETE,
                         "{}", 0, System.currentTimeMillis(), null));
                 entry.setValue(replace(item, null, STATUS_PAUSED, DISCOVERY_INCOMPLETE));

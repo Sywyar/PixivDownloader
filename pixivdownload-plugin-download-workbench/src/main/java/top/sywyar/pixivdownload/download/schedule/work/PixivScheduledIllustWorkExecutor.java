@@ -28,6 +28,8 @@ import top.sywyar.pixivdownload.download.schedule.persistence.PixivSchedulePersi
 import top.sywyar.pixivdownload.download.schedule.snapshot.ScheduleTaskSnapshot;
 import top.sywyar.pixivdownload.download.schedule.snapshot.ScheduleWorkFilter;
 
+import top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill;
+
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +45,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
 
     private final PixivFetchService fetchService;
     private final ArtworkDownloader artworkDownloader;
+    private final ArtworkMetadataBackfill backfill;
     private final PixivScheduledLocalWorkLookup localWorkLookup;
     private final WorkMetadataCapture workMetadataCapture;
     private final PixivSchedulePersistenceCodec persistenceCodec;
@@ -55,12 +58,14 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
             PixivFetchService fetchService,
             ArtworkDownloader artworkDownloader,
             PixivScheduledLocalWorkLookup localWorkLookup,
+            ArtworkMetadataBackfill backfill,
             WorkMetadataCapture workMetadataCapture,
             PixivSchedulePersistenceCodec persistenceCodec,
             ObjectMapper objectMapper,
             DownloadSettings downloadSettings) {
         this.fetchService = fetchService;
         this.artworkDownloader = artworkDownloader;
+        this.backfill = backfill;
         this.localWorkLookup = localWorkLookup;
         this.workMetadataCapture = workMetadataCapture;
         this.persistenceCodec = persistenceCodec;
@@ -115,13 +120,15 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
                     "pixiv.illust.id-invalid");
         }
         ScheduleTaskSnapshot snapshot = parseSnapshot(context);
-        if (localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download())) {
+        JsonNode item = snapshot.explicitItems().getOrDefault(id, snapshot.source());
+        boolean complete = localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download());
+        if (complete && !(snapshot.download().verifyFiles() && backfill.needsMetadata(artworkId))) {
             return ScheduledWorkResult.alreadyCompleted();
         }
         String cookie = copyCookie(context);
         try {
             return PixivScheduledRouteScope.call(context.route(), () ->
-                    executeScoped(id, artworkId, cookie, snapshot, context));
+                    executeScoped(id, artworkId, cookie, snapshot, item, complete, context));
         } catch (ScheduledExecutionException failure) {
             throw failure;
         } catch (top.sywyar.pixivdownload.core.work.service.DownloadPathPlan.NeedsAction needed) {
@@ -160,11 +167,19 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
             long artworkId,
             String cookie,
             ScheduleTaskSnapshot snapshot,
+            JsonNode item,
+            boolean complete,
             ScheduledWorkContext context) throws Exception {
         context.cancellation().throwIfCancellationRequested();
         PixivFetchService.ArtworkMetaCapture capture =
                 fetchService.fetchArtworkMetaCapture(id, cookie);
         PixivFetchService.ArtworkMeta meta = capture.meta();
+        if (complete) {
+            context.cancellation().throwIfCancellationRequested();
+            backfill.fill(artworkId, meta.title(), meta.authorId(), meta.authorName(),
+                    meta.xRestrict(), meta.ai(), meta.description(), meta.pageCount());
+            return ScheduledWorkResult.alreadyCompleted();
+        }
         Map<String, String> attributes = Map.of(
                 "title", meta.title(),
                 "xRestrict", Integer.toString(meta.xRestrict()),
@@ -218,8 +233,16 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         DownloadRequest.Other other = new DownloadRequest.Other();
         other.setResolvedPageList(true);
         other.setSourceUploadDate(capture.uploadDate());
-        other.setAcquisitionMode(snapshot.source().path("acquisitionMode").asString(null));
-        other.setUsername(snapshot.source().path("username").asString(null));
+        var pages = new java.util.HashSet<Integer>();
+        for (JsonNode page : item.path("pages")) {
+            if (ugoira || page.intValue() >= imageUrls.size()) {
+                throw failure(ScheduledFailure.Category.NOT_FOUND, "pixiv.illust.page-selection-invalid");
+            }
+            pages.add(page.intValue());
+        }
+        other.setSelectedPages(java.util.Set.copyOf(pages));
+        other.setAcquisitionMode(item.path("acquisitionMode").asString(snapshot.source().path("acquisitionMode").asString(null)));
+        other.setUsername(item.path("username").asString(snapshot.source().path("username").asString(null)));
         other.setAuthorId(meta.authorId());
         other.setAuthorName(meta.authorName());
         other.setXRestrict(meta.xRestrict());
@@ -270,7 +293,6 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
                     "pixiv.illust.download-failed");
         }
         captureMetadata(artworkId, capture.body(), pagesBody);
-        context.cancellation().throwIfCancellationRequested();
         return new ScheduledWorkResult(
                 ScheduledWorkResult.Outcome.COMPLETED,
                 "pixiv.illust.completed", attributes);
@@ -296,9 +318,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
             ScheduledTaskDefinition task,
             long seriesId,
             String cookie) {
-        SeriesRunCache run = seriesCacheRuns.compute(task.taskId(), (taskId, current) ->
-                current != null && current.task() == task
-                        ? current : new SeriesRunCache(task, new ConcurrentHashMap<>()));
+        SeriesRunCache run = runCache(task);
         return run.series().computeIfAbsent(seriesId, ignored -> {
             try {
                 return fetchService.fetchIllustSeriesMeta(seriesId, cookie);
@@ -308,10 +328,15 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         });
     }
 
+    private SeriesRunCache runCache(ScheduledTaskDefinition task) {
+        return seriesCacheRuns.compute(task.taskId(), (id, current) -> current != null && current.task() == task
+                ? current : new SeriesRunCache(task, ScheduleTaskSnapshot.parse(objectMapper, task.definitionJson()), new ConcurrentHashMap<>()));
+    }
+
     private ScheduleTaskSnapshot parseSnapshot(ScheduledWorkContext context)
             throws ScheduledExecutionException {
         try {
-            return ScheduleTaskSnapshot.parse(objectMapper, context.task().definitionJson());
+            return runCache(context.task()).snapshot();
         } catch (Exception failure) {
             throw failure(ScheduledFailure.Category.INVALID_DEFINITION,
                     "pixiv.schedule.definition-invalid");
@@ -367,6 +392,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
 
     private record SeriesRunCache(
             ScheduledTaskDefinition task,
+            ScheduleTaskSnapshot snapshot,
             ConcurrentHashMap<Long, PixivFetchService.IllustSeriesMeta> series) {
     }
 }

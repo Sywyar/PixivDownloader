@@ -14,6 +14,7 @@ import static top.sywyar.pixivdownload.novel.schedule.PixivScheduleDefaults.*;
 /** 小说执行器对当前 Pixiv 计划任务定义的模块内只读投影。 */
 record PixivScheduledNovelDefinition(
         JsonNode source,
+        java.util.Map<String, JsonNode> explicitItems,
         Filters filters,
         Download download) {
 
@@ -44,8 +45,17 @@ record PixivScheduledNovelDefinition(
         }
         return new PixivScheduledNovelDefinition(
                 root.path("source"),
+                indexItems(root.path("source").path("works")),
                 parseFilters(root.path("filters")),
                 parseDownload(root.path("download")));
+    }
+
+    private static java.util.Map<String, JsonNode> indexItems(JsonNode works) {
+        var items = new java.util.HashMap<String, JsonNode>();
+        for (JsonNode item : works) {
+            if ("novel".equals(item.path("kind").asString())) items.put(item.path("id").asString(), item);
+        }
+        return java.util.Map.copyOf(items);
     }
 
     long seriesId() {

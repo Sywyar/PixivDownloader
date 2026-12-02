@@ -105,7 +105,8 @@ class PixivScheduledSourceExecutorTest {
         var executor = new PixivExplicitListScheduledSourceExecutor(support);
         String input = """
                 {"kind":"mixed","source":{"acquisitionMode":"single-import","works":[
-                {"kind":"illust","id":"12"},{"kind":"novel","id":"12"},{"kind":"illust","id":"13"}]}}
+                {"kind":"illust","id":"12","pages":[2,0],"acquisitionMode":"user","username":"reader"},
+                 {"kind":"novel","id":"12","mergeAfterSeriesId":"99"},{"kind":"illust","id":"13"}]}}
                 """;
         var task = definition("explicit-list", input);
         assertThat(executor.plan(task).requiredWorkTypes()).containsExactlyInAnyOrder("illust", "novel");
@@ -114,6 +115,10 @@ class PixivScheduledSourceExecutorTest {
         executor.discover(context);
         assertThat(context.sink.submitted).extracting(ScheduledWork::key)
                 .containsExactly(new ScheduledWorkKey("illust", "12"), new ScheduledWorkKey("novel", "12"));
+        for (String pages : List.of("[]", "[-1]", "[2,2]", "[0.5]", "[2147483648]")) {
+            assertThatThrownBy(() -> executor.plan(definition("explicit-list", input.replace("[2,0]", pages))))
+                    .isInstanceOf(ScheduledExecutionException.class);
+        }
         assertThat(context.sink.local).extracting(ScheduledWork::key).containsExactly(new ScheduledWorkKey("illust", "13"));
         verifyNoInteractions(fetchService);
         assertThatThrownBy(() -> executor.plan(definition("explicit-list", input.replace("\"13\"", "\"12\""))))

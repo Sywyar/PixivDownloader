@@ -24,7 +24,6 @@ import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkExecutor;
 import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
 import top.sywyar.pixivdownload.plugin.api.web.NavigationPlacements;
-import top.sywyar.pixivdownload.plugin.api.web.StartupRouteContext;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginLifecycleCoordinator;
 import top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleService;
@@ -361,8 +360,7 @@ class DownloadWorkbenchExternalPluginBootContextTest {
                 .singleElement()
                 .satisfies(route -> {
                     assertThat(route.route().path()).isEqualTo("/pixiv-batch.html");
-                    assertThat(route.route().preferredContexts())
-                            .containsExactly(StartupRouteContext.MULTI);
+                    assertThat(route.route().preferredContexts()).isEmpty();
                 });
     }
 

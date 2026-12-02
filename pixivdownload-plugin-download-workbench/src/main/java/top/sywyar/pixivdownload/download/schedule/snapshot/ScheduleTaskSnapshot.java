@@ -19,6 +19,7 @@ import static top.sywyar.pixivdownload.download.schedule.snapshot.PixivScheduleD
 public record ScheduleTaskSnapshot(
         boolean novel,
         JsonNode source,
+        java.util.Map<String, JsonNode> explicitItems,
         Filters filters,
         Download download,
         int fetchLimit,
@@ -38,10 +39,19 @@ public record ScheduleTaskSnapshot(
         return new ScheduleTaskSnapshot(
                 KIND_NOVEL.equalsIgnoreCase(root.path("kind").asString(KIND)),
                 root.path("source"),
+                indexItems(root.path("source").path("works")),
                 parseFilters(root.path("filters")),
                 parseDownload(root.path("download")),
                 Math.max(0, root.path("fetchLimit").asInt(FETCH_LIMIT)),
                 isCookieDependent(root));
+    }
+
+    private static java.util.Map<String, JsonNode> indexItems(JsonNode works) {
+        var items = new java.util.HashMap<String, JsonNode>();
+        for (JsonNode item : works) {
+            if ("illust".equals(item.path("kind").asString())) items.put(item.path("id").asString(), item);
+        }
+        return java.util.Map.copyOf(items);
     }
 
     /** 解析任务快照中的服务端筛选条件。 */

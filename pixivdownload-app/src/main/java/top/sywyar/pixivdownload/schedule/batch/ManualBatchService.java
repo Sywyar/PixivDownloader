@@ -218,6 +218,15 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         return require(id).ledger.page(offset, limit);
     }
 
+    public synchronized boolean cancelWork(UUID id, ScheduledWorkKey key) {
+        Batch batch = require(id);
+        synchronized (batch) {
+            if (!batch.ledger.cancelWork(key)) return false;
+            batch.pending.remove(key);
+            return true;
+        }
+    }
+
     public synchronized View stop(UUID id, boolean pause) {
         Batch batch = require(id);
         if (!active(batch)) {

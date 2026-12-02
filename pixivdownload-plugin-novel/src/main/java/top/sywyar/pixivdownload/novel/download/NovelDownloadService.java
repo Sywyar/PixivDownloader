@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.TaskScheduler;
@@ -689,7 +690,7 @@ public class NovelDownloadService implements NovelDownloader {
 
     private void ensureNotCancelled(NovelDownloadStatus status) {
         database.requireAvailable();
-        if (status != null && status.isCancelled()) {
+        if (DownloadCancellation.requested() || status != null && status.isCancelled()) {
             throw new CancellationException(messages.get("download.cancelled"));
         }
     }
