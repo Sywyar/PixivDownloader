@@ -14,6 +14,17 @@ public record AiTestResponse(
         @HttpApiNullable String error,
         @HttpApiNullable String reply
 ) {
+    public record Desktop(
+            boolean success,
+            @HttpApiNullable String error,
+            @HttpApiNullable String reply,
+            boolean newKey
+    ) {}
+
+    Desktop forDesktop(boolean newKey) {
+        return new Desktop(success, error, reply, success && newKey);
+    }
+
     public static AiTestResponse ok(String reply) {
         return new AiTestResponse(true, null, reply);
     }

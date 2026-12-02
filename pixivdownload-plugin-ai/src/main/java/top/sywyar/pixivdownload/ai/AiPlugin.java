@@ -4,12 +4,15 @@ import top.sywyar.pixivdownload.plugin.api.web.ProgramPermission;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
 import top.sywyar.pixivdownload.ai.preset.AiPreset;
 import top.sywyar.pixivdownload.ai.preset.AiPresetRegistry;
+import top.sywyar.pixivdownload.multimodal.api.MultimodalInference;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadField;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionPayloadType;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultArgument;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultCondition;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultOperator;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultRule;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultSource;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultSummary;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCondition;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
@@ -26,6 +29,8 @@ import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeContributio
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeStyle;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
+import top.sywyar.pixivdownload.plugin.api.service.ServiceExport;
+import top.sywyar.pixivdownload.plugin.api.service.ServiceKey;
 import top.sywyar.pixivdownload.plugin.api.web.I18nContribution;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
 
@@ -37,6 +42,7 @@ public class AiPlugin implements PixivFeaturePlugin {
 
     public static final String ID = "ai";
     public static final String GUI_SECTION_ID = "ai.modalities";
+    static final String MULTIMODAL_BEAN = "multimodalInference";
     private static final String TEXT_CARD_ID = "text";
 
     @Override
@@ -69,11 +75,19 @@ public class AiPlugin implements PixivFeaturePlugin {
         return PluginKind.FEATURE;
     }
 
+    @Override
+    public List<ServiceExport<?>> serviceExports() {
+        return List.of(new ServiceExport<>(
+                new ServiceKey<>(MultimodalInference.CONTRACT_ID, MultimodalInference.class), MULTIMODAL_BEAN));
+    }
+
     private static final List<WebRouteContribution> ROUTES = List.of(
                 WebRouteContribution.admin("/api/admin/ai/status").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("status.read", "permission.status.read"))),
                 WebRouteContribution.admin("/api/admin/ai/models").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("models.read", "permission.models.read"))),
                 WebRouteContribution.admin("/api/admin/ai/test").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("connection.test", "permission.connection.test"))),
+                WebRouteContribution.admin("/api/admin/ai/image-test").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("connection.test", "permission.connection.test"))),
         WebRouteContribution.gui("/api/gui/ai-test"),
+        WebRouteContribution.gui("/api/gui/ai-image-test"),
         WebRouteContribution.gui("/api/gui/ai-models"),
         WebRouteContribution.admin("/api/admin/ai/**"));
 
@@ -99,7 +113,7 @@ public class AiPlugin implements PixivFeaturePlugin {
         List<GuiConfigFieldContribution> fields = List.of(
                 bool("ai.enabled", "false", 100),
                 string("ai.base-url", "", 110),
-                password("ai.api-key", "", 120).requiredWhen(GuiConfigCondition.isTrue("ai.enabled")),
+                password("ai.api-key", "", 120),
                 string("ai.model", "", 130).requiredWhen(GuiConfigCondition.isTrue("ai.enabled")),
                 bool("ai.use-proxy", "false", 140));
         return List.of(new GuiConfigContribution(
@@ -133,7 +147,7 @@ public class AiPlugin implements PixivFeaturePlugin {
                         .map(field -> new GuiConfigFieldLayoutContribution(
                                 field.key(), TEXT_CARD_ID, "gui.config.ai.modality.text", ID, field.order()))
                         .toList(),
-                List.of(aiModelsAction(), aiTestAction()),
+                List.of(aiModelsAction(), aiTestAction(), aiImageTestAction()),
                 aiPresets(),
                 true,
                 true);
@@ -150,10 +164,9 @@ public class AiPlugin implements PixivFeaturePlugin {
                 60_000,
                 900,
                 List.of(
-                        new GuiConfigActionPayloadField("baseUrl", "ai.base-url"),
-                        new GuiConfigActionPayloadField("apiKey", "ai.api-key"),
-                        new GuiConfigActionPayloadField(
-                                "useProxy", "ai.use-proxy", GuiConfigActionPayloadType.BOOLEAN)),
+                        new GuiConfigActionPayloadField("baseUrl", AiConfig.KEY_BASE_URL),
+                        new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY),
+                        new GuiConfigActionPayloadField("useProxy", AiConfig.KEY_USE_PROXY, GuiConfigActionPayloadType.BOOLEAN)),
                 "gui.config.ai.models.notice.sending",
                 List.of(
                         new GuiConfigActionResultRule(
@@ -221,6 +234,14 @@ public class AiPlugin implements PixivFeaturePlugin {
                 GuiConfigActionResultSummary.allItems("models", "id", "ownedBy").selectInto("ai.model"));
     }
 
+    private static List<GuiConfigActionPayloadField> aiConnectionPayload() {
+        return List.of(
+                new GuiConfigActionPayloadField("baseUrl", AiConfig.KEY_BASE_URL),
+                new GuiConfigActionPayloadField("apiKey", AiConfig.KEY_API_KEY),
+                new GuiConfigActionPayloadField("model", AiConfig.KEY_MODEL),
+                new GuiConfigActionPayloadField("useProxy", AiConfig.KEY_USE_PROXY, GuiConfigActionPayloadType.BOOLEAN));
+    }
+
     private static GuiConfigActionContribution aiTestAction() {
         return new GuiConfigActionContribution(
                 "ai.test",
@@ -231,14 +252,10 @@ public class AiPlugin implements PixivFeaturePlugin {
                 "ai-test",
                 120_000,
                 1000,
-                List.of(
-                        new GuiConfigActionPayloadField("baseUrl", "ai.base-url"),
-                        new GuiConfigActionPayloadField("apiKey", "ai.api-key"),
-                        new GuiConfigActionPayloadField("model", "ai.model"),
-                        new GuiConfigActionPayloadField(
-                                "useProxy", "ai.use-proxy", GuiConfigActionPayloadType.BOOLEAN)),
+                aiConnectionPayload(),
                 "gui.config.ai.test.notice.sending",
                 List.of(
+                        newKeyNotice("gui.config.ai.test.notice.success-new-key"),
                         new GuiConfigActionResultRule(
                                 "gui.config.ai.test.notice.unreachable",
                                 ID,
@@ -272,6 +289,97 @@ public class AiPlugin implements PixivFeaturePlugin {
                                         GuiConfigActionResultCondition.http2xx(false)),
                                 List.of())),
                 null);
+    }
+
+    private static GuiConfigActionContribution aiImageTestAction() {
+        return new GuiConfigActionContribution(
+                "ai.image-test",
+                "gui.config.ai.image-test-button.label",
+                "gui.config.ai.image-test-button.help",
+                ID,
+                TEXT_CARD_ID,
+                "ai-image-test",
+                120_000,
+                1100,
+                aiConnectionPayload(),
+                "gui.config.ai.image-test.notice.sending",
+                List.of(
+                        newKeyNotice("gui.config.ai.image-test.notice.success-new-key"),
+                        new GuiConfigActionResultRule(
+                                "gui.config.ai.test.notice.unreachable",
+                                ID,
+                                10,
+                                List.of(GuiConfigActionResultCondition.reachable(false)),
+                                List.of()),
+                        new GuiConfigActionResultRule(
+                                "gui.config.ai.image-test.notice.success",
+                                ID,
+                                20,
+                                List.of(
+                                        GuiConfigActionResultCondition.reachable(true),
+                                        GuiConfigActionResultCondition.http2xx(true),
+                                        GuiConfigActionResultCondition.jsonTrue("success")),
+                                List.of(GuiConfigActionResultArgument.json("reply"))),
+                        imageTestFailure("not-recognized", 21, List.of(GuiConfigActionResultArgument.json("reply"))),
+                        imageTestFailure("rate-limited", 23, List.of()),
+                        imageTestFailure("not-configured", 24, List.of()),
+                        imageTestFailure("busy", 25, List.of()),
+                        new GuiConfigActionResultRule(
+                                "gui.config.ai.image-test.notice.detail",
+                                ID,
+                                26,
+                                List.of(
+                                        GuiConfigActionResultCondition.reachable(true),
+                                        GuiConfigActionResultCondition.http2xx(true),
+                                        GuiConfigActionResultCondition.jsonFalse("success"),
+                                        new GuiConfigActionResultCondition(GuiConfigActionResultSource.JSON,
+                                                "notice", GuiConfigActionResultOperator.NOT_BLANK, "")),
+                                List.of(GuiConfigActionResultArgument.json("notice"))),
+                        imageTestFailure("rejected", 27, List.of()),
+                        new GuiConfigActionResultRule(
+                                "gui.config.ai.image-test.notice.failed",
+                                ID,
+                                30,
+                                List.of(
+                                        GuiConfigActionResultCondition.reachable(true),
+                                        GuiConfigActionResultCondition.http2xx(true),
+                                        GuiConfigActionResultCondition.jsonFalse("success")),
+                                List.of()),
+                        new GuiConfigActionResultRule(
+                                "gui.config.ai.image-test.notice.failed",
+                                ID,
+                                40,
+                                List.of(
+                                        GuiConfigActionResultCondition.reachable(true),
+                                        GuiConfigActionResultCondition.http2xx(false)),
+                                List.of())),
+                null);
+    }
+
+    private static GuiConfigActionResultRule newKeyNotice(String key) {
+        return new GuiConfigActionResultRule(key, ID, 15,
+                List.of(GuiConfigActionResultCondition.reachable(true),
+                        GuiConfigActionResultCondition.http2xx(true),
+                        GuiConfigActionResultCondition.jsonTrue("success"),
+                        GuiConfigActionResultCondition.jsonTrue("newKey")),
+                List.of(GuiConfigActionResultArgument.json("reply")));
+    }
+
+    private static GuiConfigActionResultRule imageTestFailure(
+            String code,
+            int order,
+            List<GuiConfigActionResultArgument> arguments
+    ) {
+        return new GuiConfigActionResultRule(
+                "gui.config.ai.image-test.notice." + code,
+                ID,
+                order,
+                List.of(
+                        GuiConfigActionResultCondition.reachable(true),
+                        GuiConfigActionResultCondition.http2xx(true),
+                        GuiConfigActionResultCondition.jsonFalse("success"),
+                        GuiConfigActionResultCondition.jsonEquals("code", code)),
+                arguments);
     }
 
     private static List<GuiConfigPresetContribution> aiPresets() {

@@ -46,6 +46,7 @@ class BusinessProgramAuthorizationTest {
         }
         urls.add(Path.of(System.getProperty("novel-translation-contract.plugin.classes")).toUri().toURL());
         urls.add(Path.of(System.getProperty("novel-translation-api.classes")).toUri().toURL());
+        urls.add(Path.of(System.getProperty("multimodal-inference-api.classes")).toUri().toURL());
         try (var loader = new URLClassLoader(urls.toArray(URL[]::new), getClass().getClassLoader())) {
             var features = new ArrayList<PixivFeaturePlugin>();
             features.add(new CorePlugin());

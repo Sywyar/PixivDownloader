@@ -53,7 +53,7 @@ public final class PageEditorAcceptance {
         var verifier = new PluginSupplyChainVerifier(PluginTrustStores.of(List.of(key)));
         try (var installer = new ExternalPluginInstaller(plugins, PluginPackageLimits.defaults(), verifier)) {
             check(installer.recoverPendingTransactions().safeToScan(), "initial recovery");
-            for (String id : List.of("database-sqlite", "download-workbench", "page-editor", "ai", "tts", "novel-translation-contract", "novel", "translation"))
+            for (String id : List.of("database-sqlite", "download-workbench", "page-editor", "multimodal-inference-contract", "ai", "tts", "novel-translation-contract", "novel", "translation"))
                 install(installer, fixed.resolve(id + ".jar"), true);
             install(installer, fixed.resolve("fixture/page-checklist-contract.jar"), false);
         }
