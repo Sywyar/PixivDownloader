@@ -1,24 +1,23 @@
 package top.sywyar.pixivdownload.plugin.api.plugin;
 
 /**
- * Opts a plugin {@code @ConfigurationProperties} bean into atomic hot reload. Bind the initial
- * snapshot when creating the bean. During hot reload the host binds a new snapshot from the
- * plugin context and publishes it only after binding succeeds.
+ * 让插件的 {@code @ConfigurationProperties} Bean 支持原子热重载。插件在创建 Bean 时
+ * 绑定初始快照。热重载时，宿主从插件上下文绑定新快照，绑定成功后才发布。
  *
- * @param <T> immutable configuration value, typically a record
+ * @param <T> 不可变的配置类型，通常使用 record
  */
 public interface AtomicConfigurationProperties<T> {
     /**
-     * Declares the value type to bind for this bean.
+     * 声明宿主为该 Bean 绑定配置时使用的类型。
      *
-     * @return immutable configuration type
+     * @return 不可变的配置类型
      */
     Class<T> snapshotType();
 
     /**
-     * Replace the snapshot in one operation. A reader should use one snapshot per operation.
+     * 一次性替换配置快照。读取方应在一次操作中使用同一份快照。
      *
-     * @param snapshot newly bound configuration for this plugin
+     * @param snapshot 为此插件新绑定的配置快照
      */
     void publish(T snapshot);
 }
