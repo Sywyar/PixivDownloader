@@ -7,9 +7,7 @@ import org.springframework.context.annotation.Configuration;
 /**
  * 邀请访客（持有 {@code pixiv_invite_token} 会话）的限流配置。
  *
- * <p>访客邀请独立于 {@code solo} / {@code multi} 运行模式——这些限制在两种模式下都作用于邀请访客，
- * 因此放在独立的 {@code guest-invite.*} 前缀下，而不是 {@code multi-mode.*}（后者只服务多人模式游客）。
- * 管理员与 {@code solo} 拥有者永不受这些限制约束。
+ * <p>这些限制只作用于已验证的邀请访客。
  */
 @Data
 @Configuration

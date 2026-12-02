@@ -2,8 +2,6 @@ package top.sywyar.pixivdownload.core.pixiv.web;
 
 import top.sywyar.pixivdownload.core.web.HttpParameterError;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -48,7 +46,6 @@ public final class PixivSharedProxyController {
     private final ObjectMapper objectMapper;
     private final PixivAjaxClient pixivAjaxClient;
     private final PixivThumbnailFetcher pixivThumbnailFetcher;
-    private final PixivProxyAccessPolicy pixivProxyAccessPolicy;
     private final RequestOwnerIdentityResolver requestOwnerIdentityResolver;
     private final MessageResolver messages;
     private final ScheduleRequestScope scheduleRequests;
@@ -58,8 +55,6 @@ public final class PixivSharedProxyController {
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {ApiErrorResponse.Basic.class, ErrorResponse.class})))
     @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
-    @ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ProxyRateLimitResponse.class)))
-    @Parameter(name = "X-User-UUID", in = ParameterIn.HEADER, schema = @Schema(type = "string", format = "uuid"))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {ApiErrorResponse.Basic.class, ErrorResponse.class})))
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
@@ -87,7 +82,7 @@ public final class PixivSharedProxyController {
                 cookie -> {
                     if (context.useTaskCredential())
                         AcquisitionCredentialsFilter.reportSource(request, response, AcquisitionCredentialsFilter.Source.TASK);
-                    return getUserMeta(userId, cookie, request);
+                    return getUserMeta(userId, cookie);
                 });
     }
 
@@ -101,19 +96,14 @@ public final class PixivSharedProxyController {
             schema = @Schema(implementation = UserMetaResponse.class)))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
     @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
-    @ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ProxyRateLimitResponse.class)))
-    @Parameter(name = "X-User-UUID", in = ParameterIn.HEADER, schema = @Schema(type = "string", format = "uuid"))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "502", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/user/{userId}/meta")
     public ResponseEntity<?> getUserMeta(
             @PathVariable String userId,
-            @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
-            HttpServletRequest request) throws IOException {
+            @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie) throws IOException {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         URI uri = UriComponentsBuilder.fromUriString("https://www.pixiv.net/ajax/user/{userId}")
                 .queryParam("lang", "zh").buildAndExpand(userId).encode().toUri();
         String body = pixivAjaxClient.get(uri, cookie);
@@ -168,17 +158,12 @@ public final class PixivSharedProxyController {
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = MeUidResponse.class)))
     @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
-    @ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ProxyRateLimitResponse.class)))
-    @Parameter(name = "X-User-UUID", in = ParameterIn.HEADER, schema = @Schema(type = "string", format = "uuid"))
     @KnownErrorCodes(status = "400", value = AcquisitionCredentialResolver.REQUIRED_CODE)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
     @GetMapping("/me/uid")
     public ResponseEntity<?> getMeUid(
-            @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie,
-            HttpServletRequest request) {
+            @RequestHeader(value = AcquisitionCredentialResolver.HEADER_NAME, required = false) String cookie) {
         cookie = AcquisitionCredentialResolver.resolve(cookie);
-        ResponseEntity<?> deny = checkMultiModeAccess(request);
-        if (deny != null) return deny;
         String uid = PixivCookieUserResolver.extractUidFromCookie(cookie);
         if (uid == null) {
             return ResponseEntity.badRequest().body(new ErrorResponse(AcquisitionCredentialResolver.REQUIRED_CODE,
@@ -227,30 +212,9 @@ public final class PixivSharedProxyController {
         return ResponseEntity.badRequest().body(new ErrorResponse(detail));
     }
 
-    private ResponseEntity<?> checkMultiModeAccess(HttpServletRequest request) {
-        PixivProxyAccessDecision decision = pixivProxyAccessPolicy.evaluate(
-                requestOwnerIdentityResolver.resolveExistingOwnerUuid(request).orElse(null),
-                requestOwnerIdentityResolver.isAdminAuthenticated(request));
-        return switch (decision.outcome()) {
-            case ALLOWED -> null;
-            case OWNER_REQUIRED -> ResponseEntity.status(401)
-                    .body(new ErrorResponse(decision.errorMessage()));
-            case RATE_LIMITED -> ResponseEntity.status(429)
-                    .header("Retry-After", Long.toString(java.time.Duration.ofHours(decision.windowHours()).toSeconds()))
-                    .body(new ProxyRateLimitResponse(
-                            decision.errorMessage(), decision.maxRequests(), decision.windowHours()));
-        };
-    }
-
     public record UserMetaResponse(String name, String userId) {}
     public record MeUidResponse(String uid) {}
     public record ErrorResponse(String code, String error) implements ApiErrorResponse {
         public ErrorResponse(String error) { this("pixiv.proxy.request-failed", error); }
-    }
-    public record ProxyRateLimitResponse(@Schema(allowableValues = "pixiv.proxy.rate-limited") String code, String error, int maxRequests, int windowHours)
-            implements ApiErrorResponse {
-        public ProxyRateLimitResponse(String error, int maxRequests, int windowHours) {
-            this("pixiv.proxy.rate-limited", error, maxRequests, windowHours);
-        }
     }
 }

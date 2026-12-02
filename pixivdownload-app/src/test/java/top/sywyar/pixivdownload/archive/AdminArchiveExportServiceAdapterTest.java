@@ -1,4 +1,4 @@
-package top.sywyar.pixivdownload.quota;
+package top.sywyar.pixivdownload.archive;
 
 import org.junit.jupiter.api.DisplayName;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
@@ -6,7 +6,7 @@ import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.core.metadata.novel.NovelMetadataRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
@@ -30,18 +30,18 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@DisplayName("QuotaArchiveExportServiceAdapter 归档端口测试")
-class QuotaArchiveExportServiceAdapterTest {
+@DisplayName("AdminArchiveExportServiceAdapter 归档端口测试")
+class AdminArchiveExportServiceAdapterTest {
 
-    private final UserQuotaService userQuotaService = mock(UserQuotaService.class);
-    private final MultiModeConfig multiModeSettings = mock(MultiModeConfig.class);
+    private final AdminArchiveService archiveService = mock(AdminArchiveService.class);
+    private final ArchiveConfig archiveConfig = mock(ArchiveConfig.class);
     private final CoreWorkDeletionService workDeletionService = mock(CoreWorkDeletionService.class);
     private final WorkAssetService assets = mock(WorkAssetService.class);
     private final PixivDatabase database = mock(PixivDatabase.class);
     private final NovelMetadataRepository novels = mock(NovelMetadataRepository.class);
-    private final QuotaArchiveExportServiceAdapter adapter =
-            new QuotaArchiveExportServiceAdapter(
-                    userQuotaService, multiModeSettings, workDeletionService, database, novels, assets);
+    private final AdminArchiveExportServiceAdapter adapter =
+            new AdminArchiveExportServiceAdapter(
+                    archiveService, archiveConfig, workDeletionService, database, novels, assets);
 
     @Test
     @DisplayName("应以管理员 owner 委托既有 ZIP 队列并保留 manifest 与删除回调")
@@ -51,12 +51,12 @@ class QuotaArchiveExportServiceAdapterTest {
         Path image = Path.of("download", "101.png");
         when(assets.archiveSources(WorkType.ARTWORK, 101L)).thenReturn(List.of(image));
         byte[] manifest = "[{\"id\":101}]".getBytes(StandardCharsets.UTF_8);
-        when(userQuotaService.queueAdminFileArchive(anyList(),
+        when(archiveService.queueAdminFileArchive(anyList(),
                 org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn("archive-token");
-        when(multiModeSettings.getArchiveExpireMinutes()).thenReturn(15);
+        when(archiveConfig.getExpireMinutes()).thenReturn(15);
 
         ArchiveExportResult result = adapter.export(new ArchiveExportRequest(
                 List.of(
@@ -74,7 +74,7 @@ class QuotaArchiveExportServiceAdapterTest {
         ArgumentCaptor<List<ArchiveExportEntry>> itemsCaptor =
                 ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> completionCaptor = ArgumentCaptor.captor();
-        verify(userQuotaService).queueAdminFileArchive(
+        verify(archiveService).queueAdminFileArchive(
                 itemsCaptor.capture(),
                 org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1),
@@ -119,7 +119,7 @@ class QuotaArchiveExportServiceAdapterTest {
         adapter.export(new ArchiveExportRequest(List.of(ArchiveExportEntry.file(cover, "cover.jpg", 101L)),
                 "novels", 1, 1, "zip", new ArchiveWorkDeletion("NOVEL", List.of(101L))));
         ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
-        verify(userQuotaService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("novels"),
+        verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("novels"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);
         org.mockito.Mockito.verifyNoInteractions(workDeletionService);
@@ -132,7 +132,7 @@ class QuotaArchiveExportServiceAdapterTest {
         adapter.export(new ArchiveExportRequest(List.of(ArchiveExportEntry.file(Path.of("101.png"), "101.png", 101L)),
                 "artworks", 1, 1, "zip", new ArchiveWorkDeletion("ARTWORK", List.of(101L))));
         ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
-        verify(userQuotaService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
+        verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);
         org.mockito.Mockito.verifyNoInteractions(workDeletionService);
@@ -148,7 +148,7 @@ class QuotaArchiveExportServiceAdapterTest {
         adapter.export(new ArchiveExportRequest(List.of(new ArchiveExportEntry(image, "manifest.json", new byte[]{1}, 101L)),
                 "artworks", 1, 1, "zip", new ArchiveWorkDeletion("ARTWORK", List.of(101L))));
         ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
-        verify(userQuotaService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
+        verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);
         org.mockito.Mockito.verifyNoInteractions(workDeletionService);
@@ -165,7 +165,7 @@ class QuotaArchiveExportServiceAdapterTest {
 
         assertThat(thrown).isInstanceOfSatisfying(UnsupportedArchiveFormatException.class,
                 error -> assertThat(error.format()).isEqualTo("rar"));
-        verify(userQuotaService, never()).queueAdminFileArchive(
+        verify(archiveService, never()).queueAdminFileArchive(
                 anyList(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
@@ -177,7 +177,7 @@ class QuotaArchiveExportServiceAdapterTest {
                 List.of(), "artworks", 3, 0, null, null));
 
         assertThat(result).isEqualTo(ArchiveExportResult.empty(3));
-        verify(userQuotaService, never()).queueAdminFileArchive(
+        verify(archiveService, never()).queueAdminFileArchive(
                 anyList(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
@@ -194,7 +194,7 @@ class QuotaArchiveExportServiceAdapterTest {
 
         assertThat(thrown).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("UNKNOWN");
-        verify(userQuotaService, never()).queueAdminFileArchive(
+        verify(archiveService, never()).queueAdminFileArchive(
                 anyList(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }

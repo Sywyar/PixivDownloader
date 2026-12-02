@@ -88,28 +88,9 @@ public final class DefaultConfigTemplate {
         appendSetting(config, messages, "proxy.port: 7890", "config.template.proxy.port.comment");
         appendBlankLine(config);
 
-        appendSection(config, messages, "config.template.section.multi-mode");
-        appendSetting(config, messages, "multi-mode.quota.enabled: true", "config.template.multi-mode.quota.enabled.comment");
-        appendSetting(config, messages, "multi-mode.quota.max-artworks: 50", "config.template.multi-mode.quota.max-artworks.comment");
-        appendSetting(config, messages, "multi-mode.quota.reset-period-hours: 24", "config.template.multi-mode.quota.reset-period-hours.comment");
-        appendSetting(config, messages, "multi-mode.quota.archive-expire-minutes: 60", "config.template.multi-mode.quota.archive-expire-minutes.comment");
-        appendSetting(config, messages, "multi-mode.quota.limit-image: 0", "config.template.multi-mode.quota.limit-image.comment");
-        appendSetting(config, messages, "multi-mode.quota.max-proxy-requests: 200", "config.template.multi-mode.quota.max-proxy-requests.comment");
-        appendSetting(config, messages, "multi-mode.quota.archive-max-concurrent: 10", "config.template.multi-mode.quota.archive-max-concurrent.comment");
-        appendBlankLine(config);
-
-        appendComment(config, messages.apply("config.template.multi-mode.post-download-mode.comment"));
-        appendIndentedComment(config, messages.apply("config.template.multi-mode.post-download-mode.pack-and-delete"));
-        appendIndentedComment(config, messages.apply("config.template.multi-mode.post-download-mode.never-delete"));
-        appendIndentedComment(config, messages.apply("config.template.multi-mode.post-download-mode.timed-delete"));
-        config.append("multi-mode.post-download-mode: pack-and-delete\n\n");
-
-        appendSetting(config, messages, "multi-mode.delete-after-hours: 72", "config.template.multi-mode.delete-after-hours.comment");
-        appendBlankLine(config);
-
-        appendSetting(config, messages, "multi-mode.request-limit-minute: 300", "config.template.multi-mode.request-limit-minute.comment");
-        appendSetting(config, messages, "multi-mode.static-resource-request-limit-minute: 1200", "config.template.multi-mode.static-resource-request-limit-minute.comment");
-        appendSetting(config, messages, "multi-mode.limit-page: 3", "config.template.multi-mode.limit-page.comment");
+        appendSection(config, messages, "config.template.section.archive");
+        appendSetting(config, messages, "archive.expire-minutes: 60", "config.template.archive.expire-minutes.comment");
+        appendSetting(config, messages, "archive.max-concurrent: 10", "config.template.archive.max-concurrent.comment");
         appendBlankLine(config);
 
         appendSection(config, messages, "config.template.section.guest-invite");
@@ -209,9 +190,6 @@ public final class DefaultConfigTemplate {
         builder.append(comment(text)).append("\n");
     }
 
-    private static void appendIndentedComment(StringBuilder builder, String text) {
-        builder.append(comment("  " + text)).append("\n");
-    }
 
     private static void appendBlankLine(StringBuilder builder) {
         builder.append("\n");

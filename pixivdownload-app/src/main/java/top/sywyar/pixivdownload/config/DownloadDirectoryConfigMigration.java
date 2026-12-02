@@ -61,9 +61,20 @@ public final class DownloadDirectoryConfigMigration implements EnvironmentPostPr
                 }
                 // 标记与新值先原子写入，旧键清理中断不会再次迁移或覆盖主动清空的模板。
                 editor.removeAll(List.of("download.user-flat-folder"));
+                migrateArchiveSettings(editor);
             });
         } catch (IOException failure) {
             throw new UncheckedIOException("Cannot migrate download directory configuration", failure);
         }
+    }
+    private static void migrateArchiveSettings(ConfigFileEditor editor) throws IOException {
+        var values = new LinkedHashMap<String, String>();
+        for (String setting : List.of("expire-minutes", "max-concurrent")) {
+            String currentKey = "archive." + setting;
+            String previous = editor.read("multi-mode.quota.archive-" + setting);
+            if (previous != null && editor.read(currentKey) == null) values.put(currentKey, previous);
+        }
+        editor.writeAll(values);
+        editor.removeByPrefix("multi-mode.");
     }
 }

@@ -104,9 +104,7 @@ class ScheduleRequestScopeTest {
     }
 
     private MockMvc metadataEndpoint(PixivAjaxClient client) {
-        var access = mock(PixivProxyAccessPolicy.class);
-        when(access.evaluate(eq("admin"), anyBoolean())).thenReturn(new PixivProxyAccessDecision(PixivProxyAccessOutcome.ALLOWED, null, 0, 0));
-        var controller = new PixivSharedProxyController(json, client, mock(PixivThumbnailFetcher.class), access,
+        var controller = new PixivSharedProxyController(json, client, mock(PixivThumbnailFetcher.class),
                 identities, HostTestMessages.messages(), scope);
         var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
         var mapping = org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class;
@@ -121,15 +119,15 @@ class ScheduleRequestScopeTest {
 
     @AfterEach void clearRoute() { OutboundProxyOverride.clear(); }
 
-    @Test @DisplayName("计划查询路由仅管理员可用，手动查询保持访客策略")
+    @Test @DisplayName("管理员可访问计划查询和手动查询，程序权限按方法区分")
     void routePolicySeparatesScheduleFromManualQuery() {
         var routes = new RouteAccessRegistry(new PluginRegistry(BuiltInPlugins.createAll()));
-        assertThat(routes.resolve("/api/pixiv/user/7/meta/schedule", HttpMethod.POST))
-                .get().satisfies(route -> assertThat(route.route().accessPolicy())
-                        .isEqualTo(AccessPolicy.ADMIN));
-        assertThat(routes.resolve("/api/pixiv/user/7/meta", HttpMethod.GET))
-                .get().satisfies(route -> assertThat(route.route().accessPolicy())
-                        .isEqualTo(AccessPolicy.VISITOR));
+        var scheduled = routes.resolve("/api/pixiv/user/7/meta/schedule", HttpMethod.POST).orElseThrow().route();
+        var manual = routes.resolve("/api/pixiv/user/7/meta", HttpMethod.GET).orElseThrow().route();
+        assertThat(scheduled.accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(manual.accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(scheduled.programPermissions().get(HttpMethod.POST).id()).isEqualTo("authors.refresh");
+        assertThat(manual.programPermissions().get(HttpMethod.GET).id()).isEqualTo("pixiv.read");
     }
 
     private ScheduleRequestScope.Request context(boolean bound, String proxy) {

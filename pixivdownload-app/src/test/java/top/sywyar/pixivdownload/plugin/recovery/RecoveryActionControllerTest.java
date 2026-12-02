@@ -66,10 +66,8 @@ class RecoveryActionControllerTest {
         when(setup.isValidSession("admin")).thenReturn(true);
         when(setup.getMode()).thenReturn("solo");
         var limits = mock(RateLimitService.class);
-        when(limits.isAllowed(anyString())).thenReturn(true);
         when(limits.isAllowedForInvite(anyString())).thenReturn(true);
         var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowed(anyString())).thenReturn(true);
         var invites = mock(GuestInviteService.class);
         when(invites.resolveSession("guest")).thenReturn(Optional.of(new GuestInviteSession(
                 1L, "guest", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));

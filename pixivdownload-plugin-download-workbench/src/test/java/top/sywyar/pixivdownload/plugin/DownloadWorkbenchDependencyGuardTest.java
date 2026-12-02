@@ -71,14 +71,14 @@ class DownloadWorkbenchDependencyGuardTest {
             appType("common.UuidUtils"),
             appType("config.RuntimeFiles"),
             appType("core.appconfig.DownloadConfig"),
-            appType("core.appconfig.MultiModeConfig"),
+            appType("core.appconfig.ArchiveConfig"),
             appType("core.notification.NotificationService"),
             appType("core.pixiv.PixivProxyAccessGuard"),
             appType("core.pixiv.PixivThumbnailFetchService"),
             appType("ffmpeg.FfmpegInstallation"),
             appType("ffmpeg.FfmpegLocator"),
             appType("i18n.WebI18nBundleRegistry"),
-            appType("quota.UserQuotaService"),
+            appType("archive.AdminArchiveService"),
             appType("setup.SetupService"),
             appType("setup.guest.GuestAccessGuard"));
     private static final DescribedPredicate<JavaClass> HOST_BOUNDARY_IMPLEMENTATION =

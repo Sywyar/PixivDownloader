@@ -102,9 +102,9 @@ public final class CookieIsolationBrowserServer {
         when(invites.resolveSession(anyString())).thenAnswer(call -> sessions.contains(call.getArgument(0)) ? Optional.of(guest) : Optional.empty());
         doAnswer(call -> { sessions.remove(call.getArgument(0)); return null; }).when(invites).revokeSession(anyString());
         var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowed(anyString())).thenReturn(true); when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
+        when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
         var limits = mock(RateLimitService.class);
-        when(limits.isAllowed(anyString())).thenReturn(true); when(limits.isAllowedForInvite(anyString())).thenReturn(true);
+        when(limits.isAllowedForInvite(anyString())).thenReturn(true);
         var auth = new AuthFilter(setup, staticLimits, limits, locale, messages,
                 new StaticListableBeanFactory().getBeanProvider(MaintenanceCoordinator.class), invites, mock(GuiTokenProvider.class), routes);
         var bundles = new WebI18nBundleRegistry(plugins);

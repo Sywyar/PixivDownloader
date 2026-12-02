@@ -45,14 +45,14 @@ class RegisteredPluginsTest {
                     () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.work.service.WorkDeletionService.class))
             .withBean(top.sywyar.pixivdownload.collection.CollectionService.class,
                     () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.collection.CollectionService.class))
-            .withBean(top.sywyar.pixivdownload.quota.UserQuotaService.class,
-                    () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.quota.UserQuotaService.class))
+            .withBean(top.sywyar.pixivdownload.archive.AdminArchiveService.class,
+                    () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.archive.AdminArchiveService.class))
             .withBean(top.sywyar.pixivdownload.setup.guest.GuestAccessGuard.class,
                     () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.setup.guest.GuestAccessGuard.class))
             .withBean(top.sywyar.pixivdownload.core.metadata.novel.NovelGalleryRepository.class,
                     () -> org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.metadata.novel.NovelGalleryRepository.class))
-            .withBean(top.sywyar.pixivdownload.core.appconfig.MultiModeConfig.class,
-                    top.sywyar.pixivdownload.core.appconfig.MultiModeConfig::new)
+            .withBean(top.sywyar.pixivdownload.core.appconfig.ArchiveConfig.class,
+                    top.sywyar.pixivdownload.core.appconfig.ArchiveConfig::new)
             .withBean(tools.jackson.databind.ObjectMapper.class,
                     tools.jackson.databind.ObjectMapper::new)
             .withBean(top.sywyar.pixivdownload.i18n.AppMessages.class,

@@ -179,6 +179,26 @@ final class DesktopCoreConfigCatalog {
                 order++
         ));
         fields.add(core(
+                "archive.expire-minutes",
+                GuiConfigGroups.DOWNLOAD,
+                GuiConfigFieldType.INT,
+                "60",
+                GuiConfigEffect.HOT_RELOAD,
+                1,
+                null,
+                order++
+        ));
+        fields.add(core(
+                "archive.max-concurrent",
+                GuiConfigGroups.DOWNLOAD,
+                GuiConfigFieldType.INT,
+                "10",
+                GuiConfigEffect.BACKEND_RESTART,
+                1,
+                null,
+                order++
+        ));
+        fields.add(core(
                 "ffmpeg.executable-path",
                 GuiConfigGroups.DOWNLOAD,
                 GuiConfigFieldType.PATH_DIR,

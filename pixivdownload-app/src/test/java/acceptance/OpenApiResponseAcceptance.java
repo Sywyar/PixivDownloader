@@ -401,7 +401,7 @@ public class OpenApiResponseAcceptance {
     private static void verifyArchiveNavigation(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
         for (var route : Map.of("/api/gallery/artworks/export", "200", "/api/gallery/novels/export", "200",
-                "/api/quota/pack", "200", "/api/archive/pack-artworks", "200", "/api/download/pixiv", "429",
+                "/api/archive/pack-artworks", "200", "/api/download/pixiv", "429",
                 "/api/download/pixiv/novel", "429", "/api/novel/download", "429").entrySet()) {
             var operation = paths.required(route.getKey()).required("post");
             var links = operation.required("responses").required(route.getValue()).required("links");

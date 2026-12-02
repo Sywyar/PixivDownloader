@@ -234,7 +234,7 @@ class NovelPluginModuleDependencyGuardTest {
     void novelModuleDoesNotDependOnHostImplementations() {
         Set<String> forbiddenTypes = Set.of(
                 hostType("top.sywyar.pixivdownload.core.appconfig", "DownloadConfig"),
-                hostType("top.sywyar.pixivdownload.core.appconfig", "MultiModeConfig"),
+                hostType("top.sywyar.pixivdownload.core.appconfig", "ArchiveConfig"),
                 hostType("top.sywyar.pixivdownload.config", "DebugConfig"),
                 hostType("top.sywyar.pixivdownload.config", "RuntimeFiles"),
                 hostType("top.sywyar.pixivdownload.common", "ErrorResponse"),
@@ -259,7 +259,7 @@ class NovelPluginModuleDependencyGuardTest {
                 hostType("top.sywyar.pixivdownload.i18n", "MessageBundles"),
                 hostType("top.sywyar.pixivdownload.author", "AuthorService"),
                 hostType("top.sywyar.pixivdownload.collection", "CollectionService"),
-                hostType("top.sywyar.pixivdownload.quota", "UserQuotaService"),
+                hostType("top.sywyar.pixivdownload.archive", "AdminArchiveService"),
                 hostType("top.sywyar.pixivdownload.series", "MangaSeriesService"),
                 hostType("top.sywyar.pixivdownload.setup", "SetupService"),
                 hostType("top.sywyar.pixivdownload.setup.guest", "GuestAccessGuard"),

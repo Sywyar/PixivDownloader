@@ -411,7 +411,7 @@ class NovelExternalPluginBootContextTest {
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
                     .andReturn().getResponse().getContentAsString();
             String token = JsonMapper.builderWithJackson2Defaults().build().readTree(response).get("archiveToken").asString();
-            var archives = applicationContext.getBean(top.sywyar.pixivdownload.quota.UserQuotaService.class);
+            var archives = applicationContext.getBean(top.sywyar.pixivdownload.archive.AdminArchiveService.class);
             try {
                 long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
                 while (List.of("pending", "creating").contains(archives.getArchive(token).getStatus())

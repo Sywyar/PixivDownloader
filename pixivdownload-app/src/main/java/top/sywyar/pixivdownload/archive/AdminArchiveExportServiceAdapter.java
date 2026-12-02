@@ -1,8 +1,8 @@
-package top.sywyar.pixivdownload.quota;
+package top.sywyar.pixivdownload.archive;
 
 import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRules;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
@@ -24,26 +24,26 @@ import java.nio.file.Path;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
 
 /**
- * 将核心归档导出端口适配到 quota owner 的既有 ZIP 任务实现。
+ * 将核心归档导出端口适配到 管理员 ZIP 任务实现。
  */
 @Component
-public class QuotaArchiveExportServiceAdapter implements ArchiveExportService {
+public class AdminArchiveExportServiceAdapter implements ArchiveExportService {
 
-    private final UserQuotaService userQuotaService;
-    private final MultiModeConfig multiModeSettings;
+    private final AdminArchiveService archiveService;
+    private final ArchiveConfig archiveConfig;
     private final CoreWorkDeletionService workDeletionService;
     private final PixivDatabase pixivDatabase;
     private final WorkAssetService workAssetService;
     private final NovelMetadataRepository novelMetadataRepository;
 
-    public QuotaArchiveExportServiceAdapter(UserQuotaService userQuotaService,
-                                            MultiModeConfig multiModeSettings,
+    public AdminArchiveExportServiceAdapter(AdminArchiveService archiveService,
+                                            ArchiveConfig archiveConfig,
                                             CoreWorkDeletionService workDeletionService,
                                             PixivDatabase pixivDatabase,
                                             NovelMetadataRepository novelMetadataRepository,
                                             WorkAssetService workAssetService) {
-        this.userQuotaService = userQuotaService;
-        this.multiModeSettings = multiModeSettings;
+        this.archiveService = archiveService;
+        this.archiveConfig = archiveConfig;
         this.workDeletionService = workDeletionService;
         this.pixivDatabase = pixivDatabase;
         this.novelMetadataRepository = novelMetadataRepository;
@@ -71,13 +71,13 @@ public class QuotaArchiveExportServiceAdapter implements ArchiveExportService {
         List<Long> deleteWorkIds = request.deleteAfterReady() == null
                 ? List.of() : request.deleteAfterReady().workIds().stream().filter(Objects::nonNull).distinct().toList();
 
-        String token = userQuotaService.queueAdminFileArchive(
+        String token = archiveService.queueAdminFileArchive(
                 request.entries(), request.exportType(), request.workCount(), deleteWorkIds.size(), deleteWorkType == null
                         ? null
                         : prepareDeletion(deleteWorkType, deleteWorkIds, request.entries()),
                 () -> deleteWorkType == null ? () -> {}
                         : top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquireAll(deleteWorkType, deleteWorkIds));
-        long expireSeconds = (long) multiModeSettings.getArchiveExpireMinutes() * 60;
+        long expireSeconds = (long) archiveConfig.getExpireMinutes() * 60;
         return new ArchiveExportResult(token, expireSeconds, request.workCount(), request.fileCount());
     }
 

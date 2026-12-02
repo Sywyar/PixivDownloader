@@ -96,10 +96,8 @@ class AuthFilterServletTest {
         AppLocaleResolver locale = mock(AppLocaleResolver.class);
         when(locale.resolveLocale(any())).thenReturn(Locale.ENGLISH);
         var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowed(anyString())).thenReturn(true);
         when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
         var limits = mock(RateLimitService.class);
-        when(limits.isAllowed(anyString())).thenReturn(true);
         when(limits.isAllowedForInvite(anyString())).thenReturn(true);
         var invites = mock(GuestInviteService.class);
         when(invites.resolveSession("invited")).thenReturn(Optional.of(new GuestInviteSession(

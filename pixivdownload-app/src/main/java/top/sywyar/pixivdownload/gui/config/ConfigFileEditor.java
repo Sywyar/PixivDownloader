@@ -164,9 +164,18 @@ public class ConfigFileEditor {
      * 批量删除活跃配置行，保留其它注释、空行和未知配置。
      */
     public void removeAll(Collection<String> keys) throws IOException {
+        Set<String> keySet = validatedKeySet(keys);
+        if (!keySet.isEmpty()) removeMatching(keySet::contains);
+    }
+
+    public void removeByPrefix(String prefix) throws IOException {
+        String safePrefix = requireSafeKey(prefix);
+        removeMatching(key -> key.startsWith(safePrefix));
+    }
+
+    private void removeMatching(java.util.function.Predicate<String> matches) throws IOException {
         synchronized (WRITE_LOCK) {
-            Set<String> keySet = validatedKeySet(keys);
-            if (keySet.isEmpty() || !Files.exists(configPath)) {
+            if (!Files.exists(configPath)) {
                 return;
             }
             List<String> lines = new ArrayList<>(readLines());
@@ -175,7 +184,7 @@ public class ConfigFileEditor {
             for (String line : lines) {
                 String trimmed = line.trim();
                 String key = keyFromLine(trimmed, false);
-                if (key != null && keySet.contains(key)) {
+                if (key != null && matches.test(key)) {
                     removed = true;
                 } else {
                     kept.add(line);

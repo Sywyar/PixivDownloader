@@ -201,7 +201,6 @@ class RouteAccessMirrorTest {
         assertOwnerPolicy("/index.html", "core", AccessPolicy.PUBLIC);
         assertOwnerPolicy("/api/navigation", "core", AccessPolicy.INVITED_GUEST);
         assertOwnerPolicy("/api/drilldowns", "core", AccessPolicy.INVITED_GUEST);
-        assertOwnerPolicy("/api/quota/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/archive/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/api/setup/**", "core", AccessPolicy.ADMIN);
         assertOwnerPolicy("/js/**", "core", AccessPolicy.ADMIN);

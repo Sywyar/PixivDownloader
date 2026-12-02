@@ -69,10 +69,10 @@ class DatabaseUnavailableBootContextTest {
                         .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
                 assertThatThrownBy(() -> context.getBean(top.sywyar.pixivdownload.maintenance.MaintenanceCoordinator.class).runManually())
                         .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-                assertThatThrownBy(() -> context.getBean(top.sywyar.pixivdownload.quota.UserQuotaService.class)
+                assertThatThrownBy(() -> context.getBean(top.sywyar.pixivdownload.archive.AdminArchiveService.class)
                         .triggerAdminArchive(java.util.List.of(archive.getParent())))
                         .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-                assertThat(context.getBean(top.sywyar.pixivdownload.quota.UserQuotaService.class).listAdminArchives()).isEmpty();
+                assertThat(context.getBean(top.sywyar.pixivdownload.archive.AdminArchiveService.class).listAdminArchives()).isEmpty();
                 assertThat(context.getBean(RecoveryModeService.class).decision().firstReason().orElseThrow().messageKey())
                         .isEqualTo("plugin.recovery.database-unavailable");
                 assertThat(archive).exists();

@@ -80,7 +80,6 @@ class SoloRouteAccessMatrixTest {
         when(invites.resolveSession("invite")).thenReturn(Optional.of(new GuestInviteSession(
                 1, "invite", true, true, true, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));
         var resources = mock(StaticResourceRateLimitService.class);
-        when(resources.isAllowed(any())).thenReturn(true);
         when(resources.isAllowedForInvite(any())).thenReturn(true);
         var limits = mock(RateLimitService.class);
         when(limits.isAllowedForInvite(any())).thenReturn(true);

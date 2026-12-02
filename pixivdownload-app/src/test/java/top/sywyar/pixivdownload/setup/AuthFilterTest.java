@@ -78,7 +78,6 @@ class AuthFilterTest {
                 localeResolver, appMessages, maintenanceProvider, guestInviteService, guiTokenProvider);
         request = new MockHttpServletRequest();
         response = new MockHttpServletResponse();
-        lenient().when(staticResourceRateLimitService.isAllowed(any())).thenReturn(true);
         lenient().when(maintenanceProvider.getIfAvailable()).thenReturn(null);
         lenient().when(guestInviteService.resolveSession(any())).thenReturn(Optional.empty());
     }
@@ -206,7 +205,10 @@ class AuthFilterTest {
         void shouldDispatchRateLimitedPageNavigationToErrorPage() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
-            when(staticResourceRateLimitService.isAllowed("203.0.113.10")).thenReturn(false);
+            when(guestInviteService.resolveSession("demo")).thenReturn(Optional.of(new GuestInviteSession(
+                    1L, "demo", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));
+            request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "demo"));
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:demo")).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -286,10 +288,10 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 静态资源 IP 限流 ==========
+    // ========== 静态资源邀请限流 ==========
 
     @Nested
-    @DisplayName("静态资源 IP 限流")
+    @DisplayName("静态资源邀请限流")
     class StaticResourceRateLimitTests {
 
         @ParameterizedTest
@@ -302,9 +304,11 @@ class AuthFilterTest {
                 "/vendor/fonts/fonts.css",
                 "/vendor/fontawesome/webfonts/fa-solid-900.woff2"
         })
-        @DisplayName("静态资源请求应先经过独立的 IP 限流")
-        void shouldCheckStaticResourceRateLimit(String path) throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
+        @DisplayName("匿名资源请求不建立限流计数")
+        void anonymousResourcesDoNotAllocateStaticRateCounters(String path) throws Exception {
+            if (path.equals("/pixiv-gallery.html") || path.startsWith("/js/") || path.startsWith("/vendor/fontawesome")) {
+                when(setupService.isSetupComplete()).thenReturn(true);
+            }
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -312,19 +316,18 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            if (path.equals("/pixiv-gallery.html") || path.startsWith("/vendor/fontawesome")) {
-                verifyNoInteractions(staticResourceRateLimitService);
-            } else {
-                verify(staticResourceRateLimitService).isAllowed("192.168.1.100");
-            }
+            verifyNoInteractions(staticResourceRateLimitService);
         }
 
         @Test
-        @DisplayName("静态资源超出 IP 限流时应返回 429 且不消耗多人模式 API 限额")
+        @DisplayName("受邀访客静态资源超限返回 429 且不消耗 API 额度")
         void shouldReturn429WhenStaticResourceRateLimitExceeded() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
-            when(staticResourceRateLimitService.isAllowed("203.0.113.10")).thenReturn(false);
+            when(guestInviteService.resolveSession("demo")).thenReturn(Optional.of(new GuestInviteSession(
+                    1L, "demo", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));
+            request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "demo"));
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:demo")).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -336,7 +339,7 @@ class AuthFilterTest {
             assertThat(response.getHeader("Retry-After")).isEqualTo("60");
             assertThat(response.getContentAsString()).isEqualTo("Too Many Requests");
             verify(filterChain, never()).doFilter(request, response);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
         }
 
         @ParameterizedTest
@@ -348,9 +351,8 @@ class AuthFilterTest {
                 "/vendor/fonts/fonts.css",
                 "/invite"
         })
-        @DisplayName("solo 模式未登录公开资源也应启用静态资源 IP 限流")
-        void shouldCheckStaticResourceRateLimitForSoloPublicResources(String path) throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
+        @DisplayName("匿名访问公开资源不建立 IP 计数")
+        void anonymousPublicResourcesDoNotAllocateStaticRateCounters(String path) throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -358,7 +360,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService).isAllowed("192.168.1.100");
+            verifyNoInteractions(staticResourceRateLimitService);
         }
 
         @ParameterizedTest
@@ -383,7 +385,6 @@ class AuthFilterTest {
             authFilter.doFilterInternal(request, response, filterChain);
 
             verify(staticResourceRateLimitService).isAllowedForInvite("invite:invite-code");
-            verify(staticResourceRateLimitService, never()).isAllowed("192.168.1.100");
             verify(filterChain).doFilter(request, response);
             verify(guestInviteService).recordHit(1L);
             verify(guestInviteService).resolveSession("invite-code");
@@ -417,16 +418,13 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             assertThat(response.getRedirectedUrl()).startsWith("/login.html?redirect=");
         }
 
         @Test
-        @DisplayName("multi 模式已登录管理员不应启用静态资源 IP 限流")
-        void shouldSkipStaticResourceRateLimitForAdminInMultiMode() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
+        @DisplayName("公开样式表不消耗邀请码限额")
+        void publicStylesheetDoesNotConsumeInviteQuota() throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -435,16 +433,14 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("solo 模式已登录管理员不应启用静态资源 IP 限流")
-        void shouldSkipStaticResourceRateLimitForAdminInSoloMode() throws Exception {
+        @DisplayName("已登录管理员不消耗邀请码限额")
+        void authenticatedAdminDoesNotConsumeInviteQuota() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
             when(setupService.isValidSession("valid-token")).thenReturn(true);
 
             request.setMethod("GET");
@@ -454,14 +450,13 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("setup 未完成时不应启用静态资源 IP 限流")
+        @DisplayName("setup 未完成时不应启用静态资源邀请限流")
         void shouldSkipStaticResourceRateLimitBeforeSetupComplete() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -469,12 +464,12 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("API 请求不应经过静态资源 IP 限流")
+        @DisplayName("API 请求不应经过静态资源邀请限流")
         void shouldNotCheckStaticResourceRateLimitForApiRequest() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
@@ -484,7 +479,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verifyNoInteractions(rateLimitService);
             assertThat(response.getStatus()).isEqualTo(401);
             verify(filterChain, never()).doFilter(request, response);
@@ -611,12 +606,11 @@ class AuthFilterTest {
 
         @ParameterizedTest
         @ValueSource(strings = {
-                "/api/quota/init",
                 "/api/archive/status/some-token",
                 "/api/archive/download/some-token"
         })
-        @DisplayName("配额和归档 API 拒绝匿名请求")
-        void requiresAdminForLegacyQuotaAndArchives(String path) throws Exception {
+        @DisplayName("管理员归档 API 拒绝匿名请求")
+        void requiresAdminForArchives(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             request.setMethod("GET");
@@ -631,12 +625,11 @@ class AuthFilterTest {
 
         @ParameterizedTest
         @ValueSource(strings = {
-                "/api/quota/init",
                 "/api/archive/status/some-token",
                 "/api/archive/download/some-token",
                 "/api/app/info"
         })
-        @DisplayName("Solo 模式下配额/归档路径不公开，无效 Session 应返回 401")
+        @DisplayName("归档和应用信息路径不公开，无效 Session 应返回 401")
         void shouldNotBePublicInSoloMode(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
@@ -1118,7 +1111,7 @@ class AuthFilterTest {
             authFilter.doFilterInternal(request, response, filterChain);
 
             assertThat(response.getStatus()).isEqualTo(404);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain, never()).doFilter(request, response);
         }
 
@@ -1250,7 +1243,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
@@ -1266,7 +1259,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain).doFilter(request, response);
         }
     }
@@ -2225,7 +2218,7 @@ class AuthFilterTest {
 
             assertThat(response.getStatus()).isEqualTo(404);
             verify(filterChain, never()).doFilter(request, response);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
         }
 
         @Test

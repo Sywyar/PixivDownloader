@@ -448,8 +448,7 @@ public class CorePlugin implements PixivFeaturePlugin {
                 // setup API 在尚未初始化或 multi 模式时走引导例外，已完成初始化的 solo 仍需会话。
                 WebRouteContribution.visitor("/api/setup/**"),
                 WebRouteContribution.visitor("/api/app/info").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("application.read", "permission.application.read"))),
-                WebRouteContribution.visitor("/api/quota/**"),
-                WebRouteContribution.visitor("/api/archive/**"),
+                WebRouteContribution.admin("/api/archive/**"),
                 WebRouteContribution.visitor("/api/migration/**"),
                 // ── GUI：本地 + token 双重校验（由 AuthFilter 内联分支执行；声明为纳入守卫与镜像）──────
                 WebRouteContribution.gui("/api/gui/**"),

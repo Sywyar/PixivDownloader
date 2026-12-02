@@ -79,7 +79,6 @@ class GuestRequestIdentityTest {
         invites = mock(GuestInviteService.class);
         when(invites.resolveSession(guest.code())).thenReturn(Optional.of(guest));
         var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowed(anyString())).thenReturn(true);
         when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
         var limits = mock(RateLimitService.class);
         when(limits.isAllowedForInvite(anyString())).thenReturn(true);

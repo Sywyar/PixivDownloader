@@ -448,16 +448,11 @@ public class AuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (shouldApplyStaticResourceRateLimit(req, path)) {
-            // 邀请访客按邀请码限流（两种模式均生效）；其余未登录流量按客户端 IP 限流。
-            boolean allowed = guestSession != null
-                    ? staticResourceRateLimitService.isAllowedForInvite("invite:" + guestSession.code())
-                    : staticResourceRateLimitService.isAllowed(req.getRemoteAddr());
-            if (!allowed) {
-                log.warn(messages.getForLog("static-resource.log.rate-limit.exceeded", req.getRemoteAddr(), path));
-                sendTextError(req, res, 429, "auth.too-many-requests", "Too Many Requests");
-                return;
-            }
+        if (guestSession != null && shouldApplyStaticResourceRateLimit(req, path)
+                && !staticResourceRateLimitService.isAllowedForInvite("invite:" + guestSession.code())) {
+            log.warn(messages.getForLog("static-resource.log.rate-limit.exceeded", req.getRemoteAddr(), path));
+            sendTextError(req, res, 429, "auth.too-many-requests", "Too Many Requests");
+            return;
         }
 
         if (isSetupOnlyStaticResource(path)

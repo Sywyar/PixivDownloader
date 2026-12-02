@@ -16,7 +16,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.download.InteractiveDownloadExecutionLane;
 import top.sywyar.pixivdownload.schedule.ScheduleHostConfiguration;
 
@@ -177,7 +177,7 @@ class AsyncConfigTest {
                 .withConfiguration(AutoConfigurations.of(TaskExecutionAutoConfiguration.class))
                 .withUserConfiguration(AsyncConfig.class)
                 .withBean(DownloadConfig.class)
-                .withBean(MultiModeConfig.class)
+                .withBean(ArchiveConfig.class)
                 .withBean(AsyncProbe.class)
                 .withBean(ObservationRegistry.class, () -> {
                     var registry = ObservationRegistry.create();
