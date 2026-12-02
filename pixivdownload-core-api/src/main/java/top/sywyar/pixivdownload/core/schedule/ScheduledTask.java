@@ -87,9 +87,9 @@ public record ScheduledTask(
      * 旧版兼容值。
      */
     public static final int LEGACY_STORAGE_VERSION = 0;
-    /**
-     * 当前使用的值。
-     */
+    /** 手动运行使用的独立正整数身份区间下界。 */
+    public static final long MANUAL_RUN_ID_FLOOR = 1L << 60;
+    /** 当前任务记录的存储版本。 */
     public static final int CURRENT_STORAGE_VERSION = 1;
 
     /**

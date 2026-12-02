@@ -86,7 +86,7 @@ public class ScheduledTaskStoreImpl implements ScheduledTaskStore {
         row.setNextRunTime(command.nextRunTime());
         row.setCreatedTime(command.createdTime());
         mapper.insert(row);
-        if (row.getId() == null || row.getId() <= 0) {
+        if (row.getId() == null || row.getId() <= 0 || row.getId() >= ScheduledTask.MANUAL_RUN_ID_FLOOR) {
             throw new IllegalStateException("scheduled task insert did not return a generated id");
         }
         return row.getId();

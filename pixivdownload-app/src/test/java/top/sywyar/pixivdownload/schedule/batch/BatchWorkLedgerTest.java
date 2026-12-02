@@ -24,7 +24,7 @@ class BatchWorkLedgerTest {
     @Test
     @DisplayName("重新开始保留成功与失败，重试只携失败作品的完整载荷")
     void retainsResultsAndRetriesFailuresOnly() {
-        var ledger = new BatchWorkLedger(json);
+        var ledger = new BatchWorkLedger(json, java.util.UUID.randomUUID(), org.mockito.Mockito.mock(PacketStore.class), item -> {});
         var run = ledger.begin(1);
         var good = work("good", "{\"value\":1}");
         var bad = work("bad", "{\"value\":2}");
@@ -49,7 +49,7 @@ class BatchWorkLedgerTest {
     @Test
     @DisplayName("累计超限拒绝新作品且不截断已接纳条目，已接纳作品仍可结算")
     void capacityRejectsBeforeAdmissionAndPreservesResults() {
-        var ledger = new BatchWorkLedger(json);
+        var ledger = new BatchWorkLedger(json, java.util.UUID.randomUUID(), org.mockito.Mockito.mock(PacketStore.class), item -> {});
         var run = ledger.begin(1);
         String payload = "{\"text\":\"" + "x".repeat(900_000) + "\"}";
         int accepted = 0;

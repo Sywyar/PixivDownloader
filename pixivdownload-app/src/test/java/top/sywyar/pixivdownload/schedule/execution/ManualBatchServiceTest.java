@@ -43,8 +43,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @DisplayName("独立手动批次的真实引擎与生命周期")
 class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
+    javax.sql.DataSource dataSource() {
+        return new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + directory.resolve("queue.db"));
+    }
+
     private record Fixture(ManualBatchService service, String token, AtomicInteger probes, ScheduledCredentialPolicy policy,
-                           ScheduleCapabilityRegistry registry, ScheduleCapabilityPublication workPublication) {}
+                           ScheduleCapabilityRegistry registry, ScheduleCapabilityPublication workPublication,
+                           top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary library,
+                           org.springframework.jdbc.core.JdbcTemplate jdbc) {}
 
     private Fixture service(ScheduledSourceExecutor source, ScheduledWorkExecutor work) {
         return service(source, work, false);
@@ -75,12 +82,167 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 bundle.credentialPolicies(), bundle.guards()));
         var workPublication = separateWorkOwner ? publishWork(registry, 1, work) : sourcePublication;
         var json = JsonMapper.builder().build();
+        var ds = dataSource();
+        var registrySchema = top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins();
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+        top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializer(jdbc, registrySchema.contributions(),
+                registrySchema.mergedSchema(), top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages(), event -> {}).initialize();
+        var store = new top.sywyar.pixivdownload.schedule.batch.PacketStore(
+                top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.main(ds), json);
+        var keys = mock(top.sywyar.pixivdownload.setup.ProgramKeyService.class, call ->
+                call.getMethod().getName().equals("backgroundIdentity") ? call.getArgument(0) : RETURNS_DEFAULTS.answer(call));
+        var library = mock(top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.class);
         var service = new ManualBatchService(registry, mock(ScheduledTaskStore.class), new ScheduleRunState(),
                 mock(TransactionTemplate.class), new ScheduleConfig(), new ScheduleWorkPersistenceCodec(json),
                 new ScheduleNetworkRouteResolver(mock(OutboundProxySettings.class)), new SyncTaskExecutor(),
-                new ScheduleWorkConcurrencyLimiter(), json, () -> true);
+                new ScheduleWorkConcurrencyLimiter(), store, library, keys, json, () -> true);
         service.start();
-        return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication);
+        service.queuePaused(false);
+        return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication, library, jdbc);
+    }
+
+    @Test
+    void queueFillsAcrossPacketsAndUsesTheirOwnDefinitionAndCredential() throws Exception {
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var identities = ConcurrentHashMap.<Long>newKeySet();
+        var active = new AtomicInteger();
+        var peak = new AtomicInteger();
+        var calls = new CopyOnWriteArrayList<String>();
+        var fixture = service(sourceExecutor(1, context -> {
+            var title = context.task().presentation().title();
+            context.workSink().submit(work(title));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> {
+            String title = context.task().presentation().title();
+            calls.add(title);
+            assertThat(context.task().definitionJson()).contains(title);
+            assertThat(new String(context.credential().copySecret())).isEqualTo("credential-" + title);
+            assertThat(identities.add(context.task().taskId())).isTrue();
+            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+            entered.countDown();
+            try { assertThat(release.await(10, TimeUnit.SECONDS)).isTrue(); }
+            catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            finally { active.decrementAndGet(); }
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        try {
+            service.queuePaused(true);
+            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(2, 0));
+            var ids = new java.util.ArrayList<java.util.UUID>();
+            for (var title : List.of("alpha", "bravo", "charlie")) {
+                ids.add(service.create(new ManualBatchService.Request(title, SOURCE, fixture.token(),
+                        JsonMapper.shared().writeValueAsString(java.util.Map.of("value", title)), null), "credential-" + title).id());
+            }
+            assertThat(service.queue(0, 2, null).packets()).extracting(ManualBatchService.View::id).containsExactlyElementsOf(ids.subList(0, 2));
+            assertThat(calls).isEmpty();
+            service.queuePaused(false);
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(calls).containsExactlyInAnyOrder("alpha", "bravo");
+            assertThat(service.get(ids.getLast()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            release.countDown();
+            awaitCompleted(service, ids.getLast());
+            for (var id : ids) awaitCompleted(service, id);
+            assertThat(peak).hasValue(2);
+            assertThat(calls.getLast()).isEqualTo("charlie");
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void onlyVerifiedSameAccountBecomesALibraryReference(boolean realAccount) throws Exception {
+        var observed = new CopyOnWriteArrayList<String>();
+        var fixture = service(sourceExecutor(1, context -> {
+            observed.add(new String(context.credential().copySecret()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("library-before"));
+        var rotated = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("library-after"));
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+        when(fixture.library().resolve(List.of("primary"))).thenReturn(rotated);
+        doAnswer(call -> {
+            ScheduledCredentialContext ctx = call.getArgument(0);
+            return ScheduledCredentialProbeResult.valid(realAccount ? "verified-42" : "scope-" + ctx.task().taskId());
+        }).when(fixture.policy()).probe(any());
+        try {
+            service.queuePaused(true);
+            var id = service.create(request(fixture.token()), "one-time-fixture").id();
+            var stored = fixture.jdbc().queryForMap("SELECT * FROM download_packets WHERE packet_id = ?", id.toString());
+            assertThat(stored.toString()).doesNotContain("one-time-fixture", "library-before", "library-after");
+            assertThat(stored.get("state_json").toString().contains("primary")).isEqualTo(realAccount);
+            service.stop();
+            service.start();
+            assertThat(service.queue(0, 10, null).paused()).isTrue();
+            if (realAccount) {
+                service.queuePaused(false);
+                awaitCompleted(service, id);
+                assertThat(observed).containsExactly("library-after");
+            } else {
+                assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.SUSPENDED);
+                assertThat(service.get(id).code()).isEqualTo("batch.credentials-required");
+                service.queuePaused(false);
+                assertThat(observed).isEmpty();
+                service.credentials(id, 0, "replacement-fixture");
+                service.resume(id, false);
+                awaitCompleted(service, id);
+                assertThat(observed).containsExactly("replacement-fixture");
+            }
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void controlsOneWorkAcrossRestartWithoutReplayingSiblingsOrDeletedWorks() throws Exception {
+        var reject = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var calls = new CopyOnWriteArrayList<String>();
+        var executor = spy(workExecutor(ctx -> ScheduledWorkResult.completed()));
+        doAnswer(call -> {
+            ScheduledWork value = call.getArgument(0);
+            calls.add(value.key().id());
+            if (reject.get()) throw new ScheduledExecutionException(ScheduledFailure.Category.NOT_FOUND, "fixture.missing");
+            return ScheduledWorkResult.completed();
+        }).when(executor).execute(any(), any());
+        var fixture = service(sourceExecutor(1, ctx -> {
+            for (String id : List.of("one", "two", "three")) ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), executor);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
+            when(fixture.library().enabledSelections()).thenReturn(List.of(
+                    new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+            when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
+            var packet = service.create(request(fixture.token()), "saved-fixture").id();
+            assertThat(awaitIdle(service).failed()).isEqualTo(3);
+            var path = "/api/download/batches/" + packet + "/items/";
+            java.util.function.Function<String,byte[]> body = id -> JsonMapper.shared().writeValueAsBytes(work(id).key());
+            mvc.perform(post(path + "pause").contentType("application/json").content(body.apply("two"))).andExpect(status().isOk());
+            mvc.perform(post(path + "cancel").contentType("application/json").content(body.apply("three"))).andExpect(status().isOk());
+            mvc.perform(post(path + "delete").contentType("application/json").content(body.apply("three"))).andExpect(status().isOk());
+            service.queuePaused(true);
+            mvc.perform(post(path + "retry").contentType("application/json").content(body.apply("one"))).andExpect(status().isOk());
+            service.stop();
+            service.start();
+            assertThat(service.items(packet,0,10).items()).extracting(ScheduleRunQueue.Item::status).containsExactly("pending", "held");
+            reject.set(false);
+            service.queuePaused(false);
+            assertThat(awaitIdle(service).completed()).isOne();
+            assertThat(calls).containsExactly("one","two","three","one");
+            mvc.perform(post(path + "resume").contentType("application/json").content(body.apply("two"))).andExpect(status().isOk());
+            awaitCompleted(service, packet);
+            assertThat(calls).containsExactly("one","two","three","one","two");
+            assertThat(service.get(packet).total()).isEqualTo(2);
+        } finally { service.stop(); }
+    }
+
+    private static void awaitCompleted(ManualBatchService service, java.util.UUID id) throws InterruptedException {
+        long expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < expires && List.of(ManualBatchService.State.QUEUED, ManualBatchService.State.RUNNING).contains(service.get(id).state()))
+            Thread.sleep(10);
+        assertThat(service.get(id).state()).as("Packet %s (%s)", id, service.get(id).code()).isEqualTo(ManualBatchService.State.COMPLETED);
     }
 
     private ScheduleCapabilityPublication publishWork(ScheduleCapabilityRegistry registry, long generation, ScheduledWorkExecutor work) {
@@ -128,7 +290,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                         .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST"))
                         .andExpect(jsonPath("$.field").value("/" + field)).andExpect(jsonPath("$.reason").value("type"));
             }
-            mvc.perform(get(base)).andExpect(status().isNoContent());
+            mvc.perform(get(base)).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+            mvc.perform(get(base + "/" + java.util.UUID.randomUUID()))
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("batch.not-found"));
             verify(source, never()).discover(any());
             var receipt = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(base).contentType("application/json")
                     .header("X-Acquisition-Credential", "fixture-secret").content(bytes))
@@ -148,7 +312,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.items[0].key.id").value("http-work"))
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("fixture-secret"))));
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(base).contentType("application/json").content(bytes))
-                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict());
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isAccepted());
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(base + "/" + done.id()))
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
         } finally { fixture.service().stop(); }
@@ -473,7 +637,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .content(json.writeValueAsBytes(body))).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST")).andExpect(jsonPath("$.field").value("/definition"))
                     .andExpect(jsonPath("$.reason").value("invalid_value")).andExpect(header().doesNotExist("Location"));
-            mvc.perform(get(base)).andExpect(status().isNoContent());
+            mvc.perform(get(base)).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
             assertThat(fixture.probes()).hasValue(0);
             verify(source, never()).discover(any());
             definition.put("valid", true);
@@ -503,10 +667,10 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var creating = CompletableFuture.supplyAsync(() -> service.create(command, null));
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(service.current()).isNull();
-            assertThatThrownBy(() -> service.create(command, null)).isInstanceOf(IllegalStateException.class)
-                    .hasMessage("batch.exists");
+            var second = CompletableFuture.supplyAsync(() -> service.create(command, null));
             release.countDown();
-            assertThat(creating.get(10, TimeUnit.SECONDS).id()).isEqualTo(awaitIdle(service).id());
+            assertThat(creating.get(10, TimeUnit.SECONDS).id()).isNotEqualTo(second.get(10, TimeUnit.SECONDS).id());
+            assertThat(service.queue(0, 10, null).total()).isEqualTo(2);
         } finally {
             release.countDown();
             service.stop();
@@ -537,7 +701,10 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(stopped.await(50, TimeUnit.MILLISECONDS)).isFalse();
             release.countDown();
             assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(service.get(accepted.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            service.start();
+            assertThat(service.queue(0, 10, null).paused()).isTrue();
+            assertThat(service.get(accepted.id()).state()).isEqualTo(ManualBatchService.State.SUSPENDED);
+            assertThat(service.get(accepted.id()).code()).isEqualTo("batch.credentials-required");
         } finally { release.countDown(); service.stop(); }
     }
 
@@ -770,7 +937,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var fixture = service(source, worker, true);
         var id = java.util.UUID.randomUUID();
         var denied = new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(id, java.util.Set.of());
-        var sourceOnly = new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(id, java.util.Set.of("fixture:batches.execute"));
+        var sourceOnly = new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(id, java.util.Set.of("core:batches.create", "fixture:batches.execute"));
         try {
             assertThatThrownBy(() -> fixture.service().create(request(fixture.token()), "fixture-secret", denied))
                     .isInstanceOf(top.sywyar.pixivdownload.i18n.LocalizedException.class);
@@ -787,7 +954,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(fixture.service().current(other)).isNull();
             assertThatThrownBy(() -> fixture.service().authorize(accepted.id(), other)).isInstanceOf(java.util.NoSuchElementException.class);
             var allowed = new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(id,
-                    java.util.Set.of("fixture:batches.execute", "other-work:batches.execute"));
+                    java.util.Set.of("core:batches.create", "fixture:batches.execute", "other-work:batches.execute"));
             fixture.service().resume(accepted.id(), false, allowed);
             var completed = awaitIdle(fixture.service());
             assertThat(completed.state()).isEqualTo(ManualBatchService.State.COMPLETED);

@@ -16,7 +16,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * 宿主进程内按作品类型共享的并发限制器。同一实例应作为宿主单例复用，使不同计划任务仍受同一
  * {@code workType} 容量约束；不同作品类型各自计数、互不占用彼此的许可。
  */
-public final class ScheduleWorkConcurrencyLimiter {
+public final class ScheduleWorkConcurrencyLimiter implements ScheduleWorkAdmission {
+    @Override
+    public Permit acquire(long taskId, String workType, int limit, ScheduledCancellation cancellation)
+            throws ScheduledExecutionException {
+        return acquire(workType, limit, cancellation);
+    }
+
 
     private static final long CANCELLATION_POLL_MILLIS = 50L;
 
@@ -71,6 +77,32 @@ public final class ScheduleWorkConcurrencyLimiter {
             }
             lock.unlock();
         }
+    }
+
+    public boolean available(String type, int limit) {
+        lock.lock();
+        try { return available(states.get(type), limit); }
+        finally { lock.unlock(); }
+    }
+
+    private static boolean available(TypeState state, int limit) {
+        return state == null || state.waiters == 0 && state.active < Math.min(limit, state.effectiveLimit());
+    }
+
+    /** Queue admission must never block while holding its own monitor. */
+    public Permit tryAcquire(String type, int limit) {
+        lock.lock();
+        try {
+            TypeState state = states.get(type);
+            if (!available(state, limit)) return null;
+            if (state == null) {
+                state = new TypeState();
+                states.put(type, state);
+            }
+            state.register(limit);
+            state.active++;
+            return new Permit(this, type, limit, state);
+        } finally { lock.unlock(); }
     }
 
     private void release(Permit permit) {
@@ -133,7 +165,7 @@ public final class ScheduleWorkConcurrencyLimiter {
     }
 
     /** 可用于 try-with-resources、允许跨线程关闭且重复关闭无副作用的并发许可。 */
-    public static final class Permit implements AutoCloseable {
+    public static final class Permit implements ScheduleWorkAdmission.Permit {
         private final ScheduleWorkConcurrencyLimiter owner;
         private final String workType;
         private final int limit;

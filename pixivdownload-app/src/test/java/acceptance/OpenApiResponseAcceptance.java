@@ -130,6 +130,11 @@ public class OpenApiResponseAcceptance {
             verifyContractBoundaries(client, request, base, spec);
             verifyConditionalRequests(spec);
             verifyArchiveNavigation(client, request, base, spec);
+            var queue = validatedGet(client, request, base, spec, "/api/download/batches");
+            if (!queue.required("paused").asBoolean() || !queue.required("packets").isArray())
+                throw new AssertionError("Expected a paused Packet queue at startup");
+            if (post(client, request, base, "/api/download/batches/queue/start", Map.of()).statusCode() != 204)
+                throw new AssertionError("Packet queue did not start");
             verifyProgramDenials(client, request, base, spec);
             for (String format : List.of("bmp", "png,bmp")) {
                 var invalid = client.send(request.copy().uri(base.resolve("/api/gallery/artworks?format=" + format)).GET().build(),

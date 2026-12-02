@@ -41,10 +41,12 @@ public class ScheduleHostConfiguration {
             ScheduleCapabilityAccess capabilities, ScheduledTaskStore store, ScheduleRunState runState,
             PlatformTransactionManager transactionManager, ScheduleConfig config, ScheduleWorkPersistenceCodec codec,
             ScheduleNetworkRouteResolver routes, @Qualifier("scheduleWorkTaskExecutor") TaskExecutor workers,
-            ScheduleWorkConcurrencyLimiter concurrency, ObjectMapper json,
+            ScheduleWorkConcurrencyLimiter concurrency, top.sywyar.pixivdownload.schedule.batch.PacketStore packets,
+            top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary library,
+            top.sywyar.pixivdownload.setup.ProgramKeyService programs, ObjectMapper json,
             top.sywyar.pixivdownload.core.database.DatabaseAvailability database) {
         return new top.sywyar.pixivdownload.schedule.batch.ManualBatchService(capabilities, store, runState,
-                new TransactionTemplate(transactionManager), config, codec, routes, workers, concurrency, json, database);
+                new TransactionTemplate(transactionManager), config, codec, routes, workers, concurrency, packets, library, programs, json, database);
     }
 
     @Bean

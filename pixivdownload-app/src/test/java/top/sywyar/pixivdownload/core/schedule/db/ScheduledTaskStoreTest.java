@@ -115,6 +115,17 @@ class ScheduledTaskStoreTest {
     }
 
     @Test
+    void importedHighIdsLeaveRoomForBothKindsOfRun() {
+        long imported = store.create(create("imported"));
+        jdbc.update("UPDATE scheduled_tasks SET id = ? WHERE id = ?", ScheduledTask.MANUAL_RUN_ID_FLOOR + 19, imported);
+        jdbc.update("UPDATE sqlite_sequence SET seq = ? WHERE name = 'scheduled_tasks'", ScheduledTask.MANUAL_RUN_ID_FLOOR + 19);
+        long next = store.create(create("ordinary"));
+        assertThat(next).isPositive().isLessThan(ScheduledTask.MANUAL_RUN_ID_FLOOR);
+        assertThat(mapper.findById(next).name()).isEqualTo("ordinary");
+        assertThat(mapper.findById(ScheduledTask.MANUAL_RUN_ID_FLOOR + 19).name()).isEqualTo("imported");
+    }
+
+    @Test
     @DisplayName("generated key 缺失时 create 失败并回滚已插入任务")
     void createRollsBackWhenGeneratedIdIsMissing() {
         ScheduledTaskStoreImpl missingIdStore = transactionalStore(missingGeneratedIdMapper());

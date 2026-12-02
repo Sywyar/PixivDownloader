@@ -188,6 +188,17 @@ public final class ProgramKeyService {
     void revoke(UUID id, long revision) throws IOException {
         store.revoke(id, revision); LOG.info("Program key revoked: id={}", id);
     }
+    /** Rechecks permissions granted to an already accepted background operation. */
+    public ProgramIdentity backgroundIdentity(ProgramIdentity submitted) throws IOException {
+        try {
+            var permissions = new HashSet<>(store.get(submitted.id()).policy().permissions());
+            permissions.retainAll(submitted.permissions());
+            return new ProgramIdentity(submitted.id(), permissions);
+        } catch (NoSuchElementException revoked) {
+            return new ProgramIdentity(submitted.id(), Set.of());
+        }
+    }
+
     ProgramIdentity authenticate(String secret, String address, boolean secure) throws IOException {
         var key = store.authenticate(secret, address, secure);
         return key == null ? null : new ProgramIdentity(key.id(), key.policy().permissions());

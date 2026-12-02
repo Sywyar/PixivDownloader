@@ -38,6 +38,61 @@ public class OveruseWarningService {
     static final long WINDOW_MS = 3_600_000L;
 
     private final PixivFetchService pixivFetchService;
+    private static final long CLEAN_TTL_MS = 15_000;
+    private static final int MAX_CLEAN = 64;
+    private final java.util.LinkedHashMap<Fingerprint, Long> clean = new java.util.LinkedHashMap<>();
+    private final Object[] locks = java.util.stream.IntStream.range(0, 16).mapToObj(i -> new Object()).toArray();
+    private record Fingerprint(String digest, top.sywyar.pixivdownload.config.OutboundProxyEndpoint proxy) {}
+
+    private Fingerprint fingerprint(String cookie) {
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            return new Fingerprint(java.util.HexFormat.of().formatHex(digest.digest(
+                    cookie.getBytes(java.nio.charset.StandardCharsets.UTF_8))), top.sywyar.pixivdownload.config.OutboundProxyOverride.current());
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** Subsequent checkpoints always re-read the inbox. A failure invalidates previous clean observations. */
+    public Result checkPacket(String cookie, Long ack, long now, boolean verified,
+                              top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint point) {
+        return packetObservation(cookie, ack, now, verified,
+                point == top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint.RUN_START,
+                point != top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint.RUN_FAILURE);
+    }
+
+    private Result packetObservation(String cookie, Long ack, long now, boolean strict, boolean reuse, boolean remember) {
+        if (cookie == null || cookie.isBlank()) return Result.cookieDead();
+        Fingerprint key = fingerprint(cookie);
+        synchronized (locks[Math.floorMod(key.hashCode(), locks.length)]) {
+            synchronized (clean) {
+                Long previous = clean.get(key);
+                if (reuse && previous != null && now >= previous && now - previous < CLEAN_TTL_MS) return Result.clean();
+                clean.remove(key);
+            }
+            // Never cache a lenient transport failure or an acknowledged warning as a verified clean inbox.
+            try {
+                Result observed = check(cookie, null, now, true);
+                if (observed.isClean() && remember) {
+                    synchronized (clean) {
+                        if (clean.size() >= MAX_CLEAN) clean.pollFirstEntry();
+                        clean.put(key, now);
+                    }
+                } else {
+                    synchronized (clean) { clean.clear(); }
+                }
+                return observed.isWarned() && ack != null && observed.modifiedAt() <= ack ? Result.clean() : observed;
+            } catch (top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {
+                synchronized (clean) { clean.clear(); }
+                throw unavailable;
+            } catch (CredentialProbeException failure) {
+                synchronized (clean) { clean.clear(); }
+                if (strict) throw failure;
+                log.debug("Packet inbox check unavailable: {}", failure.getClass().getSimpleName());
+                return Result.clean();
+            }
+        }
+    }
+
 
     /**
      * 读站内信并判定。
@@ -54,7 +109,8 @@ public class OveruseWarningService {
      * 绑定凭证前的主动探活。与运行期检查不同，瞬时网络或解析失败不能被当作凭证已验证成功。
      */
     public Result probe(String cookie, long now) {
-        return check(cookie, null, now, true);
+        return top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                ? packetObservation(cookie, null, now, true, true, true) : check(cookie, null, now, true);
     }
 
     /** 多候选运行时逐项检查，无法确认风险状态时保留失败。 */
@@ -82,6 +138,11 @@ public class OveruseWarningService {
             // （依赖型任务若 cookie 真死，发现阶段会再次失败并挂起）。
             log.debug("Overuse check transient error: {}", e.getClass().getSimpleName());
             return Result.clean();
+        }
+        if (strictProbe && top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                && (body == null || !(body.isArray() || body.path("message_threads").isArray()
+                || body.valueStream().anyMatch(JsonNode::isArray)))) {
+            throw new CredentialProbeException(new java.io.IOException("Missing Pixiv message threads"));
         }
         long ack = ackWarningTime == null ? 0L : ackWarningTime;
         long best = 0L;

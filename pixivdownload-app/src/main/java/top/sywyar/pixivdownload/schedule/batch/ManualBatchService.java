@@ -3,6 +3,9 @@ package top.sywyar.pixivdownload.schedule.batch;
 import top.sywyar.pixivdownload.common.InvalidPage;
 
 import top.sywyar.pixivdownload.setup.ProgramAccess;
+import top.sywyar.pixivdownload.setup.ProgramKeyService;
+import top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
 import top.sywyar.pixivdownload.plugin.api.contract.InputFieldException;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.context.SmartLifecycle;
@@ -30,7 +33,7 @@ import top.sywyar.pixivdownload.schedule.persistence.ScheduleWorkPersistenceCode
 import java.util.*;
 import top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity;
 
-/** 独立手动批次，只保留当前批次；不创建定时任务，不依赖浏览器保持连接。 */
+/** 持久化手动下载队列。每个 Packet 通过同一计划执行引擎取得插件租约和执行作品。 */
 public final class ManualBatchService implements SmartLifecycle, ManualBatchSubmission {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ManualBatchService.class);
     private final ScheduleCapabilityAccess capabilities;
@@ -41,26 +44,36 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     private final ScheduleWorkPersistenceCodec codec;
     private final ScheduleNetworkRouteResolver routes;
     private final TaskExecutor workers;
-    private final ScheduleWorkConcurrencyLimiter concurrency;
+    private final PacketAdmission admission;
+    private final PacketStore store;
+    private final AcquisitionCredentialLibrary library;
+    private final ProgramKeyService programKeys;
+    private final PacketProgress progress = new PacketProgress();
+    private final LinkedHashMap<UUID, Batch> packets = new LinkedHashMap<>();
+    private PacketStore.Settings settings = new PacketStore.Settings(3, 0);
+    private boolean paused = true;
+    private boolean loaded;
     private final ObjectMapper json;
     private final DatabaseAvailability database;
     private boolean running;
-    private boolean creating;
-    private Batch current;
+    private int creating;
 
     public ManualBatchService(ScheduleCapabilityAccess capabilities, ScheduledTaskStore schedules,
                               ScheduleRunState scheduledRuns, TransactionTemplate transactions, ScheduleConfig config,
                               ScheduleWorkPersistenceCodec codec, ScheduleNetworkRouteResolver routes, TaskExecutor workers,
-                              ScheduleWorkConcurrencyLimiter concurrency, ObjectMapper json, DatabaseAvailability database) {
+                              ScheduleWorkConcurrencyLimiter concurrency, PacketStore store, AcquisitionCredentialLibrary library, ProgramKeyService programKeys,
+                              ObjectMapper json, DatabaseAvailability database) {
         this.capabilities = capabilities; this.schedules = schedules; this.scheduledRuns = scheduledRuns;
         this.transactions = transactions; this.config = config; this.codec = codec; this.routes = routes;
-        this.workers = workers; this.concurrency = concurrency; this.json = json; this.database = database;
+        this.admission = new PacketAdmission(concurrency);
+        this.workers = workers; this.store = store; this.library = library; this.programKeys = programKeys;
+        this.json = json; this.database = database;
     }
 
     public record Request(String name, String sourceType, String activationToken, String definitionJson, String proxy) {
         @Override public String toString() { return "BatchRequest[redacted]"; }
     }
-    public enum State { RUNNING, PAUSING, CANCELLING, PAUSED, CANCELLED, COMPLETED, FAILED, SUSPENDED, RETRY_LATER }
+    public enum State { QUEUED, RUNNING, PAUSING, CANCELLING, PAUSED, CANCELLED, COMPLETED, FAILED, SUSPENDED, RETRY_LATER }
     public record View(UUID id, String name, String sourceType, State state,
                        @Schema(types = {"string", "null"}, examples = {"batch.work-failed", "batch.work.capacity-exceeded",
                                "schedule.error.source-publication-changed"}) String code,
@@ -69,6 +82,41 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                        @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable String field,
                        @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable String reason, int run,
                        long createdTime, int total, long completed, long skipped, long failed) {}
+    public record Queue(boolean paused, PacketStore.Settings settings, int offset, int total, List<View> packets) {}
+    public synchronized Queue queue(int offset, int limit, ProgramIdentity program) {
+        load();
+        InvalidPage.check(offset, limit, 200, null);
+        var visible = packets.values().stream().filter(batch -> program == null || program.id().equals(batch.programId)).toList();
+        return new Queue(paused, settings, Math.min(offset, visible.size()), visible.size(),
+                visible.stream().skip(offset).limit(limit).map(ManualBatchService::view).toList());
+    }
+
+    public synchronized void settings(PacketStore.Settings changed) {
+        load();
+        store.settings(changed);
+        settings = changed;
+        admission.settings(changed);
+        dispatch();
+        progress.changed(null, null, null, "settings");
+    }
+
+    public synchronized void queuePaused(boolean value) {
+        load();
+        paused = value;
+        if (value) {
+            for (Batch batch : packets.values()) {
+                if (batch.state != State.RUNNING) continue;
+                batch.queuedAfterDrain = true;
+                stop(batch, true);
+            }
+        } else dispatch();
+        progress.changed(null, null, null, value ? "paused" : "started");
+    }
+
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter events(String cursor, ProgramIdentity program) {
+        return progress.stream(cursor, program == null ? null : program.id());
+    }
+
     public record Items(int offset, int total, List<ScheduleRunQueue.Item> items) {}
     public record Resolve(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1") int expectedRun,
@@ -78,24 +126,76 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, pattern = "[A-Z][A-Z0-9_]{0,63}") String userAction,
             boolean rememberForRun) {}
 
-    public synchronized View credentials(UUID id, int expectedRun, String credential) {
-        Batch batch = require(id);
+    public View credentials(UUID id, int expectedRun, String credential) {
+        Batch batch;
+        Batch candidate;
+        long revision;
+        synchronized (this) {
+            batch = require(id);
+            requireIdleForBinding(batch, expectedRun);
+            var request = new Request(batch.request.name(), batch.request.sourceType(), batch.request.activationToken(),
+                    store.definition(id), batch.request.proxy());
+            candidate = new Batch(UUID.randomUUID(), batch.created, request, batch.originalProgram);
+            candidate.libraryIds = AcquisitionCredentialsFilter.selectedIds();
+            if (candidate.libraryIds.isEmpty()) candidate.secrets.addAll(credentialCandidates(credential));
+            candidate.policyId = batch.policyId;
+            candidate.owner = batch.owner;
+            candidate.packageId = batch.packageId;
+            candidate.schema = batch.schema;
+            candidate.version = batch.version;
+            candidate.restored = batch.restored;
+            revision = batch.credentialRevision;
+            creating++;
+        }
+        try {
+            candidate.checkForEcho(candidate.request);
+            if (!candidate.secrets.isEmpty() && candidate.owner != null) {
+                try {
+                    candidate.program = candidate.originalProgram == null ? null : programKeys.backgroundIdentity(candidate.originalProgram);
+                    requirePermission(candidate.program, "core", "batches.create");
+                    if (candidate.program == null || candidate.program.permits("core", "credentials.use")) {
+                        candidate.taskId = store.nextRunId();
+                        prepareDefinition(candidate);
+                        top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> matchLibrary(candidate));
+                    }
+                } catch (java.io.IOException | ScheduleSourcePublicationChangedException | ScheduleSourceUnavailableException
+                         | ScheduledExecutionException unavailable) {
+                    LOG.debug("Packet credential reference unavailable id={} type={}", id, unavailable.getClass().getSimpleName());
+                }
+            }
+            synchronized (this) {
+                if (require(id) != batch || revision != batch.credentialRevision) throw new IllegalStateException("batch.action-changed");
+                requireIdleForBinding(batch, expectedRun);
+                Runnable change = () -> {
+                    batch.clearCredentials();
+                    batch.libraryIds = candidate.libraryIds;
+                    batch.secrets.addAll(candidate.secrets);
+                    candidate.secrets.clear();
+                    batch.memoryMissing = false;
+                    if (batch.fixedAccount == null) { batch.policyId = null; batch.policyOwner = null; }
+                    if ("batch.credentials-required".equals(batch.code) || "batch.account-changed".equals(batch.code)) {
+                        batch.state = State.PAUSED;
+                        batch.code = null;
+                    }
+                    batch.credentialRevision++;
+                    persist(batch);
+                };
+                if (batch.policyId != null && !batch.memoryMissing && !"batch.account-changed".equals(batch.code)) {
+                    ScheduleCredentialService.withMutableBinding(capabilities, batch.policyId, batch.policyOwner,
+                            batch.request.sourceType(), candidate.request.definitionJson(), change);
+                } else change.run();
+                LOG.info("Manual batch credentials replaced id={} run={}", id, batch.run);
+                return view(batch);
+            }
+        } finally {
+            candidate.clearCredentials();
+            synchronized (this) { creating--; notifyAll(); }
+        }
+    }
+
+    private void requireIdleForBinding(Batch batch, int expectedRun) {
         if (!running || active(batch) || expectedRun != batch.run || batch.state == State.COMPLETED)
             throw new IllegalStateException("batch.not-idle");
-        Runnable replace = () -> {
-            var candidates = credentialCandidates(credential);
-            batch.clearCredentials();
-            batch.secrets.addAll(candidates);
-            batch.task = null;
-            batch.prepared = false;
-        };
-        if (batch.task != null && batch.task.credentialSecretReference() != null) {
-            ScheduleCredentialService.withMutableBinding(capabilities, batch.task, replace);
-        } else {
-            replace.run();
-        }
-        LOG.info("Manual batch credentials replaced id={} run={} present={}", id, batch.run, !batch.secrets.isEmpty());
-        return view(batch);
     }
 
     private static List<char[]> credentialCandidates(String credential) {
@@ -108,15 +208,18 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         if (active(batch) || request.expectedRun() != batch.run) throw new IllegalStateException("batch.not-idle");
         var key = new ScheduledWorkKey(request.workType(), request.workId());
         synchronized (batch) {
-            var row = batch.pending.get(key);
-            if (row == null || !Objects.equals(request.reasonCode(), row.reasonCode())
-                    || !json.readTree(row.reasonDetailJson()).path("requiresUserAction").asBoolean(false))
-                throw new IllegalStateException("batch.action-changed");
-            if (!row.acceptsUserAction(request.userAction())) throw new InputFieldException("/userAction", "invalid_value");
-            batch.pending.put(key, new ScheduledPendingWork(row.taskId(), row.workType(), row.workId(), row.payloadSchema(),
-                    row.payloadVersion(), row.payloadJson(), row.relationsJson(), row.presentationJson(), row.reasonCode(),
-                    json.writeValueAsString(Map.of("requiresUserAction", false, "userAction", request.userAction(), "rememberForRun", request.rememberForRun())),
-                    row.attempts(), row.firstSeenTime(), row.lastAttemptTime()));
+            batch.hydrate();
+            try {
+                var row = batch.pending.get(key);
+                if (row == null || !Objects.equals(request.reasonCode(), row.reasonCode())
+                        || !json.readTree(row.reasonDetailJson()).path("requiresUserAction").asBoolean(false))
+                    throw new IllegalStateException("batch.action-changed");
+                if (!row.acceptsUserAction(request.userAction())) throw new InputFieldException("/userAction", "invalid_value");
+                batch.upsertPendingWork(new ScheduledPendingWork(row.taskId(), row.workType(), row.workId(), row.payloadSchema(),
+                        row.payloadVersion(), row.payloadJson(), row.relationsJson(), row.presentationJson(), row.reasonCode(),
+                        json.writeValueAsString(Map.of("requiresUserAction", false, "userAction", request.userAction(), "rememberForRun", request.rememberForRun())),
+                        row.attempts(), row.firstSeenTime(), row.lastAttemptTime()));
+            } finally { batch.releaseLedger(); }
         }
         return view(batch);
     }
@@ -138,7 +241,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             throw new top.sywyar.pixivdownload.i18n.LocalizedException(org.springframework.http.HttpStatus.NOT_FOUND,
                     "batch.not-found", "Batch source not found");
         } catch (IllegalStateException busy) {
-            if (!"batch.exists".equals(busy.getMessage()) && !"batch.stopping".equals(busy.getMessage())) throw busy;
+            if (!"batch.capacity-exceeded".equals(busy.getMessage()) && !"batch.stopping".equals(busy.getMessage())) throw busy;
             throw new top.sywyar.pixivdownload.i18n.LocalizedException(org.springframework.http.HttpStatus.CONFLICT,
                     busy.getMessage(), "Batch unavailable");
         }
@@ -162,31 +265,88 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             throw new InputFieldException("/proxy", "invalid_value");
         synchronized (this) {
             if (!running) throw new IllegalStateException("batch.stopping");
-            if (current != null || creating) throw new IllegalStateException("batch.exists");
-            creating = true;
+            load();
+            if (packets.size() + creating >= PacketStore.MAX_PACKETS) throw new IllegalStateException("batch.capacity-exceeded");
+            creating++;
         }
         Batch batch = null;
         try {
             requireSource(request.sourceType(), program);
-            batch = new Batch(request, credential, program);
+            try { new ScheduleTaskDefinitionValidator(json).validateDefinitionJson(request.definitionJson()); }
+            catch (IllegalArgumentException invalid) { throw new InputFieldException("/definition", "invalid_value"); }
+            var ids = AcquisitionCredentialsFilter.selectedIds();
+            batch = new Batch(UUID.randomUUID(), System.currentTimeMillis(), request, program);
+            batch.taskId = store.nextRunId();
+            batch.libraryIds = ids;
+            if (ids.isEmpty()) batch.secrets.addAll(credentialCandidates(credential));
+            batch.checkForEcho(request);
+            if (top.sywyar.pixivdownload.plugin.api.schedule.security.ScheduledCredentialText.containsCredentialMaterial(request.name())
+                    || top.sywyar.pixivdownload.plugin.api.schedule.security.ScheduledCredentialText.containsCredentialMaterial(request.activationToken()))
+                throw new InputFieldException("/name", "invalid_value");
             try {
                 prepareDefinition(batch);
+                batch.checkText(json.writeValueAsString(batch.definition.presentation()));
+                batch.checkForEcho(new Request(request.name(), request.sourceType(), request.activationToken(),
+                        batch.definition.definitionJson(), request.proxy()));
+                Batch prepared = batch;
+                top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> matchLibrary(prepared));
             } catch (ScheduleSourceUnavailableException | ScheduleSourcePublicationChangedException | ScheduledExecutionException deferred) {
                 // Execution-time capability failures keep their existing asynchronous batch outcome.
             }
             synchronized (this) {
                 if (!running) throw new IllegalStateException("batch.stopping");
-                launch(batch, false);
-                current = batch;
+                batch.state = State.QUEUED;
+                batch.position = store.create(batch.header(), batch.owner == null ? request.definitionJson() : batch.definition.definitionJson(),
+                        batch.owner == null ? ScheduledTaskPresentation.empty() : batch.definition.presentation());
+                packets.put(batch.id, batch);
+                progress.changed(batch.id, batch.programId, null, "queued");
+                batch.releaseDefinition();
+                dispatch();
                 return view(batch);
             }
         } finally {
             synchronized (this) {
-                if (batch != null && current != batch) batch.clearCredentials();
-                creating = false;
+                if (batch != null && !packets.containsKey(batch.id)) batch.clearCredentials();
+                creating--;
                 notifyAll();
             }
         }
+    }
+
+    private void matchLibrary(Batch batch) {
+        if (batch.secrets.size() != 1 || batch.program != null && !batch.program.permits("core", "credentials.use")) return;
+        try {
+            var choices = library.enabledSelections();
+            if (choices.isEmpty()) return;
+            batch.hydrate();
+            try (var submitted = batch.engine.prepareCredentialBinding(batch.task(null, null, null, null), batch.request.activationToken())) {
+                String account = verifiedAccount(submitted.probe(new String(batch.secrets.getFirst())));
+                if (account == null) return;
+                // Task-local fallback keys cannot compare equal across the two distinct identities.
+                long comparisonId = store.nextRunId();
+                try (var reference = batch.engine.prepareCredentialBinding(batch.task(comparisonId, null, null, null, null),
+                        batch.request.activationToken())) {
+                    var results = reference.probeCandidates(choices.stream().map(choice -> choice.credentials().primary()).toList());
+                    for (int i = 0; i < results.size(); i++) {
+                        if (!account.equals(verifiedAccount(results.get(i)))) continue;
+                        batch.libraryIds = List.of(choices.get(i).id());
+                        batch.clearCredentials();
+                        return;
+                    }
+                }
+            }
+        } catch (java.io.IOException | ScheduleDefinitionException | ScheduleExecutorUnavailableException
+                 | ScheduleSourcePublicationChangedException | ScheduleSourceUnavailableException | ScheduledExecutionException unavailable) {
+            LOG.debug("Packet credential comparison unavailable id={} type={}", batch.id, unavailable.getClass().getSimpleName());
+        } finally {
+            batch.releaseLedger();
+        }
+    }
+
+    private static String verifiedAccount(top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialBindResult result) {
+        return result.probeResult().status() == ScheduledCredentialProbeResult.Status.VALID
+                && result.postBindResult().decision().action() == ScheduledGuardDecision.Action.CONTINUE
+                ? result.probeResult().accountKey() : null;
     }
 
     private void requireSource(String sourceType, ProgramIdentity program) {
@@ -208,36 +368,104 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     public synchronized View current(ProgramIdentity program) {
-        return current == null || program != null && !program.id().equals(current.programId) ? null : view(current);
+        load();
+        return packets.reversed().values().stream().filter(batch -> program == null || program.id().equals(batch.programId))
+                .findFirst().map(ManualBatchService::view).orElse(null);
     }
 
-    public synchronized View current() { return current == null ? null : view(current); }
+    public synchronized View current() { return current(null); }
     public synchronized View get(UUID id) { return view(require(id)); }
     public synchronized Items items(UUID id, int offset, int limit) {
         InvalidPage.check(offset, limit, 200, null);
-        return require(id).ledger.page(offset, limit);
+        var batch = require(id);
+        return new Items(Math.min(offset, batch.counts().total()), batch.counts().total(),
+                store.items(id, offset, limit));
     }
 
     public synchronized boolean cancelWork(UUID id, ScheduledWorkKey key) {
         Batch batch = require(id);
         synchronized (batch) {
-            if (!batch.ledger.cancelWork(key)) return false;
-            batch.pending.remove(key);
+            batch.hydrate();
+            if (!batch.ledger.cancelWork(key)) { if (!active(batch)) batch.releaseLedger(); return false; }
+            batch.deletePendingWork(batch.taskId, key.workType(), key.id());
+            if (!active(batch)) batch.releaseLedger();
             return true;
         }
     }
 
+    public enum ItemAction { PAUSE, CANCEL, RESUME, RETRY, DELETE }
+
+    public synchronized View item(UUID id, ScheduledWorkKey key, ItemAction action, ProgramIdentity program) {
+        authorize(id, program);
+        Batch batch = require(id);
+        if (!active(batch) && batch.taskId == 0) batch.taskId = store.nextRunId();
+        synchronized (batch) {
+            batch.hydrate();
+            try {
+                var entry = batch.ledger.item(key);
+                if (entry == null || "removed".equals(entry.status())) throw new NoSuchElementException("batch.not-found");
+                var status = entry.status();
+                switch (action) {
+                    case PAUSE, CANCEL -> {
+                        boolean changed = action == ItemAction.PAUSE ? batch.ledger.pauseWork(key) : batch.ledger.cancelWork(key);
+                        if (!changed) throw new IllegalStateException("batch.action-changed");
+                        if (action == ItemAction.CANCEL) batch.deletePendingWork(batch.taskId, key.workType(), key.id());
+                    }
+                    case DELETE -> {
+                        if (active(batch)) throw new IllegalStateException("batch.not-idle");
+                        batch.ledger.status(key, "removed");
+                        batch.deletePendingWork(batch.taskId, key.workType(), key.id());
+                    }
+                    case RETRY, RESUME -> {
+                        if (active(batch) || !running) throw new IllegalStateException("batch.not-idle");
+                        if (batch.memoryMissing) throw new IllegalStateException("batch.credentials-required");
+                        requireSource(batch.request.sourceType(), program);
+                        if (!Set.of("failed", "paused", "held", "cancelled", "pending").contains(status))
+                            throw new IllegalStateException("batch.action-changed");
+                        if (!batch.selectedOnly || batch.state != State.QUEUED) {
+                            store.clearSelection(id);
+                            batch.selected.clear();
+                        }
+                        var previous = batch.pending.get(key);
+                        var row = codec.toPendingWork(batch.taskId, batch.ledger.work(key),
+                                previous == null ? BatchWorkLedger.DISCOVERY_INCOMPLETE : previous.reasonCode(),
+                                previous == null ? "{}" : previous.reasonDetailJson(), 0,
+                                previous == null ? batch.created : previous.firstSeenTime(), null);
+                        batch.upsertPendingWork(row);
+                        store.select(id, key);
+                        batch.selected.add(key);
+                        batch.ledger.status(key, ScheduleRunQueue.STATUS_PENDING);
+                        batch.selectedOnly = true;
+                        batch.retryOnly = true;
+                        if (program != null) batch.originalProgram = program;
+                        batch.state = State.QUEUED;
+                        persist(batch);
+                    }
+                }
+            } finally { if (!active(batch)) batch.releaseLedger(); }
+        }
+        dispatch();
+        return view(batch);
+    }
+
     public synchronized View stop(UUID id, boolean pause) {
         Batch batch = require(id);
+        batch.queuedAfterDrain = false;
+        return stop(batch, pause);
+    }
+
+    private View stop(Batch batch, boolean pause) {
         if (!active(batch)) {
-            if (!pause && batch.state != State.COMPLETED) {
-                batch.state = State.CANCELLED;
+            if (batch.state != State.COMPLETED) {
+                batch.state = pause ? State.PAUSED : State.CANCELLED;
                 batch.retryAfterMillis = null;
+                persist(batch);
             }
             return view(batch);
         }
         batch.state = pause ? State.PAUSING : State.CANCELLING;
-        batch.runs.requestCancel(1);
+        batch.runs.requestCancel(batch.taskId);
+        persist(batch);
         return view(batch);
     }
 
@@ -250,27 +478,52 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         Batch batch = require(id);
         if (!running || active(batch) || batch.state == State.COMPLETED) throw new IllegalStateException("batch.not-idle");
         requireSource(batch.request.sourceType(), program);
-        batch.program = program;
+        if (batch.memoryMissing) throw new IllegalStateException("batch.credentials-required");
         if (failedOnly) {
-            synchronized (batch) {
-                var retry = batch.ledger.retryRows(1, codec, batch.pending);
+            batch.hydrate();
+            try {
+                var retry = batch.ledger.retryRows(batch.taskId, codec, batch.pending);
                 if (retry.isEmpty()) throw new IllegalStateException("batch.no-failed-work");
-                batch.pending.clear();
                 retry.forEach(batch::upsertPendingWork);
-            }
+            } finally { batch.releaseLedger(); }
         }
-        launch(batch, failedOnly);
+        if (program != null) batch.originalProgram = program;
+        batch.selectedOnly = false;
+        batch.retryOnly = failedOnly;
+        batch.state = State.QUEUED;
+        persist(batch);
+        dispatch();
         return view(batch);
     }
 
     public synchronized void delete(UUID id) {
         Batch batch = require(id);
         if (active(batch)) throw new IllegalStateException("batch.not-idle");
+        store.delete(id);
         batch.clearCredentials();
-        current = null;
+        packets.remove(id);
+        progress.changed(id, batch.programId, null, "deleted");
+    }
+
+    private void dispatch() {
+        if (paused || !running) return;
+        int slots = settings.concurrency() - (int) packets.values().stream().filter(ManualBatchService::active).count();
+        for (Batch batch : packets.values()) {
+            if (slots <= 0) break;
+            if (batch.state != State.QUEUED) continue;
+            launch(batch, batch.retryOnly);
+            slots--;
+        }
+    }
+
+    private void persist(Batch batch) {
+        store.save(batch.header());
+        progress.changed(batch.id, batch.programId, null, batch.state.name());
     }
 
     private void launch(Batch batch, boolean pendingOnly) {
+        if (batch.run > 0 || batch.taskId == 0) batch.taskId = store.nextRunId();
+        batch.hydrate();
         batch.state = State.RUNNING;
         batch.code = null;
         batch.retryAfterMillis = null;
@@ -279,12 +532,17 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         batch.reason = null;
         batch.ledger.resetCapacityFailure();
         batch.run++;
-        var claim = batch.runs.tryMarkRunning(1);
+        var claim = batch.runs.tryMarkRunning(batch.taskId);
         if (claim == null) throw new IllegalStateException("batch.not-idle");
-        var thread = Thread.ofPlatform().name("manual-batch-" + batch.id).unstarted(() -> execute(batch, claim, pendingOnly));
-        try { thread.start(); }
+        admission.register(batch.position, batch.taskId);
+        var thread = Thread.ofVirtual().name("manual-batch-" + batch.id).unstarted(() ->
+                top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> execute(batch, claim, pendingOnly)));
+        try { persist(batch); thread.start(); }
         catch (RuntimeException failure) {
+            admission.finish(batch.position, batch.taskId);
             batch.runs.clear(claim); batch.state = State.FAILED; batch.code = "batch.dispatch-failed";
+            batch.releaseLedger();
+            paused = true;
             throw failure;
         }
         LOG.info("Manual batch accepted id={} run={} retryOnly={}", batch.id, batch.run, pendingOnly);
@@ -298,9 +556,13 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         State result = State.COMPLETED;
         long started = System.nanoTime();
         try {
-            if (batch.runs.isCancelRequested(1)) throw ScheduledExecutionException.cancelled();
-            if (!batch.prepared) prepare(batch);
-            if (batch.runs.isCancelRequested(1)) throw ScheduledExecutionException.cancelled();
+            if (batch.runs.isCancelRequested(batch.taskId)) throw ScheduledExecutionException.cancelled();
+            batch.program = batch.originalProgram == null ? null : programKeys.backgroundIdentity(batch.originalProgram);
+            requirePermission(batch.program, "core", "batches.create");
+            requireSource(batch.request.sourceType(), batch.program);
+            if (!batch.libraryIds.isEmpty()) requirePermission(batch.program, "core", "credentials.use");
+            prepare(batch);
+            if (batch.runs.isCancelRequested(batch.taskId)) throw ScheduledExecutionException.cancelled();
             if (!pendingOnly) batch.discoveryComplete = false;
             var execution = batch.engine.executeBatch(batch.task, batch.request.activationToken(), pendingOnly,
                     decision -> suspendAccount(batch, decision));
@@ -338,31 +600,47 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             LOG.warn("Manual batch failed id={} run={} type={}", batch.id, batch.run, failure.getClass().getSimpleName());
         } finally {
             synchronized (this) {
-                synchronized (batch) { batch.ledger.pauseUndispatched(1, codec, batch.pending); }
-                if (result == State.COMPLETED) {
-                    var counts = batch.ledger.counts();
-                    if (counts.failed() > counts.undispatched()) {
-                        result = State.FAILED; code = "batch.work-failed";
-                    } else if (counts.completed() + counts.skipped() < counts.total() || !batch.discoveryComplete) {
-                        result = State.PAUSED; code = BatchWorkLedger.DISCOVERY_INCOMPLETE;
+                try {
+                    synchronized (batch) { batch.ledger.pauseUndispatched(batch.taskId, codec, batch.pending); }
+                    if (result == State.COMPLETED) {
+                        var counts = batch.ledger.counts();
+                        if (counts.failed() > counts.undispatched()) {
+                            result = State.FAILED; code = "batch.work-failed";
+                        } else if (counts.completed() + counts.skipped() < counts.total() || !batch.discoveryComplete) {
+                            result = State.PAUSED; code = BatchWorkLedger.DISCOVERY_INCOMPLETE;
+                        }
                     }
+                    if (batch.state == State.PAUSING) result = batch.queuedAfterDrain ? State.QUEUED : State.PAUSED;
+                    batch.queuedAfterDrain = false;
+                    if (batch.state == State.CANCELLING) result = State.CANCELLED;
+                    if (batch.ledger.capacityExceeded()) code = "batch.work.capacity-exceeded";
+                    batch.state = result; batch.code = code;
+                    batch.retryAfterMillis = result == State.RETRY_LATER ? retryAfterMillis : null;
+                    if (invalidInput != null && "schedule.error.definition-invalid".equals(code)) {
+                        batch.field = invalidInput.field();
+                        batch.reason = invalidInput.reason();
+                    }
+                    batch.programPermission = "auth.program.forbidden".equals(code) ? missingPermission : null;
+                    if (result == State.COMPLETED) batch.clearCredentials();
+                    persist(batch);
+                    View view = view(batch);
+                    LOG.info("Manual batch finished id={} run={} state={} code={} total={} completed={} skipped={} failed={} elapsedMs={}",
+                            batch.id, batch.run, result, code, view.total(), view.completed(), view.skipped(), view.failed(),
+                            (System.nanoTime() - started) / 1_000_000);
+                } catch (RuntimeException persistenceFailure) {
+                    paused = true;
+                    batch.state = State.FAILED;
+                    batch.code = "batch.operation-failed";
+                    LOG.error("Could not persist Packet result id={} run={} type={}", batch.id, batch.run,
+                            persistenceFailure.getClass().getSimpleName());
+                } finally {
+                    batch.releaseLedger();
+                    batch.releaseDefinition();
+                    admission.finish(batch.position, batch.taskId);
+                    batch.runs.clear(claim);
+                    notifyAll();
                 }
-                if (batch.state == State.PAUSING) result = State.PAUSED;
-                else if (batch.state == State.CANCELLING) result = State.CANCELLED;
-                if (batch.ledger.capacityExceeded()) code = "batch.work.capacity-exceeded";
-                batch.state = result; batch.code = code;
-                batch.retryAfterMillis = result == State.RETRY_LATER ? retryAfterMillis : null;
-                if (invalidInput != null && "schedule.error.definition-invalid".equals(code)) {
-                    batch.field = invalidInput.field();
-                    batch.reason = invalidInput.reason();
-                }
-                batch.programPermission = "auth.program.forbidden".equals(code) ? missingPermission : null;
-                batch.runs.clear(claim);
-                View view = view(batch);
-                LOG.info("Manual batch finished id={} run={} state={} code={} total={} completed={} skipped={} failed={} elapsedMs={}",
-                        batch.id, batch.run, result, code, view.total(), view.completed(), view.skipped(), view.failed(),
-                        (System.nanoTime() - started) / 1_000_000);
-                notifyAll();
+                dispatch();
             }
         }
     }
@@ -373,23 +651,40 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         try (var planning = capabilities.prepareSource(batch.request.sourceType()).orElseThrow(
                 () -> new ScheduleSourceUnavailableException(batch.request.sourceType()))) {
             requirePermission(batch.program, planning.owner().featurePluginId(), "batches.execute");
-            if (!batch.request.activationToken().equals(planning.activationToken()))
+            if (!batch.restored && !batch.request.activationToken().equals(planning.activationToken()))
                 throw new ScheduleSourcePublicationChangedException(batch.request.sourceType());
             if (!capabilities.activate(planning)) throw new ScheduleSourceUnavailableException(batch.request.sourceType());
             var descriptor = planning.descriptor().orElseThrow(() -> new ScheduleSourceUnavailableException(batch.request.sourceType()));
             var source = planning.sourceExecutor().orElseThrow(() -> new ScheduleSourceUnavailableException(batch.request.sourceType()));
-            var draft = new ScheduledTaskDraft(1, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion(),
+            if (batch.restored) {
+                if (!Objects.equals(batch.owner, planning.owner().featurePluginId())
+                        || !Objects.equals(batch.packageId, planning.owner().packageId())
+                        || !Objects.equals(batch.schema, descriptor.definitionSchema()) || batch.version != descriptor.definitionVersion())
+                    throw new ScheduleSourcePublicationChangedException(batch.request.sourceType());
+                batch.request = new Request(batch.request.name(), batch.request.sourceType(), planning.activationToken(),
+                        batch.request.definitionJson(), batch.request.proxy());
+                batch.restored = false;
+            }
+            var draft = new ScheduledTaskDraft(batch.taskId, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion(),
                     batch.request.definitionJson(), new ScheduledTaskPresentation(batch.request.name(), null, Map.of()));
             var validator = new ScheduleTaskDefinitionValidator(json);
-            validator.validatePrepared(draft.toDefinition(), 1, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion());
+            validator.validatePrepared(draft.toDefinition(), batch.taskId, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion());
+            if (batch.owner != null && batch.position > 0) {
+                batch.definition = new ScheduledTaskDefinition(batch.taskId, batch.request.sourceType(), batch.schema, batch.version,
+                        batch.request.definitionJson(), store.presentation(batch.id));
+                return;
+            }
             if (descriptor.inputSchemaJson() != null)
                 BatchDefinitionSchema.validate(json, descriptor.inputSchemaJson(), draft.definitionJson());
             planning.cancellation().throwIfCancellationRequested();
-            batch.definition = validator.validatePrepared(source.prepare(draft), 1, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion());
+            batch.definition = validator.validatePrepared(top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> source.prepare(draft)), batch.taskId, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion());
             var plan = source.plan(batch.definition);
             ScheduleExecutionPlanGate.validate(descriptor, plan);
             planning.cancellation().throwIfCancellationRequested();
             batch.owner = planning.owner().featurePluginId();
+            batch.packageId = planning.owner().packageId();
+            batch.schema = descriptor.definitionSchema();
+            batch.version = descriptor.definitionVersion();
         } catch (ScheduledExecutionException failure) {
             if (failure.category() != ScheduledFailure.Category.INVALID_DEFINITION
                     && failure.category() != ScheduledFailure.Category.PAYLOAD_UNSUPPORTED) throw failure;
@@ -402,13 +697,24 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     private void prepare(Batch batch) throws Exception {
-        if (batch.owner == null) prepareDefinition(batch);
+        if (batch.request.definitionJson() == null) batch.loadDefinition();
+        if (batch.definition == null || batch.definition.taskId() != batch.taskId) prepareDefinition(batch);
+        if (!batch.libraryIds.isEmpty()) {
+            batch.clearCredentials();
+            try { batch.secrets.addAll(library.resolve(batch.libraryIds).copySecrets()); }
+            catch (java.io.IOException | top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {
+                throw new ScheduleExecutionControlException(ScheduledGuardDecision.Action.SUSPEND_CREDENTIAL,
+                        "batch.credentials-required", 0, null);
+            }
+        }
         var unbound = batch.task(null, null, null, null);
         if (batch.secrets.isEmpty()) {
+            if (batch.fixedAccount != null) throw new ScheduleExecutionControlException(ScheduledGuardDecision.Action.SUSPEND_CREDENTIAL,
+                    "batch.account-changed", 0, null);
             batch.task = unbound;
         } else {
             try (var binding = batch.engine.prepareCredentialBinding(unbound, batch.request.activationToken())) {
-                if (batch.runs.isCancelRequested(1)) throw ScheduledExecutionException.cancelled();
+                if (batch.runs.isCancelRequested(batch.taskId)) throw ScheduledExecutionException.cancelled();
                 List<String> candidates = batch.secrets.stream().map(String::new).toList();
                 var results = binding.probeCandidates(candidates);
                 for (var bound : results) {
@@ -421,6 +727,13 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                 }
                 batch.accounts = results.stream().map(value -> value.probeResult().accountKey()).toList();
                 var first = results.getFirst();
+                var account = first.probeResult().accountKey();
+                if (batch.fixedAccount != null && (!batch.fixedAccount.equals(account)
+                        || !binding.policyId().equals(batch.policyId) || !binding.policyOwnerPluginId().equals(batch.policyOwner)))
+                    throw new ScheduleExecutionControlException(ScheduledGuardDecision.Action.SUSPEND_CREDENTIAL, "batch.account-changed", 0, null);
+                batch.policyOwner = binding.policyOwnerPluginId();
+                batch.policyId = binding.policyId();
+                if (binding.isBindingFixed()) batch.fixedAccount = account;
                 batch.task = batch.task(binding.policyOwnerPluginId(), binding.policyId(), first.probeResult().accountKey(), first.initialPolicyStateJson());
                 // 探活已确认账号，即使绑定后的策略立即挂起，仍须保护这次绑定。
                 for (var bound : results) {
@@ -431,7 +744,6 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                 }
             }
         }
-        batch.prepared = true;
     }
 
     private void suspendAccount(Batch batch, ScheduleExecutionControlException decision) {
@@ -452,17 +764,57 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     private Batch require(UUID id) {
-        if (current == null || !current.id.equals(id)) throw new NoSuchElementException("batch.not-found");
-        return current;
+        load();
+        Batch batch = packets.get(id);
+        if (batch == null) throw new NoSuchElementException("batch.not-found");
+        return batch;
     }
-    private static boolean active(Batch batch) { return batch.runs.get(1) != null; }
+    private static boolean active(Batch batch) { return batch.runs.get(batch.taskId) != null; }
     private static View view(Batch batch) {
-        var counts = batch.ledger.counts();
+        var counts = batch.counts();
         return new View(batch.id, batch.request.name(), batch.request.sourceType(), batch.state, batch.code, batch.retryAfterMillis, batch.programPermission, batch.field, batch.reason, batch.run, batch.created,
                 counts.total(), counts.completed(), counts.skipped(), counts.failed());
     }
 
-    @Override public synchronized void start() { running = true; }
+    private void load() {
+        if (loaded) return;
+        database.requireAvailable();
+        settings = store.settings();
+        admission.settings(settings);
+        store.recover();
+        for (var entry : store.headers()) {
+            var h = entry.header();
+            var request = new Request(h.name(), h.sourceType(), h.activationToken(), null, h.proxy());
+            Batch b = new Batch(h.id(), h.created(), request,
+                    h.programId() == null ? null : new ProgramIdentity(h.programId(), h.grants()));
+            b.position = entry.position();
+            b.policyOwner = h.policyOwner(); b.policyId = h.policyId(); b.fixedAccount = h.fixedAccount();
+            b.retryOnly = h.retryOnly(); b.selectedOnly = h.selectedOnly();
+            b.run = h.run(); b.owner = h.owner(); b.packageId = h.packageId(); b.schema = h.schema(); b.version = h.version();
+            b.libraryIds = h.libraryIds(); b.discoveryComplete = h.discoveryComplete();
+            b.state = switch (h.state()) {
+                case RUNNING -> State.QUEUED;
+                case PAUSING -> h.queuedAfterDrain() ? State.QUEUED : State.PAUSED;
+                case CANCELLING -> State.CANCELLED;
+                default -> h.state();
+            };
+            b.code = h.code(); b.retryAfterMillis = h.retryAfterMillis(); b.programPermission = h.permission();
+            b.field = h.field(); b.reason = h.reason(); b.restored = true;
+            b.memoryMissing = h.memoryCredential() && b.state != State.COMPLETED;
+            if (b.memoryMissing && b.state != State.CANCELLED) { b.state = State.SUSPENDED; b.code = "batch.credentials-required"; }
+            b.storedCounts = BatchWorkLedger.storedCounts(store.counts(b.id));
+            packets.put(b.id, b);
+            store.save(b.header());
+        }
+        loaded = true;
+    }
+
+    @Override public synchronized void start() {
+        running = true;
+        paused = true;
+        progress.start();
+        if (database.available()) load();
+    }
     @Override public synchronized boolean isRunning() { return running; }
     @Override public int getPhase() { return Integer.MAX_VALUE; }
     @Override public void stop(Runnable callback) { stop(); callback.run(); }
@@ -470,30 +822,45 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         boolean interrupted = false;
         synchronized (this) {
             running = false;
-            if (current != null && active(current)) stop(current.id, false);
-            while (creating || current != null && active(current)) {
+            paused = true;
+            for (Batch batch : packets.values()) {
+                if (batch.state != State.RUNNING) continue;
+                batch.queuedAfterDrain = true;
+                stop(batch, true);
+            }
+            while (creating > 0 || packets.values().stream().anyMatch(ManualBatchService::active)) {
                 try { wait(); } catch (InterruptedException failure) { interrupted = true; }
             }
-            if (current != null) current.clearCredentials();
+            progress.stop();
+            packets.values().forEach(Batch::clearCredentials);
+            packets.clear();
+            loaded = false;
         }
         if (interrupted) Thread.currentThread().interrupt();
     }
 
     private final class Batch implements ScheduledWorkStore {
-        final UUID id = UUID.randomUUID();
-        final long created = System.currentTimeMillis();
-        final Request request;
+        final UUID id;
+        final long created;
+        ProgramIdentity originalProgram;
+        Request request;
         final UUID programId;
         ProgramIdentity program;
         final ScheduleRunState runs = new ScheduleRunState();
-        final BatchWorkLedger ledger = new BatchWorkLedger(json);
+        BatchWorkLedger ledger;
+        BatchWorkLedger.Counts storedCounts = new BatchWorkLedger.Counts(0, 0, 0, 0, 0);
+        long position, taskId, credentialRevision;
+        String schema, packageId, policyOwner, policyId, fixedAccount;
+        int version;
+        boolean restored, queuedAfterDrain, retryOnly, memoryMissing, selectedOnly;
+        final Set<ScheduledWorkKey> selected = new HashSet<>();
+        List<String> libraryIds = List.of();
         final Map<ScheduledWorkKey, ScheduledPendingWork> pending = new LinkedHashMap<>();
         final List<char[]> secrets;
-        final ScheduleExecutionEngine engine;
+        ScheduleExecutionEngine engine;
         List<String> accounts = List.of();
         ScheduledTaskDefinition definition;
         ScheduledTask task;
-        boolean prepared;
         boolean discoveryComplete;
         String owner;
         State state;
@@ -504,24 +871,97 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         String reason;
         int run;
 
-        Batch(Request request, String credential, ProgramIdentity program) {
+        Batch(UUID id, long created, Request request, ProgramIdentity program) {
+            this.id = id; this.created = created; this.originalProgram = program;
             this.request = request;
             this.program = program;
             this.programId = program == null ? null : program.id();
-            this.secrets = new ArrayList<>(credentialCandidates(credential));
-            this.engine = new ScheduleExecutionEngine(this, capabilities, runs, ledger, config, codec, routes, workers, concurrency, json, database,
+            this.secrets = new ArrayList<>();
+        }
+
+        void hydrate() {
+            if (ledger != null) return;
+            if (taskId == 0) taskId = store.nextRunId();
+            ledger = new BatchWorkLedger(json, id, store,
+                    item -> progress.changed(id, programId, item.key(), item.status()));
+            for (int offset = 0; position > 0; offset += 100) {
+                var rows = store.works(id, offset, 100);
+                if (rows.isEmpty()) break;
+                for (var row : rows) {
+                    if (row.selected()) selected.add(row.work().key());
+                    ledger.restore(row);
+                    if (row.pending() != null && ("held".equals(row.item().status()) || !ledger.get(taskId).alreadyResolved(row.work().key())))
+                        pending.put(row.work().key(), row.pending());
+                    else if (ScheduleRunQueue.STATUS_PENDING.equals(row.item().status()))
+                        pending.put(row.work().key(), codec.toPendingWork(taskId, row.work(), BatchWorkLedger.DISCOVERY_INCOMPLETE,
+                                "{}", 0, created, null));
+                }
+            }
+            engine = new ScheduleExecutionEngine(this, capabilities, runs, ledger, config, codec, routes, workers, admission, json, database,
                     owner -> this.program == null || this.program.permits(owner, "batches.execute"));
         }
+
+        BatchWorkLedger.Counts counts() { return ledger == null ? storedCounts : ledger.counts(); }
+
+        void releaseLedger() {
+            if (ledger == null) return;
+            storedCounts = ledger.counts();
+            ledger = null; engine = null;
+            pending.clear();
+            selected.clear();
+        }
+
+        void loadDefinition() {
+            request = new Request(request.name(), request.sourceType(), request.activationToken(), store.definition(id), request.proxy());
+        }
+
+        void releaseDefinition() {
+            definition = null;
+            task = null;
+            request = new Request(request.name(), request.sourceType(), request.activationToken(), null, request.proxy());
+            if (!libraryIds.isEmpty()) clearCredentials();
+        }
+
+        void checkText(String text) {
+            if (top.sywyar.pixivdownload.plugin.api.schedule.security.ScheduledCredentialText.containsCredentialMaterial(text)
+                    || ScheduleCredentialMaterial.echoesInPacket(json, secrets, text))
+                throw new InputFieldException("/definition", "invalid_value");
+        }
+
+        void checkForEcho(Request input) {
+            if (secrets.stream().anyMatch(secret -> input.definitionJson().contains(new String(secret)))
+                    || ScheduleCredentialMaterial.echoesInPacket(json, secrets, input.definitionJson(), input.activationToken(),
+                    input.sourceType(), input.name(), input.proxy()))
+                throw new InputFieldException("/definition", "invalid_value");
+        }
+
+        PacketStore.Header header() {
+            return new PacketStore.Header(id, request.name(), request.sourceType(), request.activationToken(), request.proxy(),
+                    programId, originalProgram == null ? Set.of() : originalProgram.permissions(), created, run, owner, packageId,
+                    schema, version, state, code, retryAfterMillis, programPermission, field, reason, libraryIds,
+                    memoryMissing || libraryIds.isEmpty() && !secrets.isEmpty(), discoveryComplete, policyOwner, policyId, fixedAccount, retryOnly, selectedOnly, queuedAfterDrain);
+        }
         ScheduledTask task(String policyOwner, String policy, String account, String policyState) {
-            return new ScheduledTask(1L, request.name(), false, definition.sourceType(), owner, definition.definitionSchema(), definition.definitionVersion(),
+            return task(taskId, policyOwner, policy, account, policyState);
+        }
+        ScheduledTask task(long identity, String policyOwner, String policy, String account, String policyState) {
+            return new ScheduledTask(identity, request.name(), false, definition.sourceType(), owner, definition.definitionSchema(), definition.definitionVersion(),
                     definition.definitionJson(), json.writeValueAsString(definition.presentation()), null, null, null, request.proxy(), null, null,
                     null, null, null, ScheduledTask.CURRENT_STORAGE_VERSION, null, null, ScheduleLastOutcome.NEVER, null, null,
                     null, null, null, 0, policyOwner, policy, account, policyState, policy == null ? null : id.toString(), created);
         }
         synchronized void clearCredentials() { secrets.forEach(value -> Arrays.fill(value, '\0')); secrets.clear(); accounts = List.of(); }
-        @Override public synchronized int upsertPendingWork(ScheduledPendingWork row) { pending.put(new ScheduledWorkKey(row.workType(), row.workId()), row); return 1; }
-        @Override public synchronized List<ScheduledPendingWork> listPendingWork(long id) { return List.copyOf(pending.values()); }
-        @Override public synchronized int deletePendingWork(long id, String type, String key) { return pending.remove(new ScheduledWorkKey(type, key)) == null ? 0 : 1; }
+        @Override public synchronized int upsertPendingWork(ScheduledPendingWork row) { var key = new ScheduledWorkKey(row.workType(), row.workId());
+            store.pending(id, key, row); pending.put(key, row); return 1; }
+        @Override public synchronized List<ScheduledPendingWork> listPendingWork(long id) { return pending.values().stream()
+                .filter(row -> !ledger.get(taskId).workCancelled(new ScheduledWorkKey(row.workType(), row.workId())))
+                .filter(row -> !selectedOnly || selected.contains(new ScheduledWorkKey(row.workType(), row.workId()))).map(row ->
+                new ScheduledPendingWork(taskId, row.workType(), row.workId(), row.payloadSchema(), row.payloadVersion(),
+                        row.payloadJson(), row.relationsJson(), row.presentationJson(), row.reasonCode(), row.reasonDetailJson(),
+                        row.attempts(), row.firstSeenTime(), row.lastAttemptTime())).toList(); }
+        @Override public synchronized int deletePendingWork(long id, String type, String key) { var work = new ScheduledWorkKey(type, key);
+            if (!pending.containsKey(work)) return 0;
+            store.pending(this.id, work, null); pending.remove(work); return 1; }
         @Override public synchronized List<ScheduledCredentialValue> findCredentialCandidates(long id, String owner, String policy) {
             if (task == null || !Objects.equals(owner, task.credentialPolicyOwnerPluginId()) || !Objects.equals(policy, task.credentialPolicyId())) return List.of();
             List<ScheduledCredentialValue> values = new ArrayList<>();

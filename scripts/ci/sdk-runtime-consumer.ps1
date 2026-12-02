@@ -162,10 +162,11 @@ try {
             $batch = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/download/batches" -WebSession $login `
                 -Headers @{Origin=$baseUrl} -ContentType 'application/json' -Body ($packet | ConvertTo-Json -Depth 4) -TimeoutSec 10
             $batchUrl = "$baseUrl/api/download/batches/$($batch.id)"
+            Invoke-RestMethod -Method Post -Uri "$baseUrl/api/download/batches/queue/start" -WebSession $login -Headers @{Origin=$baseUrl} -TimeoutSec 10 | Out-Null
             $batchDeadline = [DateTime]::UtcNow.AddSeconds(30)
             do {
                 $progress = Invoke-RestMethod -Uri $batchUrl -WebSession $login -TimeoutSec 10
-                if ($progress.state -ne 'RUNNING') { break }
+                if ($progress.state -notin @('QUEUED', 'RUNNING')) { break }
                 Start-Sleep -Milliseconds 100
             } while ([DateTime]::UtcNow -lt $batchDeadline)
             $items = Invoke-RestMethod -Uri "$batchUrl/items" -WebSession $login -TimeoutSec 10

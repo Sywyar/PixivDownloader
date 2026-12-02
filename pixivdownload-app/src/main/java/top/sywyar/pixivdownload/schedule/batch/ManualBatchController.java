@@ -36,6 +36,8 @@ import java.util.UUID;
 @HttpApiGroup("core-batch")
 @RestController
 @RequestMapping("/api/download/batches")
+@ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+@KnownErrorCodes(status = "503", value = "DATABASE_UNAVAILABLE")
 public final class ManualBatchController {
     private static final int BODY_LIMIT = 8 * 1024 * 1024;
     private final ManualBatchService service;
@@ -70,7 +72,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.exists", "batch.stopping"})
+    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping"})
     @KnownErrorCodes(status = "500", value = {"batch.operation-failed", "error.io"})
     @PostMapping(consumes = "application/json")
     public ResponseEntity<ManualBatchService.View> create(HttpServletRequest request) throws IOException {
@@ -84,10 +86,42 @@ public final class ManualBatchController {
                 .cacheControl(CacheControl.noStore()).body(batch);
     }
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @GetMapping public ResponseEntity<ManualBatchService.Queue> current(
+            @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit, HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.queue(offset, limit, ProgramAccess.identity(request).orElse(null)));
+    }
+
     @ApiResponse(responseCode = "204", content = @Content)
-    @GetMapping public ResponseEntity<ManualBatchService.View> current(HttpServletRequest request) {
-        var view = service.current(ProgramAccess.identity(request).orElse(null));
-        return view == null ? ResponseEntity.noContent().build() : ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(view);
+    @PostMapping("/queue/start") public ResponseEntity<Void> startQueue() {
+        service.queuePaused(false);
+        return ResponseEntity.noContent().build();
+    }
+
+    @ApiResponse(responseCode = "204", content = @Content)
+    @PostMapping("/queue/pause") public ResponseEntity<Void> pauseQueue() {
+        service.queuePaused(true);
+        return ResponseEntity.noContent().build();
+    }
+
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = PacketStore.Settings.class)))
+    @ApiResponse(responseCode = "204", content = @Content)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @PutMapping(value = "/queue/settings", consumes = "application/json")
+    public ResponseEntity<Void> settings(HttpServletRequest request) throws IOException {
+        service.settings(ToolApiRequests.read(request, PacketStore.Settings.class, 16 * 1024));
+        return ResponseEntity.noContent().build();
+    }
+
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "text/event-stream", schema = @Schema(type = "string")))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = "batch.stream-capacity")
+    @GetMapping(value = "/events", produces = "text/event-stream")
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter events(
+            @RequestHeader(value = "Last-Event-ID", required = false) String cursor, HttpServletRequest request) {
+        return service.events(cursor, ProgramAccess.identity(request).orElse(null));
     }
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
@@ -137,7 +171,7 @@ public final class ManualBatchController {
     @PostMapping("/{id}/retry") public ManualBatchService.View retry(@PathVariable UUID id, HttpServletRequest request) {
         authorize(id, request); return service.resume(id, true, ProgramAccess.identity(request).orElse(null));
     }
-    public record Credentials(@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1") int expectedRun) {}
+    public record Credentials(@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "0") int expectedRun) {}
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = Credentials.class)))
     @Parameter(name = AcquisitionCredentialResolver.HEADER_NAME, in = ParameterIn.HEADER,
@@ -179,6 +213,25 @@ public final class ManualBatchController {
     @KnownErrorCodes(status = "409", value = "batch.not-idle")
     @DeleteMapping("/{id}") public ResponseEntity<Void> delete(@PathVariable UUID id, HttpServletRequest request) { authorize(id, request); service.delete(id); return ResponseEntity.noContent().build(); }
 
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey.class)))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.action-changed", "batch.credentials-required"})
+    @PostMapping(value = "/{id}/items/{action}", consumes = "application/json")
+    public ManualBatchService.View item(@PathVariable UUID id,
+            @Parameter(schema = @Schema(allowableValues = {"pause", "resume", "retry", "cancel", "delete"})) @PathVariable String action,
+            HttpServletRequest request) throws IOException {
+        authorize(id, request);
+        var work = ToolApiRequests.readStrictStrings(request, top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey.class, 16 * 1024);
+        return service.item(id, work, ManualBatchService.ItemAction.valueOf(action.toUpperCase(Locale.ROOT)),
+                ProgramAccess.identity(request).orElse(null));
+    }
+
     private void authorize(UUID id, HttpServletRequest request) {
         service.authorize(id, ProgramAccess.identity(request).orElse(null));
     }
@@ -194,7 +247,7 @@ public final class ManualBatchController {
         if (failure instanceof InputFieldException invalid)
             return ResponseEntity.badRequest().body(new RequestFieldError(ToolApiRequests.INVALID_TOOL_REQUEST,
                     messages.get(locale, "tools.api.invalid-request", BODY_LIMIT), invalid.field(), invalid.reason()));
-        return requests.invalid(failure, locale, path.endsWith("/credentials") || path.endsWith("/resolve") ? 16 * 1024 : BODY_LIMIT);
+        return requests.invalid(failure, locale, path.endsWith("/batches") ? BODY_LIMIT : 16 * 1024);
     }
     @ExceptionHandler(ScheduleManagementException.class)
     public ResponseEntity<ApiErrorResponse> credentialPolicyError(ScheduleManagementException failure, Locale locale) {
@@ -205,6 +258,9 @@ public final class ManualBatchController {
 
     @ExceptionHandler({IllegalStateException.class, NoSuchElementException.class})
     public ResponseEntity<ApiErrorResponse> rejected(RuntimeException failure, Locale locale) {
+        if (failure instanceof top.sywyar.pixivdownload.core.database.DatabaseUnavailableException)
+            return ResponseEntity.status(503).body(ApiErrorResponse.of("DATABASE_UNAVAILABLE",
+                    messages.get(locale, "plugin.recovery.database-unavailable")));
         String code = failure.getMessage();
         boolean known = code != null && code.matches("batch\\.[a-z.-]{1,80}");
         if (!known) code = "batch.operation-failed";

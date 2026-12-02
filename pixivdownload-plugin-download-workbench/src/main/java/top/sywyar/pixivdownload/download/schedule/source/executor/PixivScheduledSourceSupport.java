@@ -112,6 +112,16 @@ public final class PixivScheduledSourceSupport {
                 draft.sourceType(),
                 draft.definitionJson());
         parseDefinition(definition, draft.sourceType());
+        if (top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()) {
+            var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(definition.definitionJson());
+            if (root.path("download") instanceof tools.jackson.databind.node.ObjectNode download
+                    && (download.has("concurrent") || download.has("intervalMs"))) {
+                download.remove("concurrent");
+                download.remove("intervalMs");
+                return new ScheduledTaskDefinition(definition.taskId(), definition.sourceType(), definition.definitionSchema(),
+                        definition.definitionVersion(), root.toString(), definition.presentation());
+            }
+        }
         return definition;
     }
 

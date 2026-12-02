@@ -68,7 +68,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
     private final Map<String, Long> executorPublicationIds;
     private final ScheduleRunQueue.Run runQueue;
     private final TaskExecutor taskExecutor;
-    private final ScheduleWorkConcurrencyLimiter concurrencyLimiter;
+    private final ScheduleWorkAdmission concurrencyLimiter;
     private final BlockingQueue<Future<Completion>> completions = new LinkedBlockingQueue<>();
     private final int maxInFlight;
     private final Map<String, Integer> maxInFlightByType;
@@ -107,7 +107,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             Map<String, Long> executorPublicationIds,
             ScheduleRunQueue.Run runQueue,
             TaskExecutor taskExecutor,
-            ScheduleWorkConcurrencyLimiter concurrencyLimiter,
+            ScheduleWorkAdmission concurrencyLimiter,
             int maxInFlight,
             Map<String, Integer> maxInFlightByType,
             int pendingMaxAttempts,
@@ -302,7 +302,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             return;
         }
         String workType = work.key().workType();
-        while (inFlight >= maxInFlight
+        while ((inFlight > 0 && !completions.isEmpty()) || inFlight >= maxInFlight
                 || inFlightByType.get(workType) >= maxInFlightByType.get(workType)) {
             awaitOne();
             throwTerminalFailure();
@@ -313,9 +313,9 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         Integer previousTypeCount = inFlightByType.get(workType);
         Integer nextTypeCount = previousTypeCount + 1;
         MutableStatistics typeStatistics = statistics.get(workType);
-        ScheduleWorkConcurrencyLimiter.Permit concurrencyPermit =
+        ScheduleWorkAdmission.Permit concurrencyPermit =
                 concurrencyLimiter.acquire(
-                        workType, maxInFlightByType.get(workType), cancellation);
+                        taskId, workType, maxInFlightByType.get(workType), cancellation);
         TrackedWorkFuture future = null;
         boolean registered = false;
         typeStatistics.attempted++;

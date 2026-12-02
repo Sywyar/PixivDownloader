@@ -66,7 +66,7 @@ public final class ScheduleExecutionEngine {
     private final ScheduleWorkPersistenceCodec persistenceCodec;
     private final ScheduleNetworkRouteResolver routeResolver;
     private final TaskExecutor workTaskExecutor;
-    private final ScheduleWorkConcurrencyLimiter workConcurrencyLimiter;
+    private final ScheduleWorkAdmission workConcurrencyLimiter;
     private final ObjectMapper objectMapper;
     private final ScheduleCredentialSupport credentialSupport;
     private final java.util.function.Predicate<String> ownerAllowed;
@@ -109,7 +109,7 @@ public final class ScheduleExecutionEngine {
             ScheduleWorkPersistenceCodec persistenceCodec,
             ScheduleNetworkRouteResolver routeResolver,
             TaskExecutor workTaskExecutor,
-            ScheduleWorkConcurrencyLimiter workConcurrencyLimiter,
+            ScheduleWorkAdmission workConcurrencyLimiter,
             ObjectMapper objectMapper, top.sywyar.pixivdownload.core.database.DatabaseAvailability database,
             java.util.function.Predicate<String> ownerAllowed) {
         this.ownerAllowed = Objects.requireNonNull(ownerAllowed, "ownerAllowed");
@@ -326,8 +326,9 @@ public final class ScheduleExecutionEngine {
             ScheduledCancellation cancellation = () -> !database.available() || leaseCancellation.isCancellationRequested()
                     || runState.isCancelRequested(task.id());
             cancellation.throwIfCancellationRequested();
+            int runParallelism = workConcurrencyLimiter.parallelism(plan.maxInFlight());
             Map<String, Integer> workConcurrencyLimits = resolveWorkConcurrencyLimits(
-                    execution.workExecutors(), plan.maxInFlight());
+                    execution.workExecutors(), runParallelism);
             List<ScheduledPendingWork> pendingRows = validatePending(task, execution);
             ScheduledNetworkRoute route = resolveRoute(task, plan);
 
@@ -366,9 +367,9 @@ public final class ScheduleExecutionEngine {
                             execution.workExecutorPublicationIds(),
                             queue,
                             workTaskExecutor, workConcurrencyLimiter,
-                            plan.maxInFlight(), workConcurrencyLimits,
+                            runParallelism, workConcurrencyLimits,
                             config.getPendingMaxAttempts(),
-                            config.getAuthFailureCircuitBreaker(), plan.politeDelayMillis(),
+                            config.getAuthFailureCircuitBreaker(), workConcurrencyLimiter.interval(plan.politeDelayMillis()),
                             attempted -> {
                                 if (guardInvoker.hasBatchGuardAt(attempted)) {
                                     coordinatorRef.get().drain();

@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
 
 /** 单个手动批次的完整作品账本，在派发前检查容量，跨轮保留发现顺序和已完成作品的归属。 */
 final class BatchWorkLedger extends ScheduleRunQueue {
@@ -18,7 +20,12 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     static final long MAX_BYTES = 64L * 1024 * 1024;
     private final LedgerRun run;
 
-    BatchWorkLedger(ObjectMapper json) { run = new LedgerRun(json); }
+    BatchWorkLedger(ObjectMapper json, UUID id, PacketStore store, Consumer<Item> changed) {
+        run = new LedgerRun(json, id, store, changed);
+    }
+    void restore(PacketStore.WorkRow row) { run.restore(row); }
+    ScheduledWork work(ScheduledWorkKey key) { synchronized (run) { return run.works.get(key); } }
+    Item item(ScheduledWorkKey key) { synchronized (run) { return run.items.get(key); } }
     @Override public Run begin(long taskId) { return run; }
     @Override public Run get(long taskId) { return run; }
 
@@ -26,7 +33,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         return run.retryRows(taskId, codec, pending);
     }
 
-    boolean cancelWork(ScheduledWorkKey key) { return run.cancelWork(key); }
+    boolean cancelWork(ScheduledWorkKey key) { return run.stopWork(key, false); }
+    boolean pauseWork(ScheduledWorkKey key) { return run.stopWork(key, true); }
+    void status(ScheduledWorkKey key, String status) { run.mark(key, status, null); }
 
     boolean capacityExceeded() { return run.capacityExceeded; }
     void resetCapacityFailure() { run.capacityExceeded = false; }
@@ -35,6 +44,12 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         run.pauseUndispatched(taskId, codec, pending);
     }
     record Counts(int total, long completed, long skipped, long failed, long undispatched) {}
+    static Counts storedCounts(Map<String, Long> counts) {
+        return new Counts(Math.toIntExact(counts.values().stream().mapToLong(Long::longValue).sum() - counts.getOrDefault("removed", 0L)),
+                counts.getOrDefault(STATUS_DOWNLOADED, 0L), counts.getOrDefault(STATUS_SKIPPED_DOWNLOADED, 0L)
+                + counts.getOrDefault(STATUS_SKIPPED_FILTER, 0L) + counts.getOrDefault(STATUS_CANCELLED, 0L),
+                counts.getOrDefault(STATUS_FAILED, 0L) + counts.getOrDefault(STATUS_PAUSED, 0L), 0);
+    }
     Counts counts() { return run.counts(); }
     ManualBatchService.Items page(int offset, int limit) { return run.page(offset, limit); }
 
@@ -42,10 +57,52 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         private final ObjectMapper json;
         private final Map<ScheduledWorkKey, ScheduledWork> works = new LinkedHashMap<>();
         private final Map<ScheduledWorkKey, Item> items = new LinkedHashMap<>();
+        private final UUID id;
+        private final PacketStore store;
+        private final Consumer<Item> changed;
+        private int completed, skipped, failed, undispatched, removed;
         private long bytes;
         private volatile boolean capacityExceeded;
 
-        LedgerRun(ObjectMapper json) { super(System.currentTimeMillis()); this.json = json; }
+        LedgerRun(ObjectMapper json, UUID id, PacketStore store, Consumer<Item> changed) {
+            super(System.currentTimeMillis());
+            this.json = json;
+            this.id = id;
+            this.store = store;
+            this.changed = changed;
+        }
+
+        synchronized void restore(PacketStore.WorkRow row) {
+            works.put(row.work().key(), row.work());
+            items.put(row.work().key(), row.item());
+            bytes += 2L * json.writeValueAsBytes(row.work()).length + ScheduledWorkResult.MAX_ATTRIBUTE_TOTAL_BYTES + 1024;
+            count(row.item(), 1);
+        }
+
+        private void count(Item item, int delta) {
+            switch (item.status()) {
+                case STATUS_DOWNLOADED -> completed += delta;
+                case STATUS_SKIPPED_DOWNLOADED, STATUS_SKIPPED_FILTER, STATUS_CANCELLED -> skipped += delta;
+                case STATUS_FAILED, STATUS_PAUSED -> {
+                    failed += delta;
+                    if (DISCOVERY_INCOMPLETE.equals(item.message())) undispatched += delta;
+                }
+                case "removed" -> removed += delta;
+                default -> { }
+            }
+        }
+
+        private void publish(Item item) {
+            Item previous = items.put(item.key(), item);
+            if (previous != null) count(previous, -1);
+            count(item, 1);
+            changed.accept(item);
+        }
+
+        private void update(Item item) {
+            store.mark(id, item);
+            publish(item);
+        }
 
         @Override public synchronized void discovered(ScheduledWork work, ScheduleCapabilityOwner owner, long publication) {
             var key = work.key();
@@ -62,10 +119,12 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                 capacityExceeded = true;
                 throw new CapacityExceeded();
             }
+            var previousItem = items.get(key);
+            var item = new Item(key, work.presentation(), previousItem == null ? owner : previousItem.workExecutorOwner(),
+                    previousItem == null ? publication : previousItem.workExecutorPublicationId(), null, STATUS_PENDING, null);
+            store.discover(id, items.size(), work, item);
             works.put(key, work);
-            var item = items.get(key);
-            items.put(key, new Item(key, work.presentation(), item == null ? owner : item.workExecutorOwner(),
-                    item == null ? publication : item.workExecutorPublicationId(), null, STATUS_PENDING, null));
+            publish(item);
             bytes += cost;
         }
 
@@ -73,33 +132,39 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             var item = items.get(key);
             if (workCancelled(key)) return;
             if (!"running".equals(item.status()) || item.workExecutorPublicationId() != publicationId) {
-                items.put(key, new Item(key, item.presentation(), owner, publicationId, null, "running", null));
+                update(new Item(key, item.presentation(), owner, publicationId, null, "running", null));
             }
         }
 
         @Override public synchronized void mark(ScheduledWorkKey key, String status, String message) {
             var item = items.get(key);
-            if (item != null) items.put(key, replace(item, item.result(), status, message));
+            if (item == null || "removed".equals(item.status())) return;
+            if ("pausing".equals(item.status()) && STATUS_CANCELLED.equals(status)) status = "held";
+            update(replace(item, item.result(), status, message));
         }
 
         @Override public synchronized void markResult(ScheduledWorkKey key, ScheduledWorkResult result, String status, String message) {
             var item = items.get(key);
-            if (item != null && !STATUS_CANCELLED.equals(item.status())) items.put(key, replace(item, result, status, message));
+            if (item != null && !STATUS_CANCELLED.equals(item.status())) update(replace(item, result, status, message));
         }
 
-        synchronized boolean cancelWork(ScheduledWorkKey key) {
+        synchronized boolean stopWork(ScheduledWorkKey key, boolean pause) {
             Item item = items.get(key);
             if (item == null) return false;
-            if (workCancelled(key)) return true;
-            if (alreadyResolved(key)) return false;
-            items.put(key, replace(item, null, "running".equals(item.status()) ? "cancelling" : STATUS_CANCELLED,
-                    "batch.work.cancelled"));
+            if ("removed".equals(item.status())) return false;
+            boolean stopping = "running".equals(item.status()) || "pausing".equals(item.status());
+            if (pause && ("held".equals(item.status()) || "pausing".equals(item.status()))) return true;
+            if (!pause && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status()))) return true;
+            if (alreadyResolved(key) && !"held".equals(item.status()) && !"pausing".equals(item.status())) return false;
+            String next = pause ? (stopping ? "pausing" : "held") : (stopping ? "cancelling" : STATUS_CANCELLED);
+            update(replace(item, null, next, pause ? "batch.work.paused" : "batch.work.cancelled"));
             return true;
         }
 
         @Override public synchronized boolean workCancelled(ScheduledWorkKey key) {
             Item item = items.get(key);
-            return item != null && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status()));
+            return item != null && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status())
+                    || "held".equals(item.status()) || "pausing".equals(item.status()) || "removed".equals(item.status()));
         }
 
         private static Item replace(Item item, ScheduledWorkResult result, String status, String message) {
@@ -116,25 +181,19 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         @Override public boolean truncated() { return false; }
 
         synchronized Counts counts() {
-            long completed = 0, skipped = 0, failed = 0, undispatched = 0;
-            for (var item : items.values()) {
-                if (STATUS_DOWNLOADED.equals(item.status())) completed++;
-                else if (STATUS_CANCELLED.equals(item.status()) || item.status().startsWith("skipped-")) skipped++;
-                else if (STATUS_FAILED.equals(item.status()) || STATUS_PAUSED.equals(item.status())) {
-                    failed++;
-                    if (STATUS_PAUSED.equals(item.status()) && DISCOVERY_INCOMPLETE.equals(item.message())) undispatched++;
-                }
-            }
-            return new Counts(items.size(), completed, skipped, failed, undispatched);
+            return new Counts(items.size() - removed, completed, skipped, failed, undispatched);
         }
 
         synchronized void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
             for (var entry : items.entrySet()) {
                 var item = entry.getValue();
                 if (!STATUS_PENDING.equals(item.status()) && !"running".equals(item.status())) continue;
-                pending.computeIfAbsent(item.key(), key -> codec.toPendingWork(taskId, works.get(key), DISCOVERY_INCOMPLETE,
-                        "{}", 0, System.currentTimeMillis(), null));
-                entry.setValue(replace(item, null, STATUS_PAUSED, DISCOVERY_INCOMPLETE));
+                pending.computeIfAbsent(item.key(), key -> {
+                    var row = codec.toPendingWork(taskId, works.get(key), DISCOVERY_INCOMPLETE, "{}", 0, System.currentTimeMillis(), null);
+                    store.pending(id, key, row);
+                    return row;
+                });
+                update(replace(item, null, STATUS_PAUSED, DISCOVERY_INCOMPLETE));
             }
         }
 

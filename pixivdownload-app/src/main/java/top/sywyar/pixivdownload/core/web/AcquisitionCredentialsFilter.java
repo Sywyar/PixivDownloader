@@ -51,6 +51,10 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
     private static final Logger LOG = LoggerFactory.getLogger(AcquisitionCredentialsFilter.class);
     private static final ScopedValue<Source> SOURCE = ScopedValue.newInstance();
 
+    private static final ScopedValue<List<String>> SELECTED_IDS = ScopedValue.newInstance();
+
+    public static List<String> selectedIds() { return SELECTED_IDS.orElse(List.of()); }
+
     /** 本次请求的凭据来源；响应头使用小写名称。 */
     public enum Source { ANONYMOUS, DEFAULT, SELECTED, SUPPLIED, TASK }
 
@@ -89,16 +93,16 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
                 proceed(request, response, chain, binding, Source.SUPPLIED);
                 return;
             }
-            Optional<AcquisitionCredentials> fallback = Optional.empty();
+            Optional<AcquisitionCredentialLibrary.Selection> fallback = Optional.empty();
             if (binding == AcquisitionCredentialBinding.DEFAULTABLE
                     && program.filter(identity -> identity.permits("core", "credentials.use")).isPresent()) {
-                try { fallback = library.resolveDefault(); }
+                try { fallback = library.defaultSelection(); }
                 catch (IOException | AcquisitionCredentialsUnavailableException unavailable) {
                     unavailable(request, response, Source.DEFAULT);
                     return;
                 }
             }
-            if (fallback.isPresent()) proceed(request, response, chain, binding, Source.DEFAULT, fallback.get());
+            if (fallback.isPresent()) proceed(request, response, chain, binding, Source.DEFAULT, fallback.get().credentials(), List.of(fallback.get().id()));
             else proceed(request, response, chain, binding, Source.ANONYMOUS);
             return;
         }
@@ -131,7 +135,7 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
             unavailable(request, response, Source.SELECTED);
             return;
         }
-        proceed(request, response, chain, binding, Source.SELECTED, credentials);
+        proceed(request, response, chain, binding, Source.SELECTED, credentials, List.of(selection.split(",", -1)));
     }
 
     private static boolean ambiguous(HttpServletRequest request) {
@@ -167,7 +171,7 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
     }
 
     private static void proceed(HttpServletRequest request, HttpServletResponse response, FilterChain chain,
-                                AcquisitionCredentialBinding binding, Source source, AcquisitionCredentials credentials)
+                                AcquisitionCredentialBinding binding, Source source, AcquisitionCredentials credentials, List<String> ids)
             throws IOException, ServletException {
         HttpServletRequest wrapped = new HttpServletRequestWrapper(request) {
             @Override public String getHeader(String name) {
@@ -184,7 +188,7 @@ public final class AcquisitionCredentialsFilter extends OncePerRequestFilter {
             }
         };
         try {
-            credentials.call(() -> ScopedValue.where(SOURCE, source).call(() -> {
+            credentials.call(() -> ScopedValue.where(SOURCE, source).where(SELECTED_IDS, ids).call(() -> {
                 proceed(wrapped, response, chain, binding, source);
                 return null;
             }));

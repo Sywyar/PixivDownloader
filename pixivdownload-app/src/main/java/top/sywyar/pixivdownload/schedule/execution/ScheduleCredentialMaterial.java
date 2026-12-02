@@ -20,7 +20,7 @@ import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredenti
 import top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials;
 
 /** 宿主在复合租约内读取并在整轮结束清零的凭证材料；每次插件调用仍取得独立句柄副本。 */
-final class ScheduleCredentialMaterial implements AutoCloseable {
+public final class ScheduleCredentialMaterial implements AutoCloseable {
 
     private static final int MAX_PERCENT_DECODE_ROUNDS = 16;
 
@@ -103,6 +103,14 @@ final class ScheduleCredentialMaterial implements AutoCloseable {
             current = decoded;
         }
         return hasPercentEscape(current);
+    }
+
+    public static boolean echoesInPacket(ObjectMapper mapper, List<char[]> secrets, String... values) {
+        if (secrets.isEmpty()) return false;
+        try (var material = new ScheduleCredentialMaterial(secrets.stream()
+                .map(secret -> new ScheduledCredentialValue(null, new String(secret))).toList(), null, null)) {
+            return Arrays.stream(values).anyMatch(value -> material.containsEchoInJson(mapper, value));
+        }
     }
 
     boolean containsEchoInJson(ObjectMapper objectMapper, String candidate) {
