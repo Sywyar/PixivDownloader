@@ -38,29 +38,7 @@ class BusinessProgramAuthorizationTest {
     @DisplayName("业务 owner 显式权限可调用，空授权不能借管理员或宽路由执行")
     void checksDeclaredBusinessRoutes() throws Exception {
         var modules = List.of("ai", "mail", "push", "tts", "gallery", "gallery-tools", "novel", "notification", "download-workbench", "translation", "page-editor");
-        var urls = new ArrayList<URL>();
-        for (String module : modules) {
-            var directory = Path.of(Objects.requireNonNull(System.getProperty(module + ".plugin.classes")));
-            assertThat(directory).isDirectory();
-            urls.add(directory.toUri().toURL());
-        }
-        urls.add(Path.of(System.getProperty("novel-translation-contract.plugin.classes")).toUri().toURL());
-        urls.add(Path.of(System.getProperty("novel-translation-api.classes")).toUri().toURL());
-        urls.add(Path.of(System.getProperty("multimodal-inference-api.classes")).toUri().toURL());
-        try (var loader = new URLClassLoader(urls.toArray(URL[]::new), getClass().getClassLoader())) {
-            var features = new ArrayList<PixivFeaturePlugin>();
-            features.add(new CorePlugin());
-            features.add(new top.sywyar.pixivdownload.plugin.market.PluginMarketPlugin());
-            for (String module : modules) {
-                var descriptor = new Properties();
-                try (var reader = Files.newBufferedReader(Path.of(System.getProperty(module + ".plugin.classes"),
-                        "plugin.properties"), StandardCharsets.UTF_8)) {
-                    descriptor.load(reader);
-                }
-                var provider = (PixivPluginProvider) loader.loadClass(descriptor.getProperty("plugin.class"))
-                        .getConstructor().newInstance();
-                features.add(provider.featurePlugin());
-            }
+        withRoutes(modules, (loader, features) -> {
             var plugins = new PluginRegistry(features);
             var routes = new RouteAccessRegistry(plugins);
             var roots = new ArrayList<Path>();
@@ -102,6 +80,43 @@ class BusinessProgramAuthorizationTest {
                 }
             }
             assertThat(checked).containsAll(modules).contains("core");
+        });
+    }
+
+    interface RouteCheck {
+        void run(ClassLoader loader, List<PixivFeaturePlugin> features) throws Exception;
+    }
+
+    static void withRoutes(List<String> modules, RouteCheck check) throws Exception {
+        var urls = new ArrayList<URL>();
+        for (String module : modules) {
+            var directory = Path.of(Objects.requireNonNull(System.getProperty(module + ".plugin.classes")));
+            assertThat(directory).isDirectory();
+            urls.add(directory.toUri().toURL());
+        }
+        urls.add(Path.of(System.getProperty("novel-translation-contract.plugin.classes")).toUri().toURL());
+        urls.add(Path.of(System.getProperty("novel-translation-api.classes")).toUri().toURL());
+        urls.add(Path.of(System.getProperty("multimodal-inference-api.classes")).toUri().toURL());
+        try (var loader = new URLClassLoader(urls.toArray(URL[]::new), BusinessProgramAuthorizationTest.class.getClassLoader())) {
+            var features = new ArrayList<PixivFeaturePlugin>();
+            features.add(new CorePlugin());
+            features.add(new top.sywyar.pixivdownload.plugin.market.PluginMarketPlugin());
+            for (String module : modules) {
+                var descriptor = new Properties();
+                try (var reader = Files.newBufferedReader(Path.of(System.getProperty(module + ".plugin.classes"),
+                        "plugin.properties"), StandardCharsets.UTF_8)) {
+                    descriptor.load(reader);
+                }
+                var type = loader.loadClass(descriptor.getProperty("plugin.class")).asSubclass(PixivPluginProvider.class);
+                PixivPluginProvider provider;
+                try {
+                    provider = type.getConstructor().newInstance();
+                } catch (NoSuchMethodException wrapperRequired) {
+                    provider = type.getConstructor(org.pf4j.PluginWrapper.class).newInstance(mock(org.pf4j.PluginWrapper.class));
+                }
+                features.add(provider.featurePlugin());
+            }
+            check.run(loader, features);
         }
     }
 
