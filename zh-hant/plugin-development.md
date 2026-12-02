@@ -344,6 +344,10 @@ SDK 開發包支援在 IntelliJ IDEA（執行 `Developer Mode`）、VS Code（`R
 
 社群投稿精靈支援附加外掛圖示、截圖、外部連結清單，以及多語言 `README`、本次更新說明和 `CHANGELOG.md`（可依版本標題如 `## [v1.2.0]` 自動擷取）。所有文件與圖片隨同一版本 Release 以簽章鎖定，用戶端以淨化後的靜態隔離文件顯示，詳見[社群儲存庫投稿說明](https://github.com/Sywyar/PixivDownloader-community-plugins#投稿与版本管理)。
 
+### 修訂開放中的投稿
+
+在原外掛工程的社群投稿精靈選擇「修訂現有投稿」。也可以從「發布或更新外掛」進入找到的原 PR。首次投稿和版本更新的開放中 PR 都可以保留版本號。若修改了原始碼或授權條款，請先推送原始碼提交，等待該提交的候選 CI 通過。確認修訂預覽後，精靈會把新提交附加到原分支，審核討論仍在原 PR 中。推送中斷時，可以繼續上次的工作階段核對結果。
+
 ## 簽署和發布
 
 在主儲存庫建置 `pixivdownload-plugin-signature` 後，使用 `PluginSignatureTool` 管理 Ed25519 金鑰與簽章（私鑰須儲存在儲存庫與建置目錄之外）：

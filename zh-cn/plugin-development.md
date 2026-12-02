@@ -344,6 +344,10 @@ SDK 开发包支持在 IntelliJ IDEA（运行 `Developer Mode`）、VS Code（`R
 
 社区投稿向导支持附加插件图标、截图、外链列表以及多语言 `README`、本次更新说明和 `CHANGELOG.md`（可按版本标题如 `## [v1.2.0]` 自动提取）。所有文档与图片随同一版本 Release 签名锁定，客户端以净化后的静态隔离文档展示，详见[社区仓库投稿说明](https://github.com/Sywyar/PixivDownloader-community-plugins#投稿与版本管理)。
 
+### 修订开放投稿
+
+在原插件工程的社区投稿向导中选择「修订现有投稿」。也可以从「发布或更新插件」进入找到的原 PR。首次投稿和版本更新的开放 PR 都可以保留版本号。若修改了源码或许可证，先推送源码提交，等该提交的候选 CI 通过。确认修订预览后，向导会把新提交追加到原分支，审核讨论仍在原 PR 中。推送中断时，可以继续上次会话核对结果。
+
 ## 签名和发布
 
 在主仓库构建 `pixivdownload-plugin-signature` 后，使用 `PluginSignatureTool` 管理 Ed25519 密钥与签名（私钥须保存在仓库与构建目录之外）：

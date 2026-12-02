@@ -344,6 +344,10 @@ After candidate CI passes for your SDK 2.0 plugin, choose the Java 25 build prof
 
 The community submission wizard accepts plugin icons, screenshots, external links, and multilingual `README`, release notes for the update and `CHANGELOG.md` (which can be extracted automatically by version headings such as `## [v1.2.0]`). All documents and images are signature-bound to the same version's Release. Clients display sanitized, statically isolated documents. See [Community repository submission instructions](https://github.com/Sywyar/PixivDownloader-community-plugins#投稿与版本管理).
 
+### Revise an open submission
+
+In the original plugin project, select **Revise an existing submission** in the community wizard. You can also select the matching PR under **Publish or update a plugin**. An open first submission or version update keeps its version number. If the source or license changed, push the source commit and wait for its candidate CI to pass. After you confirm the preview, the wizard adds a commit to the original branch and the review discussion stays on the same PR. If the push was interrupted, resume the saved session to check the result.
+
 ## Signing and distribution
 
 After building `pixivdownload-plugin-signature` in the main repository, use `PluginSignatureTool` to manage Ed25519 keys and signatures (keep private keys outside the repository and build directories):
