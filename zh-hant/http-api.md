@@ -114,8 +114,6 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 
 `POST /api/settings/validate` 僅驗證草稿，只讀取本次變更涉及的設定和憑證，不儲存設定或遷移憑證。
 
-寫入或清除來源受限的憑證時，將 `GET /api/settings` 傳回的該欄位 `credentialOrigins` 原樣傳入 `expectedOrigins`。服務來源已變更時，驗證和儲存都會傳回 HTTP 409（`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`）。重新讀取欄位並核對目標服務後再送出。
-
 先呼叫 `GET /api/settings` 讀取欄位目錄，再依傳回的 `owner`、`packageId`、`generation` 與 `key` 提交修改（宿主欄位的 `owner` 與 `packageId` 為 `null`、`generation` 為 `0`）。敏感欄位僅回傳 `stored` 布林標記，不回傳明文或預設秘密；提交時透過 `action`（`KEEP`、`SET`、`CLEAR`）明確保留、替換或清除。傳回結果中的 `effect` 標示生效方式（儲存成功不代表已自動重新啟動後端或處理程序）：
 
 ```json
@@ -134,8 +132,6 @@ Windows 磁碟代號與 UNC 路徑即使大小寫或分隔符號不同，登記�
 ```
 
 預設透過同一儲存介面套用。修改外掛儲存庫（`PUT /api/settings/repositories`）須攜帶 `GET` 傳回的 `revision`，新增儲存庫或修改信任、位址及網路策略時須明確傳入 `"trustConfirmed": true`（修訂衝突時需重讀，不會覆寫他人修改）。資料庫連線測試與工具單次執行參數僅當次有效，不會寫回設定檔。
-
-`POST /api/admin/system/reload` 從磁碟重新載入已儲存的設定。HTTP 200 的 `appliedKeys` 列出已套用的鍵，`failedKeys` 列出重新載入失敗的鍵。部分失敗時，回應會同時包含兩份清單。
 
 ## 背景手動批次
 

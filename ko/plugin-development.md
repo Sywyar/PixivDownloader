@@ -178,10 +178,6 @@ new NavigationContribution(
 - **Pixiv 접근**: `www.pixiv.net`의 JSON을 읽을 때는 core-api의 `PixivAjaxClient`를, `*.pximg.net`의 이미지나 우고이라 아카이브를 읽을 때는 `PixivMediaClient`를 주입합니다. `OutboundHttpClientFactory`로 Pixiv에 직접 요청하지 마세요. 호스트가 브라우저 요청 헤더를 붙이고 프록시 설정과 응답 크기 상한을 적용하며, 리디렉션은 따르지 않습니다. 저장된 자격 증명을 쓰는 요청은 호스트의 자격 증명 재시도 규칙에 따라 후보 자격 증명으로 바꿉니다. `PixivAjaxClient`는 `/ajax/**`, `/rpc/**`, 그리고 쿼리에 `format=json`이 있는 루트 경로의 `*.php` 페이지를 받으며, 실패하면 `PixivAjaxException`을 던집니다. `PixivMediaClient.open(source, referer, maximumBytes)`는 전달한 Pixiv 페이지만 `Referer`로 보내고 Cookie는 보내지 않습니다. 반환된 `PixivMediaStream`은 모든 분기에서 닫아야 하며, 바이트 상한 초과와 일반 전송 실패는 `exceededLimit()`로 구분합니다. 범용 클라이언트가 Pixiv로 보내는 요청을 호스트가 막지는 않지만, 로그인 Cookie는 있고 브라우저 헤더가 없는 요청은 Pixiv 앞단의 보호 기능에서 바로 거부될 수 있습니다(HTTP 403).
 - **스트리밍 응답 중단**: 응답 전송이 시작된 뒤 업스트림 내용이 잘리거나 바이트 상한을 넘거나 변환에 실패하면, 먼저 기본 로그 수준으로 원인과 필요한 업무 맥락을 기록한 다음 core-api의 `ResponseStreamAbortedException`을 던집니다. 호스트는 연결만 종료하며 오류 본문을 쓰지 않고, 서버 입출력 오류로 다시 기록하지도 않습니다. 클라이언트 연결 끊김은 기존대로 호스트가 처리합니다.
 
-핫 리로드 중에 접속 주소와 자격 증명 등을 함께 갱신하려면 호스트 프로세스의 `@ConfigurationProperties` Bean에서 `AtomicConfigurationProperties<T>`를 구현합니다. Bean을 만들 때 자식 컨텍스트의 `Binder`로 초깃값을 바인딩합니다. `snapshotType()`은 record와 같은 불변 타입을 반환하고, `publish(T)`는 스냅샷 전체를 한 번에 교체합니다. 요청마다 스냅샷을 한 번 읽고 모든 필드를 그 값에서 가져옵니다.
-
-데스크톱 설정을 저장할 때 `requiredWhen`은 저장 후 적용되는 값으로 평가하며 같은 플러그인의 자격 증명도 조건에 사용할 수 있습니다. 비밀번호 입력란이 비어 있거나 공백만 포함하면 계속 유효한 기존 자격 증명을 유지합니다. `DesktopUiHost`에서 애플리케이션 설정과 플러그인 자격 증명을 함께 다룰 때는 `applicationConfig()` 쓰기 잠금을 먼저 획득한 뒤 자격 증명의 owner 잠금을 획득하세요.
-
 ## 독립 서비스 계약 및 조합
 
 SDK 2.x는 플러그인 간 타입 서비스를 지원합니다. `typed-service-plugin` 템플릿을 참고하세요.
@@ -203,7 +199,7 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 
 AI 플러그인은 1.1.0부터 계약 `multimodal-inference-contract`를 통해 텍스트와 이미지 추론을 제공합니다. 텍스트와 이미지를 입력하면 텍스트를 반환합니다. 추론에는 사용자가 'AI 모델' 페이지에 저장한 공급자, 모델, 자격 증명과 프록시를 사용하므로 소비자는 API 키를 다루지 않습니다. 이미지를 인식할 수 있는지는 선택한 모델에 따라 다르며, 사용자는 '이미지 입력 테스트'로 확인할 수 있습니다.
 
-AI 플러그인 1.1.0을 실행하려면 호스트 SDK 2.1이 필요합니다.
+AI 플러그인 1.1.0을 실행하려면 호스트 SDK 2.0이 필요합니다.
 
 1. `multimodal-inference-contract` 플러그인 패키지에서 `lib/pixivdownload-multimodal-inference-api.jar`를 꺼내 `provided` 의존성으로 컴파일에 사용합니다. 자신의 플러그인 패키지에는 포함하지 마세요.
 2. `plugin.properties`에 `plugin.dependencies=multimodal-inference-contract@>=1.0`을 선언합니다. `ai`에는 의존할 필요가 없으며, AI 플러그인이 없어도 자신의 플러그인은 시작됩니다.
@@ -271,15 +267,13 @@ static String describe(PluginServices services, byte[] png) throws ServiceAccess
 
 GUI와 `POST /api/admin/ai/image-test`는 이미지 테스트를 한 번에 한 건만 실행할 수 있습니다. 테스트가 이미 진행 중이면 엔드포인트는 모델을 호출하지 않고 HTTP 200과 `success: false`, `code: "busy"`를 반환합니다.
 
+ 새 키로 연결 테스트에 성공하면 데스크톱 설정에 서비스 주소를 확인하고 저장하라는 안내가 표시됩니다.
+
 - 제공자의 한도는 `capabilities()`에서 확인하세요. AI 플러그인은 JPEG, PNG, WebP를 받습니다. 이미지는 장당 최대 6 MiB이며, 한 요청에 최대 20장, 합계 12 MiB까지 보낼 수 있습니다. 요청당 메시지는 최대 256개, 파트는 최대 2,048개, 텍스트는 합계 131,072 UTF-16 코드 단위까지 허용됩니다. 모델을 호출하기 전에 이 한도를 검사하고, 최대 262,144 코드 단위의 응답을 위한 공간을 확보합니다. 추론은 동시에 두 건까지 처리하며 이미지 핸들은 5분 동안 사용하지 않으면 만료됩니다.
 - **호출 방법**: `infer`는 동기식이며 몇 분이 걸릴 수 있으므로 잠금을 보유한 상태나 UI 스레드에서 호출하지 마세요. 이미지 핸들은 닫기 전까지 여러 요청에 사용할 수 있으며 `finally`에서 닫아야 합니다. 이미지는 사용자 메시지에만 넣을 수 있습니다. `callType`은 로그에만 사용되며 소문자, 숫자, 점, 밑줄, 하이픈으로 된 64자 이하 값입니다.
 - **영구 작업**: `capabilities().fingerprint()`를 저장하고 재개할 때 `expectedFingerprint`로 전달하세요. 주소나 모델이 바뀌면 `CONFIG_CHANGED`를 반환하며, 키만 바꾸는 것은 영향을 주지 않습니다.
 - **사용자 데이터**: 이미지는 사용자가 설정한 모델 서비스로 전송되므로 관련 기능은 사용자가 직접 시작해야 합니다.
 - **호환성**: 같은 주 버전 안에서 메서드, 상태, record 필드가 추가될 수 있으며 기존 생성자는 유지됩니다. 상태를 처리하는 `switch`에는 `default` 분기가 필요합니다.
-
-SDK 2.1 이상에서 데스크톱 동작이 설정 가능한 HTTP 엔드포인트로 자격 증명을 보내는 경우 `GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)`로 비밀번호를 매핑하고 같은 소유자의 주소 필드를 문자열로 함께 보내세요. 비밀번호가 비어 있으면 Swing과 Compose는 편집 중인 주소와 저장된 주소의 스킴, 호스트, 유효 포트가 일치할 때만 저장된 자격 증명을 사용합니다. 직접 입력한 자격 증명이 우선합니다.
-
-페이로드 검증에 실패한 동작은 자격 증명 정리 대상으로 등록되지 않습니다. 출처가 다른 주소를 저장하거나 환경 아카이브에서 복원하면 이전 자격 증명이 삭제됩니다. 필수 필드는 저장 후 사용할 수 있는 값으로 검사합니다. 구형 데스크톱 UI는 업데이트 안내를 표시하며 독립적인 설정과 동작은 계속 사용할 수 있습니다.
 
 ## GUI에 의존하지 않는 자격 증명 및 일반 작업 검증
 
