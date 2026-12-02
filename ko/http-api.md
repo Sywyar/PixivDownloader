@@ -114,6 +114,8 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 
 `POST /api/settings/validate` 는 변경 대상의 설정과 자격 증명만 읽어 입력을 검사합니다. 설정을 저장하거나 자격 증명을 이전하지 않습니다.
 
+서비스 출처에 연결된 자격 증명을 설정하거나 지울 때는 `GET /api/settings`에서 반환한 해당 필드의 `credentialOrigins`를 `expectedOrigins`에 그대로 넣으세요. 서비스 출처가 바뀌면 검증과 저장 모두 HTTP 409(`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`)를 반환합니다. 필드를 다시 읽고 대상 서비스를 확인한 뒤 다시 제출하세요.
+
 먼저 `GET /api/settings`로 항목 카탈로그를 읽고 반환된 `owner`, `packageId`, `generation`, `key`로 변경을 제출합니다(호스트 항목은 `owner`와 `packageId`가 `null`이고 `generation`이 `0`). 민감한 항목은 불리언 `stored` 표시만 반환하며 평문이나 기본 비밀 값은 반환하지 않습니다. `action`(`KEEP`, `SET`, `CLEAR`)으로 유지, 교체, 삭제를 지정합니다. 응답의 `effect`는 적용 방식을 나타냅니다(저장만으로 백엔드나 프로세스가 자동 재시작되지는 않음):
 
 ```json
@@ -132,6 +134,8 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 ```
 
 프리셋도 같은 저장 API로 적용합니다. 플러그인 저장소 편집(`PUT /api/settings/repositories`)에는 `GET`이 반환한 `revision`이 필요하며, 저장소를 추가하거나 신뢰·주소·네트워크 정책을 바꿀 때는 `"trustConfirmed": true`를 함께 보내야 합니다(충돌 시 다시 조회하며 다른 편집을 덮어쓰지 않음). 데이터베이스 연결 테스트와 도구의 일회성 옵션은 해당 실행에만 적용되며 설정 파일을 바꾸지 않습니다.
+
+`POST /api/admin/system/reload`는 디스크에 저장된 설정을 다시 읽습니다. HTTP 200 응답의 `appliedKeys`에는 적용된 키가, `failedKeys`에는 다시 로드하지 못한 키가 들어갑니다. 일부가 실패해도 두 목록을 함께 반환합니다.
 
 ## 백그라운드 수동 배치
 

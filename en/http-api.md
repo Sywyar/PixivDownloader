@@ -114,6 +114,8 @@ Looking up or cancelling an archived task returns `503 DOWNLOAD_TASK_RECEIPT_UNA
 
 `POST /api/settings/validate` checks the draft using only the affected settings and credentials. It leaves configuration files, credential envelopes and installation keys untouched.
 
+To set or clear an origin-scoped credential, copy the field's `credentialOrigins` from `GET /api/settings` into `expectedOrigins`. Both validation and saving return HTTP 409 (`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`) if the service origin has changed. Read the field again and verify the target service before resubmitting.
+
 Read the field catalog with `GET /api/settings` first, then submit changes using each field's `owner`, `packageId`, `generation` and `key` (host fields use `null` for `owner`/`packageId` and `0` for `generation`). Sensitive fields return only a boolean `stored` flag, never plaintext or default secrets; use `action` (`KEEP`, `SET` or `CLEAR`) to retain, replace or clear them. The response's `effect` indicates how changes take effect (saving does not automatically restart the backend or process):
 
 ```json
@@ -132,6 +134,8 @@ Read the field catalog with `GET /api/settings` first, then submit changes using
 ```
 
 Apply presets through the same save endpoint. Repository edits (`PUT /api/settings/repositories`) must carry the `revision` from `GET` and include `"trustConfirmed": true` when adding a repository or changing trust, URLs or network policies (reload on revision conflict rather than overwriting concurrent edits). Database connection checks and per-run tool options apply only to that operation and do not write configuration files.
+
+`POST /api/admin/system/reload` reloads saved settings from disk. The HTTP 200 response lists the keys applied in `appliedKeys` and the keys that failed to reload in `failedKeys`. Check both lists when a reload partially succeeds.
 
 ## Background manual batches
 

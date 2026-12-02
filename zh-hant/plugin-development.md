@@ -178,6 +178,10 @@ new NavigationContribution(
 - **存取 Pixiv**：讀取 `www.pixiv.net` 的 JSON 時注入 core-api 的 `PixivAjaxClient`，讀取 `*.pximg.net` 的圖片或動圖封存檔時注入 `PixivMediaClient`，不要用 `OutboundHttpClientFactory` 自行請求 Pixiv。宿主統一加入瀏覽器請求標頭，套用代理設定與回應大小上限，不跟隨重新導向；請求使用已儲存的憑證時，依宿主的憑證重試規則改用候選憑證。`PixivAjaxClient` 接受 `/ajax/**`、`/rpc/**`，以及查詢參數含 `format=json` 的根層級 `*.php` 頁面，失敗時拋出 `PixivAjaxException`。`PixivMediaClient.open(source, referer, maximumBytes)` 只把傳入的 Pixiv 頁面作為 `Referer` 送出，不送出 Cookie；回傳的 `PixivMediaStream` 必須在所有分支關閉，`exceededLimit()` 用於區分超過位元組上限與一般傳輸失敗。宿主不會攔截以通用用戶端發往 Pixiv 的請求，但帶有登入 Cookie 卻缺少瀏覽器請求標頭的請求，可能被 Pixiv 的前置防護直接拒絕（HTTP 403）。
 - **串流回應中止**：回應已開始傳回後，若上游內容截斷、超出位元組上限或轉換失敗，先在預設日誌層級記錄原因與必要的業務上下文，再拋出 core-api 的 `ResponseStreamAbortedException`。宿主只結束連線，不補寫錯誤內容，也不再記為伺服器讀寫錯誤；用戶端中斷連線仍依宿主原有方式處理。
 
+若熱重載時需要一併更新位址、憑證等欄位，可讓宿主行程內的 `@ConfigurationProperties` Bean 實作 `AtomicConfigurationProperties<T>`。建立 Bean 時，使用子上下文的 `Binder` 綁定初始值。`snapshotType()` 傳回不可變類型（例如 record），`publish(T)` 一次替換整份快照。每次呼叫只讀取一次快照，再從中取用各欄位。
+
+儲存桌面設定時，`requiredWhen` 讀取儲存後的有效值，也可檢查同一外掛的憑證。密碼欄留空或只輸入空白時，沿用仍有效的已儲存憑證。透過 `DesktopUiHost` 同時操作應用程式設定和外掛憑證時，先取得 `applicationConfig()` 的寫入鎖定，再鎖定憑證的 owner。
+
 ## 獨立服務契約與組合
 
 SDK 2.x 支援跨外掛型別化服務（參考 `typed-service-plugin` 範本）：
@@ -199,7 +203,7 @@ java -jar sdk-tools.jar contract-evolution <old-api.jar> <new-api.jar> <new-repo
 
 AI 外掛自 1.1.0 起透過契約 `multimodal-inference-contract` 提供圖文推理：輸入文字與圖片，傳回文字。推理使用使用者在「AI 模型」頁儲存的服務供應商、模型、憑證與代理，使用方不會接觸金鑰。能否辨識圖片取決於所選模型，使用者可點擊「測試圖片輸入」確認。
 
-執行 AI 外掛 1.1.0 需要宿主 SDK 2.0。
+AI 外掛 1.1.0 相容宿主 SDK 2.0。執行 AI 外掛 1.2.0 需要宿主 SDK 2.1。
 
 1. 從 `multimodal-inference-contract` 外掛套件取出 `lib/pixivdownload-multimodal-inference-api.jar`，作為 `provided` 相依項目參與編譯，不要打包進自己的外掛。
 2. 在 `plugin.properties` 宣告 `plugin.dependencies=multimodal-inference-contract@>=1.0`。不需要依賴 `ai`，缺少 AI 外掛時自己的外掛仍會啟動。
@@ -267,13 +271,15 @@ static String describe(PluginServices services, byte[] png) throws ServiceAccess
 
 GUI 與 `POST /api/admin/ai/image-test` 共用一個圖片測試名額。若已有測試正在執行，端點會回傳 HTTP 200，內容為 `success: false` 和 `code: "busy"`，這次請求不會呼叫模型。
 
- 使用新金鑰通過連線測試後，桌面設定會提示核對服務位址並儲存。
-
 - 透過 `capabilities()` 讀取提供者的上限。AI 外掛接受 JPEG、PNG 和 WebP，單張圖片最多 6 MiB，單次請求最多 20 張、合計 12 MiB。每次請求最多可包含 256 則訊息、2,048 個片段及 131,072 個 UTF-16 碼元的文字。外掛在呼叫模型前檢查這些上限，並為最多 262,144 個碼元的回覆預留空間。一般推理最多同時執行兩個請求，圖片控制代碼閒置五分鐘後到期。
 - **呼叫方式**：`infer` 同步執行，可能持續數分鐘，不要在持有鎖或介面執行緒中呼叫。圖片控制代碼關閉前可用於多次請求，須在 `finally` 中關閉。圖片只能放在使用者訊息中。`callType` 只用於日誌，最多 64 個字元，限小寫字母、數字、點、底線和連字號。
 - **持久任務**：儲存 `capabilities().fingerprint()`，恢復時作為 `expectedFingerprint` 傳入。位址或模型變更後傳回 `CONFIG_CHANGED`，只更換金鑰不受影響。
 - **使用者資料**：圖片會傳送到使用者設定的模型服務，應由使用者主動啟動相關功能。
 - **相容性**：同一主版本內可能新增方法、狀態和 record 欄位，原有建構子保留。處理狀態的 `switch` 須寫 `default` 分支。
+
+自 SDK 2.1 起，桌面動作把憑據送到可設定的 HTTP 端點時，請以 `GuiConfigActionPayloadField.originScopedCredential(payloadPath, fieldKey, originFieldKey)` 宣告密碼對應，並將同一 owner 的位址欄位以字串放入請求內容。密碼留空時，Swing 與 Compose 只會在草稿與已儲存位址的通訊協定、主機及有效連接埠相同時重用已儲存憑據。明確輸入的憑據優先。
+
+未通過請求內容驗證的動作不會登記憑據清除關係。儲存不同來源的位址或從環境封存還原該位址時，宿主會清除舊憑據。必填驗證使用儲存後仍可用的憑據。舊版桌面介面會提示升級，獨立的設定與動作仍可使用。
 
 ## 不依賴 GUI 的憑證與通用操作驗證
 

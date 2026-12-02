@@ -114,6 +114,8 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 
 `POST /api/settings/validate` は変更対象の設定と認証情報だけを読み取って入力を検証します。設定の保存や認証情報の移行は行いません。
 
+接続先オリジンにひも付いた認証情報を設定または消去する場合は、`GET /api/settings` が返す対象フィールドの `credentialOrigins` をそのまま `expectedOrigins` に指定してください。接続先のオリジンが変わっている場合、検証と保存はどちらも HTTP 409（`SETTINGS_CREDENTIAL_ORIGIN_CHANGED`）を返します。フィールドを再取得して接続先を確認してから、再度送信してください。
+
 まず `GET /api/settings` で項目一覧を取得し、返された `owner`、`packageId`、`generation`、`key` を指定して変更を送信します（ホスト設定は `owner` と `packageId` が `null`、`generation` が `0`）。機密項目は真偽値の `stored` フラグのみを返し、平文や既定の秘密値は返しません。`action`（`KEEP`、`SET`、`CLEAR`）で保持・置換・消去を明示します。応答の `effect` は反映条件を示します（保存してもバックエンドやプロセスは自動再起動しません）：
 
 ```json
@@ -132,6 +134,8 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 ```
 
 プリセットも同じ保存 API で適用します。プラグインリポジトリの変更（`PUT /api/settings/repositories`）には `GET` で取得した `revision` が必要で、リポジトリ追加や信頼・URL・ネットワーク方針の変更時は `"trustConfirmed": true` を指定します（リビジョン競合時は再取得してください）。データベース接続テストとツールの一時オプションはその操作にのみ適用され、設定ファイルには保存されません。
+
+`POST /api/admin/system/reload` は保存済みの設定をディスクから読み直します。HTTP 200 の `appliedKeys` に適用したキー、`failedKeys` に読み直せなかったキーが入ります。一部の読み込みに失敗した場合も、両方の一覧を返します。
 
 ## バックグラウンド手動バッチ
 
