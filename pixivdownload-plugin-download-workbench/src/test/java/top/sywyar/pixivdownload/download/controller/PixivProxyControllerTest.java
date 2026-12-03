@@ -51,7 +51,6 @@ class PixivProxyControllerTest {
 
     @BeforeEach
     void setUp() {
-        // 默认按放行策略执行（等价 solo / 管理员场景）；多人模式判定由具体用例覆盖 stub。
         PixivFetchService pixivFetchService =
                 new PixivFetchService(pixivAjaxClient, objectMapper);
         PixivProxyController controller = new PixivProxyController(

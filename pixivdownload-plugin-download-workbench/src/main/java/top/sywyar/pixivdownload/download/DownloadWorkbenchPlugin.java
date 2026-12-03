@@ -198,7 +198,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
 
     @Override
     public List<StartupRouteContribution> startupRoutes() {
-        // multi 模式默认落点：下载工作台页。
+        // 未找到适用的首选页面时，按 order 参与启动页选择。
         return List.of(new StartupRouteContribution("/pixiv-batch.html", 10));
     }
 

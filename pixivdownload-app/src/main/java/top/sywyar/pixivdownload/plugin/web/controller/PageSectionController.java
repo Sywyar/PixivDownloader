@@ -29,8 +29,7 @@ import top.sywyar.pixivdownload.plugin.BuiltInPlugins;
  * <p>
  * 响应只暴露渲染所需字段（不含 {@code visibleTo}），不泄露内部访问策略模型；标签 / 操作标题只返回 i18n key，
  * 文案由前端按当前语言解析。前端隐藏不是安全边界——区块内任何 href / API 仍由 {@code AuthFilter} 鉴权。
- * 本端点 {@code /api/page-sections} 由 {@code CorePlugin.routes()} 以 {@link AccessPolicy#VISITOR_AND_INVITED_GUEST}
- * 声明（同 {@code /api/navigation}）：multi 普通访客与受邀访客均可只读、solo 未登录 401、不入 monitor。
+ * {@code /api/page-sections} 使用 {@link AccessPolicy#INVITED_GUEST}，按管理员或邀请访客的身份返回可见区块。
  */
 @HttpApiGroup("core-extensions")
 @RestController

@@ -1062,7 +1062,7 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 多人模式 ==========
+    // ========== 旧游客凭据与受限路由 ==========
 
     @Nested
     @DisplayName("旧游客身份与受限资源")
@@ -1089,7 +1089,7 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("monitor 页面在多人模式下也应要求登录")
+        @DisplayName("未登录访问监控页会跳转到登录页")
         void shouldRedirectMonitorPageToLoginWhenNotLoggedIn() throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/monitor.html");
@@ -1197,7 +1197,7 @@ class AuthFilterTest {
     // ========== 速率限制 ==========
 
     @Nested
-    @DisplayName("多人模式速率限制")
+    @DisplayName("API 身份校验与邀请限流")
     class RateLimitTests {
 
         @BeforeEach
@@ -1235,7 +1235,7 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("公开 API 路径不进行多人模式 API 速率限制检查")
+        @DisplayName("公开的登录状态查询不计入邀请限流")
         void shouldNotCheckRateLimitForPublicApi() throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/api/auth/check");
@@ -1248,8 +1248,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("已登录管理员在多人模式下应跳过速率限制")
-        void shouldSkipRateLimitForAdminInMultiMode() throws Exception {
+        @DisplayName("已登录管理员请求不计入邀请限流")
+        void shouldSkipInviteRateLimitForAdmin() throws Exception {
             when(setupService.isValidSession("valid-token")).thenReturn(true);
 
             request.setMethod("GET");
@@ -1289,8 +1289,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("multi 管理员访问脚本入口不消耗游客限额")
-        void multiAdminSkipsVisitorRateLimit() throws Exception {
+        @DisplayName("管理员访问脚本入口不计入邀请限流")
+        void adminScriptRequestSkipsInviteRateLimit() throws Exception {
 
             when(setupService.isValidSession("valid-token")).thenReturn(true);
             request.setCookies(
@@ -1709,8 +1709,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("core-only multi 模式下无启动落点时回退到 login.html")
-        void shouldRedirectToGalleryWhenNotInIntroModeAndDownloadWorkbenchAbsent() throws Exception {
+        @DisplayName("仅启用核心插件且无启动落点时跳转到登录页")
+        void shouldRedirectToLoginWhenNoLandingPageIsAvailable() throws Exception {
             when(setupService.isIntroMode()).thenReturn(false);
 
             request.setMethod("GET");
@@ -1723,8 +1723,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("core-only multi 模式无 canvas 参数也回退到 login.html")
-        void shouldRedirectToGalleryWithoutCanvasParamAndDownloadWorkbenchAbsent() throws Exception {
+        @DisplayName("仅启用核心插件且无 canvas 参数时跳转到登录页")
+        void shouldRedirectToLoginWithoutCanvasOrLandingPage() throws Exception {
             when(setupService.isIntroMode()).thenReturn(false);
 
             request.setMethod("GET");
@@ -2066,15 +2066,11 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 核心导航装配端点（归 core、VISITOR：声明路由但不改变旧访问行为） ==========
+    // ========== 核心导航装配端点 ==========
 
     @Nested
-    @DisplayName("核心导航端点 /api/navigation 访问级别（归 core、VISITOR_AND_INVITED_GUEST）")
+    @DisplayName("核心导航端点 /api/navigation 的访问权限")
     class NavigationEndpointTests {
-
-        // /api/navigation 由 CorePlugin.routes() 以 VISITOR_AND_INVITED_GUEST 声明（供前端动态导航使用）：
-        // 不入 monitor，访客与受邀访客均可只读放行（各自得到对应身份可见导航），令受邀访客的画廊 / 小说页
-        // 也能拉取动态导航。三态：multi 访客可读 / solo 未登录 401 / 受邀访客可读（历史 VISITOR 曾 403）。
 
         @Test
         @DisplayName("匿名请求不能读取导航")
@@ -2109,7 +2105,7 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("邀请访客可读取（VISITOR_AND_INVITED_GUEST 放行受邀访客只读，使其页面能拉取动态导航）")
+        @DisplayName("有效邀请会话可以读取动态导航")
         void invitedGuestAllowed() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
@@ -2131,15 +2127,11 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 核心下钻装配端点（归 core、VISITOR_AND_INVITED_GUEST：声明路由但不改变旧访问行为） ==========
+    // ========== 核心下钻装配端点 ==========
 
     @Nested
-    @DisplayName("核心下钻端点 /api/drilldowns 访问级别（归 core、VISITOR_AND_INVITED_GUEST）")
+    @DisplayName("核心下钻端点 /api/drilldowns 的访问权限")
     class DrilldownEndpointTests {
-
-        // /api/drilldowns 由 CorePlugin.routes() 以 VISITOR_AND_INVITED_GUEST 声明（同 /api/navigation /
-        // /api/page-sections）：不入 monitor，访客与受邀访客均可只读放行（各自得到对应身份可见下钻贡献）。
-        // 三态：multi 访客可读 / solo 未登录 401 / 受邀访客可读。
 
         @Test
         @DisplayName("匿名请求不能读取下钻定义")
@@ -2174,7 +2166,7 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("邀请访客可读取（VISITOR_AND_INVITED_GUEST 放行受邀访客只读，使其页面能解析下钻）")
+        @DisplayName("有效邀请会话可以读取下钻定义")
         void invitedGuestAllowed() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
@@ -2206,8 +2198,8 @@ class AuthFilterTest {
         // RouteDeclarationCoverageTest 守卫均已声明、不会误伤，这里用确不存在的伪路径验证守卫本身。
 
         @Test
-        @DisplayName("多人模式未声明 API 返回 404（不再回落访客放行 → 不再消耗配额限流）")
-        void multiUndeclaredApiReturns404() throws Exception {
+        @DisplayName("请求未声明 API 返回 404，不计入邀请限流")
+        void undeclaredApiDoesNotConsumeInviteRateLimit() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             request.setMethod("GET");
@@ -2222,8 +2214,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("多人模式未声明顶层页面返回 404")
-        void multiUndeclaredPageReturns404() throws Exception {
+        @DisplayName("匿名访问未声明顶层页面返回 404")
+        void unknownPageReturns404ForAnonymousRequest() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             request.setMethod("GET");

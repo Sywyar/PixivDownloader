@@ -51,11 +51,10 @@
     };
 
     /* ============================================================
-       模式检测 & 存储抽象（solo=服务器，multi=localStorage）
+       管理员会话与服务端工作台状态
     ============================================================ */
     let isAdmin = false;
-    let serverState = {};    // solo 模式下的状态内存镜像
-      // multi 模式下补页上限（0=不限制），来自 /api/setup/status
+    let serverState = {};
 
 // ---- PixivBatch facade ----
 window.PixivBatch.state = window.PixivBatch.state || {};

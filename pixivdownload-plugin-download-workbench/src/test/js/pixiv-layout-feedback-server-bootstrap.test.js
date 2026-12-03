@@ -237,7 +237,7 @@ function testServerModeUnavailableFallsBackToLocal() {
         });
         h.dispatchFirstDownload();
         return waitForFlush().then(() => {
-            eq('403（multi 模式）回退 localStorage 展示', h.document.querySelectorAll('.plf-backdrop').length, 1);
+            eq('服务端返回 403 时使用 localStorage 中的展示状态', h.document.querySelectorAll('.plf-backdrop').length, 1);
             const cfg = h.adapter.sdkConfig();
             ok('回退模式使用调查隔离匿名 ID', /^ps_[0-9a-f]{64}$/.test(cfg.bootstrap.distinctID));
             eq('回退模式不包含 distinct_id 初始化字段', cfg.distinct_id, undefined);

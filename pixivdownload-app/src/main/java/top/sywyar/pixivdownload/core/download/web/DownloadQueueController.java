@@ -33,7 +33,7 @@ import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
  * 取消单项必须同时携带 queueType、不透明 workKey 与宿主下发的精确 descriptor publication，
  * 并由控制面定向派发给单个队列。
  * 清空队列对全部在场作品类型成立——某作品类型插件被禁 /
- * 卸载时其操作缺席，清空只作用于在场类型。solo / multi / admin / 访客的归属语义保持不变。
+ * 卸载时其操作缺席，清空只作用于在场类型。
  */
 @HttpApiGroup("core-downloads")
 @RestController

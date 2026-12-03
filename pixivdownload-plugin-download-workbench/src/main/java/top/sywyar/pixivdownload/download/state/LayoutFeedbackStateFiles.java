@@ -8,8 +8,7 @@ import java.util.Objects;
 /**
  * 布局偏好调查的服务端状态文件布局：{@code state/download-workbench/layout-feedback-state.json}。
  *
- * <p>solo 模式下调查的「稍后再说 / 不再询问 / 已提交」状态与已体验布局清单由服务端持久化，
- * 使同一安装的多个浏览器 / 设备共享去重结论；multi 模式不启用（前端回退 localStorage）。
+ * <p>服务端按安装保存调查状态与已体验布局，供同一安装的多个浏览器和设备共享。
  */
 public final class LayoutFeedbackStateFiles {
 

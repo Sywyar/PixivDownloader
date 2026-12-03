@@ -3,7 +3,7 @@
 #   先按配置文档生成独立保护密钥，设置 PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE 为宿主文件绝对路径。
 #   Linux 宿主令该文件仅 UID/GID 10001 可读；密钥放在 config 及其备份之外，不随镜像打包。
 #   保留该文件，升级与重启不重新生成；缺少变量时 Compose 拒绝启动。
-#   1. docker compose run --rm app --setup   # 交互式创建管理员/选择 solo|multi，
+#   1. docker compose run --rm app --setup   # 交互式创建管理员，
 #                                            #   写入 state/setup_config.json
 #   2. docker compose up -d                  # 常驻运行
 #   跳过第 1 步直接 up：容器会以退出码 78 反复重启（日志会打印需运行 --setup 的提示）。

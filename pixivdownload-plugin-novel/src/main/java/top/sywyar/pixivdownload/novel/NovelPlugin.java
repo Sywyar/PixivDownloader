@@ -97,9 +97,7 @@ public class NovelPlugin implements PixivFeaturePlugin {
 
     // 小说下载端点归小说自有前缀 /api/novel/**（端点迁移见 NovelDownloadController）+ 旧址兼容垫片
     // /api/download/{pixiv/novel,novel/status,novel/translate-status}（NovelDownloadLegacyForwardController
-    // forward 至新址）。普通下载路径一律 VISITOR：复刻插画下载 /api/download/pixiv 的现状——multi 访客可
-    // 下载（走配额）、solo 需会话、邀请访客 403、不入 monitor（AuthFilter 不为该策略派生任何清单、命中后落到
-    // 默认会话/访客分支）。浏览器响应导入仅允许 LOCAL，控制器还会限制为真实 loopback 的 solo 模式。
+    // forward 至新址）。浏览器下载需要管理员会话，浏览器响应导入另需通过本机检查。
     // 声明只为把这些写端点纳入本插件归属、随启停（禁用 → 新旧小说路径一并 404）。
     private static final List<WebRouteContribution> ROUTES = List.of(
                 WebRouteContribution.admin("/api/novel/translate-status/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("translation.read", "permission.translation.read"))),
@@ -171,8 +169,7 @@ public class NovelPlugin implements PixivFeaturePlugin {
         WebRouteContribution.invitedGuest("/api/gallery/novel/**"),
         WebRouteContribution.invitedGuest("/api/gallery/novels/**"),
         WebRouteContribution.invitedGuest("/api/gallery/novels").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
-        // 下载工作台的小说队列类型行为模块（novel-queue-type.js）serving 目录：由下载页（VISITOR）消费，
-        // 随小说插件启停。VISITOR：multi 访客可加载 / solo 需会话 / 邀请访客 403 / 不入 monitor。
+        // 小说插件为下载工作台提供队列类型行为模块。
         WebRouteContribution.admin("/pixiv-novel-download/**"));
 
     @Override

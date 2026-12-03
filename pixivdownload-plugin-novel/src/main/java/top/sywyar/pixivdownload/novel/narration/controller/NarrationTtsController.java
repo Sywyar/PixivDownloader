@@ -24,9 +24,7 @@ import top.sywyar.pixivdownload.tts.narration.engine.NarrationVoiceException;
 /**
  * 多角色朗读（AI 听小说）TTS 试听端点，便于联调当前配置的引擎。
  *
- * <p>本端点按 monitor 语义保护（见 {@code AuthFilter} 的 {@code /api/narration/} 前缀），<b>不</b>在公共白名单、
- * <b>不</b>在访客邀请白名单中——solo 与 multi 两种模式下都仅管理员可访问，限流绝不作用于 solo / 已登录管理员。
- * 前端听书页通过该端点调用当前引擎。
+ * <p>听书页通过该端点调用当前引擎。浏览器访问需要管理员会话。
  */
 @HttpApiGroup("novel-narration")
 @RestController

@@ -30,9 +30,7 @@ import top.sywyar.pixivdownload.plugin.BuiltInPlugins;
  * <p>
  * 响应只暴露渲染所需字段（{@code id} / {@code placements} / {@code hrefTemplate} / {@code priority}，<b>不含</b>
  * {@code visibleTo}），不泄露内部访问策略模型。前端隐藏不是安全边界——下钻链接指向的目标 URL 仍由 {@code AuthFilter}
- * 鉴权。本端点 {@code /api/drilldowns} 由 {@code CorePlugin.routes()} 以 {@link AccessPolicy#VISITOR_AND_INVITED_GUEST}
- * 声明（同 {@code /api/navigation} / {@code /api/page-sections}）：multi 普通访客与受邀访客均可只读、solo 未登录 401、
- * 不入 monitor。
+ * 鉴权。{@code /api/drilldowns} 使用 {@link AccessPolicy#INVITED_GUEST}，按管理员或邀请访客的身份返回可见链接。
  */
 @HttpApiGroup("core-extensions")
 @RestController

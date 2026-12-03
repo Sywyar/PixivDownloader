@@ -122,7 +122,7 @@ class AuthFilterRegistrySnapshotTest {
         registry.register("demo", List.of(invitedGuestRoute()));
         AuthFilter filter = filterFor(registry);
 
-        // 已注册（INVITED_GUEST → 进入 monitor 受保护清单）：multi 匿名访客无 session → 401
+        // 已注册（INVITED_GUEST → 进入 monitor 受保护清单）：无会话的请求返回 401
         invokeAnonymous(filter);
         assertThat(response.getStatus()).isEqualTo(401);
         verify(filterChain, never()).doFilter(request, response);

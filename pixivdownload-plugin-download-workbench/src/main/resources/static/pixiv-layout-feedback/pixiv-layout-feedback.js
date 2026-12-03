@@ -19,16 +19,15 @@
  *
  * 隐私约束：
  *   - Project token / Survey ID / apiHost / uiHost 由本调查发布者持有，都是公开客户端参数，不是 Secret；
- *   - 不调用 identify() / reset() 建立命名身份；solo 模式下使用服务端下发的调查
+ *   - 不调用 identify() / reset() 建立命名身份；使用服务端下发的调查
  *     作用域匿名身份（plf_ 前缀，由随机安装身份与当前调查 ID 单向派生，经
  *     bootstrap.distinctID + isIdentifiedID=false 初始化匿名 distinct ID，绝不发送
- *     data/install_identity.txt 的原始安装 UUID），multi 模式继续使用 SDK 生成的
- *     匿名浏览器 ID；
+ *     原始安装 UUID）；
  *   - 不发送 Cookie / 账号 / 作品 / 路径 / 浏览器指纹；
  *   - autocapture / pageview / pageleave / replay / heatmap / error tracking / web vitals 全关；
  *   - before_send 只放行 survey shown / survey sent / survey dismissed 三个事件并做属性允许列表；
  *   - 本地弱去重（localStorage + 匿名身份）不是不可绕过的选举系统；
- *     solo 模式下「稍后再说 / 不再询问 / 已提交」与已体验布局由服务端
+ *     状态存储可用时，「稍后再说 / 不再询问 / 已提交」与已体验布局由服务端
  *     /api/layout-feedback/state 以动作式命令（无 CAS）持久化到 state/，
  *     多个浏览器 / 设备共享同一去重结论；
  *   - 服务端绝对时间点（snoozedUntil / updatedAt / serverTime）一律不进入浏览器：

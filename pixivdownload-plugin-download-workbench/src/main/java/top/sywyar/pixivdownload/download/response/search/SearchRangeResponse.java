@@ -14,7 +14,7 @@ public class SearchRangeResponse {
     private final List<SearchResponse.SearchItem> items;
     private final int total;
     private final int startPage;
-    /** 实际抓取到的结束页（受 multi 限额与总页数约束后的真实值） */
+    /** 最后抓取的页码；未抓取到页面时为起始页。 */
     private final int endPage;
     /** 用户请求的页数 endPage-startPage+1（未受限前） */
     private final int requestedPages;

@@ -28,9 +28,7 @@ import top.sywyar.pixivdownload.plugin.BuiltInPlugins;
  * 故导航显隐与 {@code AuthFilter} 的路由放行口径一致：能进入导航栏的入口正是该身份点开后不会被挡的入口。
  * <p>
  * 请求身份由 {@link SetupService#resolveAudience(HttpServletRequest)} 投影，已解析的邀请会话优先。
- * 本端点 {@code /api/navigation} 由 {@code CorePlugin.routes()} 以
- * {@link AccessPolicy#VISITOR_AND_INVITED_GUEST} 声明：multi 游客与受邀访客均可只读（各自得到对应身份
- * 可见导航）、solo 未登录 401、不入 monitor。受邀访客可读取本端点并取得对应的导航项。
+ * {@code /api/navigation} 使用 {@link AccessPolicy#INVITED_GUEST}，按管理员或邀请访客的身份返回可见导航。
  * <p>
  * 响应只暴露渲染所需字段（不含 {@code visibleTo}），不泄露内部访问策略模型；标签只返回 i18n key，
  * 文案由前端按当前语言解析。

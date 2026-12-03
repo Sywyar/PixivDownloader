@@ -392,7 +392,7 @@
     }
 
     /* ============================================================
-       收藏夹选择器（solo / multi 管理员）
+       收藏夹选择器（管理员）
     ============================================================ */
     function normalizeBatchCollectionId(value) {
         if (value === null || value === undefined || value === '') return null;

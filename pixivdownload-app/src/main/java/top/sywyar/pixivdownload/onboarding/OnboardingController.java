@@ -27,10 +27,8 @@ import java.util.regex.Pattern;
 /**
  * 浏览器侧引导接口。
  *
- * <p>路由声明为 {@code PUBLIC}，每个端点另行校验权限：步骤完成回调只接受本机可信请求；
- * {@code GET /profile} 通过 {@link SetupService#hasAdminScope} 排除邀请访客，允许 solo 请求与
- * multi 模式已登录管理员读取；{@code POST /profile}（写入称呼）与 {@code GET /connectivity}
- * （触发外部探测）均要求 {@link SetupService#isAdminLoggedIn}，避免未登录请求产生写入或外联。</p>
+ * <p>浏览器可读取称呼，邀请会话除外。写入称呼与连通性探测要求管理员会话；
+ * 程序密钥遵守各端点声明的权限。步骤完成回调仅接受本机可信请求。</p>
  *
  * <p>称呼（displayName）是非敏感的个性化展示信息，写入 {@code setup_config.json}；连通性探测固定只访问
  * {@code https://www.pixiv.net/}，不携带 Cookie、不回显上游正文（见 {@link PixivConnectivityProbe}）。</p>

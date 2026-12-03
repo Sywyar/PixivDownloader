@@ -353,7 +353,7 @@ public class CorePlugin implements PixivFeaturePlugin {
                 WebRouteContribution.admin("/pixiv-invite-detail/**"),
                 // 插件管理页（plugin-manage.html）的页面专属静态资源（JS / CSS），仅管理员。
                 WebRouteContribution.admin("/plugin-manage/**"),
-                // ── monitor + 访客只读（受邀访客可读、multi 匿名游客被挡）─────────────────────────
+                // 管理员和受邀访客可读取的作品资料。
                 WebRouteContribution.invitedGuest("/api/downloaded/statistics").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
                 WebRouteContribution.invitedGuest("/api/downloaded/history").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
                 WebRouteContribution.invitedGuest("/api/downloaded/history/paged").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("library.read", "permission.library.read"))),
@@ -371,18 +371,14 @@ public class CorePlugin implements PixivFeaturePlugin {
                         Set.of(HttpMethod.POST), false).withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("collections.read", "permission.collections.read"))),
                 new WebRouteContribution("/api/collections/novels/memberships", AccessPolicy.INVITED_GUEST,
                         Set.of(HttpMethod.POST), false).withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("collections.read", "permission.collections.read"))),
-                // ── 访客可达、不入 monitor：共享只读静态依赖（multi 游客 GET 亦可达）──────────────
-                // 跨页共享只读静态依赖（访客可读、不入 monitor）。公开资源只在下方 PUBLIC 清单登记，
-                // 避免同一路径出现互相冲突的访问策略。
+                // 供管理员和受邀访客页面共享的只读静态资源。
                 WebRouteContribution.invitedGuest("/css/admin-visibility.css"),
                 WebRouteContribution.invitedGuest("/css/pixiv-side-modules.css"),
                 WebRouteContribution.invitedGuest("/js/invite-modals.js"),
                 WebRouteContribution.invitedGuest("/js/pixiv-navigation.js"),
-                // 通用页面区块渲染器：与 /api/page-sections（VISITOR_AND_INVITED_GUEST）同口径显式声明，
-                // 使受邀访客页面也能加载该共享 section 渲染器；不依赖 /js/** 的 VISITOR 兜底（否则邀请访客 403）。
+                // 受邀访客页面也使用区块渲染器。
                 WebRouteContribution.invitedGuest("/js/pixiv-page-sections.js"),
-                // 通用下钻渲染器：与 /api/drilldowns（VISITOR_AND_INVITED_GUEST）同口径显式声明，使受邀访客页面也能
-                // 加载该共享下钻 helper；同 page-sections 不依赖 /js/** 的 VISITOR 兜底（否则邀请访客 403）。
+                // 受邀访客页面也使用下钻渲染器。
                 WebRouteContribution.invitedGuest("/js/pixiv-drilldowns.js"),
                 WebRouteContribution.invitedGuest("/js/pixiv-side-modules.js"),
                 WebRouteContribution.invitedGuest("/js/pixiv-vue.js"),
@@ -392,7 +388,7 @@ public class CorePlugin implements PixivFeaturePlugin {
                 WebRouteContribution.invitedGuest("/js/pixiv-onboarding.js"),
                 WebRouteContribution.invitedGuest("/css/pixiv-onboarding.css"),
                 WebRouteContribution.publicRoute("/js/pixiv-ui-slots.js"),
-                // 装配端点按当前身份裁剪贡献；共享资源须允许邀请访客读取，不能依赖 VISITOR 目录兜底。
+                // 装配端点按当前身份裁剪贡献，共享资源须允许邀请访客读取。
                 WebRouteContribution.invitedGuest("/api/navigation"),
                 WebRouteContribution.invitedGuest("/api/page-sections"),
                 WebRouteContribution.invitedGuest("/api/drilldowns"),
@@ -450,12 +446,11 @@ public class CorePlugin implements PixivFeaturePlugin {
                 WebRouteContribution.publicRoute("/api/i18n/**"),
                 WebRouteContribution.publicRoute("/i18n-static/**"),
                 WebRouteContribution.publicRoute("/api/onboarding/**"),
-                // ── VISITOR：multi 游客可达 / solo 需会话 / 邀请访客 403 / 不入 monitor ────────────
-                // 目录兜底不覆盖更具体的文件声明。
+                // 目录内未单独声明的资源需要管理员会话。
                 WebRouteContribution.admin("/js/**"),
                 WebRouteContribution.admin("/css/**"),
                 WebRouteContribution.admin("/vendor/**"),
-                // setup API 在尚未初始化或 multi 模式时走引导例外，已完成初始化的 solo 仍需会话。
+                // 首次初始化走引导入口。完成后要求管理员会话。
                 WebRouteContribution.admin("/api/setup/**"),
                 WebRouteContribution.admin("/api/app/info").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("application.read", "permission.application.read"))),
                 WebRouteContribution.admin("/api/archive/**"),

@@ -182,9 +182,13 @@ try {
         Save-PlanJson $distribution (Join-Path $imagePlugins 'plugins-manifest.json')
         [IO.File]::WriteAllText((Join-Path $image 'fixture.txt'), 'installed')
         [IO.File]::WriteAllText((Join-Path $fixture 'signature.jar'), 'compile fixture')
+        $legacySetup = Join-Path $target 'setup_config.json'
+        [IO.File]::WriteAllText($legacySetup, '{"mode":"multi"}', $utf8)
+        $setupHash = (Get-FileHash -LiteralPath $legacySetup).Hash
         $retained = Get-PlanSnapshot $target
         $source = [IO.File]::ReadAllText((Join-Path $repo 'packaging/windows/inno/PixivDownload.iss'))
         $source = $source.Replace('[Setup]', ('[Setup]' + "`nSourceDir=" + (Join-Path $repo 'packaging/windows/inno') + "`nUninstallable=no`nCreateUninstallRegKey=no"))
+        $source = $source.Replace('#define AppExeName "PixivDownload.exe"', ('#define AppExeName "PreviewFixture-' + [Guid]::NewGuid().ToString('N') + '.exe"'))
         $source = $source.Replace('PrivilegesRequired=admin', 'PrivilegesRequired=lowest')
         $source = $source.Replace('4D4F3566-C6C0-4D24-9242-86059B2A84A5', [Guid]::NewGuid().ToString())
         $source = $source.Replace('Software\sywyar\PixivDownload', ('Software\sywyar\PreviewFixture-' + [Guid]::NewGuid().ToString('N')))
@@ -201,12 +205,13 @@ try {
         Assert-Preview ($LASTEXITCODE -eq 0) 'Production installer fixture did not compile.'
         $installer = Join-Path $native 'PixivDownload-1.0.0-win-x64-setup.exe'
         $log = Join-Path $fixture 'install.log'
-        $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+        $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ACCEPTSOLO=1', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
         $null = $process.Handle
         try {
             if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'Production fixture installation timed out.' }
             if ($process.ExitCode -ne 0) { throw ("Installer exit=$($process.ExitCode)`n" + ((Get-Content -LiteralPath $log -Tail 25) -join "`n")) }
         } finally { $process.Dispose() }
+        Assert-Preview ((Get-FileHash -LiteralPath $legacySetup).Hash -eq $setupHash) 'Installer changed the legacy setup before the first launch.'
         foreach ($path in (Get-PlanCompanions (Join-Path $targetPlugins 'retain.jar'))) {
             Assert-Preview ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $retained[$path]) 'Real installer overwrote a retained companion.'
         }

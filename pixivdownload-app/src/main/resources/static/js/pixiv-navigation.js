@@ -7,7 +7,7 @@
     //  registry —— 禁用某插件后其入口在前端自然消失，不再靠「点开后 404」表达禁用，也不再靠页面 include/exclude
     //  /requires 过滤。前端隐藏只改善体验，后端鉴权（AuthFilter）仍是唯一权限边界。
     //
-    //  数据来源：GET /api/navigation —— 后端已按当前请求身份（管理员 / 受邀访客 / multi 匿名访客）过滤、
+    //  数据来源：GET /api/navigation —— 后端已按当前请求身份（管理员 / 受邀访客）过滤、
     //  按「来源层级 → placement 内 priority → id」排序，每项带 placements（它要进入的 slot 集合），
     //  只返回当前用户「点开不会被挡」的入口。本模块按 placement 把它们渲染进各空 slot。
     //

@@ -7,10 +7,8 @@ import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import java.util.List;
 
 /**
- * 布局偏好调查服务端状态响应（服务端权威展示视图）。solo 模式返回
- * {@code available=true}、调查作用域匿名身份 {@code distinctId}（{@code plf_} 前缀，
- * 绝不返回原始安装 UUID）、稳定 {@code submissionId} 与服务端权威去重视图；multi
- * 模式只返回身份与提交 UUID，调查展示状态仍由浏览器本地维护。
+ * 布局调查的展示状态。服务端返回调查范围内的匿名身份 {@code distinctId} 和稳定的
+ * {@code submissionId}。{@code stateAvailable} 表示服务端能否提供去重状态。
  *
  * <p>浏览器只消费本视图的四个语义字段：
  * <ul>

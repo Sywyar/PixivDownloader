@@ -681,7 +681,7 @@ public class NovelDownloadService implements NovelDownloader {
 
     /**
      * 在所有 owner 中查找首个匹配 novelId 的下载状态。
-     * 仅用于 admin / solo 路径——multi 模式下两个用户并发下载同一小说时返回任意一方，不保证稳定性。
+     * 多个 owner 同时下载同一小说时可返回其中任意一个，不能据此判断特定 owner 的状态。
      */
     private NovelDownloadStatus findAnyStatus(Long novelId) {
         if (novelId == null) {

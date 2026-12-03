@@ -169,7 +169,7 @@ async function api(req, res, url) {
             completed: 0, statusPolls: 0, unknown: {}});
         return send(res, 200, {ok: true});
     }
-    if (p === '/api/setup/status') return send(res, 200, {setupComplete: true, mode: 'solo', multiModeLimitPage: 0});
+    if (p === '/api/setup/status') return send(res, 200, {setupComplete: true, mode: 'solo'});
     if (p === '/api/auth/check') return send(res, 200, {valid: true});
     if (p === '/api/i18n/meta') {
         const meta = JSON.parse(fs.readFileSync(path.join(HOST, 'static/i18n-static/meta.json'), 'utf8'));

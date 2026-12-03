@@ -39,8 +39,7 @@ import java.util.Map;
  * 「AI 听小说」多角色朗读编排端点：整章脚本生成 / 缓存（{@code /script}）、花名册音色查看（{@code /cast}）、
  * 单角色音色编辑（{@code /cast/voice}）。单行音频合成在 {@link NarrationTtsController#line} 下。
  *
- * <p>全部端点按 monitor 语义保护（{@code AuthFilter} 的 {@code /api/narration/} 前缀），<b>不</b>在公共白名单 /
- * 访客邀请白名单中——solo 与 multi 两种模式下都仅管理员可访问，限流绝不作用于 solo / 已登录管理员。
+ * <p>浏览器访问 {@code /api/narration/} 端点需要管理员会话。
  * {@code controlInstruction} 仅在花名册 / 冲突相关响应中下发（admin-only），<b>不</b>随逐句脚本下发。
  */
 @HttpApiGroup("novel-narration")

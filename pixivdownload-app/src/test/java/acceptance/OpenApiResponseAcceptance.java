@@ -105,8 +105,10 @@ public class OpenApiResponseAcceptance {
                 "--setup.browser.auto-open=false", "--update.enabled=false", "--update.auto-check=false",
                 "--spring.main.sources=" + CatalogFixture.class.getName(), "--plugin-catalog.manifest-url=https://fixture.invalid/catalog.json"});
              var client = HttpClient.newHttpClient()) {
-            if (!Path.of(app.getBean(DownloadConfig.class).getRootFolder()).toAbsolutePath().normalize().startsWith(root))
+            Path mediaRoot = Path.of(app.getBean(DownloadConfig.class).getRootFolder()).toAbsolutePath().normalize();
+            if (!mediaRoot.startsWith(root))
                 throw new AssertionError("Expected archive and artwork paths inside the test directory");
+            Files.createDirectories(mediaRoot);
             var setup = app.getBean(SetupService.class);
             setup.init("contract-test", UUID.randomUUID().toString(), "solo");
             var base = URI.create("http://127.0.0.1:" + ((WebServerApplicationContext) app).getWebServer().getPort());
@@ -316,6 +318,7 @@ public class OpenApiResponseAcceptance {
         var failure = JSON.readTree(rejected.body());
         if (!"/definition/source/acquisitionMode".equals(failure.required("field").asString())
                 || !"required".equals(failure.required("reason").asString())) throw new AssertionError(failure);
+        batch.withObject("/definition/download").putNull("collectionId");
         var accepted = post(client, admin, base, batchPath, batch);
         if (accepted.statusCode() != 202) throw new AssertionError("Fixture batch returned " + accepted.statusCode());
         String itemsUrl = accepted.headers().firstValue("Location").orElseThrow() + "/items";
@@ -405,11 +408,14 @@ public class OpenApiResponseAcceptance {
 
     private static void verifyArchiveNavigation(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
-        for (var route : Map.of("/api/gallery/artworks/export", "200", "/api/gallery/novels/export", "200",
-                "/api/archive/pack-artworks", "200", "/api/download/pixiv", "429",
-                "/api/download/pixiv/novel", "429", "/api/novel/download", "429").entrySet()) {
-            var operation = paths.required(route.getKey()).required("post");
-            var links = operation.required("responses").required(route.getValue()).required("links");
+        for (String download : List.of("/api/download/pixiv", "/api/download/pixiv/novel", "/api/novel/download")) {
+            var limited = paths.required(download).required("post").at("/responses/429/links");
+            if (limited.has("inspectArchive") || limited.has("downloadArchive"))
+                throw new AssertionError("Download rate limit still links to a quota archive: " + download);
+        }
+        for (String route : List.of("/api/gallery/artworks/export", "/api/gallery/novels/export", "/api/archive/pack-artworks")) {
+            var operation = paths.required(route).required("post");
+            var links = operation.requiredAt("/responses/200/links");
             for (var follow : Map.of("inspectArchive", "status", "downloadArchive", "download").entrySet()) {
                 String target = "/api/archive/" + follow.getValue() + "/{token}";
                 var link = links.required(follow.getKey());
@@ -418,7 +424,7 @@ public class OpenApiResponseAcceptance {
                         || !"$response.body#/archiveToken".equals(link.requiredAt("/parameters/token").asString())
                         || link.required("description").asString().isBlank()
                         || operation.required("x-related-operations").valueStream().noneMatch(v -> ("GET " + target).equals(v.asString())))
-                    throw new AssertionError("Invalid archive transition from " + route.getKey() + " to " + target);
+                    throw new AssertionError("Invalid archive transition from " + route + " to " + target);
             }
         }
         for (String library : List.of("artworks", "novels")) {
