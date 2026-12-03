@@ -34,7 +34,7 @@ async function fixture(alt, size = 300, production = false) {
     const get = selector => all(body, n => selector[0] === '#'
         ? n.props.id === selector.slice(1) : n.props.class === selector.slice(1))[0] || null;
     body.querySelector = get;
-    const raf = [], errors = [], builds = [], removed = [], cancelled = [];
+    const raf = [], errors = [], builds = [];
     let clock = 0, language = 'en';
     const metrics = {rowVnodes: 0, detachedElements: 0, currentRenders: 0};
     let currentApp;
@@ -51,7 +51,6 @@ async function fixture(alt, size = 300, production = false) {
         bt:(key,fallback)=>language+':'+key, punct:key=>key, abIcon:()=>'<svg></svg>',
         esc:value=>String(value == null ? '' : value).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
         formatBytes:value=>String(value), formatDurationMs:value=>String(value),
-        queueDataSourceText:()=> 'source', queueSourceText:()=> 'mode',
         queueItemDisplayTitle:q=>{if(alt)builds.push(q.id);return q.title;}, queueItemCanonicalUrl:q=>'https://example.com/'+q.id,
         queueItemMessage:q=>String(q.downloadedCount), pct:q=>q.downloadedCount,
         progressExtrasModel:()=>[],
@@ -68,7 +67,7 @@ async function fixture(alt, size = 300, production = false) {
         buildQueueItemHtml:q=>{builds.push(q.id);return '<div>'+q.id+':'+q.downloadedCount+'</div>';},
         computeCurrentCardHtml:items=>items[0] ? 'current:'+items[0].downloadedCount : 'empty',
         formatCurrentCardHtml:q=>q ? q.title : '',
-        removeFromQueue:id=>{removed.push(id);return true;}, requestQueueItemCancel:id=>cancelled.push(id), abToast() {},
+        abToast() {},
         updateStats(){}, renderQueue(){}, renderCurrent(){}, setCurrent(){}
     };
     sandbox.window = sandbox;
@@ -98,6 +97,7 @@ async function fixture(alt, size = 300, production = false) {
     }
     if (alt && !production) {
     const tagSource = fs.readFileSync(path.resolve(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-queue.js'), 'utf8');
+    vm.runInContext(tagSource.slice(tagSource.indexOf('const DOCK_STAT_CARDS = ['), tagSource.indexOf('function statCard(')), sandbox);
     vm.runInContext(tagSource.slice(tagSource.indexOf('function queueItemTags('), tagSource.indexOf('function renderQueueTags(')), sandbox);
     }
     assert.throws(()=>vm.runInContext('new Function("return 1")',sandbox), /Code generation/);
@@ -131,7 +131,7 @@ async function fixture(alt, size = 300, production = false) {
     async function flush(){for(let i=0;i<20;i++){clock+=1000;raf.splice(0).forEach(cb=>cb());await Vue.nextTick();if(!raf.length)break;}assert.equal(raf.length,0);}
     const sync=item=>alt?api.syncList(item):api.syncDownloadList(item);
     sync();await flush();
-    return {api,Vue,state,body,stats,current,list,builds,errors,removed,cancelled,sync,flush,metrics,sandbox,real,
+    return {api,Vue,state,body,stats,current,list,builds,errors,sync,flush,metrics,sandbox,real,
         unmountCurrent: () => currentApp.unmount(),
         setLanguage(value){language=value;},rowClass:alt?'ab-queue-item':'q-item-host'};
 }
@@ -355,12 +355,27 @@ for(const alt of [false,true]) {
         const id=value=>all(f.stats,n=>n.props.id===value)[0];
         assert.equal(textOf(id(alt?'abStatPending':'stat-count-pending')),'299');
         assert.equal(textOf(id(alt?'abStatSpeedUnit':'stat-speed-unit')),'MiB/s');
-        assert.match(textOf(f.stats),/en:.*queued/);
+        assert.match(textOf(f.stats),alt?/en:queue\.status\.waiting/:/en:.*queued/);
         if(alt) {
+            // 行操作只列出后端当前会接受的动作：恢复、重试与移除要求所属下载包空闲。
             const click={stopPropagation(){}};
-            all(rows()[0],n=>n.tag==='button')[0].props.onClick(click);
-            all(rows()[1],n=>n.tag==='button')[0].props.onClick(click);
-            assert.deepEqual(f.cancelled,['0']);assert.deepEqual(f.removed,['1']);
+            const acts=[];
+            f.sandbox.queueRowAct=(action,row)=>acts.push([action,row.id]);
+            let packet={id:'p',state:'RUNNING'};
+            f.sandbox.PixivBatch.packets={selectedPacket:()=>packet};
+            Object.assign(f.state.queue[0],{packetId:'p',rawStatus:'running'});
+            Object.assign(f.state.queue[1],{packetId:'p',rawStatus:'failed',status:'failed'});
+            f.sync();await f.flush();
+            const buttons=row=>all(row,n=>n.tag==='button');
+            assert.deepEqual(buttons(rows()[0]).map(n=>n.props['data-action']),['pause','cancel']);
+            assert.equal(buttons(rows()[1]).length,0);
+            packet={id:'p',state:'FAILED'};
+            f.sync();await f.flush();
+            assert.deepEqual(buttons(rows()[1]).map(n=>n.props['data-action']),['retry','delete']);
+            buttons(rows()[0])[0].props.onClick(click);
+            buttons(rows()[1])[0].props.onClick(click);
+            assert.deepEqual(acts,[['pause','0'],['retry','1']]);
+            assert.equal(rows()[299],stable);
             assert.equal(textOf(byClass(rows()[0],'ab-queue-name')[0]),'<unsafe 0>');
         }
         const client = await packetPage(alt ? 'pixiv-batch-alt.html' : 'pixiv-batch.html');

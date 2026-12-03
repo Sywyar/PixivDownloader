@@ -102,6 +102,7 @@ function pageHarness(...files) {
     document.createElement = tag => {
         const node = new MiniElement(tag, document);
         node.append = (...children) => children.forEach(child => node.appendChild(child));
+        node.prepend = (...children) => children.reverse().forEach(child => node.insertBefore(child, node.children[0] || null));
         return node;
     };
     // 夹具只投影真实页面的挂载点；布局、层级与完整脚本装配由浏览器验收。
@@ -113,7 +114,8 @@ function pageHarness(...files) {
     }
     const context = vm.createContext({document, console, AbortController,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
-        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null}}, state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
+        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null, setView() {}, page() {}}},
+        state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
         appMode: 'solo', addEventListener() {},
         PixivUserscriptDetection: {probe() {}}
     });
@@ -128,7 +130,8 @@ function pageHarness(...files) {
 }
 
 test('切换语言复用导入控件和下载坞，保留草稿、选区、焦点、展开与滚动', () => {
-    const h = pageHarness('alt-modes.js', 'alt-mode-import.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-chrome.js', 'alt-init.js');
+    const h = pageHarness('alt-modes.js', 'alt-mode-import.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-packets.js',
+        'alt-chrome.js', 'alt-init.js');
     const c = h.context;
     c.altSourcesForMode = () => [];
     c.openFiltersDrawer = c.openSettingsDrawer = () => {};
@@ -223,21 +226,36 @@ test('重复刷新和语言切换保留已有筛选标签与焦点', () => {
 });
 
 test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列岛', () => {
-    const h = pageHarness('alt-queue-model.js', 'alt-queue.js');
+    const h = pageHarness('alt-queue-model.js', 'alt-queue.js', 'alt-packets.js');
     const body = h.document.getElementById('abDockBody');
     const calls = [];
-    for (const name of ['handleStart', 'handlePause', 'handleRetry', 'handleExport', 'handleExportFailed',
+    for (const name of ['handleStart', 'handlePause', 'handleExport', 'handleExportFailed',
         'triggerAdminPack', 'handleClear', 'renderArchiveCard', 'renderDockStatus', 'renderCurrent',
         'renderQueue', 'updateStats', 'updateButtonsState', 'ensureDockVue']) {
         h.context[name] = () => calls.push(name);
     }
+    h.context.runPacketAction = (button, action) => calls.push('packet:' + action);
+    Object.assign(h.context.PixivBatch.packets, {
+        renderPanel: () => calls.push('renderPanel'),
+        page: (scope, amount) => calls.push('page:' + scope + ':' + amount)
+    });
     h.context.renderDock();
     assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderCurrent', 'renderQueue',
-        'updateStats', 'updateButtonsState', 'ensureDockVue']);
+        'updateStats', 'updateButtonsState', 'ensureDockVue', 'renderPanel']);
+    for (const id of ['abBtnStart', 'abBtnPause', 'abDockStatus', 'abPackets', 'abPacketList', 'abPacketDetail',
+        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abCurrentCard', 'abQueueList']) {
+        assert.ok(h.document.getElementById(id), id);
+    }
+    // 当前卡与作品列表位于所选下载包详情内，统计作为该下载包进度条的图例。
+    const detail = h.document.getElementById('abPacketDetail');
+    assert.ok(h.document.getElementById('abQueueList').parentNode === detail);
+    assert.equal(body.querySelector('.ab-dock-stats').parentNode.className, 'ab-packet-progress');
     calls.length = 0;
     body.querySelectorAll('button').forEach(button => button.click());
-    assert.deepEqual(calls, ['handleStart', 'handlePause', 'handleRetry', 'handleExport',
-        'handleExportFailed', 'triggerAdminPack', 'handleClear']);
+    assert.deepEqual(calls, ['handleStart', 'handlePause', 'handleClear', 'page:packet:-1', 'page:packet:1',
+        'packet:pause', 'packet:resume', 'packet:retry', 'packet:credentials', 'packet:cancel',
+        'packet:credentials', 'handleExport', 'handleExportFailed', 'triggerAdminPack', 'packet:delete',
+        'page:item:-1', 'page:item:1']);
     assert.equal(typeof h.context.PixivBatchAlt.queue.queueItemCard, 'function');
 });
 

@@ -8,7 +8,7 @@ window.PixivBatch.packets = (() => {
     const finishedResults = new WeakMap();
     let mediaTimer, mediaGeneration = 0, mediaController, mediaSignature = '';
     let lifetime, events, timer, panel, selector, workSelector, summary, pageButtons, packetActions, workActions;
-    let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected;
+    let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
     let packets = [], queueRevision = 0, itemRevision = 0;
     let refreshQueue = false, refreshItems = false;
@@ -85,7 +85,8 @@ window.PixivBatch.packets = (() => {
     function messageKey(raw) {
         return {downloaded: 'queue.message.completed', cancelled: 'queue.stage.cancelled',
             'skipped-downloaded': 'schedule.queue.status.skipped-downloaded',
-            'skipped-filter': 'schedule.queue.status.skipped-filter', paused: 'path.overflow.waiting'}[raw] || null;
+            'skipped-filter': 'schedule.queue.status.skipped-filter', paused: 'path.overflow.waiting',
+            pausing: 'packet.state.pausing', cancelling: 'packet.state.cancelling'}[raw] || null;
     }
     function syncMedia() {
         const packet = selectedPacket();
@@ -175,6 +176,7 @@ window.PixivBatch.packets = (() => {
             return list();
         }
         packets = queue.packets;
+        loaded = true;
         state.isPaused = queue.paused;
         state.isRunning = !queue.paused;
         applySettings(queue.settings);
@@ -315,9 +317,34 @@ window.PixivBatch.packets = (() => {
         parent.append(result);
         return result;
     }
+    // 页面登记视图后由视图渲染下载包；未登记时使用通用表单面板。
+    function setView(renderer) {
+        view = renderer;
+        renderPanel();
+    }
+    function select(id) {
+        if (id === selected || !packets.some(packet => packet.id === id)) return false;
+        selected = id;
+        itemRevision++;
+        itemOffset = 0;
+        releaseMedia();
+        changed(false, true);
+        renderPanel();
+        return true;
+    }
+    function page(scope, amount) {
+        if (scope === 'packet') {
+            queueRevision++;
+            packetOffset = Math.max(0, packetOffset + amount * packetLimit);
+        } else {
+            itemRevision++;
+            itemOffset = Math.max(0, itemOffset + amount * itemLimit);
+        }
+        changed(scope === 'packet', true);
+    }
     function mount() {
         const list = document.getElementById('abQueueList') || document.getElementById('queue-list');
-        if (!list || panel?.isConnected) return;
+        if (view || !list || panel?.isConnected) return;
         panel = document.createElement('div');
         panel.className = 'packet-controls';
         function group(key) {
@@ -340,27 +367,12 @@ window.PixivBatch.packets = (() => {
         pageButtons = [];
         function pages(parent, scope, previous, next) {
             for (const [amount, key] of [[-1, previous], [1, next]]) {
-                pageButtons.push(button(parent, key, () => {
-                    if (scope === 'packet') {
-                        queueRevision++;
-                        packetOffset = Math.max(0, packetOffset + amount * packetLimit);
-                    } else {
-                        itemRevision++;
-                        itemOffset = Math.max(0, itemOffset + amount * itemLimit);
-                    }
-                    changed(scope === 'packet', true);
-                }));
+                pageButtons.push(button(parent, key, () => page(scope, amount)));
             }
         }
         const packetGroup = group('packet.select');
         selector = choices(packetGroup, 'packet.select');
-        selector.addEventListener('change', () => {
-            selected = selector.value;
-            itemRevision++;
-            itemOffset = 0;
-            releaseMedia();
-            changed(false, true);
-        });
+        selector.addEventListener('change', () => select(selector.value));
         pages(packetGroup, 'packet', 'packet.previous', 'packet.next');
         packetActions = [];
         for (const [action, key] of [['pause','button.pause'], ['resume','button.resume'], ['retry','button.retry'],
@@ -392,6 +404,12 @@ window.PixivBatch.packets = (() => {
         return typeof abConfirm === 'function' ? abConfirm('packet.confirm') : uiConfirmKey('packet.confirm');
     }
     function renderPanel() {
+        if (view) {
+            view({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
+                packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal},
+                itemPage: {offset: itemOffset, limit: itemLimit, total: itemTotal}});
+            return;
+        }
         mount();
         if (!panel?.isConnected) return;
         const prior = new Map(Array.from(selector.options, option => [option.value,option]));
@@ -524,7 +542,8 @@ window.PixivBatch.packets = (() => {
     function settingsChanged(concurrency, intervalMs) {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
-    return {open, close, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel, selectedPacket};
+    return {open, close, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
+        selectedPacket, setView, select, page};
 })();
 
 function addItemsToQueue(ids, metadata, source, username, authorId, authorName) {

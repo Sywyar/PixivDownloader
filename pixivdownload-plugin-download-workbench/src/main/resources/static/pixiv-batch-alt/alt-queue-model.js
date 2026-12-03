@@ -5,17 +5,6 @@ function queueHas(id) {
     return state.queue.some(q => String(q.id) === key);
 }
 
-function queueDataSourceText(item) {
-    const runtime = window.PixivBatch && window.PixivBatch.queueTypes;
-    try {
-        const source = runtime && runtime.dataSourceForType(item.kind, queueAcquisitionMode(item.source));
-        if (source) return typeof altSourceLabel === 'function' ? altSourceLabel(source) : source.id;
-    } catch (e) {
-        console.warn('[batch-alt] Queue source resolution failed:', item.kind, e);
-    }
-    return item && item.kind ? String(item.kind) : bt('queue.unknown', '未知');
-}
-
 function queueItemCanonicalUrl(item) {
     if (!item) return '';
     if (item.canonicalUrl) return item.canonicalUrl;

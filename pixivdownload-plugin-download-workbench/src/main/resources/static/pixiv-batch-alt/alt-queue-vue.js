@@ -138,21 +138,18 @@ function aqvExtras(q) {
         ])));
 }
 
-function aqvRowModel(q) {
-    const runtime = window.PixivBatch && window.PixivBatch.queueTypes;
+function aqvRowModel(q, interactive) {
     const percent = q.totalImages > 0 ? pct(q) : 0;
     return {
         key: aqvRowKey(q),
         queueId: String(q.id),
         status: q.status,
+        state: queueRowState(q),
         title: queueItemDisplayTitle(q),
         url: queueItemCanonicalUrl(q),
-        canCancel: q.status === 'downloading'
-            && !!(runtime && typeof runtime.canCancel === 'function' && runtime.canCancel(q)),
-        removable: q.status !== 'downloading',
-        idLine: 'ID: ' + (q.kind === 'novel'
-            ? (q.novelId || String(q.id).replace(/^n/, '')) + ' (Novel)'
-            : q.id) + ' | ',
+        // 可用操作随所属下载包空闲状态变化；视图在该状态变化时完整同步各行。
+        actions: interactive ? queueRowActions(q).map(entry => ({...entry, label: aqvT(entry.key, entry.fallback)})) : [],
+        idText: queueItemIdText(q),
         message: queueItemMessage(q),
         progress: !progressSlotsFor(q).length && q.totalImages > 0 ? {
             label: q.totalImages > 0 ? aqvT('status.image-progress', '{downloaded} / {total} 张',
@@ -162,7 +159,6 @@ function aqvRowModel(q) {
             cls: 'is-' + q.status,
             width: percent + '%'
         } : null,
-        ref: q
     };
 }
 
@@ -173,18 +169,14 @@ function aqvStatsComponent() {
             const h = aqvVue.h;
             // 完整列表同步也用于语言刷新，即使统计数字未变也要重译标签。
             void aqvStore.rowKeys;
-            return [
-                ['Pending', 'pending', 'clock', 'stats.queued', '队列'],
-                ['Success', 'success', 'check', 'stats.success', '成功'],
-                ['Failed', 'failed', 'x', 'stats.failed', '失败'],
-                ['Active', 'active', 'download', 'stats.active', '进行中'],
-                ['Skipped', 'skipped', 'chevron-right', 'stats.skipped', '跳过'],
-                ['Speed', null, 'gauge', null, null]
-            ].map(([id, key, icon, label, fallback]) => h('div', {key: id, class: 'ab-stat stat-card' + (key ? '' : ' ab-stat--speed')}, [
+            const card = (id, cls, icon, value, label, labelId) => h('div', {key: id, class: 'ab-stat stat-card ' + cls}, [
                 h('span', {class: 'ab-icon ab-stat-icon', 'aria-hidden': 'true', innerHTML: aqvIcon(icon)}),
-                h('strong', {class: 'ab-stat-value', id: 'abStat' + id}, key ? aqvStore.stats[key] : aqvStore.speed.value),
-                h('span', {class: 'ab-stat-label', id: key ? undefined : 'abStatSpeedUnit'}, key ? aqvT(label, fallback) : aqvStore.speed.unit)
-            ]));
+                h('strong', {class: 'ab-stat-value', id}, value),
+                h('span', {class: 'ab-stat-label', id: labelId}, label)
+            ]);
+            return DOCK_STAT_CARDS.map(([id, tone, icon, label, fallback]) =>
+                card(id, 'ab-stat--' + tone, icon, aqvStore.stats[tone], aqvT(label, fallback)))
+                .concat(card('abStatSpeed', 'ab-stat--speed', 'gauge', aqvStore.speed.value, aqvStore.speed.unit, 'abStatSpeedUnit'));
         }
     };
 }
@@ -248,23 +240,27 @@ function aqvTags(item) {
 
 function aqvRenderRow(item, vm) {
     const h = aqvVue.h;
-    const r = aqvRowModel(item);
+    const r = aqvRowModel(item, !!vm);
     const icon = name => h('span', {class: 'ab-icon', 'aria-hidden': 'true', innerHTML: aqvIcon(name)});
-    const action = (r, name, label, callback) => h('button', {
-        type: 'button', class: 'ab-iconbtn ab-iconbtn--xs button', title: label, 'aria-label': label,
-        onClick: event => { event.stopPropagation(); callback(r); }
-    }, [icon(name)]);
+    const openLabel = aqvT('queue.open-artwork', '打开作品页面');
     return h('div', {key: r.key, class: 'ab-queue-item', 'data-queue-id': r.queueId, 'data-status': r.status}, [
         h('div', {class: 'ab-queue-title'}, [
+            h('span', {class: 'ab-icon ab-queue-state', 'aria-hidden': 'true', 'data-tone': r.state.tone,
+                innerHTML: aqvIcon(r.state.icon)}),
             h('span', {class: 'ab-queue-name'}, r.title),
-            h('a', {class: 'ab-iconbtn ab-iconbtn--xs button', href: r.url, target: '_blank', rel: 'noopener',
-                title: aqvT('queue.open-artwork', '打开作品页面'), 'aria-label': aqvT('queue.open-artwork', '打开作品页面'),
-                onClick: event => event.stopPropagation()}, [icon('external')]),
-            vm && r.canCancel ? action(r, 'stop', aqvT('queue.cancel', '取消下载'), vm.cancelRow) : null,
-            vm && r.removable ? action(r, 'x', aqvT('queue.remove', '移除'), vm.removeRow) : null
+            h('span', {class: 'ab-queue-actions'}, r.actions.map(entry => h('button', {
+                key: entry.action, type: 'button', class: 'ab-iconbtn ab-iconbtn--xs button', 'data-action': entry.action,
+                title: entry.label, 'aria-label': entry.label,
+                onClick: event => { event.stopPropagation(); vm.act(entry.action, item); }
+            }, [icon(entry.icon)])).concat(h('a', {key: 'open', class: 'ab-iconbtn ab-iconbtn--xs button', href: r.url,
+                target: '_blank', rel: 'noopener', title: openLabel, 'aria-label': openLabel,
+                onClick: event => event.stopPropagation()}, [icon('external')])))
         ]),
-        aqvTags(item),
-        h('div', {class: 'ab-queue-meta'}, [r.idLine, h('span', {class: 'ab-queue-status', 'data-status': r.status}, r.message)]),
+        h('div', {class: 'ab-queue-meta'}, [
+            h('span', {class: 'ab-queue-status', 'data-status': r.status}, r.message),
+            h('span', {class: 'ab-queue-id'}, r.idText),
+            aqvTags(item)
+        ]),
         r.progress ? h('div', {class: 'ab-mini-prog'}, [
             h('div', {class: 'ab-mini-prog-label'}, [h('span', r.progress.label), h('span', r.progress.text)]),
             h('div', {class: 'ab-mini-prog-bar progressbar', role: 'progressbar', 'aria-label': r.title,
@@ -294,16 +290,8 @@ function aqvListComponent() {
                 isEmpty,
                 t: aqvT,
                 icon: aqvIcon,
-                cancelRow(r) {
-                    if (typeof requestQueueItemCancel === 'function') requestQueueItemCancel(r.ref.id);
-                },
-                async removeRow(r) {
-                    if (typeof removeFromQueue !== 'function') return;
-                    if (await removeFromQueue(r.ref.id)) {
-                        abToast('info', aqvT('queue.toast.removed', '已从队列移除'));
-                    } else {
-                        abToast('warning', aqvT('queue.toast.remove-blocked', '无法移除：正在下载中'));
-                    }
+                act(action, row) {
+                    queueRowAct(action, row);
                 }
             };
         },

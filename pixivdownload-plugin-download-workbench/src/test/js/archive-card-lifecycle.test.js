@@ -75,6 +75,8 @@ function runtime(variant, loadCore = false) {
     for (const name of ['renderDockStatus', 'renderCurrent', 'renderQueue', 'updateStats', 'updateButtonsState', 'ensureDockVue']) {
         context[name] = () => {};
     }
+    // 下载包工作区由 alt-packets.js 构建，归档卡用例只关心下载坞重建后的归档区。
+    context.buildQueueBar = context.buildPacketWorkspace = () => node();
     return {context, requests, timers, run, get,
         show: (...args) => context.showArchiveCard(...args),
         link: () => variant === 'alt'

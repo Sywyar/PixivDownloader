@@ -174,8 +174,6 @@ function loadVue(opts) {
         abIcon: name => '<i data-icon="' + name + '"></i>',
         abToast() {},
         pct: q => (q && q.totalImages > 0) ? Math.min(100, Math.round((q.downloadedCount || 0) / q.totalImages * 100)) : 0,
-        queueSourceText: src => src || '导入',
-        queueDataSourceText: item => (item && item.kind) || '未知',
         queueItemDisplayTitle: q => (q && q.title) || ('作品 ' + (q && q.id)),
         queueItemCanonicalUrl: item => item && item.canonicalUrl ? item.canonicalUrl : 'https://www.pixiv.net/artworks/' + (item && item.id),
         queueItemMessage: q => q && q.lastMessage ? q.lastMessage : '排队中',
@@ -215,8 +213,7 @@ function loadVue(opts) {
                 progressLabel: front.totalImages > 0 ? 'Images' : '',
                 detail: (front.downloadedCount || 0) + '/' + front.totalImages + ' ' + pctV + '%'};
         },
-        requestQueueItemCancel() {},
-        removeFromQueue: id => { record.removeCalls = (record.removeCalls || 0) + 1; return true; },
+        queueRowAct: (action, row) => { (record.rowActs = record.rowActs || []).push([action, row.id]); },
         // refreshFromState 回调（模拟真实门面回灌：Vue 已接管时 renderCurrent 同步队列镜像 + 暂停标志，
         // 当前卡内容由响应式从镜像派生）。
         updateStats: () => { record.updateStats = (record.updateStats || 0) + 1; const api = sandbox.window.PixivBatchAlt.queueVue; api.syncStats({ pending: stateObj.queue.filter(q => ['idle', 'pending', 'paused'].includes(q.status)).length, success: stateObj.queue.filter(q => q.status === 'completed').length, failed: stateObj.queue.filter(q => q.status === 'failed').length, active: stateObj.queue.filter(q => q.status === 'downloading').length, skipped: stateObj.queue.filter(q => q.status === 'skipped').length }); },
@@ -235,6 +232,7 @@ function loadVue(opts) {
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../main/resources/static/pixiv-batch/queue-row-sync.js'), 'utf8'), sandbox);
     const tagSource = fs.readFileSync(path.resolve(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-queue.js'), 'utf8');
+    vm.runInContext(tagSource.slice(tagSource.indexOf('const DOCK_STAT_CARDS = ['), tagSource.indexOf('function statCard(')), sandbox);
     vm.runInContext(tagSource.slice(tagSource.indexOf('function queueItemTags('), tagSource.indexOf('function renderQueueTags(')), sandbox);
     vm.runInContext(VUE_SRC, sandbox);
     return { sandbox, document, record, state: stateObj, dockState: dockStateObj,
@@ -375,7 +373,10 @@ async function main() {
         const stats = api.__test.statsComponent();
         const statNodes = renderNodes(stats);
         ok('6: 统计计数与速度节点实际生成', ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped', 'abStatSpeed', 'abStatSpeedUnit'].every(id => statNodes.some(n => n.props?.id === id)));
-        ok('6: 统计标签在渲染时本地化', statNodes.some(n => n.children === '队列'));
+        ok('6: 统计标签在渲染时本地化', statNodes.some(n => n.children === '等待中'));
+        ok('6: 统计按下载包进度分段的顺序排列并带语义色调',
+            statNodes.filter(n => /\bab-stat--/.test(n.props?.class || '')).map(n => n.props.class.match(/ab-stat--(\w+)/)[1]).join()
+                === 'success,skipped,failed,active,pending,speed');
         const cur = api.__test.currentComponent();
         const currentNode = renderNodes(cur)[0];
         ok('6: 当前卡使用实际子节点与无容器布局', currentNode.props.style.display === 'contents' && Array.isArray(currentNode.children));
@@ -395,6 +396,29 @@ async function main() {
         api.syncList(); api.flush();
         ok('6: 暂停（无收尾下载项）→ 回退 idle「无」、无剩余计数行',
             currentText(api).indexOf('ab-current-idle') >= 0 && currentText(api).indexOf('ab-current-remaining') < 0);
+    }
+
+    /* ===== 6b) 作品行操作随所属下载包空闲状态变化，点击按作品身份转交 queueRowAct ===== */
+    {
+        const failed = {id: 'w1', title: '失败作品', status: 'failed', rawStatus: 'failed', packetId: 'p1',
+            workKey: {workType: 'illust', id: 'w1'}};
+        const { api, sandbox, record } = loadVue({state: {queue: [failed], stats: {}, currentItemId: null}});
+        let packet = {id: 'p1', state: 'RUNNING'};
+        sandbox.window.PixivBatch.packets = {selectedPacket: () => packet};
+        await api.ensure();
+        api.syncList(); api.flush();
+        const actionsOf = () => renderNodes(api.__test.listComponent())
+            .filter(n => n.props?.['data-action']).map(n => n.props['data-action']);
+        ok('6b: 下载包执行中时失败行不提供重试与移除', actionsOf().length === 0);
+        packet = {id: 'p1', state: 'FAILED'};
+        api.syncList(); api.flush();
+        ok('6b: 下载包空闲后失败行提供重试与移除', actionsOf().join() === 'retry,delete');
+        const retry = renderNodes(api.__test.listComponent()).find(n => n.props?.['data-action'] === 'retry');
+        ok('6b: 操作按钮带本地化名称', retry.props['aria-label'] === '重试' && retry.props.title === '重试');
+        retry.props.onClick({stopPropagation() {}});
+        ok('6b: 点击按作品行转交操作', record.rowActs.length === 1 && record.rowActs[0][0] === 'retry' && record.rowActs[0][1] === 'w1');
+        ok('6b: 行状态图标与色调来自共享口径', renderNodes(api.__test.listComponent())
+            .some(n => /ab-queue-state/.test(n.props?.class || '') && n.props['data-tone'] === 'danger'));
     }
 
     /* ===== 7) 计划任务详情岛：ensure → 异步挂载 → active → reactive 同步，连续同步不整块重建 ===== */
