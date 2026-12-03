@@ -821,7 +821,7 @@ public class UgoiraService {
     void cleanup(Long artworkId, Path zipPath, Path tempDir) {
         Exception failure = null;
         int failures = 0;
-        try { deleteTemporaryPath(zipPath); } catch (IOException | SecurityException e) {
+        try { DownloadTemporaryFiles.deleteIfExists(zipPath); } catch (IOException | SecurityException e) {
             failure = e;
             failures++;
         }
@@ -829,7 +829,7 @@ public class UgoiraService {
             if (Files.exists(tempDir)) {
                 try (var paths = Files.walk(tempDir)) {
                     for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                        try { deleteTemporaryPath(path); } catch (IOException | SecurityException e) {
+                        try { DownloadTemporaryFiles.deleteIfExists(path); } catch (IOException | SecurityException e) {
                             failure = e;
                             failures++;
                         }
@@ -843,26 +843,6 @@ public class UgoiraService {
         if (failure != null) {
             log.warn("Ugoira temporary cleanup incomplete: artworkId={}, failures={}, reason={}",
                     artworkId, failures, failure.getClass().getSimpleName());
-        }
-    }
-
-    static void deleteTemporaryPath(Path path) throws IOException {
-        for (int attempt = 0; ; attempt++) {
-            try {
-                Files.deleteIfExists(path);
-                return;
-            } catch (DirectoryNotEmptyException failure) {
-                if (attempt == 9 || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
-                    throw failure;
-                }
-                // Windows 已删除的子项可能短暂可枚举；只重试目录，不重新删除后来出现的文件。
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while removing Ugoira temporary directory", interrupted);
-                }
-            }
         }
     }
 
