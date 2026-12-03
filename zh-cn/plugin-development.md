@@ -28,6 +28,14 @@ PixivDownloader 及官方插件采用 [AGPL-3.0](https://github.com/Sywyar/Pixiv
 
 [官方社区插件仓库](https://github.com/Sywyar/PixivDownloader-community-plugins)仅收录开源插件，要求公开完整 GitHub 源码、开源许可证、可复现构建并通过人工审核。
 
+## 作品存储引擎
+
+全信任插件可以在子上下文注册一个 `WorkStorageProvider` Bean。位置 `memory://example-store/library` 指定协议、提供引擎的插件 ID 和该插件内的位置。对象键由引擎解释。发行包将旧作品的 `file:/` 位置绑定到 `storage-filesystem`，沿用数据库登记的文件路径。
+
+校验作品访问权限后，调用 `WorkStorageAccess.stat` 取得长度和版本，用 `open` 读取并关闭返回的流。解码器需要本地文件时使用 `withFile`，在回调结束前完成处理。引擎的 `read` 须核对版本，再向 `fromStream` 传入已定位至请求偏移的流，或向 `fromFile` 传入本地文件。引擎在返回前关闭自己打开的流。
+
+`publish` 接收暂存文件、删除清单，以及只允许新建或校验旧文件 SHA-256 的条件。核验整批操作后，在记录事务中由调用线程执行一次 `commit.commit()`。如果保存记录失败，上一份已发布文件必须可恢复。本地引擎使用宿主的文件事务日志。
+
 ## 信任与 SDK 架构边界
 
 - **执行模式与信任边界**：`declarative-process` 运行在独立 worker JVM（隔离资源与协议），`host-process-full-trust` 运行在宿主 JVM；两者均共享当前 OS 账户，不构成操作系统级安全沙箱。Ed25519 签名仅证明发布者身份与字节完整性，安装前仍需信任作者与源码（详见[插件管理](/zh-cn/plugin-management)）。

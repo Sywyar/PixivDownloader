@@ -28,6 +28,14 @@ PixivDownloader and official plugins use [AGPL-3.0](https://github.com/Sywyar/Pi
 
 The [official community plugin repository](https://github.com/Sywyar/PixivDownloader-community-plugins) accepts only open-source plugins, requiring complete public GitHub source, an open-source license, reproducible builds and manual review.
 
+## Work storage engines
+
+A full-trust plugin can register one `WorkStorageProvider` bean in its child context. A location such as `memory://example-store/library` identifies the scheme, the providing plugin ID and a location within that plugin. Object keys are opaque. The distribution binds the legacy `file:/` location to `storage-filesystem` and uses the paths recorded in the database.
+
+Check access to the work before calling `WorkStorageAccess`. `stat` returns the length and version. Close the stream returned by `open`. Use `withFile` for decoders that need a local file, and finish processing it inside the callback. In `read`, verify the version and pass a stream positioned at the requested offset to `fromStream`, or pass a local file to `fromFile`. The engine closes its stream before returning.
+
+`publish` receives staged files, deletions and any create-only or SHA-256 conditions. Verify the entire batch and call `commit.commit()` once on the calling thread inside the record transaction. If saving the records fails, the previous publication must be recoverable. The filesystem engine uses the host file-operation journal.
+
 ## Trust and SDK architectural boundaries
 
 - **Execution modes and trust boundaries**: `declarative-process` runs in a separate worker JVM (resource and protocol isolation), while `host-process-full-trust` runs in the host JVM. Both share the current OS account and are not OS-level security sandboxes. Ed25519 signatures prove only publisher identity and byte integrity; you must still trust the author and source before installation (see [Plugin management](/en/plugin-management)).

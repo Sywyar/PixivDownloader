@@ -28,6 +28,14 @@ PixivDownloader 及官方外掛採用 [AGPL-3.0](https://github.com/Sywyar/Pixiv
 
 [官方社群外掛儲存庫](https://github.com/Sywyar/PixivDownloader-community-plugins)僅收錄開放原始碼外掛，要求公開完整 GitHub 原始碼、開放原始碼授權條款、可重現建置並通過人工審核。
 
+## 作品儲存引擎
+
+完全信任的外掛程式可在子環境中註冊一個 `WorkStorageProvider` Bean。位置 `memory://example-store/library` 指定協定、提供引擎的外掛程式 ID 與該外掛程式內的位置。物件鍵由引擎解讀。發行套件將舊作品的 `file:/` 位置綁定至 `storage-filesystem`，沿用資料庫登錄的檔案路徑。
+
+確認作品存取權後，呼叫 `WorkStorageAccess.stat` 取得長度與版本，再以 `open` 讀取並關閉傳回的串流。解碼器需要本機檔案時使用 `withFile`，在回呼內完成處理。引擎的 `read` 須核對版本，再將已定位至要求偏移量的串流傳給 `fromStream`，或將本機檔案傳給 `fromFile`。引擎須在傳回前關閉自己開啟的串流。
+
+`publish` 接收暫存檔、刪除清單，以及僅允許新增或驗證舊檔 SHA-256 的條件。驗證整批操作後，在記錄交易中由呼叫執行緒執行一次 `commit.commit()`。儲存記錄失敗時，上一份已發佈的檔案必須可復原。本機引擎使用宿主的檔案交易日誌。
+
 ## 信任與 SDK 架構邊界
 
 - **執行模式與信任邊界**：`declarative-process` 在獨立 worker JVM 中執行（隔離資源與協定），`host-process-full-trust` 在宿主 JVM 中執行；兩者均共用目前 OS 帳號，不構成作業系統層級安全沙箱。Ed25519 簽章僅證明發布者身分與位元組完整性，安裝前仍需信任作者與原始碼（詳見[外掛管理](/zh-hant/plugin-management)）。

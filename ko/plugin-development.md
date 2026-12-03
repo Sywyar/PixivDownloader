@@ -28,6 +28,14 @@ PixivDownloader와 공식 플러그인은 [AGPL-3.0](https://github.com/Sywyar/P
 
 [공식 커뮤니티 플러그인 저장소](https://github.com/Sywyar/PixivDownloader-community-plugins)는 오픈 소스 플러그인만 등록합니다. 완전한 GitHub 소스와 오픈 소스 라이선스 공개, 재현 가능한 빌드와 수동 심사 통과가 필요합니다.
 
+## 작품 저장소 엔진
+
+완전 신뢰 플러그인은 자식 컨텍스트에 `WorkStorageProvider` 빈 하나를 등록할 수 있습니다. `memory://example-store/library`는 스킴, 공급자 플러그인 ID, 플러그인 내 저장 위치를 지정합니다. 객체 키는 엔진이 해석합니다. 배포판은 기존 `file:/` 위치에 `storage-filesystem`을 연결하고 데이터베이스에 등록된 경로를 사용합니다.
+
+작품 접근 권한을 확인한 후 `WorkStorageAccess`를 사용합니다. `stat`은 길이와 버전을 반환하며 `open`이 반환한 스트림은 호출자가 닫습니다. 로컬 파일이 필요한 디코더에는 `withFile`을 사용하고 콜백 안에서 처리를 마칩니다. `read`에서는 버전을 확인한 뒤 요청한 위치로 이동한 스트림을 `fromStream`에 전달하거나 로컬 파일을 `fromFile`에 전달합니다. 엔진이 연 스트림은 반환 전에 닫습니다.
+
+`publish`는 준비된 파일, 삭제 대상, 새 파일만 허용하거나 기존 파일의 SHA-256을 확인하는 조건을 받습니다. 전체 작업을 검증한 뒤 기록 트랜잭션에서 호출 스레드가 `commit.commit()`을 한 번 실행합니다. 기록을 저장하지 못하면 이전 파일을 복구할 수 있어야 합니다. 파일 시스템 엔진은 호스트의 파일 작업 저널을 사용합니다.
+
 ## 신뢰 및 SDK 아키텍처 경계
 
 - **실행 모드 및 신뢰 경계**: `declarative-process`는 별도 worker JVM에서 리소스와 프로토콜을 격리하고 `host-process-full-trust`는 호스트 JVM에서 실행됩니다. 둘 다 현재 OS 계정을 공유하므로 운영체제 수준의 보안 샌드박스가 아닙니다. Ed25519 서명은 게시자 신원과 바이트 무결성만 증명합니다. 설치 전에는 여전히 작성자와 소스를 신뢰해야 합니다([플러그인 관리](/ko/plugin-management) 참고).
