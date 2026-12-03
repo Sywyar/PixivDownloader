@@ -317,11 +317,25 @@ function buildFiltersDrawerBody() {
 
     illustFields.appendChild(filterNumberField(bt('filters.pages', '页数'), 'pageMin', 'pageMax', f.pageMin, f.pageMax));
     body.appendChild(illustFields);
+    body.appendChild(extensionSlot('search-filter'));
     body.appendChild(filterNumberField(bt('filters.bookmarks', '收藏数'), 'bookmarkMin', 'bookmarkMax', f.bookmarkMin, f.bookmarkMax));
     const novelFields = filterNumberField(bt('filters.words', '字数（小说）'), 'wordsMin', 'wordsMax', f.wordsMin, f.wordsMax);
     novelFields.classList.add('search-novel-only');
     novelFields.hidden = true;
     body.appendChild(novelFields);
+    refreshFilterVisibility(body);
+    body.appendChild(filterTextField(bt('filters.tags-exact', '标签精确匹配'), 'tagsExact', f.tagsExact,
+        bt('filters.tags.placeholder', '逗号分隔，全部命中')));
+    body.appendChild(filterTextField(bt('filters.tags-fuzzy', '标签模糊匹配'), 'tagsFuzzy', f.tagsFuzzy,
+        bt('filters.tags.placeholder', '逗号分隔，全部命中')));
+
+    const note = el('p', 'ab-field-note',
+        () => bt('filters.note', '预览时实时过滤当前页；实际下载时符合条件的作品才会下载，不符合的会被跳过并显示原因。'));
+    attachSettingsHint(heading.querySelector('h3'), note);
+    return body;
+}
+
+function refreshFilterVisibility(body) {
     const source = state.mode === QUICK_FETCH_MODE ? quickState
         : state.mode === 'search' ? searchState : state.mode === 'user' ? userState : seriesState;
     const mode = state.mode === QUICK_FETCH_MODE ? 'quick' : state.mode;
@@ -332,17 +346,15 @@ function buildFiltersDrawerBody() {
     window.PixivBatch.queueTypes.contributionsOf('filters').forEach(contribution => {
         if (contribution.extraSelector) body.querySelectorAll(contribution.extraSelector).forEach(node => {
             node.hidden = !mixed && contribution.type !== acquisition?.type;
+            if (!node.hidden && node.style.display === 'none') node.style.display = '';
         });
     });
-    body.appendChild(filterTextField(bt('filters.tags-exact', '标签精确匹配'), 'tagsExact', f.tagsExact,
-        bt('filters.tags.placeholder', '逗号分隔，全部命中')));
-    body.appendChild(filterTextField(bt('filters.tags-fuzzy', '标签模糊匹配'), 'tagsFuzzy', f.tagsFuzzy,
-        bt('filters.tags.placeholder', '逗号分隔，全部命中')));
+}
 
-    const note = el('p', 'ab-field-note',
-        () => bt('filters.note', '预览时实时过滤当前页；实际下载时符合条件的作品才会下载，不符合的会被跳过并显示原因。'));
-    attachSettingsHint(heading.querySelector('h3'), note);
-    return body;
+if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pixivbatch:slotsrendered', () => {
+        document.querySelectorAll('.ab-filters').forEach(refreshFilterVisibility);
+    });
 }
 
 function openFiltersDrawer() {

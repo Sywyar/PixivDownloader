@@ -15,7 +15,6 @@ const SCRIPT_SOURCES = SCRIPT_NAMES.map(name => fs.readFileSync(
     path.join(__dirname, '..', '..', 'main', 'resources', 'static', 'js', name), 'utf8'));
 const SCRIPT_URLS = SCRIPT_NAMES.map(name => '/js/' + name);
 const PAGE_PATHS = [
-    'pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch.html',
     'pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch-alt.html',
     'pixivdownload-plugin-gallery/src/main/resources/static/pixiv-gallery.html',
     'pixivdownload-plugin-gallery/src/main/resources/static/pixiv-artwork.html'
@@ -33,7 +32,7 @@ function loadOnboardingModules(sandbox, page = 'batch') {
     }
     const module = page === 'batch' ? 'download-workbench' : 'gallery';
     const html = fs.readFileSync(path.join(REPO_ROOT, 'pixivdownload-plugin-' + module,
-        'src/main/resources/static/pixiv-' + page + '.html'), 'utf8');
+        'src/main/resources/static/pixiv-' + (page === 'batch' ? 'batch-alt' : page) + '.html'), 'utf8');
     onboardingScriptUrls(html).forEach(url => {
         const owner = url.startsWith('/js/') ? 'pixivdownload-app' : 'pixivdownload-plugin-' + module;
         vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, owner, 'src/main/resources/static', url), 'utf8'),

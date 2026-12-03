@@ -80,11 +80,6 @@ let quickState = {
     filterSummary: null
 };
 
-let importState = {
-    parsed: [],           // 解析预览（未入队）
-    lastSummary: null
-};
-
 let userState = {
     source: 'pixiv',
     input: '',

@@ -174,19 +174,18 @@
     function validAcquisitionHooks(mode, value) {
         if (mode === 'user') {
             const common = [
-                'parseInput', 'fetchMeta', 'queueId', 'cardId', 'render', 'buildQueueMeta'
+                'parseInput', 'fetchMeta', 'queueId', 'buildQueueMeta'
             ].every(name => typeof value[name] === 'function');
             const legacy = ['fetchIds', 'cardsEndpoint', 'buildQueueMetaFromId']
                 .every(name => typeof value[name] === 'function');
             return common && (legacy || typeof value.fetchPage === 'function');
         }
         const required = {
-            search: ['buildRequest', 'buildRangeRequest', 'queueId', 'render', 'buildQueueMeta'],
+            search: ['buildRequest', 'buildRangeRequest', 'queueId', 'buildQueueMeta'],
             series: [
-                'apiPath', 'parseUrl', 'typeLabel', 'queueId', 'cardId',
-                'render', 'buildQueueMeta'
+                'apiPath', 'parseUrl', 'typeLabel', 'queueId', 'buildQueueMeta'
             ],
-            quick: ['queueId', 'gridCardId', 'innerCardHtml', 'render', 'buildQueueMeta']
+            quick: ['queueId', 'buildQueueMeta']
         }[mode] || [];
         return required.every(name => typeof value[name] === 'function');
     }
@@ -654,7 +653,7 @@
                 const quick = window.PixivBatch && window.PixivBatch.modes
                     && window.PixivBatch.modes.quick;
                 if (!quick || typeof quick.quickLoad !== 'function') return false;
-                return quick.quickLoad(actionId);
+                return quick.quickLoad(actionId, actionOwnerType);
             },
             assertActive() {
                 if (!active()) throw new Error('download UI module activation is stale');

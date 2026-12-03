@@ -253,29 +253,16 @@ class DownloadWorkbenchExternalPluginBootContextTest {
     }
 
     @Test
-    @DisplayName("真实插件页面映射优先于静态资源，偏好写入仅声明管理员权限")
+    @DisplayName("旧入口转向插件提供的下载工作台")
     void downloadPagesUsePluginControllerBeforeStaticResources() throws Exception {
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(
                 (org.springframework.web.context.WebApplicationContext) applicationContext).build();
-        assertRoute("/api/batch/page", AccessPolicy.ADMIN);
-        var selectClassic = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/batch/page")
-                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                .content("{\"page\":\"pixiv-batch.html\"}");
-        mvc.perform(selectClassic).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
-        try {
-            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/batch/page")
-                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                            .content("{\"page\":\"pixiv-batch-alt.html\"}"))
-                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
-            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/pixiv-batch.html"))
-                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl("/pixiv-batch-alt.html"));
-            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/pixiv-batch-alt.html"))
-                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
-                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
-                            .string(org.hamcrest.Matchers.containsString("id=\"abRail\"")));
-        } finally {
-            mvc.perform(selectClassic).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
-        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/pixiv-batch.html"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl("/pixiv-batch-alt.html"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/pixiv-batch-alt.html"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.containsString("id=\"abRail\"")));
     }
 
     @Test
@@ -299,22 +286,20 @@ class DownloadWorkbenchExternalPluginBootContextTest {
 
         assertThat(staticResourceRegistry.resources())
                 .filteredOn(resource -> resource.pluginId().equals(PLUGIN_ID))
-                .hasSize(5)
+                .hasSize(3)
                 .allSatisfy(resource ->
                         assertThat(resource.classLoader()).isSameAs(externalClassLoader))
                 .extracting(resource ->
                         resource.contribution().publicPathPrefix())
                 .containsExactlyInAnyOrder(
-                        "/pixiv-batch.html", "/pixiv-batch/",
-                        "/pixiv-batch-alt.html", "/pixiv-batch-alt/",
-                        "/pixiv-layout-feedback/");
-        assertThat(externalClassLoader.getResource("static/pixiv-batch.html")).isNotNull();
+                        "/pixiv-batch/",
+                        "/pixiv-batch-alt.html", "/pixiv-batch-alt/");
         assertThat(externalClassLoader.getResource(
                 "static/pixiv-batch/pixiv-queue-type.js")).isNotNull();
         assertThat(externalClassLoader.getResource("static/pixiv-batch-alt.html")).isNotNull();
         assertThat(externalClassLoader.getResource(
                 "static/pixiv-batch-alt/alt-core.js")).isNotNull();
-        assertThat(getClass().getClassLoader().getResource("static/pixiv-batch.html"))
+        assertThat(getClass().getClassLoader().getResource("static/pixiv-batch-alt.html"))
                 .isNull();
 
         WebI18nBundleRegistry.RegisteredBundle batch =

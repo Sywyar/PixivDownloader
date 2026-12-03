@@ -55,7 +55,7 @@ class DownloadWorkbenchContributionTest {
     void workbenchRoutesDeclared() {
         for (String path : List.of(
                 "/pixiv-batch.html",
-                "/pixiv-batch/batch-core.js",
+                "/pixiv-batch/packet-queue.js",
                 "/pixiv-batch-alt.html",
                 "/pixiv-batch-alt/alt-core.js",
                 "/api/download/pixiv",
@@ -67,7 +67,7 @@ class DownloadWorkbenchContributionTest {
                 "/api/pixiv/me/collection/42/works")) {
             assertRoute(path, HttpMethod.GET, AccessPolicy.ADMIN);
         }
-        assertRoute("/api/batch/page", HttpMethod.POST, AccessPolicy.ADMIN);
+        assertRoute("/api/batch/state", HttpMethod.POST, AccessPolicy.ADMIN);
         assertThat(plugin.routes()).noneMatch(route -> route.pathPattern().startsWith("/api/download/media/"));
         assertThat(plugin.guiConfigContributions().stream().flatMap(config -> config.fields().stream()))
                 .extracting(field -> field.key())
@@ -92,18 +92,15 @@ class DownloadWorkbenchContributionTest {
                 .extracting(resource -> resource.classpathLocation()
                         + "|" + resource.publicPathPrefix() + "|" + resource.exactFile())
                 .containsExactly(
-                        "classpath:/static/|/pixiv-batch.html|true",
                         "classpath:/static/pixiv-batch/|/pixiv-batch/|false",
                         "classpath:/static/|/pixiv-batch-alt.html|true",
-                        "classpath:/static/pixiv-batch-alt/|/pixiv-batch-alt/|false",
-                        "classpath:/static/pixiv-layout-feedback/|/pixiv-layout-feedback/|false");
+                        "classpath:/static/pixiv-batch-alt/|/pixiv-batch-alt/|false");
         assertThat(plugin.i18n())
                 .extracting(i18n -> i18n.namespace() + "|" + i18n.baseName())
                 .containsExactly(
                         "batch|i18n.web.batch",
                         "batch-alt|i18n.web.batch-alt",
-                        "userscript|i18n.web.userscript",
-                        "layout-feedback|i18n.web.layout-feedback");
+                        "userscript|i18n.web.userscript");
         assertThat(plugin.userscripts())
                 .extracting(script -> script.id() + "|" + script.classpathResource())
                 .containsExactly(

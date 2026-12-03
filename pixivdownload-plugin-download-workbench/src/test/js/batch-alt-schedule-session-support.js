@@ -2,7 +2,7 @@
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 class Element extends MiniElement {
     remove() { this.parentNode?.removeChild(this); }

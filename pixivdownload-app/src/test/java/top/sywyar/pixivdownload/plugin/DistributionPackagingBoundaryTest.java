@@ -293,9 +293,9 @@ class DistributionPackagingBoundaryTest {
                 .as("spring-context-support 邮件实现不应在 app boot jar 运行期类路径内").isFalse();
 
         // 外置插件的静态资源 / i18n 只随其自身 thin jar 携带，核心壳 classloader 解析不到。
-        assertThat(host.getResource("static/pixiv-batch.html"))
+        assertThat(host.getResource("static/pixiv-batch-alt.html"))
                 .as("download-workbench 下载页不应在 boot jar 内").isNull();
-        assertThat(host.getResource("static/pixiv-batch/pixiv-batch.css"))
+        assertThat(host.getResource("static/pixiv-batch-alt/pixiv-batch-alt.css"))
                 .as("download-workbench 下载页静态资源不应在 boot jar 内").isNull();
         assertThat(host.getResource("static/userscripts/Pixiv 页面批量下载器(Page Scrape).user.js"))
                 .as("download-workbench userscript 不应在 boot jar 内").isNull();

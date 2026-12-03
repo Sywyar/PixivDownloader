@@ -66,7 +66,7 @@ export function aggregate(dir, versions = {}) {
                 : format(mean);
         });
         const errors = runs.reduce((s, r) => s + r.log.pageerror.length + r.log.csp, 0);
-        lines.push(`| ${page === 'alt' ? '新版' : '经典'} | ${setting} | ${label} | ${runs.length} | ${cells.join(' | ')} | ${errors} |`);
+        lines.push(`| ${page === 'alt' ? '下载工作台' : page} | ${setting} | ${label} | ${runs.length} | ${cells.join(' | ')} | ${errors} |`);
     }
     lines.push('', '说明：CPU 以单核 100% 计；“主线程”取该进程内 CPU 最高的线程。“异常”为页面未捕获错误与 CSP 违规次数之和。');
     return lines.join('\n');

@@ -22,11 +22,6 @@ const pageSource = fs.readFileSync(path.join(__dirname, '..', '..', 'main', 'res
 assert(pageSource.includes('data-nav-slot="app.top"'));
 assert(pageSource.includes('data-nav-current="download-workbench"'));
 assert(pageSource.includes('data-qt-slot="topbar-actions"'));
-const layoutButton = pageSource.match(/<button\b[^>]*data-download-page="pixiv-batch.html"[^>]*>/)[0];
-assert(layoutButton.includes('data-i18n-title="page.switch-to-old-layout"'));
-assert(layoutButton.includes('data-i18n-aria-label="page.switch-to-old-layout"'));
-assert(!/\sdata-i18n=/.test(layoutButton), '按钮子节点负责文字翻译，保留图标');
-
 const contributions = [
     {
         type: 'illust', bareDefault: true, sectionType: 'artwork', sectionAliases: ['illust'],
@@ -38,12 +33,12 @@ const contributions = [
         source: 'single-import'
     },
     {
-        type: 'external', sectionType: 'external',
+        type: 'external', sectionType: 'external-download',
         matchUrl(line) {
-            const match = String(line).match(/example\.test\/works\/([a-z0-9_-]+)/i);
+            const match = String(line).match(/^https:\/\/example\.test\/works\/([a-z0-9_-]+)$/i);
             return match ? {id: match[1], url: match[0]} : null;
         },
-        buildItem(match, title) {
+        buildItem(match, title, line) {
             return {id: 'x-' + match.id, kind: 'external', canonicalUrl: match.url, title};
         },
         source: 'single-import-external'
@@ -111,6 +106,9 @@ assert.deepStrictEqual(Array.from(parsed.items, item => String(item.id)), ['123'
 assert.strictEqual(parsed.items[2].source, 'single-import-external');
 assert.strictEqual(parsed.rejected.length, 0);
 const numericDefault = sandbox.altParseImportText('123456');
+const sections = sandbox.altParseImportText('EXTERNAL-DOWNLOAD：\n321 | Part A | Part B\nmissing-source:\n654');
+assert.deepStrictEqual(Array.from(sections.items, item => [item.id, item.title]), [['x-321', 'Part A | Part B']]);
+assert.strictEqual(sections.skippedUnavailable, 1);
 assert.strictEqual(numericDefault.items.length, 1);
 assert.strictEqual(numericDefault.items[0].kind, 'illust');
 const explicitDouyin = sandbox.altParseImportText('douyin:\n123456');
@@ -233,7 +231,7 @@ assert.strictEqual(sandbox.scheduleStatusLabel(suspendedTask), 'Provider policy 
     assert.strictEqual(feedbackCalls[0].confirmLabel, 'common.confirm');
     assert.strictEqual(feedbackCalls[0].message, 'dialog.confirm-clear-queue');
     assert.deepStrictEqual(Array.from(await sandbox.altI18nNamespaces()),
-        ['batch-alt', 'batch', 'common', 'tour', 'layout-feedback', 'novel', 'schedule-extra']);
+        ['batch-alt', 'batch', 'common', 'tour', 'novel', 'schedule-extra']);
     const pendingLanguages = [];
     let appliedLanguage = '';
     sandbox.document = {};

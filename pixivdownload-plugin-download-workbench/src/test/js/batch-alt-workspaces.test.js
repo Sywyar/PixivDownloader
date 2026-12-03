@@ -6,7 +6,7 @@ const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const {execFileSync} = require('node:child_process');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 test('Cupertino 控件使用原生开关状态并保留业务回调和禁用属性', () => {
     const document = {
@@ -303,7 +303,7 @@ test('导入优先消费类型贡献，运行时缺席时保留区段、显式�
     h.context.altParseImportText = () => null;
     const parsed = h.context.parseImportText([
         '101 | First', '101 | Duplicate', 'NOVEL：', '101 | Novel',
-        'https://www.pixiv.net/artworks/202 | Artwork', 'unknown:', '303',
+        'https://www.pixiv.net/artworks/202 | Artwork', 'unknown-source:', '303',
         'https://www.pixiv.net/novel/show.php?id=404 | Linked novel',
         'https://www.pixiv.net/artworks/505 https://www.pixiv.net/novel/show.php?id=606',
         'https://example.invalid/work/707'

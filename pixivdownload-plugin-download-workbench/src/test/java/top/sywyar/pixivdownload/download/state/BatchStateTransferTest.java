@@ -20,6 +20,8 @@ class BatchStateTransferTest {
                  "pixiv_batch_queue":{"queue":[{"id":"3","kind":"illust","status":"downloading",
                     "taskId":"old-process-id","recoveryState":"running","liveStatus":{"cookie":"not-state"}},
                     {"id":"4","status":"completed"},{"id":"5","taskObserved":true}]},
+                 "pixiv_batch_user_data_source":"external","pixiv_batch_user_input:pixiv":"42",
+                 "pixiv_batch_user_input:external":"","pixiv_batch_user_input:invalid":{"secret":"private"},
                  "pixiv_schedule_queue_1":"stale", "unrecognized":"private"}
                 """;
         byte[] exported = copy(saved, null, false);
@@ -28,6 +30,9 @@ class BatchStateTransferTest {
         var document = json.readTree(exported);
         assertThat(json.readTree(document.path("pixiv_batch_settings").stringValue()).path("autoStartOnEnqueue").booleanValue()).isFalse();
         assertThat(document.has("pixiv_batch_queue")).isFalse();
+        assertThat(document.path("pixiv_batch_user_data_source").stringValue()).isEqualTo("external");
+        assertThat(document.path("pixiv_batch_user_input:pixiv").stringValue()).isEqualTo("42");
+        assertThat(document.path("pixiv_batch_user_input:external").stringValue()).isEmpty();
         byte[] restored = copy(new String(exported, StandardCharsets.UTF_8), "{\"pixiv_cookie\":\"target-secret\",\"local\":7,\"pixiv_batch_queue\":\"obsolete\"}", true);
         assertThat(json.readTree(restored).path("pixiv_cookie").stringValue()).isEqualTo("target-secret");
         assertThat(json.readTree(restored).has("pixiv_batch_queue")).isFalse();

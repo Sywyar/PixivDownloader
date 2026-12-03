@@ -40,7 +40,6 @@ import top.sywyar.pixivdownload.plugin.api.web.ManualBatchSubmission;
 import top.sywyar.pixivdownload.download.controller.DownloadPageController;
 import top.sywyar.pixivdownload.download.controller.DownloadStatusController;
 import top.sywyar.pixivdownload.download.controller.DownloadTaskController;
-import top.sywyar.pixivdownload.download.controller.LayoutFeedbackStateController;
 import top.sywyar.pixivdownload.download.controller.PixivProxyController;
 import top.sywyar.pixivdownload.download.controller.SSEController;
 import top.sywyar.pixivdownload.download.schedule.work.PixivScheduledIllustWorkExecutor;
@@ -62,13 +61,9 @@ import top.sywyar.pixivdownload.download.schedule.source.executor.PixivSeriesSch
 import top.sywyar.pixivdownload.download.schedule.source.executor.PixivUserNewScheduledSourceExecutor;
 import top.sywyar.pixivdownload.download.schedule.source.executor.PixivUserRequestScheduledSourceExecutor;
 import top.sywyar.pixivdownload.download.state.BatchStateFiles;
-import top.sywyar.pixivdownload.download.state.DownloadPagePreference;
-import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateFiles;
-import top.sywyar.pixivdownload.download.state.LayoutFeedbackStateStore;
 import top.sywyar.pixivdownload.i18n.LocaleBundlePolicy;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
-import top.sywyar.pixivdownload.setup.InstallIdentityProvider;
 
 /**
  * 下载工作台外置插件的 Bean 装配收敛点。子上下文只注册本配置类，不扫描应用根包；因此下载执行器、
@@ -384,28 +379,8 @@ public class DownloadWorkbenchPluginConfiguration {
     }
 
     @Bean
-    public DownloadPageController downloadPageController(RuntimePathProvider runtimePathProvider,
-                                                         @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
-        return new DownloadPageController(new DownloadPagePreference(runtimePathProvider), messages);
-    }
-
-    @Bean
-    public LayoutFeedbackStateFiles layoutFeedbackStateFiles(RuntimePathProvider runtimePathProvider) {
-        return new LayoutFeedbackStateFiles(runtimePathProvider);
-    }
-
-    @Bean
-    public LayoutFeedbackStateStore layoutFeedbackStateStore(
-            LayoutFeedbackStateFiles layoutFeedbackStateFiles) {
-        return new LayoutFeedbackStateStore(layoutFeedbackStateFiles);
-    }
-
-    @Bean
-    public LayoutFeedbackStateController layoutFeedbackStateController(
-            LayoutFeedbackStateStore layoutFeedbackStateStore,
-            InstallIdentityProvider installIdentityProvider) {
-        return new LayoutFeedbackStateController(
-                layoutFeedbackStateStore, installIdentityProvider);
+    public DownloadPageController downloadPageController() {
+        return new DownloadPageController();
     }
 
     @Bean

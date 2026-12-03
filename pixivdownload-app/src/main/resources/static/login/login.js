@@ -103,7 +103,10 @@ function getRedirect() {
   if (r && r.startsWith('/') && !r.startsWith('//')) {
     try {
       const target = new URL(r, window.location.href);
-      if (target.origin === window.location.origin) return target.href;
+      if (target.origin === window.location.origin) {
+        if (!target.hash) target.hash = window.location.hash;
+        return target.href;
+      }
     } catch (_) { /* 无效回跳地址使用默认页面。 */ }
   }
   return '/redirect';

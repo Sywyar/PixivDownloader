@@ -3,7 +3,6 @@
 const vm = require('vm');
 const assert = require('assert');
 const {
-    DOWNLOAD_SOURCE,
     typeDescriptor,
     uiSlotDescriptor,
     manifest,

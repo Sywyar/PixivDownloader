@@ -101,7 +101,7 @@ let lastAcquisitionMode = SINGLE_IMPORT_MODE;
 function rememberModeDraft(panel) {
     if (!panel || !panel.dataset.mode) return;
     const fields = Array.from(panel.querySelectorAll('input[id], textarea[id]'))
-        .filter(field => !field.closest('[data-schedule-editor]')
+        .filter(field => field.id !== 'abUserInput' && !field.closest('[data-schedule-editor]')
             && !['password', 'file', 'checkbox', 'radio', 'hidden', 'button', 'submit'].includes(field.type))
         .map(field => ({id: field.id, value: field.value, checked: field.checked,
             start: field.selectionStart, end: field.selectionEnd}));

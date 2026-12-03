@@ -10,7 +10,7 @@ const {
 } = require('./schedule-sources-test-support');
 
 test('两版页面的来源凭证贡献读取已保存值，文案由来源命名空间解析', async () => {
-    for (const core of ['pixiv-batch/batch-core.js', 'pixiv-batch-alt/alt-core.js']) {
+    for (const core of ['pixiv-batch-alt/alt-core.js']) {
         const storage = new Map([['pixiv_cookie_fmt', 'json']]);
         const requests = [];
         const handlers = new Map();

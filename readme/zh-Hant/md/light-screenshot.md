@@ -42,10 +42,6 @@
 
 ![作品詳情（pixiv-artwork.html） (淺色)](../../image/en-US/en-US-light-pixiv-artwork.png)
 
-## 經典下載版面（pixiv-batch.html）
-
-![經典下載版面（pixiv-batch.html） (淺色)](../../image/en-US/en-US-light-pixiv-batch.png)
-
 ## 油猴腳本
 
 以下兩張為 Pixiv 站內的簡體中文截圖，使用淺色模式。

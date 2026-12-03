@@ -22,26 +22,24 @@ function loadUserscript(file, respond, novel = false) {
 
 const {packetPage} = require('./pixiv-packet-fixture');
 
-for (const page of ['pixiv-batch.html', 'pixiv-batch-alt.html']) {
-    test(page + ' delegates both work kinds to the selected backend history policy', async t => {
-        const f = await packetPage(page);
-        t.after(f.close);
-        const items = [{kind: 'illust', id: '42'}, {kind: 'novel', novelId: '42', id: 'n42'}];
-        for (const skipHistory of [true, false]) {
-            Object.assign(f.c.state.settings, {skipHistory, verifyHistoryFiles: true, redownloadDeleted: true});
-            assert.equal(await f.batch.packets.enqueue(items), 2);
-            const request = f.writes.at(-1);
-            assert.equal(request.method, 'POST');
-            assert.equal(request.url, '/api/download/batches');
-            const {download, source} = request.data.definition;
-            assert.equal(download.skipHistory, skipHistory);
-            assert.equal(download.verifyFiles, true);
-            assert.equal(download.redownloadDeleted, true);
-            assert.deepEqual(source.works.map(work => [work.kind, work.id]), [['illust', '42'], ['novel', '42']]);
-        }
-        assert.equal(f.writes.length, 2);
-    });
-}
+test('delegates both work kinds to the selected backend history policy', async t => {
+    const f = await packetPage();
+    t.after(f.close);
+    const items = [{kind: 'illust', id: '42'}, {kind: 'novel', novelId: '42', id: 'n42'}];
+    for (const skipHistory of [true, false]) {
+        Object.assign(f.c.state.settings, {skipHistory, verifyHistoryFiles: true, redownloadDeleted: true});
+        assert.equal(await f.batch.packets.enqueue(items), 2);
+        const request = f.writes.at(-1);
+        assert.equal(request.method, 'POST');
+        assert.equal(request.url, '/api/download/batches');
+        const {download, source} = request.data.definition;
+        assert.equal(download.skipHistory, skipHistory);
+        assert.equal(download.verifyFiles, true);
+        assert.equal(download.redownloadDeleted, true);
+        assert.deepEqual(source.works.map(work => [work.kind, work.id]), [['illust', '42'], ['novel', '42']]);
+    }
+    assert.equal(f.writes.length, 2);
+});
 
 for (const file of ['Pixiv 单作品图片下载器(Java后端版).user.js']) {
     test(file + '：历史检查失败不能降级成未下载', async () => {

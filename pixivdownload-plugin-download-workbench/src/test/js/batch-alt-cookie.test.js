@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement, MiniStorage} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement, MiniStorage} = require('./workbench-test-dom');
 
 function setup() {
     const document = {addEventListener() {}};

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 test('存为计划读取当前搜索输入，清空输入不回退到上次搜索词', () => {
     const nodes = new Map();

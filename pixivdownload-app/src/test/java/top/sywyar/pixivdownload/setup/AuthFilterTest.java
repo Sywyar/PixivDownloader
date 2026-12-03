@@ -1093,11 +1093,13 @@ class AuthFilterTest {
         void shouldRedirectMonitorPageToLoginWhenNotLoggedIn() throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/monitor.html");
+            request.setQueryString("view=history&q=%E7%94%BB%26");
             request.setRemoteAddr("192.168.1.100");
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            assertThat(response.getRedirectedUrl()).isEqualTo("/login.html?redirect=%2Fmonitor.html");
+            assertThat(response.getRedirectedUrl()).isEqualTo(
+                    "/login.html?redirect=%2Fmonitor.html%3Fview%3Dhistory%26q%3D%25E7%2594%25BB%2526");
             verify(filterChain, never()).doFilter(request, response);
         }
 

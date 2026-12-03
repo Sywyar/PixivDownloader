@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 const root = path.resolve(__dirname, '../../../..');
 const batchFiles = ['Pixiv URL 批量导入单作品下载器(URL Batch).user.js',

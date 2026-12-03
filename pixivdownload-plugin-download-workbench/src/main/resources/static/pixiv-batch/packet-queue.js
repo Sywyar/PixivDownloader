@@ -7,7 +7,7 @@ window.PixivBatch.packets = (() => {
     const mediaListeners = new Map();
     const finishedResults = new WeakMap();
     let mediaTimer, mediaGeneration = 0, mediaController, mediaSignature = '';
-    let lifetime, events, timer, panel, selector, workSelector, summary, pageButtons, packetActions, workActions;
+    let lifetime, events, timer;
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
     let packets = [], queueRevision = 0, itemRevision = 0;
@@ -320,9 +320,7 @@ window.PixivBatch.packets = (() => {
                 const {cleared} = await request('/' + action, 'POST');
                 setDockStatus({key: cleared ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: cleared}}, 'info');
             } else if (action === 'queue/clear-candidates') {
-                const result = await request('/' + action, 'POST', undefined, {Prefer: 'return=representation'});
-                const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';
-                setDockStatus({key, args: {count: result?.cleared}}, 'info');
+                await clearCandidates();
             } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
             else if (action === 'delete') await request('/' + id, 'DELETE');
             else if (action === 'credentials') await request('/' + id + '/credentials', 'PUT',
@@ -332,17 +330,6 @@ window.PixivBatch.packets = (() => {
             return true;
         } catch (error) { report(error); return false; }
     }
-    function button(parent, key, action) {
-        const result = document.createElement('button');
-        result.type = 'button';
-        result.className = 'btn ab-btn';
-        result.dataset.i18n = 'batch:' + key;
-        result.textContent = bt(key);
-        result.addEventListener('click', action);
-        parent.append(result);
-        return result;
-    }
-    // 页面登记视图后由视图渲染下载包；未登记时使用通用表单面板。
     function setView(renderer) {
         view = renderer;
         renderPanel();
@@ -367,113 +354,15 @@ window.PixivBatch.packets = (() => {
         }
         changed(scope === 'packet', true);
     }
-    function mount() {
-        const list = document.getElementById('abQueueList') || document.getElementById('queue-list');
-        if (view || !list || panel?.isConnected) return;
-        panel = document.createElement('div');
-        panel.className = 'packet-controls';
-        function group(key) {
-            const field = document.createElement('fieldset'), legend = document.createElement('legend');
-            legend.dataset.i18n = 'batch:' + key;
-            legend.textContent = bt(key);
-            field.append(legend);
-            const controls = document.createElement('div');
-            field.append(controls);
-            panel.append(field);
-            return controls;
-        }
-        function choices(parent, key) {
-            const node = document.createElement('select');
-            node.setAttribute('aria-label', bt(key));
-            node.setAttribute('data-i18n-aria-label', 'batch:' + key);
-            parent.append(node);
-            return node;
-        }
-        pageButtons = [];
-        function pages(parent, scope, previous, next) {
-            for (const [amount, key] of [[-1, previous], [1, next]]) {
-                pageButtons.push(button(parent, key, () => page(scope, amount)));
-            }
-        }
-        const packetGroup = group('packet.select');
-        selector = choices(packetGroup, 'packet.select');
-        selector.addEventListener('change', () => select(selector.value));
-        pages(packetGroup, 'packet', 'packet.previous', 'packet.next');
-        packetActions = [];
-        for (const [action, key] of [['pause','button.pause'], ['resume','button.resume'], ['retry','button.retry'],
-                ['cancel','queue.cancel'], ['credentials','packet.credentials'], ['delete','queue.remove']]) {
-            packetActions.push(button(packetGroup, key, async () => {
-                const id = selected, owner = lifetime;
-                if ((action === 'delete' || action === 'cancel') && !await confirmPacket()) return;
-                if (selected === id && owner === lifetime) await command(action);
-            }));
-        }
-        const workGroup = group('packet.work');
-        workSelector = choices(workGroup, 'packet.work');
-        pages(workGroup, 'item', 'packet.previous-works', 'packet.next-works');
-        workActions = [];
-        for (const [action, key] of [['pause', 'button.pause'], ['resume', 'button.resume'], ['retry', 'button.retry'],
-                ['cancel', 'queue.cancel'], ['delete', 'queue.remove'], ['resolve', 'packet.resolve']]) {
-            workActions.push(button(workGroup, key, async () => {
-                const row = state.queue[workSelector.selectedIndex], owner = lifetime;
-                if (!row || row.packetId !== selected) return;
-                if ((action === 'delete' || action === 'cancel') && !await confirmPacket()) return;
-                if (owner === lifetime && row === state.queue[workSelector.selectedIndex]) await command(action, row);
-            }));
-        }
-        summary = document.createElement('output');
-        panel.append(summary);
-        list.before(panel);
-    }
-    function confirmPacket() {
-        return typeof abConfirm === 'function' ? abConfirm('packet.confirm') : uiConfirmKey('packet.confirm');
-    }
     function renderPanel() {
-        if (view) {
-            view({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
-                packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal},
-                itemPage: {offset: itemOffset, limit: itemLimit, total: itemTotal}});
-            return;
-        }
-        mount();
-        if (!panel?.isConnected) return;
-        const prior = new Map(Array.from(selector.options, option => [option.value,option]));
-        packets.forEach((packet, i) => {
-            const option = prior.get(packet.id) || document.createElement('option');
-            prior.delete(packet.id);
-            option.value = packet.id;
-            const label = packet.name + ' · ' + bt('packet.state.' + packet.state.toLowerCase());
-            if (option.textContent !== label) option.textContent = label;
-            if (selector.options[i] !== option) selector.insertBefore(option, selector.options[i] || null);
-        });
-        prior.forEach(option => option.remove());
-        selector.value = selected || '';
-        const priorWork = workSelector.value;
-        const options = new Map(Array.from(workSelector.options, option => [option.value, option]));
-        state.queue.forEach((row, index) => {
-            const key = JSON.stringify([row.packetId, row.workKey.workType, row.workKey.id]);
-            const option = options.get(key) || document.createElement('option');
-            options.delete(key);
-            option.value = key;
-            if (option.textContent !== row.title) option.textContent = row.title;
-            if (workSelector.options[index] !== option) workSelector.insertBefore(option, workSelector.options[index] || null);
-        });
-        options.forEach(option => option.remove());
-        if (priorWork && Array.from(workSelector.options).some(option => option.value === priorWork)) workSelector.value = priorWork;
-        const packet = selectedPacket();
-        packetActions.forEach(node => { node.disabled = !packet; });
-        workActions.forEach(node => { node.disabled = !packet || !state.queue.length || state.queue[0].packetId !== packet.id; });
-        const progress = packet ? bt('packet.progress', null, {done: packet.completed + packet.skipped,
-            total: packet.total, failed: packet.failed}) + (packet.code ? ' · ' + packet.code : '') : bt('status.queue-empty');
-        if (summary.textContent !== progress) summary.textContent = progress;
-        [packetOffset === 0, packetOffset + packetLimit >= packetTotal, itemOffset === 0,
-            itemOffset + itemLimit >= itemTotal].forEach((off,i) => { pageButtons[i].disabled = off; });
+        view?.({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
+            packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal},
+            itemPage: {offset: itemOffset, limit: itemLimit, total: itemTotal}});
     }
     function open() {
         if (events) return;
         hidden = false;
         session();
-        mount();
         const source = events = new EventSource(BASE + endpoint + '/events');
         source.addEventListener('reset', () => { if (source === events) changed(true, true); });
         source.addEventListener('change', event => { if (source === events) delta(event); });
@@ -493,8 +382,19 @@ window.PixivBatch.packets = (() => {
         refreshQueue = refreshItems = false;
         queueRevision++; itemRevision++;
     }
-    async function submit(snapshot, name, count, credentials) {
+    async function clearCandidates() {
+        const result = await request('/queue/clear-candidates', 'POST', undefined, {Prefer: 'return=representation'});
+        const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';
+        setDockStatus({key, args: {count: result?.cleared}}, 'info');
+    }
+    async function submit(snapshot, name, count, credentials, replace = false) {
+        const owner = session();
         if (window.PixivBatch.candidates) {
+            if (replace) {
+                await clearCandidates();
+                changed(true, true);
+                current(owner);
+            }
             const {autoStartOnEnqueue, autoStartWhileDownloading} = state.settings;
             const query = new URLSearchParams({whenIdle: autoStartOnEnqueue === true, whileDownloading: autoStartWhileDownloading === true});
             query.set('submissionId', window.PixivBatch.candidates.submissionId());
@@ -503,16 +403,18 @@ window.PixivBatch.packets = (() => {
             if (!receipt?.packet?.id || !Number.isInteger(receipt.added)) throw new Error(bt('packet.missing-receipt'));
             window.PixivBatch.candidates.invalidate();
             changed(true, true);
-            return receipt.added;
+            return receipt;
         }
+        const previous = replace ? await listPacketIds() : [];
         const receipt = await request('', 'POST', {name: Array.from(String(name)).slice(0, 100).join(''), sourceType: snapshot.sourceType,
             activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id.trim()) throw new Error(bt('packet.missing-receipt'));
         changed(true, false);
+        if (previous.length) await removePackets(previous, owner);
         if (state.settings.autoStartOnEnqueue === true && state.isPaused) await command('queue/start');
-        return count;
+        return {packet: receipt, added: count};
     }
-    async function enqueue(items, propagateError = false) {
+    async function enqueue(items, {replace = false, onError, onAccepted} = {}) {
         if (!items.length) return 0;
         try {
             const owner = session(), credentials = {...pixivHeader()};
@@ -535,8 +437,14 @@ window.PixivBatch.packets = (() => {
             current(owner);
             if (!activationToken || [...owners].some(([type, owner]) => runtime.get(type) !== owner))
                 throw new Error(bt('packet.incompatible'));
-            return await submit({sourceType, activationToken, params}, items[0].title || sourceType, items.length, credentials);
-        } catch (error) { report(error); if (propagateError) throw error; return 0; }
+            const receipt = await submit({sourceType, activationToken, params}, items[0].title || sourceType, items.length, credentials, replace);
+            onAccepted?.(receipt.packet);
+            return receipt.added;
+        } catch (error) {
+            report(error);
+            if (error?.name !== 'AbortError') onError?.(error);
+            return 0;
+        }
     }
     async function whole(range, context) {
         try {
@@ -552,27 +460,32 @@ window.PixivBatch.packets = (() => {
     }
     window.addEventListener('pagehide', close);
     window.addEventListener('pageshow', event => { if (event.persisted) open(); });
+    async function listPacketIds() {
+        const ids = [];
+        for (let offset = 0; ; offset += 200) {
+            const page = await request('?offset=' + offset + '&limit=200');
+            ids.push(...page.packets.map(p => p.id));
+            if (offset + 200 >= page.total) return ids;
+        }
+    }
+    async function removePackets(ids, owner) {
+        for (const id of ids) {
+            current(owner);
+            let p = await request('/' + id);
+            if (['QUEUED', 'RUNNING', 'PAUSING'].includes(p.state)) p = await request('/' + id + '/cancel', 'POST');
+            while (['RUNNING','CANCELLING','PAUSING'].includes(p.state)) {
+                await new Promise(resolve => setTimeout(resolve, 250));
+                current(owner);
+                p = await request('/' + id);
+            }
+            await request('/' + id, 'DELETE');
+        }
+        changed(true, true);
+    }
     async function clear() {
         try {
             const owner = session();
-            const ids = [];
-            for (let offset = 0; ; offset += 200) {
-                const page = await request('?offset=' + offset + '&limit=200');
-                ids.push(...page.packets.map(p => p.id));
-                if (offset + 200 >= page.total) break;
-            }
-            for (const id of ids) {
-                current(owner);
-                let p = await request('/' + id);
-                if (['QUEUED', 'RUNNING', 'PAUSING'].includes(p.state)) p = await request('/' + id + '/cancel', 'POST');
-                while (['RUNNING','CANCELLING','PAUSING'].includes(p.state)) {
-                    await new Promise(resolve => setTimeout(resolve, 250));
-                    current(owner);
-                    p = await request('/' + id);
-                }
-                await request('/' + id, 'DELETE');
-            }
-            changed(true, true);
+            await removePackets(await listPacketIds(), owner);
             return true;
         } catch (error) { report(error); return false; }
     }

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {MiniEventTarget, MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniEventTarget, MiniElement} = require('./workbench-test-dom');
 const assets = path.resolve(__dirname, '../../main/resources/static');
 const endpoint = '/api/download/batches';
 
@@ -16,7 +16,7 @@ function work(id, status = 'pending', workType = 'illust') {
     return {key: {workType, id: String(id)}, status, presentation: {title: 'Work ' + id}};
 }
 
-function fixture(layout = 'classic') {
+function fixture() {
     const requests = [], renders = [], messages = [], streams = [], timers = new Map(), media = new Map();
     const queue = {paused: true, settings: {concurrency: 2, intervalMs: 100}, packets: [], items: new Map()};
     const owners = new Map(), events = new MiniEventTarget();
@@ -33,14 +33,14 @@ function fixture(layout = 'classic') {
     root.appendChild(list);
     let nextTimer = 0, respond;
     const document = {createElement: tag => new Element(tag), getElementById: id =>
-        id === (layout === 'alt' ? 'abQueueList' : 'queue-list') ? list : null};
+        id === ('abQueueList') ? list : null};
     const state = {settings: {}, stats: {}, queue: []};
     const runtime = {get: type => owners.get(type), scheduledQueueItem: (kind, entry) =>
         ({kind, rawTitle: entry.presentation?.title, queueKey: kind + ':' + entry.workId})};
     const window = Object.assign(events, {PixivBatch: {queueTypes: runtime, scheduleSources: {
         activationToken: () => 'activation-one', refresh: async () => {}
     }}});
-    if (layout === 'alt') window.PixivBatchAlt = {engine: {}, queue: {}};
+    window.PixivBatchAlt = {engine: {}, queue: {}};
     const handle = async req => {
         const url = new URL(req.url, 'http://localhost');
         const parts = url.pathname.slice(endpoint.length).split('/').filter(Boolean);
@@ -76,7 +76,7 @@ function fixture(layout = 'classic') {
         uiConfirmKey: async () => true, ensureSharedSSE() {},
         addSSEListener(id, fn) { media.set(fn, id); }, removeSSEListener(id, fn) { media.delete(fn); }
     });
-    const html = fs.readFileSync(path.join(assets, layout === 'alt' ? 'pixiv-batch-alt.html' : 'pixiv-batch.html'), 'utf8');
+    const html = fs.readFileSync(path.join(assets, 'pixiv-batch-alt.html'), 'utf8');
     const script = html.match(/<script src="(\/pixiv-batch\/packet-queue\.js)"><\/script>/)[1];
     vm.runInContext(fs.readFileSync(path.join(assets, script), 'utf8'), c, {filename: script});
     const api = window.PixivBatch.packets;
@@ -91,7 +91,7 @@ function fixture(layout = 'classic') {
         async mount() { api.open(); await tick(); await tick(); },
         async flush() { await tick(); await tick(); },
         emit(packetId, key, status) { streams.at(-1).dispatchEvent({type: 'change', data: JSON.stringify({packetId, work: key, status})}); },
-        select(id) { const select = root.querySelector('select'); select.value = id; select.dispatchEvent({type: 'change'}); },
+        select(id) { api.select(id); },
         writes() { return requests.filter(req => req.method !== 'GET'); }
     };
 }

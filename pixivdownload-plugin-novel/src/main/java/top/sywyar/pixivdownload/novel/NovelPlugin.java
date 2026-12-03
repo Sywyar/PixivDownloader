@@ -226,9 +226,7 @@ public class NovelPlugin implements PixivFeaturePlugin {
      * 何顺序」的后端契约，使小说插件禁用 / 停用时这些槽位从扩展点快照消失、下载页对应入口随之缺席。
      */
     private static final List<String> NOVEL_UI_SLOT_TARGETS = List.of(
-            "kind-option-user", "kind-option-search", "kind-option-quick",
-            "quick-actions-bookmarks", "quick-actions-mine",
-            "import-hint", "search-filter", "settings-card");
+            "import-hint", "settings-card");
 
     @Override
     public List<WebUiSlotContribution> uiSlots() {

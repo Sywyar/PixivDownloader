@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 const {fixture, header, work, endpoint} = require('./packet-client-fixture');
 
 const assets = path.resolve(__dirname, '../../main/resources/static');
@@ -359,7 +359,7 @@ test('刷新详情时包已被清空，重新加载列表并保留实际清空�
 });
 
 test('登记视图后客户端按所选下载包与页码读取作品并通知视图', async () => {
-    const f = fixture('alt');
+    const f = fixture();
     f.queue.packets.push(header('a', {total: 60}), header('b', {total: 2}));
     f.queue.items.set('a', Array.from({length: 60}, (_, i) => work(i)));
     f.queue.items.set('b', [work('x'), work('y')]);

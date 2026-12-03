@@ -4,7 +4,6 @@ import java.util.Map;
 import top.sywyar.pixivdownload.plugin.api.web.ProgramPermission;
 import top.sywyar.pixivdownload.plugin.api.download.type.DownloadAcquisitionMode;
 import top.sywyar.pixivdownload.plugin.api.download.type.DownloadTypeDescriptor;
-import top.sywyar.pixivdownload.plugin.api.notification.SurveyInboxMessage;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
@@ -24,17 +23,13 @@ import top.sywyar.pixivdownload.plugin.api.web.StartupRouteContribution;
 import top.sywyar.pixivdownload.plugin.api.web.StaticResourceContribution;
 import top.sywyar.pixivdownload.plugin.api.web.UserscriptContribution;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
-import top.sywyar.pixivdownload.plugin.api.web.WebUiSlotContribution;
 import top.sywyar.pixivdownload.download.schedule.source.descriptor.PixivScheduledSourceDescriptors;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
-import java.util.Properties;
 import java.util.Set;
 
 /**
- * 下载工作台拥有两版下载页面、插画提交与状态、SSE、Pixiv 来源和自有油猴脚本资源。
+ * 下载工作台拥有下载页面、插画提交与状态、SSE、Pixiv 来源和自有油猴脚本资源。
  * 通用计划编排、队列控制与脚本分发由宿主提供；本插件经稳定契约贡献 Pixiv 来源、
  * 插画执行器、凭证策略和 Guard，停用时只撤回自己的能力。
  */
@@ -46,26 +41,6 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
 
     /** 下载工作台插件 id：下载进度 SSE 推流随该插件运行期归属（停用 / 卸载时其推流被统一关闭）。 */
     public static final String ID = "download-workbench";
-    private static final String SURVEY_PUBLICATION_RESOURCE =
-            "static/pixiv-layout-feedback/release-publication.properties";
-    private static final String SURVEY_EMBED_URL = "/pixiv-layout-feedback/embed.html"
-            + "?pixivBridgeGet=/api/i18n/meta"
-            + "&pixivBridgeGet=/api/i18n/messages/posthog"
-            + "&pixivBridgeGet=/api/i18n/messages/layout-feedback"
-            + "&pixivBridgeGet=/api/app/info"
-            + "&pixivBridgeGet=/api/layout-feedback/state"
-            + "&pixivBridgePost=/api/layout-feedback/state"
-            + "&pixivBridgeRead=pixiv_theme"
-            + "&pixivBridgeRead=pixiv:batch-layout:v1"
-            + "&pixivBridgeRead=pixiv:layout-feedback:state:v1"
-            + "&pixivBridgeRead=pixiv:layout-feedback:seen:v1"
-            + "&pixivBridgeRead=pixivdownload.posthog.survey-id.%5B%22download-workbench.layout-feedback"
-            + "%22%2C%22019fc406-66b3-0000-d2c8-f7cca8560cb7%22%5D"
-            + "&pixivBridgeWrite=pixiv:layout-feedback:state:v1"
-            + "&pixivBridgeWrite=pixiv:layout-feedback:seen:v1"
-            + "&pixivBridgeWrite=pixivdownload.posthog.survey-id.%5B%22download-workbench.layout-feedback"
-            + "%22%2C%22019fc406-66b3-0000-d2c8-f7cca8560cb7%22%5D";
-
     @Override
     public String id() {
         return ID;
@@ -147,21 +122,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         WebRouteContribution.admin("/pixiv-batch/**"),
         WebRouteContribution.admin("/pixiv-batch-alt.html"),
         WebRouteContribution.admin("/pixiv-batch-alt/**"),
-        WebRouteContribution.admin("/api/batch/page").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("page.write", "permission.page.write"))),
         WebRouteContribution.admin("/api/batch/profiles").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("profiles.read", "permission.profiles.read"), HttpMethod.PUT, new ProgramPermission("profiles.write", "permission.profiles.write"))),
-        WebRouteContribution.admin("/pixiv-layout-feedback/embed.html"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback.css"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/release-activation.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/posthog-config.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-core.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-server.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-state.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-survey.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-dialog.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/embed.js"),
-        new WebRouteContribution("/api/layout-feedback/state", AccessPolicy.ADMIN,
-                Set.of(HttpMethod.GET, HttpMethod.POST), false),
         WebRouteContribution.invitedGuest("/api/download/status/active"),
         WebRouteContribution.invitedGuest("/api/download/status/**"),
         WebRouteContribution.invitedGuest("/api/pixiv/artwork/**"),
@@ -189,11 +150,9 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
     @Override
     public List<StaticResourceContribution> staticResources() {
         return List.of(
-                new StaticResourceContribution("classpath:/static/", "/pixiv-batch.html", true),
                 new StaticResourceContribution("classpath:/static/pixiv-batch/", "/pixiv-batch/"),
                 new StaticResourceContribution("classpath:/static/", "/pixiv-batch-alt.html", true),
-                new StaticResourceContribution("classpath:/static/pixiv-batch-alt/", "/pixiv-batch-alt/"),
-                new StaticResourceContribution("classpath:/static/pixiv-layout-feedback/", "/pixiv-layout-feedback/"));
+                new StaticResourceContribution("classpath:/static/pixiv-batch-alt/", "/pixiv-batch-alt/"));
     }
 
     @Override
@@ -224,23 +183,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         return List.of(
                 new I18nContribution("batch", "i18n.web.batch", 5),
                 new I18nContribution("batch-alt", "i18n.web.batch-alt", 6),
-                new I18nContribution("userscript", "i18n.web.userscript", 16),
-                new I18nContribution("layout-feedback", "i18n.web.layout-feedback", 15));
-    }
-
-    @Override
-    public List<WebUiSlotContribution> uiSlots() {
-        if (!officialSurveyRelease()) {
-            return List.of();
-        }
-        return List.of(new SurveyInboxMessage(
-                "download-workbench.layout-survey",
-                LayoutFeedbackIdentityDeriver.CAMPAIGN_VERSION,
-                SURVEY_EMBED_URL,
-                "layout-feedback",
-                "layout-feedback.inbox-title",
-                "layout-feedback.inbox-body",
-                10).toUiSlotContribution());
+                new I18nContribution("userscript", "i18n.web.userscript", 16));
     }
 
     @Override
@@ -259,20 +202,6 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
 
     private static UserscriptContribution userscript(String id, String fileName) {
         return new UserscriptContribution(id, "classpath:/static/userscripts/" + fileName, "userscript");
-    }
-
-    private static boolean officialSurveyRelease() {
-        Properties properties = new Properties();
-        try (InputStream input = DownloadWorkbenchPlugin.class.getClassLoader()
-                .getResourceAsStream(SURVEY_PUBLICATION_RESOURCE)) {
-            if (input == null) {
-                return false;
-            }
-            properties.load(input);
-            return "true".equalsIgnoreCase(properties.getProperty("officialReleaseEnabled"));
-        } catch (IOException ignored) {
-            return false;
-        }
     }
 
     @Override

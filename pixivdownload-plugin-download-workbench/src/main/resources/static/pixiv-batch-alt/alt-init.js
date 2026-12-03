@@ -28,18 +28,11 @@ function applyPageLanguageViews(nextClient) {
     renderBackendBanner();
     syncFilterButtonBadge();
     refreshGuideFab();
-    if (window.PixivLayoutFeedback && typeof window.PixivLayoutFeedback.refreshLanguage === 'function') {
-        try {
-            window.PixivLayoutFeedback.refreshLanguage(pageI18n);
-        } catch (e) {
-            console.warn('[batch-alt] Layout preference survey language refresh failed:', e);
-        }
-    }
 }
 
 async function initPageI18n() {
     try {
-        pageI18n = await PixivI18n.create({namespaces: ['batch-alt', 'batch', 'common', 'tour', 'layout-feedback']});
+        pageI18n = await PixivI18n.create({namespaces: ['batch-alt', 'batch', 'common', 'tour']});
     } catch {
         pageI18n = null;
     }
@@ -147,9 +140,11 @@ function buildOnboardingConfig(savedName) {
         hooks: {
             switchToSingleImport: () => switchMode(SINGLE_IMPORT_MODE),
             hasLoginCookie: () => cookieHasPhpsessid(),
-            isExampleQueued: id => !!window.PixivBatch.onboarding.exampleItem(id),
-            exampleProgress: id => window.PixivBatch.onboarding.exampleProgress(id),
-            retryExample: id => window.PixivBatch.onboarding.retryExample(id),
+            beginExampleImport: () => window.PixivBatch.onboarding.beginExampleImport(),
+            isExampleQueued: () => window.PixivBatch.onboarding.exampleProgress().status !== 'removed',
+            exampleProgress: () => window.PixivBatch.onboarding.exampleProgress(),
+            readExampleProgress: signal => window.PixivBatch.onboarding.readExampleProgress(signal),
+            retryExample: () => window.PixivBatch.onboarding.retryExample(),
             beforeStart: () => openDock(),
             isRunning: () => state.isRunning,
             applyName: () => {}
@@ -161,6 +156,8 @@ function buildOnboardingConfig(savedName) {
 PixivUserscriptDetection.probe([SCRIPT_ID_TOOLBOX, SCRIPT_ID_ALL_IN_ONE]);
 
 async function init() {
+    window.PixivBatch.modes ??= {};
+    window.PixivBatch.modes.quick = {quickLoad: dispatchWorkbenchQuickAction};
     hydrateIcons(document);
     await initPageI18n();
 
@@ -171,7 +168,7 @@ async function init() {
 
     if (isAdmin) await window.PixivCredentials.initialize().catch(() => {});
     loadSettings();
-    window.PixivBatchPageLayout.bind(isAdmin, () => bt('batch:page.layout-save-failed'), flushServerState);
+    userState.source = storeGet('pixiv_batch_user_data_source') || userState.source;
     loadSearchFilterPrefs();
     const blurPref = storeGet('pixiv_search_blur_r18');
     if (blurPref !== null) searchState.blurR18 = blurPref === 'true';
@@ -217,14 +214,6 @@ async function init() {
     } catch {}
 
     setupOnboardingOrTour();
-    // 布局偏好调查（PostHog API Survey）：不阻塞核心初始化；内部自行延迟与门禁
-    if (window.PixivLayoutFeedback && typeof window.PixivLayoutFeedback.init === 'function') {
-        try {
-            window.PixivLayoutFeedback.init({page: 'alt', i18n: pageI18n});
-        } catch (e) {
-            console.warn('[batch-alt] Layout preference survey initialization failed:', e);
-        }
-    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {

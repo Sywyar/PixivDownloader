@@ -816,13 +816,6 @@ public class OpenApiResponseAcceptance {
         checkRequest(spec, restore, false, request);
         var databases = (tools.jackson.databind.node.ObjectNode) JSON.valueToTree(request);
         checkRequest(spec, restore, true, databases.put("includeDatabases", true));
-        String layout = "/api/layout-feedback/state";
-        var feedback = JSON.createObjectNode().put("surveyId", "fixture01").put("command", "record_seen");
-        checkRequest(spec, layout, false, feedback);
-        feedback.putArray("layoutIds").add("pixiv-batch-alt");
-        checkRequest(spec, layout, true, feedback);
-        checkRequest(spec, layout, false, feedback.put("command", "snooze"));
-        checkRequest(spec, layout, true, feedback.putNull("layoutIds"));
     }
 
     private static void checkRequest(JsonNode spec, String path, boolean expectedValid, Object... bodies) {

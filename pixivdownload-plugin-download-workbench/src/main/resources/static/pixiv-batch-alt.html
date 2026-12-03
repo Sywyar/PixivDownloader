@@ -11,7 +11,6 @@
     <link rel="stylesheet" href="/css/pixiv-motion.css">
     <link rel="stylesheet" href="/css/pixiv-feedback.css">
     <link rel="stylesheet" href="/css/pixiv-scrollbar.css">
-    <link rel="stylesheet" href="/pixiv-layout-feedback/pixiv-layout-feedback.css">
     <link rel="stylesheet" href="/pixiv-batch-alt/vendor/framework7/framework7.css">
     <link rel="stylesheet" href="/pixiv-batch-alt/vendor/framework7/toggle.css">
     <link rel="stylesheet" href="/pixiv-batch-alt/vendor/framework7/progressbar.css">
@@ -63,13 +62,6 @@
                 </button>
                 <button type="button" class="ab-menu-item button" id="abScriptsBtn" data-i18n-title="scripts.entry" title="油猴脚本">
                     <span class="ab-icon" data-icon="puzzle" aria-hidden="true"></span><span data-i18n="scripts.entry">油猴脚本</span>
-                </button>
-                <button type="button" class="ab-menu-item button" id="batch-page-layout-switch"
-                   data-download-page="pixiv-batch.html" hidden
-                   data-i18n-title="page.switch-to-old-layout"
-                   data-i18n-aria-label="page.switch-to-old-layout"
-                   title="旧布局" aria-label="旧布局">
-                    <span class="ab-icon" data-icon="grid" aria-hidden="true"></span><span data-i18n="page.switch-to-old-layout">旧布局</span>
                 </button>
                 <div class="ab-menu-preferences"><span id="abLangAnchor"></span><span id="abThemeAnchor"></span></div>
                 <div class="ab-menu-head">
@@ -147,15 +139,6 @@
      下载坞统计 / 当前下载 / 队列列表（alt-queue-vue.js）与插件槽位（renderSlots 主路径）据此做 reactive 渲染；
      缺失即优雅回退命令式渲染。 -->
 <script src="/js/pixiv-vue.js"></script>
-<script src="/pixiv-layout-feedback/release-activation.js"></script>
-<script src="/pixiv-posthog/pixiv-posthog.js"></script>
-<script src="/pixiv-layout-feedback/posthog-config.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback-core.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback-server.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback-state.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback-survey.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback-dialog.js"></script>
-<script src="/pixiv-layout-feedback/pixiv-layout-feedback.js"></script>
 <script src="/pixiv-batch/queue-display.js"></script>
 <script src="/pixiv-batch-alt/alt-core.js"></script>
 <script src="/pixiv-batch/batch-fetch-json.js"></script>
@@ -177,7 +160,6 @@
 <script src="/pixiv-batch/filename-template-presets.js"></script>
 <script src="/pixiv-batch/download-profiles.js"></script>
 <script src="/pixiv-batch/filename-template.js"></script>
-<script src="/pixiv-batch/page-layout.js"></script>
 <script src="/pixiv-batch-alt/alt-settings.js"></script>
 <script src="/pixiv-batch-alt/alt-chrome.js"></script>
 <script src="/pixiv-batch-alt/alt-selection.js"></script>

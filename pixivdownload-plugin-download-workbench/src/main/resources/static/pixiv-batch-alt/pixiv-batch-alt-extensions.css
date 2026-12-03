@@ -1,9 +1,10 @@
 
 /* ============================================================
    插件槽位宿主与插件贡献片段（cookie-tools / import-hint / settings-card）
-   与旧布局同契约：宿主插在 <template data-qt-slot> 原位，空宿主不参与布局，
+   宿主插在 <template data-qt-slot> 原位，空宿主不参与布局，
    非空宿主 display:contents 使片段作为父容器真实子节点排版。
    ============================================================ */
+.ab-extension-slot,
 [data-vue-slot] {
     display: contents;
 }

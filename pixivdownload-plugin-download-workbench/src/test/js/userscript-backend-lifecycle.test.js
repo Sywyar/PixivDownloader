@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 const root = path.resolve(__dirname, '../../../..');
 const singleSource = fs.readFileSync(path.join(root, 'Pixiv 单作品图片下载器(Java后端版).user.js'), 'utf8');

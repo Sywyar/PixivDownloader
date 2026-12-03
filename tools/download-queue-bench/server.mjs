@@ -1,5 +1,5 @@
 // 下载工作台页面的模拟后端（长队列压测用）。原样提供一个导出版本的静态文件并附带生产 CSP 响应头，
-// 应答经典页与新版页实际调用的接口。下载为合成事件，不访问 Pixiv；进度事件字段与真实后端的 SSE 载荷一致。
+// 应答下载页实际调用的接口。下载为合成事件，不访问 Pixiv；进度事件字段与真实后端的 SSE 载荷一致。
 // 用法：由 matrix.mjs / visual-pair.mjs 启动：node server.mjs <导出目录> <端口>
 import http from 'node:http';
 import fs from 'node:fs';
@@ -36,6 +36,38 @@ const sim = {
 const counters = {stateSaves: 0, stateBytes: 0, maxStateBytes: 0, sseEvents: 0, downloads: 0, completed: 0,
     statusPolls: 0, unknown: {}};
 let serverState = {};
+const packetClients = new Set();
+let packet, works = [], cursor = 0, cooling = 0, paused = true, epoch = 0;
+let settings = {concurrency: 1, intervalMs: 2000};
+function packetChange(item) {
+    const data = {packetId: packet.id, work: item?.key, status: item?.status};
+    for (const client of packetClients) client.write('event: change\ndata: ' + JSON.stringify(data) + '\n\n');
+}
+function pump() {
+    while (packet && !paused && cursor < works.length && packet.active + cooling < settings.concurrency) {
+        const item = works[cursor++], owner = packet;
+        item.status = 'running';
+        packet.state = 'RUNNING';
+        packet.pending--;
+        packet.active++;
+        packetChange(item);
+        simulateDownload(item.key.id, item.presentation.title, sim.pages, item.key.id, () => {
+            if (packet !== owner) return;
+            item.status = 'downloaded';
+            packet.active--;
+            cooling++;
+            packet.completed++;
+            if (packet.completed === works.length) packet.state = 'COMPLETED';
+            packetChange(item);
+            setTimeout(() => {
+                if (packet !== owner) return;
+                cooling--;
+                pump();
+                packetChange();
+            }, settings.intervalMs);
+        });
+    }
+}
 const statuses = new Map();   // 作品 ID → 最新状态载荷
 const sseClients = new Set();
 const tasks = new Map();      // 任务 ID → {attempt:{attemptId}, phase, updatedAt, finishedAt}
@@ -119,15 +151,18 @@ function payload(artworkId, title, total, fields) {
         completed: false, failed: false, cancelled: false, folderName: null, bookmarkResult: null,
         collectionResult: null, ugoiraProgress: null, imageProgress: null}, fields);
     p.progress = total > 0 ? Math.floor(p.downloadedCount / total * 100) : 0;
+    if (packet) Object.assign(p, {scheduleRunIdentity: packet.runIdentity, workType: 'illust'});
     statuses.set(String(artworkId), p);
     return p;
 }
 
-function simulateDownload(artworkId, title, total, taskId) {
+function simulateDownload(artworkId, title, total, taskId, finished) {
+    const generation = epoch;
     counters.downloads++;
     const perImage = Math.max(1, Math.round(sim.imageMs / sim.eventMs));
     let image = 1, step = 0;
     const timer = setInterval(() => {
+        if (generation !== epoch) return clearInterval(timer);
         if (image > total) {
             clearInterval(timer);
             counters.completed++;
@@ -136,6 +171,7 @@ function simulateDownload(artworkId, title, total, taskId) {
                 downloadedCount: total, completed: true, message: '下载完成', folderName: String(artworkId),
                 imageProgress: {status: 'completed', imageNumber: total, totalImages: total,
                     downloadedBytes: sim.imageBytes, totalBytes: sim.imageBytes, progress: 100}}));
+            finished?.();
             return;
         }
         step++;
@@ -164,6 +200,8 @@ async function api(req, res, url) {
     if (p === '/__counters') return send(res, 200, counters);
     if (p === '/__info') return send(res, 200, {locale: LOCALES.sourceLocale});
     if (p === '/__reset' && req.method === 'POST') {
+        epoch++; packet = undefined; works = []; cursor = 0; cooling = 0; paused = true;
+        settings = {concurrency: 1, intervalMs: 2000};
         serverState = {}; statuses.clear(); tasks.clear(); taskRevision++;
         Object.assign(counters, {stateSaves: 0, stateBytes: 0, maxStateBytes: 0, sseEvents: 0, downloads: 0,
             completed: 0, statusPolls: 0, unknown: {}});
@@ -181,6 +219,41 @@ async function api(req, res, url) {
         return b ? send(res, 200, b) : send(res, 404, {error: 'not found'});
     }
     if (p === '/api/download/extensions') return send(res, 200, EXTENSIONS);
+    if (p.startsWith('/api/download/batches')) {
+        const route = p.slice('/api/download/batches'.length);
+        if (route === '/events') {
+            res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'});
+            res.write(': ready\n\n');
+            packetClients.add(res);
+            req.on('close', () => packetClients.delete(res));
+            return;
+        }
+        if (!route && req.method === 'POST') {
+            const {name, sourceType, definition} = JSON.parse(await readBody(req));
+            works = definition.source.works.map(({kind, id}) => ({key: {workType: kind, id}, status: 'pending',
+                presentation: {title: '测试作品 ' + id}}));
+            cursor = cooling = 0;
+            packet = {id: crypto.randomUUID(), name, sourceType, state: 'QUEUED', run: 1, runIdentity: String(epoch),
+                total: works.length, pending: works.length, completed: 0, active: 0, skipped: 0, failed: 0, createdTime: new Date().toISOString()};
+            packetChange();
+            pump();
+            return send(res, 201, packet);
+        }
+        if (!route) return send(res, 200, {packets: packet ? [packet] : [], total: packet ? 1 : 0, paused, settings});
+        if (packet && route === '/' + packet.id + '/items') {
+            const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'));
+            return send(res, 200, {items: works.slice(offset, offset + limit), total: works.length});
+        }
+        if (route === '/queue/settings') {
+            settings = JSON.parse(await readBody(req));
+            return send(res, 200, settings);
+        }
+        if (route === '/queue/start' || route === '/queue/pause') {
+            paused = route.endsWith('/pause');
+            if (packet) { pump(); packetChange(); }
+            return send(res, 200, {paused});
+        }
+    }
     if (p === '/api/batch/state') {
         if (req.method === 'POST') {
             const body = await readBody(req);
@@ -197,7 +270,12 @@ async function api(req, res, url) {
         return send(res, 200, {epoch: 'dqb-tasks', revision: taskRevision, tasks: Array.from(tasks.values(),
             t => ({attempt: t.attempt, phase: t.phase, updatedAt: t.updatedAt}))});
     }
-    if (p === '/api/schedule/sources') return send(res, 200, {epoch: 'dqb-schedule', revision: 1, sources: []});
+    if (p === '/api/schedule/sources') return send(res, 200, {epoch: 'dqb-schedule', revision: 1, sources: [{
+        sourceType: 'explicit-list', ownerPluginId: 'download-workbench', packageId: 'download-workbench',
+        pluginGeneration: 1, publicationId: 1, activationToken: 'bench', definitionSchema: 'explicit-list', definitionVersion: 1,
+        presentation: {displayNamespace: 'batch', displayNameKey: 'mode.import.title', iconKey: 'download', colorToken: 'pixiv'},
+        acquisitionModes: ['single-import'], possibleWorkTypes: ['illust']
+    }]});
     if (p === '/api/onboarding/profile') return send(res, 200, {displayName: '测试用户'});
     if (p === '/api/collections') return send(res, 200, {collections: []});
     if (p === '/api/download/status') return send(res, 200, {success: true});
@@ -242,7 +320,10 @@ async function api(req, res, url) {
 
 function serveStatic(req, res, url) {
     let rel = decodeURIComponent(url.pathname);
-    if (rel === '/') rel = '/pixiv-batch.html';
+    if (rel === '/' || rel === '/pixiv-batch.html') {
+        res.writeHead(302, {Location: '/pixiv-batch-alt.html' + url.search, 'Cache-Control': 'no-store'});
+        return res.end();
+    }
     for (const root of STATIC_ROOTS) {
         const file = path.join(root, rel);
         if (!file.startsWith(root)) break;

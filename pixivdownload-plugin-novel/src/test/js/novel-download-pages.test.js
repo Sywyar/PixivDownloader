@@ -29,30 +29,28 @@ function pageContext(page, fetch) {
     return context;
 }
 
-for (const page of ['pixiv-batch.html', 'pixiv-batch-alt.html']) {
-    test(page + ' binds the novel source, format, series and translation options once per submission', async t => {
-        const f = await packetPage(page);
-        t.after(f.close);
-        const item = {id: 'n42', novelId: '42', kind: 'novel', source: 'series-novel', mergeAfterSeriesId: 8};
-        const settings = f.c.state.settings;
-        Object.assign(settings, {collectionId: 7, mergeNovelSeries: true, mergeNovelFormat: 'epub',
-            novelAutoTranslate: true, novelTranslateLang: 'en-US', novelTranslateSeg: 80});
-        for (const format of ['epub', 'html', 'txt']) {
-            settings.novelFormat = format;
-            assert.equal(await f.batch.packets.enqueue([item]), 1);
-            const {source, download} = f.writes.at(-1).data.definition;
-            assert.deepEqual(source.works, [{id: '42', kind: 'novel', mergeAfterSeriesId: '8', acquisitionMode: 'series'}]);
-            assert.equal(download.collectionId, 7);
-            assert.equal(download.novelFormat, format);
-            assert.equal(download.novelMerge, true);
-            assert.equal(download.novelMergeFormat, 'epub');
-            assert.equal(download.novelAutoTranslate, true);
-            assert.equal(download.novelTranslateLanguage, 'en-US');
-            assert.equal(download.novelTranslateSegmentSize, 80);
-        }
-        assert.ok(f.writes.every(r => r.url === '/api/download/batches'));
-    });
-}
+test('binds the novel source, format, series and translation options once per submission', async t => {
+    const f = await packetPage();
+    t.after(f.close);
+    const item = {id: 'n42', novelId: '42', kind: 'novel', source: 'series-novel', mergeAfterSeriesId: 8};
+    const settings = f.c.state.settings;
+    Object.assign(settings, {collectionId: 7, mergeNovelSeries: true, mergeNovelFormat: 'epub',
+        novelAutoTranslate: true, novelTranslateLang: 'en-US', novelTranslateSeg: 80});
+    for (const format of ['epub', 'html', 'txt']) {
+        settings.novelFormat = format;
+        assert.equal(await f.batch.packets.enqueue([item]), 1);
+        const {source, download} = f.writes.at(-1).data.definition;
+        assert.deepEqual(source.works, [{id: '42', kind: 'novel', mergeAfterSeriesId: '8', acquisitionMode: 'series'}]);
+        assert.equal(download.collectionId, 7);
+        assert.equal(download.novelFormat, format);
+        assert.equal(download.novelMerge, true);
+        assert.equal(download.novelMergeFormat, 'epub');
+        assert.equal(download.novelAutoTranslate, true);
+        assert.equal(download.novelTranslateLanguage, 'en-US');
+        assert.equal(download.novelTranslateSegmentSize, 80);
+    }
+    assert.ok(f.writes.every(r => r.url === '/api/download/batches'));
+});
 
 test('流式 JSON 保留错误响应与取消信号，不把失败读取当成成功', async () => {
     const denied = Response.json({error: 'denied'}, {status: 403});

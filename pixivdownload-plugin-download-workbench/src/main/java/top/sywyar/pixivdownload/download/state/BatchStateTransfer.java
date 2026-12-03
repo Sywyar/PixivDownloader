@@ -19,7 +19,7 @@ public final class BatchStateTransfer implements EnvironmentFileContribution {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .build();
     private static final List<String> PREFERENCES = List.of("pixiv_mode", "pixiv_search_filters",
-            "pixiv_search_blur_r18", "pixiv_search_submode", "pixiv_user_input");
+            "pixiv_search_blur_r18", "pixiv_search_submode", "pixiv_user_input", "pixiv_batch_user_data_source");
 
     @Override public Definition definition() {
         return new Definition("workbench", Root.STATE, "", "batch_state\\.json", 1, Kind.STATE, 1, MAX_BYTES, false);
@@ -40,6 +40,9 @@ public final class BatchStateTransfer implements EnvironmentFileContribution {
                 } finally { java.util.Arrays.fill(current, (byte) 0); }
             }
             for (String key : PREFERENCES) if (saved.has(key)) result.set(key, saved.get(key));
+            for (String key : saved.propertyNames()) {
+                if (key.startsWith("pixiv_batch_user_input:") && saved.get(key).isTextual()) result.set(key, saved.get(key));
+            }
             if (includeCredentials) for (String key : List.of("pixiv_cookie", "pixiv_cookie_fmt"))
                 if (saved.has(key)) result.set(key, saved.get(key));
             ObjectNode settings = saved.has("pixiv_batch_settings") ? storedObject(saved.get("pixiv_batch_settings")) : JSON.createObjectNode();

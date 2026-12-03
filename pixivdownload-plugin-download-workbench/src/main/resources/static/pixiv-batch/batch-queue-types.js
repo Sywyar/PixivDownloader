@@ -641,7 +641,7 @@ window.PixivBatch.queueTypes = (function () {
 
     // 类型的 typed settings 声明（{cardId}）中已有任一 cardId 被宿主页面原生渲染时，
     // 该类型的 settings-card 槽位片段不再注入——同 id 卡片只保留宿主原生那一份，
-    // 避免新旧布局并存或宿主内建同 id 区块时出现重复 id 与双份设置卡。
+    // 宿主已有同 id 设置区时，只保留一份设置卡。
     function hasNativeSettingsCard(behavior) {
         const groups = behavior && isPlainObject(behavior.settings) ? behavior.settings : {};
         return Object.keys(groups).some(key => {

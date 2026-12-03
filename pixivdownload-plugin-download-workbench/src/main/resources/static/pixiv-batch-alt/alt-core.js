@@ -6,7 +6,8 @@ window.PixivBatchAlt = window.PixivBatchAlt || {};
     window.PixivBatchAlt[k] = window.PixivBatchAlt[k] || {};
 });
 
-let pageI18n = null;
+// PixivVue translates newly mounted plugin slots through window.pageI18n.
+var pageI18n = null;
 
 function interpolate(template, vars) {
     if (!vars) {
@@ -15,6 +16,19 @@ function interpolate(template, vars) {
     return String(template).replace(/\{([a-zA-Z0-9_.-]+)\}/g, (match, name) => {
         return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
     });
+}
+
+const extensionSlots = new Map();
+
+function extensionSlot(target) {
+    if (extensionSlots.has(target)) return extensionSlots.get(target);
+    const group = document.createElement('div');
+    const marker = document.createElement('template');
+    marker.setAttribute('data-qt-slot', target);
+    group.className = 'ab-extension-slot';
+    group.appendChild(marker);
+    extensionSlots.set(target, group);
+    return group;
 }
 
 function bt(key, fallback, vars) {
@@ -42,7 +56,7 @@ function punct(key) {
 
 const BASE = '';  // 使用相对路径，自动适配访问地址
 
-// 按速度大小自适应单位：B/s · KB/s · MB/s · GB/s（与 batch-queue.js 同口径）。
+// 按速度大小自适应单位：B/s · KB/s · MB/s · GB/s。
 function formatSpeed(bytesPerSec) {
     const b = Number(bytesPerSec);
     if (!Number.isFinite(b) || b < 1) return {value: '0', unit: 'B/s'};

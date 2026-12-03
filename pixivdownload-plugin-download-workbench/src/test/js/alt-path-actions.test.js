@@ -70,7 +70,7 @@ test('新版下载设置经共用来源模块存入计划快照', () => {
 });
 
 test('media and path settings are sealed with each Packet', async t => {
-    const f = await packetPage('pixiv-batch-alt.html');
+    const f = await packetPage();
     t.after(f.close);
     const saved = {imageFormats: 'webp', ugoiraFormats: 'zip,webp', mediaQuality: 73,
         mediaWebpLossless: true, mediaMaximumEdge: 1280, pathOverflowAction: 'DEFAULT_NAME'};

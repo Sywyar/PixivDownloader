@@ -42,10 +42,6 @@ The active filters leave no matching plugins in this screenshot.
 
 ![Artwork details (pixiv-artwork.html) (light mode)](../../image/en-US/en-US-light-pixiv-artwork.png)
 
-## Classic download layout (pixiv-batch.html)
-
-![Classic download layout (pixiv-batch.html) (light mode)](../../image/en-US/en-US-light-pixiv-batch.png)
-
 ## Userscripts
 
 These two screenshots show the userscripts on Pixiv in Simplified Chinese and light mode.

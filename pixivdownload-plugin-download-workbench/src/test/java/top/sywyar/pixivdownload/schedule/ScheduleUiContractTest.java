@@ -18,14 +18,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ScheduleUiContractTest {
 
     private static final List<String> RESOURCES = List.of(
-            "static/pixiv-batch/modes/schedule-core.js",
-            "static/pixiv-batch/modes/schedule-editor.js",
-            "static/pixiv-batch/modes/schedule-view.js",
-            "static/pixiv-batch/modes/schedule-queue.js",
-            "static/pixiv-batch/modes/schedule.js"
+            "static/pixiv-batch-alt/alt-schedule.js",
+            "static/pixiv-batch-alt/alt-schedule-editor.js",
+            "static/pixiv-batch-alt/alt-schedule-actions.js",
+            "static/pixiv-batch-alt/alt-schedule-presentation.js",
+            "static/pixiv-batch-alt/alt-schedule-session.js"
     );
     private static final Pattern BATCH_STYLESHEET = Pattern.compile(
-            "href=\"(/pixiv-batch/pixiv-batch[^\"]*\\.css)\"");
+            "href=\"(/pixiv-batch-alt/pixiv-batch-alt[^\"]*\\.css)\"");
 
     @Test
     @DisplayName("源码 lint：计划宿主不引用 Pixiv 私有来源类型，来源模块不写 HTML")
@@ -45,12 +45,8 @@ class ScheduleUiContractTest {
     @Test
     @DisplayName("抓取上限由来源贡献受控文案键且宿主默认不泄露来源名称")
     void fetchLimitPresentationUsesControlledSourceKeysAndNeutralDefaults() throws IOException {
-        String page = readSource("static/pixiv-batch.html");
         Properties zh = readProperties("i18n/web/batch.properties");
         Properties en = readProperties("i18n/web/batch_en.properties");
-        assertThat(page)
-                .contains("data-i18n=\"schedule.field.fetch-limit.hint.watermark\"")
-                .contains("data-i18n=\"schedule.field.fetch-limit.hint.per-run\"");
 
         assertThat(propertyValue(zh, "schedule.field.fetch-limit.hint.watermark"))
                 .doesNotContain("Pixiv");
@@ -71,7 +67,6 @@ class ScheduleUiContractTest {
     @Test
     @DisplayName("来源缺席时计划任务宿主文案保持来源中性")
     void scheduleHostCredentialCopyStaysNeutralWithoutSourceModule() throws IOException {
-        String page = readSource("static/pixiv-batch.html");
         Properties zh = readProperties("i18n/web/batch.properties");
         Properties en = readProperties("i18n/web/batch_en.properties");
         List<String> genericKeys = List.of(
@@ -97,13 +92,6 @@ class ScheduleUiContractTest {
                     .forEach(forbidden -> assertThat(propertyValue(en, key))
                             .doesNotContainIgnoringCase(forbidden));
         });
-        assertThat(page)
-                .contains("data-i18n=\"schedule.override.title-generic\"")
-                .contains("data-i18n=\"schedule.override.intro-generic\"")
-                .contains("data-i18n=\"schedule.field.credential-enabled\"")
-                .contains("data-i18n-placeholder=\"schedule.field.credential.placeholder\"")
-                .contains("data-i18n=\"schedule.action.use-saved-credential\"")
-                .contains("data-i18n=\"schedule.field.credential.hint\"");
         assertThat(propertyValue(zh, "schedule.pixiv.confirm.clear-proxy")).contains("Pixiv");
         assertThat(propertyValue(zh, "schedule.pixiv.confirm.clear-cookie")).contains("Cookie", "R-18");
         assertThat(propertyValue(en, "schedule.pixiv.confirm.clear-proxy")).contains("Pixiv");
@@ -138,7 +126,7 @@ class ScheduleUiContractTest {
     }
 
     private static String readLinkedBatchStyles() throws IOException {
-        Matcher matcher = BATCH_STYLESHEET.matcher(readSource("static/pixiv-batch.html"));
+        Matcher matcher = BATCH_STYLESHEET.matcher(readSource("static/pixiv-batch-alt.html"));
         StringBuilder source = new StringBuilder();
         int count = 0;
         while (matcher.find()) {

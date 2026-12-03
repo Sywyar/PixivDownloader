@@ -46,8 +46,7 @@ function renderImportMode(panel) {
         list.appendChild(li);
     });
     help.appendChild(list);
-    // 取得侧导入示例槽位：作品类型插件经 queueTypes 贡献各自来源的链接示例
-    //（如来源插件自己的 URL 示例），与旧布局 import-hint 槽位同契约；插件禁用时缺席。
+    // 已启用的作品类型可以在这里提供自己的导入链接示例。
     const importHintSlot = document.createElement('template');
     importHintSlot.setAttribute('data-qt-slot', 'import-hint');
     help.appendChild(importHintSlot);
@@ -87,8 +86,7 @@ function parseImportText(text) {
     const contributed = altParseImportText(text);
     if (contributed) return contributed;
     const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
-    const bareIdRegex = /^(\d+)\s*(?:\|\s*(.*))?$/;
-    const sectionHeaderRegex = /^([A-Za-z]+)\s*[:：]\s*$/;
+    const sectionHeaderRegex = /^([^\s:：|]+)\s*[:：]$/;
     const urlMatchers = [
         {kind: 'illust', re: /https?:\/\/www\.pixiv\.net\/artworks\/(\d+)/},
         {kind: 'novel', re: /https?:\/\/www\.pixiv\.net\/novel\/show\.php\?[^\s|]*?\bid=(\d+)/}
@@ -110,9 +108,12 @@ function parseImportText(text) {
             }
             continue;
         }
+        const [value, ...titleParts] = ln.split('|');
+        const input = value.trim();
+        const title = titleParts.join('|').trim();
         let matched = null;
         for (const m of urlMatchers) {
-            const hit = ln.match(m.re);
+            const hit = input.match(m.re);
             if (hit) {
                 if (matched) { matched = 'ambiguous'; break; }
                 matched = {kind: m.kind, id: hit[1]};
@@ -123,17 +124,15 @@ function parseImportText(text) {
             continue;
         }
         if (matched) {
-            const titleRaw = (ln.split('|')[1] || '').trim();
-            items.push({id: matched.id, kind: matched.kind, title: titleRaw});
+            items.push({id: matched.id, kind: matched.kind, title});
             continue;
         }
-        const bare = ln.match(bareIdRegex);
-        if (bare) {
+        if (/^\d+$/.test(input)) {
             if (!section) {
                 skippedUnavailable++;
                 continue;
             }
-            items.push({id: bare[1], kind: section, title: (bare[2] || '').trim()});
+            items.push({id: input, kind: section, title});
             continue;
         }
         if (/^https?:\/\//.test(ln)) rejected.push(ln);
@@ -152,13 +151,12 @@ function parseImportText(text) {
 async function runImportParse(clearFirst) {
     const textarea = document.getElementById('abImportInput');
     const result = document.getElementById('abImportResult');
-    if (!textarea || !result) return;
+    if (!textarea || !result || result.getAttribute('aria-busy') === 'true') return;
     const announce = message => {
         const live = document.getElementById('abImportAnnouncement');
         if (live) live.textContent = message;
     };
     const parsed = parseImportText(textarea.value);
-    importState.parsed = parsed.items;
     result.innerHTML = '';
     if (!parsed.items.length) {
         const msg = parsed.skippedUnavailable > 0
@@ -172,7 +170,6 @@ async function runImportParse(clearFirst) {
         return;
     }
     const summary = el('p', 'ab-import-summary');
-    summary.setAttribute('aria-busy', 'true');
     result.appendChild(summary);
     textarea.removeAttribute('aria-invalid');
     const preview = el('div', 'ab-import-preview');
@@ -194,17 +191,30 @@ async function runImportParse(clearFirst) {
             () => bt('import.preview-more', '…以及另外 {count} 个', {count: parsed.items.length - 60})));
     }
     result.appendChild(preview);
-    const items = parsed.items;
-    if (clearFirst && !await window.PixivBatch.packets.command('queue/clear-candidates')) return;
+    result.setAttribute('aria-busy', 'true');
     try {
-        const added = await window.PixivBatch.packets.enqueue(items.map(item => ({...item,
-            ...buildQueueMeta(item, item.kind, {}), source: item.source || SINGLE_IMPORT_MODE})), true);
-        if (importState.parsed !== items) return;
-        bindAltText(summary, () => bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
-            {total: items.length, added}));
+        const items = parsed.items.map(item => ({...item, ...buildQueueMeta(item, item.kind, {}),
+            source: item.source || SINGLE_IMPORT_MODE}));
+        let accepted = false;
+        const added = await window.PixivBatch.packets.enqueue(items, {
+            replace: !!clearFirst,
+            onAccepted(packet) {
+                accepted = true;
+                window.PixivBatch.onboarding.recordImport(items, packet);
+            },
+            onError(error) {
+                summary.classList.add('ab-import-summary--error');
+                summary.textContent = error.message;
+            }
+        });
+        if (!summary.isConnected) return;
+        if (accepted) {
+            bindAltText(summary, () => bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
+                {total: items.length, added}));
+            abToast('success', summary.textContent);
+        }
         announce(summary.textContent);
-        abToast('success', summary.textContent);
-    } catch (error) {
-        if (importState.parsed === items) { summary.textContent = error.message; announce(error.message); }
-    } finally { summary.removeAttribute('aria-busy'); }
+    } finally {
+        result.removeAttribute('aria-busy');
+    }
 }

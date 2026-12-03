@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { MiniElement } = require('../../../../pixivdownload-plugin-download-workbench/src/test/js/pixiv-layout-feedback-test-dom');
+const { MiniElement } = require('../../../../pixivdownload-plugin-download-workbench/src/test/js/workbench-test-dom');
 
 const flush = () => new Promise(setImmediate);
 

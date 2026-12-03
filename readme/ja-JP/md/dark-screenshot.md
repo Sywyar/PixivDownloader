@@ -42,10 +42,6 @@
 
 ![作品詳細（pixiv-artwork.html） (ダークモード)](../../image/en-US/en-US-dark-pixiv-artwork.png)
 
-## 従来のダウンロード画面（pixiv-batch.html）
-
-![従来のダウンロード画面（pixiv-batch.html） (ダークモード)](../../image/en-US/en-US-dark-pixiv-batch.png)
-
 ## ユーザースクリプト
 
 以下の2枚は、Pixiv 上で動作するユーザースクリプトの画面です。簡体字中国語のライトモードで表示されています。

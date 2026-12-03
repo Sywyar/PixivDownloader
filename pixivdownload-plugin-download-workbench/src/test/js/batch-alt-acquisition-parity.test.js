@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 const staticRoot = resolve(__dirname, '../../main/resources/static/pixiv-batch-alt');
 
@@ -33,7 +33,7 @@ function harness(acquisitions, respond = () => ({})) {
         acquisitionList: mode => Object.values(acquisitions[mode] || {}),
         acquisition: (type, mode) => acquisitions[mode]?.[type],
         acquisitionLease() {
-            return {signal: new AbortController().signal,
+            return {signal: new AbortController().signal, isCurrent: () => current,
                 assertCurrent() { if (!current) throw new Error('stale activation'); }};
         }
     };
@@ -67,7 +67,7 @@ function harness(acquisitions, respond = () => ({})) {
         abConfirm: async () => true,
         abToast: (tone, text) => toasts.push({tone, text}),
         addItemsToQueue: (ids, metas) => { batches.push({ids: Array.from(ids), metas: Array.from(metas)}); return ids.length; },
-        renderQuickStage() {}, renderUserStage() {}, renderSeriesStage() {}, renderSearchStage() {},
+        renderQuickStage() {}, renderUserStage() {}, renderSeriesStage() {}, renderSearchStage() {}, refreshAltSlots() {},
         syncAllResultsQueueState() {}, storeSet() {}, storeGet: () => null,
         abIconEl: () => document.createElement('span'),
         loadingGrid: () => document.createElement('progress'),
@@ -234,8 +234,24 @@ test('关注用户展开支持所有已贡献类型、完整分页和全量入�
     assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['image:1', 'image:2']);
     await h.c.loadQuickDrillPage(3);
     assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['image:5']);
-    h.c.run("quickState.drill.kind='text'; quickState.drill.ids=null; quickState.drill.cursors=new Map()");
-    await h.c.loadQuickDrillPage(1);
+    const stage = h.c.document.getElementById('abQuickStage');
+    let slot;
+    h.c.refreshAltSlots = () => {
+        slot = h.c.extensionSlot('kind-option-quick');
+        assert.ok(stage.querySelector('.ab-drill').contains(slot));
+    };
+    h.c.renderQuickDrill(stage);
+    const radio = h.c.document.createElement('input');
+    Object.assign(radio, {type: 'radio', value: 'text', checked: true});
+    slot.appendChild(radio);
+    const loadPage = h.c.loadQuickDrillPage;
+    let reload;
+    h.c.loadQuickDrillPage = page => (reload = loadPage(page));
+    radio.dispatchEvent({type: 'change'});
+    assert.ok(reload);
+    await reload;
+    assert.equal(h.c.run('quickState.kind'), 'image');
+    assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['text:1', 'text:2']);
     let captured;
     h.c.PixivBatch.packets = {whole: () => { captured = h.c.run('({...quickState.drill})'); return true; }};
     const previews = h.calls.length;
@@ -642,4 +658,80 @@ test('搜索没有预览也可入队，当前文本、范围及提交后新选�
     assert.equal(h.posts[0].definition.source.maxPages, 5);
     assert.equal(h.posts[1].definition.source.startPage, 4);
     assert.equal(h.posts[1].definition.source.maxPages, 1);
+});
+
+test('画师草稿按来源恢复，清空后不回退旧值，编辑计划时不覆盖日常输入', () => {
+    const {c, root} = harness({user: {illust: quickType('illust')}});
+    const saved = new Map([['pixiv_user_input', '42'], ['pixiv_batch_user_input:external', 'author']]);
+    const panel = c.document.createElement('div');
+    root.appendChild(panel);
+    let chooseSource;
+    Object.assign(c, {
+        storeGet: key => saved.get(key), storeSet: (key, value) => saved.set(key, value),
+        altSourcesForMode: () => [{id: 'pixiv'}, {id: 'external'}],
+        sourceChips: (_sources, _current, select) => { chooseSource = select; return c.el('div'); },
+        settingsButton: () => c.el('button'), saveScheduleButton: () => null,
+        renderStage() { panel.replaceChildren(); c.renderUserMode(panel); }
+    });
+    const input = () => c.document.getElementById('abUserInput');
+    const enter = value => { input().value = value; input().dispatchEvent({type: 'input'}); };
+    c.renderStage();
+    assert.equal(input().value, '42');
+    enter('');
+    chooseSource('external');
+    assert.equal(input().value, 'author');
+    assert.equal(c.run('userState.input'), 'author');
+    assert.equal(saved.get('pixiv_batch_user_data_source'), 'external');
+    chooseSource('pixiv');
+    assert.equal(input().value, '');
+    c.run("scheduleState.editing = {}; userState.input = 'scheduled'");
+    c.renderStage();
+    assert.equal(input().value, 'scheduled');
+    enter('edited');
+    assert.equal(saved.get('pixiv_batch_user_input:pixiv'), '');
+});
+
+test('重建工作区沿用插件按钮，并在所属快捷来源仍可用时分派动作', () => {
+    const acq = quickType('external', {actions: {featured: {}}});
+    const {c, root} = harness({quick: {external: acq}});
+    const first = c.extensionSlot('quick-actions-mine');
+    const button = c.el('button');
+    first.appendChild(button);
+    root.appendChild(first);
+    root.removeChild(first);
+    root.appendChild(c.extensionSlot('quick-actions-mine'));
+    assert.ok(root.contains(button));
+    const select = c.el('select');
+    select.id = 'abQuickAction';
+    root.appendChild(select);
+    let action;
+    Object.assign(c, {altSourcesForMode: () => [{id: 'fixture'}], renderStage() {},
+        runQuickAction: value => { action = value.id; }});
+    c.run("state.mode=QUICK_FETCH_MODE; quickState.source='other'; quickState.kind='illust'");
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'external'), true);
+    assert.equal(action, 'featured');
+    assert.equal(c.run('quickState.source'), 'fixture');
+    assert.equal(c.dispatchWorkbenchQuickAction('missing', 'external'), false);
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'withdrawn'), false);
+    root.removeChild(select);
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'external'), false);
+});
+
+test('插件快捷加载发布作品，换代后的旧回调无法写回预览', async () => {
+    let consumer;
+    const descriptor = {load: async (_id, context) => {
+        consumer = context;
+        await context.publishWorks({items: [{id: 'one'}], total: 1, title: 'Featured', toolbar: {showAdd: true}});
+    }};
+    const acq = quickType('image', {actions: {featured: descriptor}});
+    const h = harness({quick: {image: acq}});
+    h.c.run("Object.assign(quickState, {source:'fixture',kind:'image',action:'featured'})");
+    await h.c.loadQuickWorks(h.c.quickActionDefs()[0], 1);
+    assert.equal(h.c.run('quickState.error'), '');
+    assert.equal(h.c.run('quickState.publishedTitle'), 'Featured');
+    assert.deepEqual(Array.from(h.c.run('quickState.items'), row => row.id), ['image:one']);
+    h.revoke();
+    assert.equal(consumer.isCurrent(), false);
+    await assert.rejects(consumer.publishWorks({items: [{id: 'late'}]}), /stale/);
+    assert.deepEqual(Array.from(h.c.run('quickState.items'), row => row.id), ['image:one']);
 });

@@ -1,8 +1,7 @@
 'use strict';
 /* ============================================================
    alt-settings — 下载设置模型 + 设置抽屉
-   设置键 / 默认值 / 单位换算与 batch-settings.js 对齐；文件名模板
-   （sanitize / 变量替换 / 去重）逐字移植自 batch-download.js；
+   设置键、默认值、单位换算及文件名模板；
    「收藏到」数据源 /api/collections 与 refreshBatchCollections 同语义。
    ============================================================ */
 function getIntervalMs() {
@@ -42,7 +41,7 @@ function loadSettings() {
 }
 
 /* ============================================================
-   文件名模板（逐字移植 batch-download.js）
+   文件名模板
    ============================================================ */
 
 function normalizeAuthorId(value) {
@@ -575,7 +574,7 @@ function refreshContributedSettingsVisibility() {
         kind = quickState.drill && quickState.drill.type === 'collection' ? 'mixed'
             : quickState.drill && quickState.drill.kind || quickState.kind;
     }
-    const type = kind && runtime.resolveSelectionForMode(kind, mode, null);
+    const type = kind && runtime.resolveSelectionForMode(kind, mode === QUICK_FETCH_MODE ? 'quick' : mode, null);
     runtime.contributionsOf('settings').forEach(contribution => {
         const card = contribution.cardId && document.getElementById(contribution.cardId);
         if (card) card.style.display = dockState.open || mode === SINGLE_IMPORT_MODE || mode === 'series'

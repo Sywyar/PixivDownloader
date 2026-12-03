@@ -10,13 +10,6 @@ const SOURCE = [
     'batch-queue-types-runtime.js',
     'batch-queue-types.js'
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
-const SETTINGS_SOURCE = ['settings-context.js', 'batch-settings.js'].map(name => fs.readFileSync(path.join(STATIC, name), 'utf8')).join('\n');
-const DOWNLOAD_SOURCE = [
-    'batch-archive.js', 'batch-admin-archive.js', 'filename-template.js',
-    'packet-queue.js', 'batch-download.js'
-].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
-const SSE_SOURCE = ['download-sse.js', 'batch-sse.js']
-    .map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 
 class El {
     constructor(tag) {
@@ -353,8 +346,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     fetchIds: function () { return []; },
                     cardsEndpoint: function () { return '/api/demo/cards'; },
                     queueId: function (item) { return String(item.id); },
-                    cardId: function (index) { return 'demo-user-' + index; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     buildQueueMetaFromId: function () { return {}; }
                 },
@@ -377,7 +368,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     buildRangeRequest: function () { return {endpoint: '/api/demo/search/range'}; },
                     formatStats: function (metric, stats) { return metric + ':' + stats.count; },
                     queueId: function (item) { return String(item.id); },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     run: function () { testState.searchRuns = (testState.searchRuns || 0) + 1; }
                 },
@@ -387,8 +377,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     resolveSeriesId: function () { return 1; },
                     typeLabel: function () { return 'demo'; },
                     queueId: function (item) { return String(item.id); },
-                    cardId: function (index) { return 'demo-series-' + index; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     run: function () { return 'series'; },
                     asyncRun: function () {
@@ -397,9 +385,6 @@ const BASIC_INITIALIZER = `(function (context) {
                 },
                 quick: {
                     queueId: function (item) { return String(item.id); },
-                    gridCardId: function (_prefix, index) { return 'demo-quick-' + index; },
-                    innerCardHtml: function () { return ''; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; }
                 }
             }
@@ -542,9 +527,6 @@ const LATE_UI_INITIALIZER = `(function (context) {
 })`;
 
 module.exports = {
-    SETTINGS_SOURCE,
-    DOWNLOAD_SOURCE,
-    SSE_SOURCE,
     El,
     typeDescriptor,
     uiSlotDescriptor,

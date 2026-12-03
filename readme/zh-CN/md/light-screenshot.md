@@ -42,10 +42,6 @@
 
 ![作品详情（pixiv-artwork.html） (浅色)](../../image/zh-CN-light-pixiv-artwork.png)
 
-## 经典下载布局（pixiv-batch.html）
-
-![经典下载布局（pixiv-batch.html） (浅色)](../../image/zh-CN-light-pixiv-batch.png)
-
 ## 油猴脚本
 
 以下两张为 Pixiv 站内的简体中文截图，使用浅色模式。

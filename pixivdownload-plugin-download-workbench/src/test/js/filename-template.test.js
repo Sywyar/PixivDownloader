@@ -25,7 +25,7 @@ function page(name) {
     return context;
 }
 
-for (const name of ['pixiv-batch', 'pixiv-batch-alt']) {
+for (const name of ['pixiv-batch-alt']) {
     test(name + ' submits the template and collection ID for server-side filename expansion', async t => {
         const f = await packetPage(name + '.html');
         t.after(f.close);

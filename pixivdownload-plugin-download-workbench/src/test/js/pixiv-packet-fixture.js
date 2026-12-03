@@ -15,7 +15,7 @@ const scripts = Object.fromEntries(modules.map(file => [file, {source: read(file
 const types = [typeDescriptor({type: 'illust', moduleUrl: modules[0], filters: ['pixiv-tags'], settings: ['media-output']}),
     typeDescriptor({type: 'novel', moduleUrl: modules[1], filters: ['novel-words'], settings: ['novel-settings-card']})];
 
-async function packetPage(page = 'pixiv-batch.html') {
+async function packetPage(page = 'pixiv-batch-alt.html') {
     const h = harness([manifest(1, types), manifest(2, [])], scripts);
     const c = h.sandbox, writes = [], messages = [], streams = [];
     Object.assign(c, {

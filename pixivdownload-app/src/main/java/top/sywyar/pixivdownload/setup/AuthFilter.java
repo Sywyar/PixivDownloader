@@ -541,7 +541,8 @@ public class AuthFilter extends OncePerRequestFilter {
     private void rejectUnauthenticated(HttpServletRequest req, HttpServletResponse res, String path,
                                        Optional<RouteAccessRegistry.RegisteredRoute> resolvedRoute) throws IOException {
         if (!isApi(path)) {
-            String redirect = URLEncoder.encode(path, StandardCharsets.UTF_8);
+            String query = req.getQueryString();
+            String redirect = URLEncoder.encode(query == null ? path : path + "?" + query, StandardCharsets.UTF_8);
             res.sendRedirect("/login.html?redirect=" + redirect);
             return;
         }

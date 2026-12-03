@@ -14,6 +14,9 @@ function renderUserMode(panel) {
             userState.requestSeq = (userState.requestSeq || 0) + 1;
             userState.loading = false;
             userState.source = source;
+            Object.assign(userState, {input: '', userId: '', username: '', verifiedUsername: false,
+                error: '', total: 0, page: 1, ids: [], cursors: null, filterSummary: null});
+            if (!scheduleState.editing) storeSet('pixiv_batch_user_data_source', source);
             userState.kind = (altTypesForSource('user', source)[0] || {}).type || 'illust';
             userState.rawItems = [];
             userState.items = [];
@@ -27,11 +30,17 @@ function renderUserMode(panel) {
     input.id = 'abUserInput';
     input.type = 'text';
     bindAltText(input, () => bt('user.input.placeholder', '输入用户 ID 或画师主页链接（https://www.pixiv.net/users/…）'), 'placeholder');
-    input.value = userState.input || storeGet('pixiv_user_input') || '';
+    const draftKey = 'pixiv_batch_user_input:' + userState.source;
+    input.value = scheduleState.editing ? userState.input || '' :
+        storeGet(draftKey) ?? (userState.source === 'pixiv' ? storeGet('pixiv_user_input') : '') ?? '';
+    userState.input = input.value;
+    input.addEventListener('input', () => {
+        userState.input = input.value;
+        if (!scheduleState.editing && userState.source) storeSet(draftKey, input.value);
+    });
     input.addEventListener('keydown', e => {
         if (e.key === 'Enter') loadUserWorks(1);
     });
-    const kindSeg = el('div', 'ab-seg ab-seg--sm');
     const selections = altTypesForSource('user', userState.source)
         .map(item => [item.type, () => altTypeLabel(item.type)]);
     const userAcquisitions = altQueueTypes().acquisitionList('user')
@@ -50,18 +59,11 @@ function renderUserMode(panel) {
     if (!selections.some(option => option[0] === userState.kind)) {
         userState.kind = selections[0] ? selections[0][0] : 'illust';
     }
-    selections.forEach(([value, label]) => {
-        const btn = el('button', 'ab-seg-item' + (userState.kind === value ? ' is-active' : ''), label);
-        btn.type = 'button';
-        btn.addEventListener('click', () => {
-            userState.requestSeq = (userState.requestSeq || 0) + 1;
-            userState.loading = false;
-            userState.kind = value;
-            kindSeg.querySelectorAll('.ab-seg-item').forEach(b => b.classList.remove('is-active'));
-            btn.classList.add('is-active');
-            if (userState.userId && !scheduleState.editing) loadUserWorks(1);
-        });
-        kindSeg.appendChild(btn);
+    const kindSeg = workKindSelector('user', selections, userState.kind, value => {
+        userState.requestSeq = (userState.requestSeq || 0) + 1;
+        userState.loading = false;
+        userState.kind = value;
+        if (userState.userId && !scheduleState.editing) loadUserWorks(1);
     });
     const loadBtn = el('button', 'ab-btn ab-btn--primary');
     loadBtn.type = 'button';
@@ -101,7 +103,7 @@ async function loadUserWorks(page) {
     const acquisition = altAcquisition('user', userState.source, userState.kind);
     const userId = acquisition && acquisition.parseInput ? acquisition.parseInput(raw) : parseUserInput(raw);
     userState.input = raw;
-    if (!scheduleState.editing) storeSet('pixiv_user_input', raw || '');   // 输入草稿持久化（刷新后恢复）
+    if (!scheduleState.editing && source) storeSet('pixiv_batch_user_input:' + source, raw || '');
     if (!userId) {
         userState.loading = false;
         userState.error = bt('user.error.invalid', '请输入有效的用户 ID 或画师主页链接');
@@ -301,13 +303,10 @@ function renderSearchMode(panel) {
     if (!typeOptions.some(option => option[0] === searchState.kind)) {
         searchState.kind = typeOptions[0] ? typeOptions[0][0] : 'illust';
     }
-    if (typeOptions.length > 1) {
-        panel.appendChild(smallSeg(typeOptions, searchState.kind, kind => {
-            searchState.kind = kind;
-            if (searchState.word && !scheduleState.editing) runSearch(1);
-        }));
-    }
-
+    panel.appendChild(workKindSelector('search', typeOptions, searchState.kind, kind => {
+        searchState.kind = kind;
+        if (searchState.word && !scheduleState.editing) runSearch(1);
+    }));
     if (searchState.source === 'pixiv' && !hasPixivCookie()) {
         const warn = el('div', 'ab-inline-warn');
         warn.appendChild(abIconEl('alert'));
@@ -434,11 +433,28 @@ function renderSearchMode(panel) {
     renderSearchStage();
 }
 
+function workKindSelector(mode, options, current, select) {
+    const slot = extensionSlot('kind-option-' + mode);
+    if (mode !== 'user' && options.length < 2) return slot;
+    const group = el('div', 'ab-extension-slot');
+    const controls = smallSeg(options, current, select);
+    group.appendChild(controls);
+    group.appendChild(slot);
+    group.addEventListener('change', event => {
+        const input = event.target;
+        if (slot.contains(input) && input.type === 'radio' && input.checked) {
+            Array.from(controls.children).find(button => button.value === input.value)?.click();
+        }
+    });
+    return group;
+}
+
 function smallSeg(options, current, onSelect) {
     const seg = el('div', 'ab-seg ab-seg--sm');
     options.forEach(([value, label]) => {
         const btn = el('button', 'ab-seg-item' + (current === value ? ' is-active' : ''), label);
         btn.type = 'button';
+        btn.value = value;
         btn.setAttribute('aria-pressed', String(current === value));
         btn.addEventListener('click', () => {
             seg.querySelectorAll('.ab-seg-item').forEach(b => {
@@ -454,7 +470,7 @@ function smallSeg(options, current, onSelect) {
     return seg;
 }
 
-// 附加筛选的内容分级映射为搜索 API 的 mode 参数（与现行页同口径）
+// 附加筛选的内容分级映射为搜索 API 的 mode 参数
 function normalizeAltBatchRange() {
     let start = Math.max(1, parseInt(searchState.startPage, 10) || 1);
     let end = parseInt(searchState.endPage, 10);

@@ -353,7 +353,7 @@ function openCookieModal() {
         actions.appendChild(saveBtn);
         body.appendChild(actions);
     }
-    // 插件自定义 Cookie 卡槽位（与旧布局 cookie-tools 槽位同契约）：提供自定义卡的类型
+    // 插件自定义 Cookie 卡槽位：提供自定义卡的类型
     // 在此渲染其卡片（事件由插件经 pixivbatch:slotsrendered 自行绑定），其余类型走下方通用编辑器。
     const cookieToolsSlot = document.createElement('template');
     cookieToolsSlot.setAttribute('data-qt-slot', 'cookie-tools');
