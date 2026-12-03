@@ -294,6 +294,7 @@ function buildNovelDescriptor(context) {
     } = shared;
 const NOVEL_DESCRIPTOR = {
     slots: NOVEL_SLOTS,
+    contractVersion: 2,
     packetSource: 'explicit-list',
     packetDefinition: items => window.PixivBatch.pixivExplicitDefinition(items),
     queueTags: novelQueueTags,

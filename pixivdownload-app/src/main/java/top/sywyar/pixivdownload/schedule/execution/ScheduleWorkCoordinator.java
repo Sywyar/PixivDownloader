@@ -618,7 +618,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledWork work = completion.work();
         String workType = work.key().workType();
         MutableStatistics typeStatistics = statistics.get(workType);
-        if (runQueue.workCancelled(work.key()) && !cancellation.isCancellationRequested()
+        if (runQueue.workCancelled(work.key())
                 && completion.failure() != null && (completion.failure().category() == ScheduledFailure.Category.CANCELLED
                 || completion.failure().category() == ScheduledFailure.Category.RETRYABLE_NETWORK)) {
             store.deletePendingWork(taskId, workType, work.key().id());

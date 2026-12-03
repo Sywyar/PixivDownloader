@@ -35,7 +35,7 @@ public class PixivCoverDownloader {
         try {
             uri = URI.create(url.trim());
         } catch (IllegalArgumentException e) {
-            log.warn("cover skipped — malformed url: {}", url);
+            log.warn("Series cover skipped: reason=malformed-url");
             return null;
         }
         try {
@@ -50,7 +50,7 @@ public class PixivCoverDownloader {
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn("cover download failed: {} — {}", uri, e.getMessage());
+            log.warn("Series cover download failed: errorType={}", e.getClass().getSimpleName());
             return null;
         }
     }

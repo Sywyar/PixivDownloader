@@ -91,7 +91,10 @@
     }
 
     function sanitizeBehavior(descriptor, backend, activation, moduleScope, publishedSlotTargets) {
-        if (!isPlainObject(descriptor) || typeof descriptor.packetDefinition !== 'function' || !text(descriptor.packetSource)) {
+        if (!isPlainObject(descriptor) || Number(descriptor.contractVersion) !== CONTRACT_VERSION) {
+            throw new Error('unsupported queue type module contractVersion');
+        }
+        if (typeof descriptor.packetDefinition !== 'function' || !text(descriptor.packetSource)) {
             throw new Error('queue type module requires packetSource and packetDefinition(items)');
         }
         const ownedFields = [
@@ -100,9 +103,6 @@
         ];
         if (ownedFields.some(name => Object.prototype.hasOwnProperty.call(descriptor, name))) {
             throw new Error('queue type module attempted to self-report owner identity');
-        }
-        if (descriptor.contractVersion != null && Number(descriptor.contractVersion) !== CONTRACT_VERSION) {
-            throw new Error('unsupported queue type module contractVersion');
         }
         const allowedModes = new Set(backend.acquisitionModes);
         const behavior = {};

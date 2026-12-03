@@ -168,6 +168,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             synchronized (this) {
                 if (require(id) != batch || revision != batch.credentialRevision) throw new IllegalStateException("batch.action-changed");
                 requireIdleForBinding(batch, expectedRun);
+                boolean needsCredentials = batch.memoryMissing || "batch.credentials-required".equals(batch.code)
+                        || "batch.account-changed".equals(batch.code);
                 Runnable change = () -> {
                     batch.clearCredentials();
                     batch.libraryIds = candidate.libraryIds;
@@ -175,14 +177,14 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     candidate.secrets.clear();
                     batch.memoryMissing = false;
                     if (batch.fixedAccount == null) { batch.policyId = null; batch.policyOwner = null; }
-                    if ("batch.credentials-required".equals(batch.code) || "batch.account-changed".equals(batch.code)) {
-                        batch.state = State.PAUSED;
+                    if (needsCredentials) {
+                        if (batch.state == State.SUSPENDED) batch.state = State.PAUSED;
                         batch.code = null;
                     }
                     batch.credentialRevision++;
                     persist(batch);
                 };
-                if (batch.policyId != null && !batch.memoryMissing && !"batch.account-changed".equals(batch.code)) {
+                if (batch.policyId != null && !needsCredentials) {
                     ScheduleCredentialService.withMutableBinding(capabilities, batch.policyId, batch.policyOwner,
                             batch.request.sourceType(), candidate.request.definitionJson(), change);
                 } else change.run();

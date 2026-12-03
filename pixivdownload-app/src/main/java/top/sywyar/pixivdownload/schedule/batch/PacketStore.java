@@ -22,6 +22,8 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 /** Packet definitions and individual item transitions in the configured main database. */
 @Repository
 public class PacketStore {
+    /** Smallest run identity reserved by the host for manual Packets. */
+    public static final long MANUAL_RUN_ID_FLOOR = 1L << 60;
     static final int MAX_PACKETS = 256;
     private static final String QUEUE = "download_queue_settings";
     private static final String PACKETS = "download_packets";
@@ -75,7 +77,7 @@ public class PacketStore {
                 long sequence = (Long) s.updateReturning(QUEUE, Map.of("next_run", call(ADD, column(QUEUE, "next_run"), value(1L))),
                         eq(QUEUE, "id", 1L), List.of("next_run")).getFirst().get("next_run");
                 long candidate = Long.MAX_VALUE - sequence;
-                if (candidate < top.sywyar.pixivdownload.core.schedule.ScheduledTask.MANUAL_RUN_ID_FLOOR) throw new IllegalStateException("batch.identity-exhausted");
+                if (candidate < MANUAL_RUN_ID_FLOOR) throw new IllegalStateException("batch.identity-exhausted");
                 // An imported database may already contain a high scheduled task ID.
                 if (s.query(query("scheduled_tasks", eq("scheduled_tasks", "id", candidate), null, 1, 0, "id")).isEmpty()) return candidate;
             }

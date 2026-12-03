@@ -382,7 +382,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                 status.setImageProgress(progress);
                                 eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                             };
-                            String extension = downloadImage(imageUrl, fileStem, referer, cookie,
+                            String extension = downloadImage(artworkId, imageUrl, fileStem, referer, cookie,
                                     imageNumber, imageUrls.size(), imageProgressListener, cancelled,
                                     remainingImageBytes);
                             if (extension != null) {
@@ -409,7 +409,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                         .status(ImageDownloadProgress.STATUS_FAILED).build());
                                 eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                             }
-                            log.error(logMessage("download.log.image.failed", imageUrl, e.getMessage()));
+                            log.error(logMessage("download.log.image.failed", pageLabel(artworkId, i + 1), e.getClass().getSimpleName()));
                         }
                     }
                     pipeline.finish();
@@ -430,7 +430,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 status.setErrorMessage(messages.get("download.incomplete",
                         text(successCount.get()), text(expectedCount)));
                 log.warn(logMessage("download.log.incomplete",
-                        id(artworkId), text(successCount.get()), text(expectedCount), downloadPath));
+                        id(artworkId), text(successCount.get()), text(expectedCount)));
                 eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                 return false;
             }
@@ -491,7 +491,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             status.setCurrentImageIndex(-1); // 完成后重置索引
 
             log.info(logMessage("download.log.completed",
-                    id(artworkId), text(successCount.get()), text(imageUrls.size()), downloadPath));
+                    id(artworkId), text(successCount.get()), text(imageUrls.size())));
 
             applyCollectionActions(status, artworkId, other, cookie);
 
@@ -499,7 +499,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             try {
                 artworkHashIndexMaintenance.rebuildArtwork(artworkId);
             } catch (Exception e) {
-                log.warn(logMessage("core.hash.log.artwork-failed", artworkId, e.getMessage()), e);
+                log.warn(logMessage("core.hash.log.artwork-failed", artworkId, e.getClass().getSimpleName()));
             }
 
             // 更新下载状态为完成。放在后置动作之后，确保最终事件包含收藏/收藏夹结果。
@@ -539,7 +539,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             log.warn("Artwork download paused: id={}, reason=ACQUISITION_CREDENTIALS_UNAVAILABLE", artworkId);
             throw unavailable;
         } catch (Exception e) {
-            log.error(logMessage("download.log.failed"), e);
+            log.error("{}: artworkId={}, errorType={}", logMessage("download.log.failed"), artworkId, e.getClass().getSimpleName());
             status.setCompleted(true);
             status.setFailed(true);
             if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
@@ -597,7 +597,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                         ? WorkActionResult.success(messages.get("collection.result.added"))
                         : WorkActionResult.exists(messages.get("collection.result.exists")));
             } catch (Exception e) {
-                log.warn(logMessage("download.log.collection.add.failed", artworkId, other.getCollectionId(), e.getMessage()), e);
+                log.warn(logMessage("download.log.collection.add.failed", artworkId, other.getCollectionId(), e.getClass().getSimpleName()));
                 status.setCollectionResult(WorkActionResult.failed(messages.get("collection.result.failed")));
             }
         }
@@ -636,7 +636,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (IOException failure) {
-            log.error(logMessage("download.log.image.failed", stem.getFileName(), failure.getMessage()));
+            log.error(logMessage("download.log.image.failed", pageLabel(status.getArtworkId(), number), failure.getClass().getSimpleName()));
         } finally {
             synchronized (status) {
                 status.updateProcessingImage(number, null);
@@ -701,7 +701,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         }
     }
 
-    private String downloadImage(String imageUrl, Path fileStem, String referer, String cookie,
+    private String downloadImage(long artworkId, String imageUrl, Path fileStem, String referer, String cookie,
                                  int imageNumber, int totalImages,
                                  Consumer<ImageDownloadProgress> progressListener,
                                  BooleanSupplier cancellationRequested,
@@ -794,8 +794,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 }
                 retryCount++;
                 logAndBackoffBeforeRetry(
-                        imageUrl,
-                        messages.get("download.image.transfer-unsuccessful"),
+                        pageLabel(artworkId, imageNumber),
+                        logMessage("download.image.transfer-unsuccessful"),
                         retryCount,
                         maxRetries,
                         cancellationRequested);
@@ -804,7 +804,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             } catch (Exception e) {
                 retryCount++;
                 logAndBackoffBeforeRetry(
-                        imageUrl, e.getMessage(), retryCount, maxRetries, cancellationRequested);
+                        pageLabel(artworkId, imageNumber), e.getClass().getSimpleName(), retryCount, maxRetries, cancellationRequested);
             } finally {
                 remainingImageBytes.updateAndGet(
                         remaining -> Math.max(0L, remaining - downloadedBytes[0]));
@@ -818,17 +818,21 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         return null;
     }
 
+    private static String pageLabel(long artworkId, int imageNumber) {
+        return "artworkId=" + artworkId + " page=" + imageNumber;
+    }
+
     private void logAndBackoffBeforeRetry(
-            String imageUrl,
+            String page,
             String reason,
             int retryCount,
             int maxRetries,
             BooleanSupplier cancellationRequested) {
-        log.error(logMessage("download.log.retry", imageUrl, reason, retryCount, maxRetries));
+        log.error(logMessage("download.log.retry", page, reason, retryCount, maxRetries));
         if (retryCount < maxRetries) {
             sleepCancellable(2000L * retryCount, cancellationRequested);
         } else {
-            log.error(logMessage("download.log.retry.exhausted", imageUrl));
+            log.error(logMessage("download.log.retry.exhausted", page));
         }
     }
 
@@ -941,7 +945,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         try {
             today = artworkDownloadStatistics.today();
         } catch (RuntimeException failure) {
-            log.warn(logMessage("download.log.statistics.failed", failure.getMessage()), failure);
+            log.warn(logMessage("download.log.statistics.failed", failure.getClass().getSimpleName()));
         }
         List<DesktopDashboardCardContribution> cards = List.of(
                 today == null
@@ -1374,7 +1378,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         try {
             artworkDownloadStatistics.recordCompleted(imageCount);
         } catch (Exception e) {
-            log.warn(logMessage("download.log.statistics.failed", e.getMessage()), e);
+            log.warn(logMessage("download.log.statistics.failed", e.getClass().getSimpleName()));
         }
     }
 
@@ -1382,7 +1386,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         try {
             artworkDownloadStatistics.recordFailed();
         } catch (Exception e) {
-            log.warn(logMessage("download.log.statistics.failed", e.getMessage()), e);
+            log.warn(logMessage("download.log.statistics.failed", e.getClass().getSimpleName()));
         }
     }
 
@@ -1413,7 +1417,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (RuntimeException e) {
-            log.warn("Failed to capture forwarded meta for {}: {}", artworkId, e.getMessage());
+            log.warn("Failed to capture forwarded meta: artworkId={}, errorType={}", artworkId, e.getClass().getSimpleName());
         }
     }
 
@@ -1425,7 +1429,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             }
             artworkAuthorLookup.resolveMissing(artworkId, cookie);
         } catch (Exception e) {
-            log.warn(logMessage("download.log.record-author.failed", id(artworkId)), e);
+            log.warn("{}: errorType={}", logMessage("download.log.record-author.failed", id(artworkId)), e.getClass().getSimpleName());
         }
     }
 
@@ -1445,7 +1449,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                     other == null ? null : other.getSeriesCoverUrl()
             ), cookie);
         } catch (Exception e) {
-            log.warn(logMessage("download.log.record-series.failed", id(artworkId)), e);
+            log.warn("{}: errorType={}", logMessage("download.log.record-series.failed", id(artworkId)), e.getClass().getSimpleName());
         }
     }
 

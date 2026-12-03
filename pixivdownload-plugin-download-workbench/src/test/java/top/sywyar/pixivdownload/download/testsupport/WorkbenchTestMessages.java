@@ -78,7 +78,7 @@ public final class WorkbenchTestMessages {
 
         @Override
         public String getForLog(String code, Object... args) {
-            return getOrDefault(Locale.getDefault(), code, code, args);
+            return getOrDefault(Locale.US, code, code, args);
         }
     }
 }

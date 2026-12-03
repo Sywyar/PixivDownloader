@@ -6,7 +6,7 @@ const {resolve} = require('node:path');
 const vm = require('node:vm');
 const {harness, typeDescriptor, manifest, waitUntil} = require('./batch-queue-types-fixture');
 const root = resolve(__dirname, '../../main/resources/static');
-const initializer = `(context => ({descriptor: {packetSource: 'demo.ids', packetDefinition: items => ({items}), filters: {counts: {
+const initializer = `(context => ({descriptor: {contractVersion: 2, packetSource: 'demo.ids', packetDefinition: items => ({items}), filters: {counts: {
     bookmarkCountFetch(id) {
         testState.receiverType = this.type;
         return testState.fetchCount(id, context.manifest.pluginGeneration);

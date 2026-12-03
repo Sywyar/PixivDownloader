@@ -1,10 +1,8 @@
 package top.sywyar.pixivdownload.common;
 
-import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.Locale;
 import java.util.UUID;
@@ -16,39 +14,6 @@ class UuidUtilsTest {
 
     /** 真实 UUID v4（version 4 / RFC 4122 variant）。 */
     private static final String V4_ID = "abcdefab-cdef-4abc-8def-abcdefabcdef";
-
-    @Nested
-    @DisplayName("请求 UUID 读取与生成")
-    class RequestUuidTests {
-
-        @Test
-        @DisplayName("缺失身份时随机生成 v4 且同一请求内保持一致")
-        void generatesRandomV4OncePerRequest() {
-            MockHttpServletRequest first = new MockHttpServletRequest();
-            MockHttpServletRequest second = new MockHttpServletRequest();
-
-            String uuid = UuidUtils.extractOrGenerateUuid(first);
-
-            assertThat(UuidUtils.parseUuidV4(uuid)).isNotNull();
-            assertThat(UuidUtils.extractOrGenerateUuid(first)).isEqualTo(uuid);
-            assertThat(UuidUtils.extractOrGenerateUuid(second)).isNotEqualTo(uuid);
-        }
-
-        @Test
-        @DisplayName("只接受 v4 cookie 或请求头并规范化为小写")
-        void acceptsOnlyCanonicalV4Identity() {
-            MockHttpServletRequest request = new MockHttpServletRequest();
-            request.setCookies(new Cookie("pixiv_user_id", "11111111-2222-1333-8444-555555555555"));
-            request.addHeader("X-User-UUID", V4_ID.toUpperCase(Locale.ROOT));
-
-            assertThat(UuidUtils.extractExistingUuid(request)).isEqualTo(V4_ID);
-
-            request = new MockHttpServletRequest();
-            request.setCookies(new Cookie("pixiv_user_id", "not-a-uuid"));
-            request.addHeader("X-User-UUID", "11111111-2222-1333-8444-555555555555");
-            assertThat(UuidUtils.extractExistingUuid(request)).isNull();
-        }
-    }
 
     @Nested
     @DisplayName("parseUuidV4 - canonical v4 外形校验")

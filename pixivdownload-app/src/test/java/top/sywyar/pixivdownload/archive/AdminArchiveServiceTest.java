@@ -472,12 +472,16 @@ class AdminArchiveServiceTest {
         Path current = Files.createDirectories(RuntimeFiles.archiveDirectory());
         Path partial = Files.writeString(current.resolve(java.util.UUID.randomUUID() + ".zip.part"), "partial");
         Path unrelated = Files.writeString(legacy.resolve("family.zip"), "keep");
+        Path otherVersion = Files.writeString(legacy.resolve("018f1370-e270-7000-8000-0123456789ab.zip"), "keep");
+        Path otherVariant = Files.writeString(current.resolve("018f1370-e270-4000-c000-0123456789ab.zip.part"), "keep");
         Path artwork = Files.writeString(tempDir.resolve("10.jpg"), "keep");
         archiveService.cleanupOrphanArchivesOnStartup();
         archiveService.cleanupOrphanArchivesOnStartup();
         assertThat(owned).doesNotExist();
         assertThat(partial).doesNotExist();
         assertThat(unrelated).hasContent("keep");
+        assertThat(otherVersion).hasContent("keep");
+        assertThat(otherVariant).hasContent("keep");
         assertThat(artwork).hasContent("keep");
     }
 

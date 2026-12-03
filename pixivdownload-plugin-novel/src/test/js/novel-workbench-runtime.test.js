@@ -62,7 +62,7 @@ function manifest(revision, downloadTypes) {
 
 function novelType() {
     return {
-        contractVersion: 1,
+        contractVersion: 2,
         type: 'novel',
         owner: {
             pluginId: 'novel-owner',

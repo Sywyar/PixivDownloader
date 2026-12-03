@@ -13,12 +13,12 @@ const live = new Set(), results = [], errors = [], launches = [];
 const browser = await chromium.launch({headless: true, ...(process.env.PAGE_EDITOR_CHROMIUM ? {executablePath: process.env.PAGE_EDITOR_CHROMIUM} : {})});
 const argument = value => '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
 
-async function start(name, mode, port = 0, applicationMode = 'solo') {
+async function start(name, mode, port = 0) {
     const directory = path.join(root, name);
     await fs.mkdir(directory, {recursive: true});
     await fs.rm(path.join(directory, 'port.txt'), {force: true});
     const args = ['-Djava.awt.headless=true', ...(mode === null ? [] : ['-Dpixivdownload.plugin-dev.enabled=' + mode]),
-        '-cp', classpath, 'top.sywyar.pixivdownload.plugin.security.CookieIsolationBrowserServer', directory, String(port), applicationMode];
+        '-cp', classpath, 'top.sywyar.pixivdownload.plugin.security.CookieIsolationBrowserServer', directory, String(port)];
     const argsPath = path.join(directory, 'java.args');
     await fs.writeFile(argsPath, args.map(argument).join('\n'), 'utf8');
     const log = await fs.open(path.join(directory, 'server.log'), 'w');
@@ -35,8 +35,8 @@ async function start(name, mode, port = 0, applicationMode = 'solo') {
         assert.ok(Date.now() < deadline, `Fixture readiness: ${name}`);
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    launches.push({name, developerMode: mode ?? 'unset', applicationMode, port, pid: process.pid});
-    return {name, mode, port, applicationMode, process, origin: 'http://localhost:' + port,
+    launches.push({name, developerMode: mode ?? 'unset', port, pid: process.pid});
+    return {name, mode, port, process, origin: 'http://localhost:' + port,
         cookie: original => mode === 'true' ? `pixiv_dev_${port}_${original}` : original};
 }
 
@@ -48,7 +48,7 @@ async function stop(instance) {
 
 async function restart(instance, mode = instance.mode) {
     await stop(instance);
-    return start(instance.name, mode, instance.port, instance.applicationMode);
+    return start(instance.name, mode, instance.port);
 }
 
 async function pageAt(context, instance) {
@@ -98,6 +98,21 @@ async function isolatedPair(label, firstMode) {
     const context = await browser.newContext({locale: 'en-US'});
     try {
         const pa = await pageAt(context, a), pb = await pageAt(context, b);
+        const legacyId = '11111111-2222-4333-8444-555555555555';
+        assert.ok(!(await context.cookies()).some(cookie => cookie.name.endsWith('pixiv_user_id')));
+        const legacyHeader = {'X-User-UUID': legacyId};
+        for (const page of [pa, pb]) {
+            assert.equal((await call(page, '/api/cookie-fixture/admin', undefined, legacyHeader)).status, 401);
+        }
+        await context.addCookies([a, b].map(instance => ({
+            name: instance.cookie('pixiv_user_id'), value: legacyId, url: instance.origin
+        })));
+        for (const page of [pa, pb]) {
+            await valid(page, false);
+            assert.equal((await call(page, '/api/cookie-fixture/admin')).status, 401);
+            assert.equal((await call(page, '/api/cookie-fixture/guest')).status, 401);
+        }
+        await context.setExtraHTTPHeaders(legacyHeader);
         await login(pa, false); await login(pb, true); await valid(pa, true); await valid(pb, true);
         for (const page of [pa, pb]) assert.equal((await call(page, '/api/cookie-fixture/admin')).status, 200);
         let cookies = await context.cookies();
@@ -167,7 +182,7 @@ async function isolatedPair(label, firstMode) {
         await login(pa, true); await login(pb, false);
         a = await restart(a); b = await restart(b);
         await valid(pa, true); await valid(pb, false);
-        results.push({scenario: label, passed: ['login', 'cookie-attributes', 'logout-both-directions', 'invite-priority-and-revocation',
+        results.push({scenario: label, passed: ['legacy-uuid-grants-no-access', 'login', 'cookie-attributes', 'logout-both-directions', 'invite-priority-and-revocation',
             'challenge-interleaving', 'header-ticket-replay', 'concurrent-native-forms', 'language-api-and-static-fallback',
             'csrf-missing-and-cross-port-origin', 'header-priority', 'restart-long-and-short-sessions']});
     } finally { await context.close(); await stop(a); await stop(b); }
@@ -204,24 +219,10 @@ async function toggleMode() {
     } finally { await context.close(); await stop(instance); }
 }
 
-async function visitors() {
-    const a = await start('visitors/a', 'true', 0, 'multi'), b = await start('visitors/b', 'false', 0, 'multi');
-    const context = await browser.newContext({locale: 'en-US'});
-    try {
-        const pa = await pageAt(context, a), pb = await pageAt(context, b);
-        const first = (await call(pa, '/api/cookie-fixture/visitor')).body.uuid;
-        const second = (await call(pb, '/api/cookie-fixture/visitor')).body.uuid;
-        assert.notEqual(first, second);
-        assert.equal((await call(pa, '/api/cookie-fixture/visitor')).body.uuid, first);
-        assert.equal((await call(pb, '/api/cookie-fixture/visitor')).body.uuid, second);
-        results.push({scenario: 'visitor-mixed', passed: ['independent-uuid', 'stable-uuid']});
-    } finally { await context.close(); await stop(a); await stop(b); }
-}
-
 try {
     await isolatedPair('development-pair', 'true');
     await isolatedPair('mixed-pair', 'false');
-    await normalPair(); await toggleMode(); await visitors();
+    await normalPair(); await toggleMode();
     assert.deepEqual(errors, []);
     const report = {browser: await browser.version(), fixture: 'production servlet components with controlled invite store and proof provider', launches, results, pageErrors: errors};
     await fs.writeFile(path.join(root, 'result.json'), JSON.stringify(report, null, 2), 'utf8');

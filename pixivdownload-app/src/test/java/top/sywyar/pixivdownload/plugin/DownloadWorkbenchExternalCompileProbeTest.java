@@ -86,7 +86,7 @@ class DownloadWorkbenchExternalCompileProbeTest {
                     }
                     public List<DownloadTypeDescriptor> downloadTypes() {
                         DownloadTypeDescriptor descriptor = new DownloadTypeDescriptor(
-                                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                                 "illust", "batch", "batch.user.kind-illust", 10,
                                 "download", "pixiv", "/pixiv-batch/pixiv-queue-type.js", List.of(),
                                 false, List.of(), List.of(), "batch");

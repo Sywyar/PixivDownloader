@@ -3,7 +3,7 @@
 // 动态模块只能在其真实 <script> 求值期间登记 initializer，不能自报或覆盖 type/owner。
 window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.queueTypes = (function () {
-    const CONTRACT_VERSION = 1;
+    const CONTRACT_VERSION = 2;
     const ENDPOINT = '/api/download/extensions';
     const INITIALIZER_TIMEOUT_MS = 5000;
     const SCRIPT_LOAD_TIMEOUT_MS = 5000;

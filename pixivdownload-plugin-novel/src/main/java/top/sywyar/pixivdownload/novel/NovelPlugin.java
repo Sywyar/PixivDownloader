@@ -200,7 +200,7 @@ public class NovelPlugin implements PixivFeaturePlugin {
         // 由 moduleUrl 指向的小说自有行为模块在运行期注册。displayI18nKey 复用现有 kind 单选标签键
         //（子模式单选 DOM 仍在下载页 HTML、由「类型是否启用」统一显隐；标签键位于 novel namespace 是历史现状）。
         return List.of(new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "novel",
                 "novel",
                 "batch.user.kind-novel",

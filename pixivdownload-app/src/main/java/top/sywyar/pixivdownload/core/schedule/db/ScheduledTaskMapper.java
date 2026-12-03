@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.schedule.db;
 
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.springframework.stereotype.Repository;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.core.schedule.*;
@@ -110,17 +111,17 @@ public class ScheduledTaskMapper {
         row.put("cookie_mode", "restricted");
         task.setId(database.transaction(s -> {
             long generated = s.insertGenerated(TASK, row, "id");
-            if (generated < ScheduledTask.MANUAL_RUN_ID_FLOOR) return generated;
+            if (generated < PacketStore.MANUAL_RUN_ID_FLOOR) return generated;
             // An imported identity can advance a database sequence into the reserved manual range.
             s.delete(TASK, eq("id", generated));
             var id = column(TASK, "id");
             var highest = new Query(TASK, Map.of("id", id),
-                    call(LESS, id, value(ScheduledTask.MANUAL_RUN_ID_FLOOR)), List.of(),
+                    call(LESS, id, value(PacketStore.MANUAL_RUN_ID_FLOOR)), List.of(),
                     List.of(new Query.Order(id, true, false)), 1, 0);
             while (true) {
                 var last = s.query(highest);
                 long available = last.isEmpty() ? 1L : (Long) last.getFirst().get("id") + 1;
-                if (available >= ScheduledTask.MANUAL_RUN_ID_FLOOR) throw new IllegalStateException("Scheduled task identity range exhausted");
+                if (available >= PacketStore.MANUAL_RUN_ID_FLOOR) throw new IllegalStateException("Scheduled task identity range exhausted");
                 row.put("id", available);
                 if (s.insert(TASK, row, top.sywyar.pixivdownload.plugin.api.storage.relational.DatabaseSession.Conflict.ignore("id")) == 1)
                     return available;

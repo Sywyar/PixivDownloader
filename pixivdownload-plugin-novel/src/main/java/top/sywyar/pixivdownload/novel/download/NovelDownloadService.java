@@ -446,7 +446,7 @@ public class NovelDownloadService implements NovelDownloader {
                             : WorkActionResult.exists(messages.get("collection.result.exists")));
                 } catch (Exception e) {
                     log.warn("novel collection add failed: novel={}, collection={}: {}",
-                            novelId, other.getCollectionId(), e.getMessage(), e);
+                            novelId, other.getCollectionId(), e.getClass().getSimpleName());
                     status.setCollectionResult(WorkActionResult.failed(
                             messages.get("collection.result.failed")));
                 }
@@ -454,7 +454,7 @@ public class NovelDownloadService implements NovelDownloader {
 
             ensureNotCancelled(status);
             status.complete();
-            log.info("novel download completed: id={}, format={}, path={}", novelId, ext, downloadPath);
+            log.info("Novel download completed: novelId={}, format={}", novelId, ext);
             succeeded = true;
             recorded = true;
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
@@ -474,7 +474,7 @@ public class NovelDownloadService implements NovelDownloader {
                             other.getAutoTranslateSegmentSize() == null ? 0 : other.getAutoTranslateSegmentSize(),
                             other.isAutoTranslateMerge(), other.getAutoTranslateMergeFormat());
                 } catch (Exception e) {
-                    log.warn("submit auto-translate failed: novel={}: {}", novelId, e.getMessage());
+                    log.warn("Novel auto-translate submission failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
                 }
             }
         } catch (CancellationException e) {
@@ -489,7 +489,7 @@ public class NovelDownloadService implements NovelDownloader {
             log.warn("Novel download paused: id={}, reason=ACQUISITION_CREDENTIALS_UNAVAILABLE", novelId);
             throw unavailable;
         } catch (Exception e) {
-            log.error("novel download failed: id={}", novelId, e);
+            log.error("Novel download failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
             if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
                 status.setErrorCode("directory-template." + directory.reason());
                 status.setErrorMessageKey(status.getErrorCode());
@@ -510,7 +510,7 @@ public class NovelDownloadService implements NovelDownloader {
                     }
                     Files.delete(stagedDirectory);
                 } catch (java.io.IOException failure) {
-                    log.warn("novel download staging cleanup failed: {}", stagedDirectory, failure);
+                    log.warn("Novel staging cleanup failed: novelId={}, errorType={}", novelId, failure.getClass().getSimpleName());
                 }
             }
             if (statusMap.get(statusKey) == status) {
@@ -539,7 +539,7 @@ public class NovelDownloadService implements NovelDownloader {
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (RuntimeException e) {
-            log.warn("Failed to capture forwarded novel meta for {}: {}", novelId, e.getMessage());
+            log.warn("Forwarded novel metadata capture failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
         }
     }
 

@@ -25,6 +25,24 @@ function ok(label, condition) {
 
 (async function main() {
     {
+        const legacy = typeDescriptor({contractVersion: 1, type: 'legacy', moduleUrl: '/modules/legacy.js'});
+        const h = harness([manifest(1, [legacy, typeDescriptor()])], {
+            '/modules/demo.js': {initializer: BASIC_INITIALIZER}
+        });
+        await h.qt.bootstrap();
+        ok('v1 声明跳过模块加载，v2 类型继续发布', h.qt.has('demo') && !h.qt.has('legacy')
+            && h.loads.every(url => !url.includes('/modules/legacy.js')));
+    }
+
+    for (const version of [1, undefined]) {
+        const initializer = `(context => ({descriptor: {contractVersion: ${version},
+            packetSource: 'demo.ids', packetDefinition: items => ({items})}}))`;
+        const h = harness([manifest(1, [typeDescriptor()])], {'/modules/demo.js': {initializer}});
+        await h.qt.bootstrap();
+        ok('v2 声明不能发布版本为 ' + version + ' 的行为模块', h.loads.length === 1 && !h.qt.has('demo'));
+    }
+
+    {
         const h = harness([
             manifest(1, [], 'process-a', [uiSlotDescriptor()]),
             manifest(2, [], 'process-a'),
@@ -248,6 +266,7 @@ function ok(label, condition) {
     {
         const imperativeInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 slots: {'cookie-tools': function () {
                     return {mount: function (host) {
@@ -329,7 +348,7 @@ function ok(label, condition) {
     {
         const h = harness([manifest(1, [typeDescriptor()])], {
             '/modules/demo.js': {initializer: `(function () {
-                return {descriptor: {type: 'forged', ownerPluginId: 'forged', packetSource: 'demo.ids', packetDefinition: function () { return {}; }}};
+                return {descriptor: {type: 'forged', ownerPluginId: 'forged', contractVersion: 2, packetSource: 'demo.ids', packetDefinition: function () { return {}; }}};
             })`}
         });
         await h.qt.bootstrap();

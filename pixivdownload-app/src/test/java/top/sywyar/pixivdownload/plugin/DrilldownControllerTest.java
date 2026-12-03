@@ -1,7 +1,6 @@
 package top.sywyar.pixivdownload.plugin;
 
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -10,7 +9,6 @@ import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.DrilldownContribution;
 import top.sywyar.pixivdownload.plugin.api.web.DrilldownPlacements;
 import top.sywyar.pixivdownload.setup.SetupService;
-import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 
 import java.lang.reflect.RecordComponent;
 import java.util.List;
@@ -19,9 +17,9 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.adminRequest;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.assertSessionRequired;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.withInvite;
 import top.sywyar.pixivdownload.plugin.registry.web.DrilldownRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.web.controller.DrilldownController;
@@ -38,12 +36,7 @@ class DrilldownControllerTest {
     private static final String TOP_AUTHORS = DrilldownPlacements.STATS_TOP_AUTHORS;
     private static final String TOP_TAGS = DrilldownPlacements.STATS_TOP_TAGS;
 
-    private final SetupService setupService = mock(SetupService.class);
-
-    @BeforeEach
-    void useRequestAudience() {
-        when(setupService.resolveAudience(any())).thenCallRealMethod();
-    }
+    private final SetupService setupService = PluginPageRequests.setupService();
 
     private DrilldownController controllerFor(DrilldownRegistry registry) {
         return new DrilldownController(registry, setupService);
@@ -65,16 +58,6 @@ class DrilldownControllerTest {
 
     private static DrilldownRegistry emptyRegistry() {
         return new DrilldownRegistry(new PluginRegistry(List.of()));
-    }
-
-    private MockHttpServletRequest adminRequest() {
-        when(setupService.hasAdminScope(any())).thenReturn(true);
-        return new MockHttpServletRequest();
-    }
-
-    private static GuestInviteSession guestSession() {
-        return new GuestInviteSession(1L, "code", true, false, false,
-                true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of());
     }
 
     private List<String> ids(DrilldownController controller, MockHttpServletRequest request, String placement) {
@@ -105,21 +88,17 @@ class DrilldownControllerTest {
     }
 
     @Test
-    @DisplayName("受邀访客可见画廊下钻（INVITED_GUEST）；multi 匿名访客不可见（下钻需 monitor 级身份）")
+    @DisplayName("受邀访客可查看画廊下钻，无会话请求被拒绝")
     void visibilityFollowsAudience() {
-        // 即使管理员范围为真，已解析的邀请会话仍必须优先。
-        when(setupService.hasAdminScope(any())).thenReturn(true);
-        MockHttpServletRequest guest = new MockHttpServletRequest();
-        guest.setAttribute(GuestInviteSession.REQUEST_ATTR, guestSession());
+        MockHttpServletRequest guest = withInvite(new MockHttpServletRequest());
         assertThat(ids(controllerFor(builtIn()), guest, TOP_AUTHORS)).containsExactly("gallery-stats-author");
         assertThat(ids(controllerFor(builtIn()), guest, TOP_TAGS)).containsExactly("gallery-stats-tag");
 
-        // multi 匿名访客：画廊下钻为 INVITED_GUEST，不放行访客。
-        when(setupService.hasAdminScope(any())).thenReturn(false);
+        DrilldownController controller = controllerFor(builtIn());
         MockHttpServletRequest anon = new MockHttpServletRequest();
-        assertThat(controllerFor(builtIn()).drilldowns(anon, TOP_AUTHORS)).isEmpty();
-        assertThat(controllerFor(builtIn()).drilldowns(anon, TOP_TAGS)).isEmpty();
-        assertThat(controllerFor(builtIn()).drilldowns(anon, null)).isEmpty();
+        assertSessionRequired(() -> controller.drilldowns(anon, TOP_AUTHORS));
+        assertSessionRequired(() -> controller.drilldowns(anon, TOP_TAGS));
+        assertSessionRequired(() -> controller.drilldowns(anon, null));
     }
 
     @Test

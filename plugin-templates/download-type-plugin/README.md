@@ -32,7 +32,7 @@ Replace all template identities consistently across Java classes, `plugin.proper
 
 - **PF4J & Spring child context**: Explicit `@Bean` registration in classes declared by `pixiv.configuration-classes` (no host component scanning).
 - **Download type & queue lifecycle**:
-  - `DownloadTypeDescriptor` (contract version 1) declaring `single-import`, `user`, `series`, `search`, and `quick` modes, `cancelSupported=true`, filters, settings, and behavior module URL.
+  - `DownloadTypeDescriptor` (Packet contract version 2) declaring `single-import`, `user`, `series`, `search`, and `quick` modes, `cancelSupported=true`, filters, settings, and behavior module URL.
   - `DownloadSubmissionHandler`, `DownloadOptionsHook`, and `DownloadObserver` wired through `DownloadLifecycle` / `QueueTaskTracker` (admin submission via `DownloadTasks.submit` or `POST /api/download/tasks`).
   - Declare the accepted command and a valid example next to the submission handler. This template's `inputSchemaResource()` returns `/META-INF/pixivdownload/submission/example.json`. The active handler's work type, option schema and example appear on `POST /api/download/tasks` in OpenAPI.
   - For a scheduled source, set `inputSchemaJson` on its `ScheduledSourceDescriptor`. A caller can read the schema and activation token together from `GET /api/schedule/sources`, fill in a value using the schema's example, then serialize it into `definitionJson` when creating the task.

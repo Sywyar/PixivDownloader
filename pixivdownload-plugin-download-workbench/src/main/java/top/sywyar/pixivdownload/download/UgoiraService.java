@@ -229,7 +229,7 @@ public class UgoiraService {
                     Files.copy(sourceArchive.zip(), zipPath, StandardCopyOption.REPLACE_EXISTING);
                     downloaded = true;
                 } else {
-                    downloaded = downloadZip(other.getUgoiraZipUrl(), zipPath, referer, cookie, attempt, maxAttempts,
+                    downloaded = downloadZip(artworkId, other.getUgoiraZipUrl(), zipPath, referer, cookie, attempt, maxAttempts,
                             progressListener, cancellationRequested);
                 }
                 if (!downloaded) {
@@ -321,9 +321,9 @@ public class UgoiraService {
                 break;
             } catch (java.util.zip.ZipException e) {
                 log.warn(message("ugoira.log.zip.invalid",
-                        id(artworkId), text(attempt), text(maxAttempts), e.getMessage()));
+                        id(artworkId), text(attempt), text(maxAttempts), e.getClass().getSimpleName()));
             } catch (Exception e) {
-                log.error(message("ugoira.log.processing.failed", id(artworkId), e.getMessage()), e);
+                log.error(message("ugoira.log.processing.failed", id(artworkId), e.getClass().getSimpleName()));
                 break; // 非ZIP格式异常不重试
             } finally {
                 cleanup(artworkId, zipPath, tempDir);
@@ -573,12 +573,12 @@ public class UgoiraService {
             try {
                 Files.deleteIfExists(partialOutput);
             } catch (IOException cleanupFailure) {
-                log.debug("Could not remove FFmpeg temporary output", cleanupFailure);
+                log.debug("Could not remove FFmpeg temporary output: errorType={}", cleanupFailure.getClass().getSimpleName());
             }
         }
     }
 
-    boolean downloadZip(String url, Path path, String referer, String cookie,
+    boolean downloadZip(long artworkId, String url, Path path, String referer, String cookie,
                         int outerAttempt, int outerMaxAttempts,
                         Consumer<UgoiraProgress> progressListener,
                         BooleanSupplier cancellationRequested) {
@@ -660,7 +660,7 @@ public class UgoiraService {
             } catch (CancellationException | UgoiraResourceLimitException e) {
                 throw e;
             } catch (Exception e) {
-                log.error(message("ugoira.log.zip.retry", url, e.getMessage(), attempt, maxRetries));
+                log.error(message("ugoira.log.zip.retry", "artworkId=" + artworkId, e.getClass().getSimpleName(), attempt, maxRetries));
                 if (attempt < maxRetries) {
                     sleepCancellable(2000L * attempt, cancellationRequested);
                 }

@@ -216,16 +216,43 @@ final class HistoryRecords implements AutoCloseable {
                 input.readBoolean(), input.readUnsignedShort(), input.readUTF());
     }
     @Override public void close() throws IOException {
-        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return;
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return;
         plain(directory, true);
-        try (var children = Files.newDirectoryStream(directory)) {
-            for (Path child : children) {
-                // 仅回收本次随机目录中的普通暂存文件，不递归进入目录或链接。
-                plain(child, false);
-                Files.delete(child);
+        for (int i = 0; i < BUCKETS; i++) {
+            deletePlainIfPresent(directory.resolve(Integer.toString(i)), false);
+        }
+        deletePlainIfPresent(candidates(), false);
+        deleteEmptyStagingDirectory(directory);
+    }
+
+    static void deleteEmptyStagingDirectory(Path directory) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                deletePlainIfPresent(directory, true);
+                return;
+            } catch (DirectoryNotEmptyException failure) {
+                if (attempt == 10 || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+                    throw failure;
+                }
+                // Windows 可能暂时保留已删除的目录项。只等待空目录可删，不再清理子项。
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while removing history staging directory", interrupted);
+                }
             }
         }
-        Files.delete(directory);
+    }
+
+    static void deletePlainIfPresent(Path path, boolean directory) throws IOException {
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return;
+        try {
+            plain(path, directory);
+            Files.delete(path);
+        } catch (NoSuchFileException missing) {
+            if (!path.toString().equals(missing.getFile())) throw missing;
+        }
     }
     static void plain(Path path, boolean directory) throws IOException {
         if (!path.isAbsolute()) throw new IOException("absolute path required");

@@ -123,8 +123,8 @@ public final class NovelDownloadDocumentWriter {
                 "urn:pixiv:novel:" + novelId,
                 chapters,
                 nav,
-                readEmbeddedImages(downloadPath, embeddedExts),
-                readCover(cover, coverExt),
+                readEmbeddedImages(novelId, downloadPath, embeddedExts),
+                readCover(novelId, cover, coverExt),
                 buildNovelMetadata(novelId, other),
                 epubLabels()
         );
@@ -160,20 +160,20 @@ public final class NovelDownloadDocumentWriter {
         );
     }
 
-    private NovelEpubWriter.Cover readCover(Path cover, String coverExt) {
+    private NovelEpubWriter.Cover readCover(long novelId, Path cover, String coverExt) {
         if (cover == null || coverExt == null || coverExt.isBlank()) {
             return null;
         }
         try {
             return new NovelEpubWriter.Cover(coverExt, Files.readAllBytes(cover));
         } catch (IOException e) {
-            log.warn("epub cover read failed, skipped: {} — {}", cover, e.getMessage());
+            log.warn("EPUB cover read failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
             return null;
         }
     }
 
     private List<NovelEpubWriter.ImageResource> readEmbeddedImages(
-            Path downloadPath,
+            long novelId, Path downloadPath,
             Map<String, String> embeddedExts
     ) {
         if (downloadPath == null || embeddedExts == null || embeddedExts.isEmpty()) {
@@ -189,7 +189,8 @@ public final class NovelDownloadDocumentWriter {
                         Files.readAllBytes(image)
                 ));
             } catch (IOException e) {
-                log.warn("epub embed image read failed, skipped: {} — {}", image, e.getMessage());
+                log.warn("EPUB embedded image read failed: novelId={}, imageId={}, errorType={}",
+                        novelId, entry.getKey(), e.getClass().getSimpleName());
             }
         }
         return images;

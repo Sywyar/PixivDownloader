@@ -14,6 +14,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DownloadTypeDescriptorTest {
 
     @Test
+    @DisplayName("已发布的 SDK 字段仍可读取浏览器契约版本")
+    void publishedVersionFieldRetainsItsOriginalValue() throws ReflectiveOperationException {
+        assertThat(DownloadTypeDescriptor.class.getField("CURRENT_CONTRACT_VERSION").getInt(null)).isEqualTo(1);
+        assertThat(DownloadTypeDescriptor.PACKET_CONTRACT_VERSION).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("无版本与负版本不能伪装成当前契约")
     void nonPositiveContractVersionIsRejected() {
         assertThatIllegalArgumentException().isThrownBy(() -> descriptor(0, "/example/type.js"));
@@ -23,9 +30,9 @@ class DownloadTypeDescriptorTest {
     @Test
     @DisplayName("前端行为模块地址必须显式且非空白")
     void moduleUrlMustBeDeclared() {
-        assertThatIllegalArgumentException().isThrownBy(() -> descriptor(1, null));
-        assertThatIllegalArgumentException().isThrownBy(() -> descriptor(1, "   "));
-        assertThat(descriptor(1, " /example/type.js ").moduleUrl()).isEqualTo("/example/type.js");
+        assertThatIllegalArgumentException().isThrownBy(() -> descriptor(DownloadTypeDescriptor.PACKET_CONTRACT_VERSION, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> descriptor(DownloadTypeDescriptor.PACKET_CONTRACT_VERSION, "   "));
+        assertThat(descriptor(DownloadTypeDescriptor.PACKET_CONTRACT_VERSION, " /example/type.js ").moduleUrl()).isEqualTo("/example/type.js");
     }
 
     @Test
@@ -36,7 +43,7 @@ class DownloadTypeDescriptorTest {
         List<String> settings = new ArrayList<>(List.of("example-setting"));
 
         DownloadTypeDescriptor descriptor = new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "example",
                 "example",
                 "type.example",
@@ -64,7 +71,7 @@ class DownloadTypeDescriptorTest {
     @DisplayName("缺省列表规范化为空不可变列表")
     void nullListsAreNormalizedToEmptyLists() {
         DownloadTypeDescriptor descriptor = new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "example",
                 "example",
                 "type.example",

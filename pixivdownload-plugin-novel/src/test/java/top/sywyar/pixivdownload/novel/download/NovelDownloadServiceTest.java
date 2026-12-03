@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import org.junit.jupiter.api.AfterEach;
@@ -449,6 +453,33 @@ class NovelDownloadServiceTest {
         verify(downloadLifecycle).reportProgress(any(), any(), eq(new DownloadTaskProgress(DownloadTaskProgress.Unit.BYTES, 12, 20)));
         assertThat(service.getStatus(110L).getCoverTotalBytes()).isEqualTo(20);
         assertThat(service.getStatus(110L).getCoverDownloadedBytes()).isEqualTo(12);
+    }
+
+    @Test
+    void logsNovelMediaFailuresWithWorkIdsOnly() throws Exception {
+        var request = txtRequest(115L, null);
+        request.setCookie("PHPSESSID=fixture-cookie");
+        request.setContent("[uploadedimage:123]");
+        request.getOther().setEmbeddedImages(Map.of("123", "https://i.pximg.net/image.png?token=fixture-query"));
+        request.getOther().setCoverUrl("https://i.pximg.net/novel-cover-master/cover.png?token=fixture-query");
+        when(pixivImageDownloader.downloadImage(any(), any(), any(), any(), any()))
+                .thenThrow(new java.io.IOException("fixture-cookie fixture-query"));
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadMediaDownloader.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThat(service.downloadBlocking(request, null)).isTrue();
+            var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(messages).anyMatch(message -> message.contains("Novel embedded image download failed")
+                    && message.contains("novelId=115, imageId=123, errorType=IOException"));
+            assertThat(messages).anyMatch(message -> message.contains("Novel cover download failed: novelId=115"));
+            assertThat(messages).noneMatch(message -> message.contains("fixture-cookie") || message.contains("fixture-query"));
+            assertThat(events.list).allMatch(event -> event.getThrowableProxy() == null);
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     @Test

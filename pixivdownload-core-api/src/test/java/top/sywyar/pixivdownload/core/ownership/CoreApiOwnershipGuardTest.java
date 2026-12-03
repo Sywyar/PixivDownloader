@@ -127,7 +127,9 @@ class CoreApiOwnershipGuardTest {
                             "DebugSettings", "DownloadSettings", "MultiModeSettings",
                             "OutboundProxyEndpoint", "OutboundProxyOverride", "OutboundProxySettings"),
                     types("top.sywyar.pixivdownload.core.db.pathprefix", "StoredPathCodec"),
-                    types("top.sywyar.pixivdownload.core.download", "InteractiveDownloadExecutionLane"),
+                    // Host-bound work scopes are read by plugin executors and survive a joined worker handoff.
+                    types("top.sywyar.pixivdownload.core.download", "InteractiveDownloadExecutionLane",
+                            "DownloadCancellation", "ManualPacketExecution"),
                     types("top.sywyar.pixivdownload.core.ffmpeg",
                             "FfmpegCommandResolver", "FfmpegProcessGate", "FfmpegRunner", "ResolvedFfmpegCommand"),
                     types("top.sywyar.pixivdownload.core.web", "AcquisitionCredentialResolver", "MissingProgramPermissionException",
@@ -166,7 +168,7 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",
-                            "ArtworkDownloadLookup", "ArtworkDownloadStatistics", "PartialArtwork",
+                            "ArtworkDownloadLookup", "ArtworkDownloadStatistics", "ArtworkMetadataBackfill", "PartialArtwork",
                             "ArtworkSeriesObservation", "ArtworkSeriesObserver"),
                     types("top.sywyar.pixivdownload.core.hash",
                             "ArtworkHashEntry", "ArtworkHashFingerprint", "ArtworkHashIndexMaintenance",
@@ -670,6 +672,9 @@ class CoreApiOwnershipGuardTest {
                 .containsExactly("public abstract observe(long,java.lang.String):void");
         assertThat(publicDeclaredMethodSignatures(InteractiveDownloadExecutionLane.class))
                 .containsExactly("public abstract execute(java.lang.Runnable):void");
+        assertThat(publicDeclaredMethodSignatures(top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill.class))
+                .containsExactlyInAnyOrder("public abstract needsMetadata(long):boolean",
+                        "public abstract fill(long,java.lang.String,java.lang.Long,java.lang.String,int,boolean,java.lang.String,int):void");
         assertThat(publicDeclaredMethodSignatures(ArtworkAuthorLookup.class))
                 .containsExactly("public abstract resolveMissing(long,java.lang.String):void");
         assertThat(publicDeclaredMethodSignatures(ArtworkDownloadHistory.class))

@@ -64,7 +64,7 @@ class DownloadControlPlaneContractTest {
 
     private static DownloadTypeDescriptor descriptor(String type) {
         return new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 type,
                 "demo",
                 "demo.type",

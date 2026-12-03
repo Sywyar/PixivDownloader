@@ -201,12 +201,12 @@ public final class BrowserHistoryImport implements AutoCloseable {
 
     private void cleanupUpload(Session value) {
         try {
-            if (!Files.exists(value.upload, LinkOption.NOFOLLOW_LINKS)) return;
+            if (Files.notExists(value.upload, LinkOption.NOFOLLOW_LINKS)) return;
             HistoryRecords.plain(value.upload, true);
-            try (var entries = Files.newDirectoryStream(value.upload)) {
-                for (Path entry : entries) { HistoryRecords.plain(entry, false); Files.delete(entry); }
+            for (int file = 0; file < value.received.length; file++) {
+                HistoryRecords.deletePlainIfPresent(value.upload.resolve(file + ".json"), false);
             }
-            Files.delete(value.upload);
+            HistoryRecords.deleteEmptyStagingDirectory(value.upload);
         } catch (IOException failure) {
             if (value.error == null || !value.error.key().equals("history.error.input"))
                 diagnostics.failure(WARN, "upload-cleanup", value.service.diagnosticId(), "-", "history.error.input", failure);

@@ -13,20 +13,39 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiText;
 
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Container;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class DesktopExclusiveToolStopTest {
     private record Request(Runnable stopped, Consumer<Throwable> failed) {}
+    private record Controls(JButton action, JLabel status) {}
+
+    private static Stream<Component> components(Component component) {
+        return Stream.concat(Stream.of(component), component instanceof Container container
+                ? Arrays.stream(container.getComponents()).flatMap(DesktopExclusiveToolStopTest::components)
+                : Stream.empty());
+    }
+
+    private static <T extends JComponent> T control(ToolsPanel panel, Class<T> type, String key) {
+        String name = GuiMessages.get(key);
+        return components(panel).filter(type::isInstance).map(type::cast)
+                .filter(component -> name.equals(component.getAccessibleContext().getAccessibleName()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing " + type.getSimpleName() + ": " + name));
+    }
 
     @ParameterizedTest
     @CsvSource(textBlock = """
@@ -76,10 +95,13 @@ class DesktopExclusiveToolStopTest {
                 DesktopUiText::fallback, () -> "system"));
         var panel = new AtomicReference<ToolsPanel>();
         try {
-            SwingUtilities.invokeAndWait(() -> panel.set(new ToolsPanel(config)));
-            var button = (JButton) ReflectionTestUtils.getField(panel.get(), migration ? "migrationRunButton" : "folderCheckerButton");
-            var status = (JLabel) ReflectionTestUtils.getField(panel.get(), migration ? "migrationStatusLabel" : "backfillStatusLabel");
+            var controls = new AtomicReference<Controls>();
             SwingUtilities.invokeAndWait(() -> {
+                panel.set(new ToolsPanel(config));
+                var button = control(panel.get(), JButton.class,
+                        migration ? "gui.tools.action.start-migration" : "gui.tools.action.open-folder-checker");
+                controls.set(new Controls(button, control(panel.get(), JLabel.class,
+                        migration ? "gui.tools.migration.status.idle" : "gui.tools.backfill.status.idle")));
                 button.doClick();
                 assertThat(button.isEnabled()).isTrue();
                 button.doClick();
@@ -91,6 +113,8 @@ class DesktopExclusiveToolStopTest {
                 notify.get().accept(state.get());
                 requests.get(1).failed().accept(failure);
             });
+            var button = controls.get().action();
+            var status = controls.get().status();
             verify(host, never()).countMigrationCandidates(any());
             SwingUtilities.invokeAndWait(() -> {
                 assertThat(status.getText()).contains("writer still active");
@@ -115,7 +139,7 @@ class DesktopExclusiveToolStopTest {
             });
             if (migration) {
                 org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
-                        SwingUtilities.invokeAndWait(() -> assertThat(ReflectionTestUtils.getField(panel.get(), "migrationRunning")).isEqualTo(false)));
+                        SwingUtilities.invokeAndWait(() -> assertThat(button.isEnabled()).isTrue()));
                 verify(host, times(preparationFails ? 0 : 1)).runMigration(any(), any());
                 if (!preparationFails) {
                     verify(host).recordToolHistory(eq(DesktopUiHost.ToolId.JSON_TO_SQLITE_MIGRATION), eq(outcome), anyLong(),

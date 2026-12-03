@@ -281,7 +281,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         // 小说等其它类型由各自插件经 downloadTypes() 贡献、附带 moduleUrl 指向其行为模块。
         // 插画子模式是下载工作台的基础能力，展示文案由本插件的 batch namespace 提供。
         return List.of(new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "illust",
                 "batch",
                 "batch.user.kind-illust",

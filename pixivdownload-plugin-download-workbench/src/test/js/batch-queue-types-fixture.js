@@ -88,7 +88,7 @@ class El {
 
 function typeDescriptor(overrides = {}) {
     const defaults = {
-        contractVersion: 1,
+        contractVersion: 2,
         type: 'demo',
         displayNamespace: 'demo',
         displayI18nKey: 'type.demo',
@@ -337,6 +337,7 @@ const BASIC_INITIALIZER = `(function (context) {
     testState.contexts.push(context);
     return {
         descriptor: {
+            contractVersion: 2,
             packetSource: 'demo.ids', packetDefinition: function () { return 'v' + context.manifest.pluginGeneration; },
             slots: {'cookie-tools': '<span data-slot-generation="' + context.manifest.pluginGeneration + '"></span>'},
             scheduledSse: false,
@@ -491,7 +492,7 @@ const LATE_QUEUE_INITIALIZER = `(function (context) {
                 testState.lateQueueCleanupRejected = (testState.lateQueueCleanupRejected || 0) + 1;
             }
             resolve({
-                descriptor: {packetSource: "demo.ids", packetDefinition: function () { return {}; }},
+                descriptor: {contractVersion: 2, packetSource: "demo.ids", packetDefinition: function () { return {}; }},
                 dispose: function () {
                     testState.lateQueueDispose = (testState.lateQueueDispose || 0) + 1;
                 }

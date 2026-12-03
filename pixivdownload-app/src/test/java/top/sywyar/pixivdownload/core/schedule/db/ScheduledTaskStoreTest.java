@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.schedule.db;
 
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -117,12 +118,12 @@ class ScheduledTaskStoreTest {
     @Test
     void importedHighIdsLeaveRoomForBothKindsOfRun() {
         long imported = store.create(create("imported"));
-        jdbc.update("UPDATE scheduled_tasks SET id = ? WHERE id = ?", ScheduledTask.MANUAL_RUN_ID_FLOOR + 19, imported);
-        jdbc.update("UPDATE sqlite_sequence SET seq = ? WHERE name = 'scheduled_tasks'", ScheduledTask.MANUAL_RUN_ID_FLOOR + 19);
+        jdbc.update("UPDATE scheduled_tasks SET id = ? WHERE id = ?", PacketStore.MANUAL_RUN_ID_FLOOR + 19, imported);
+        jdbc.update("UPDATE sqlite_sequence SET seq = ? WHERE name = 'scheduled_tasks'", PacketStore.MANUAL_RUN_ID_FLOOR + 19);
         long next = store.create(create("ordinary"));
-        assertThat(next).isPositive().isLessThan(ScheduledTask.MANUAL_RUN_ID_FLOOR);
+        assertThat(next).isPositive().isLessThan(PacketStore.MANUAL_RUN_ID_FLOOR);
         assertThat(mapper.findById(next).name()).isEqualTo("ordinary");
-        assertThat(mapper.findById(ScheduledTask.MANUAL_RUN_ID_FLOOR + 19).name()).isEqualTo("imported");
+        assertThat(mapper.findById(PacketStore.MANUAL_RUN_ID_FLOOR + 19).name()).isEqualTo("imported");
     }
 
     @Test

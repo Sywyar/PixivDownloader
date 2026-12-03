@@ -86,6 +86,29 @@ class HistoryRecordsTest {
         assertArrayEquals(before, Files.readAllBytes(source));
     }
 
+    @Test @DisplayName("清理仅删除分桶和候选文件，保留未知文件与占用分桶名的目录")
+    void cleanupPreservesUnexpectedEntries() throws Exception {
+        var parsed = HistoryRecords.read(json("[]"), temporary, temporary.resolve("cache"));
+        Path directory = parsed.candidates().getParent();
+        Path unknown = Files.writeString(directory.resolve("148.tmp"), "unowned");
+        Path numbered = Files.writeString(directory.resolve("148"), "bucket");
+        try (var output = parsed.candidateOutput()) { output.writeByte(1); }
+
+        assertThrows(DirectoryNotEmptyException.class, parsed::close);
+        assertFalse(Files.exists(numbered));
+        assertFalse(Files.exists(parsed.candidates()));
+        assertEquals("unowned", Files.readString(unknown));
+        Files.delete(unknown);
+
+        Path nonFile = Files.createDirectory(numbered);
+        assertThrows(java.io.IOException.class, parsed::close);
+        assertTrue(Files.isDirectory(nonFile, LinkOption.NOFOLLOW_LINKS));
+        Files.delete(nonFile);
+        parsed.close();
+        parsed.close();
+        assertFalse(Files.exists(directory));
+    }
+
     @Test @DisplayName("同目录分片联合检查，跨文件页面可组成完整作品")
     void combinesShards() throws Exception {
         Files.writeString(temporary.resolve("a.png"), "a");

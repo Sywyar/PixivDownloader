@@ -150,7 +150,7 @@ function simulateDownload(artworkId, title, total, taskId) {
 }
 
 const EXTENSIONS = {epoch: 'dqb-epoch', revision: 1, uiSlots: [], downloadTypes: [{
-    contractVersion: 1, type: 'illust', displayNamespace: 'batch', displayI18nKey: 'batch.user.kind-illust',
+    contractVersion: 2, type: 'illust', displayNamespace: 'batch', displayI18nKey: 'batch.user.kind-illust',
     order: 10, iconKey: 'image', colorToken: 'pixiv', moduleUrl: '/pixiv-batch/pixiv-queue-type.js',
     acquisitionModes: ['single-import', 'user', 'series', 'search', 'quick'], cancelSupported: true,
     filters: ['illust-extra'], settings: ['media-output'], i18nNamespace: 'batch',

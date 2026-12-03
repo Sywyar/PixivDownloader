@@ -375,6 +375,63 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    void missingFixedLibraryBindingRecoversOnlyWithTheOriginalAccount() throws Exception {
+        var observed = new CopyOnWriteArrayList<String>();
+        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var fixture = service(sourceExecutor(1, context -> {
+            observed.add(new String(context.credential().copySecret()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> ScheduledWorkResult.completed()), false, true, context -> hold.get()
+                ? new ScheduledGuardDecision(ScheduledGuardDecision.Action.SUSPEND_POLICY_TASK, "fixture.hold", 0)
+                : ScheduledGuardDecision.proceed());
+        var original = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("original-fixture"));
+        var replacement = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("replacement-fixture"));
+        doAnswer(call -> {
+            ScheduledCredentialContext context = call.getArgument(0);
+            String secret = new String(context.credential().copySecret());
+            return ScheduledCredentialProbeResult.valid("other-fixture".equals(secret) ? "other-account" : "original-account");
+        }).when(fixture.policy()).probe(any());
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("original", original)));
+        when(fixture.library().resolve(List.of("original"))).thenReturn(original);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            var id = service.create(request(fixture.token()), "original-fixture").id();
+            assertThat(awaitIdle(service).code()).isEqualTo("fixture.hold");
+            hold.set(false);
+            when(fixture.library().resolve(List.of("original"))).thenThrow(
+                    new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException(0));
+            when(fixture.library().enabledSelections()).thenReturn(List.of(
+                    new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("replacement", replacement)));
+            when(fixture.library().resolve(List.of("replacement"))).thenReturn(replacement);
+            service.resume(id, false);
+            assertThat(awaitIdle(service).code()).isEqualTo("batch.credentials-required");
+            service.stop();
+            service.start();
+            service.queuePaused(false);
+            for (String secret : List.of("other-fixture", "replacement-fixture")) {
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                .put("/api/download/batches/{id}/credentials", id).contentType("application/json")
+                                .content("{\"expectedRun\":" + service.get(id).run() + "}")
+                                .header("X-Acquisition-Credential", secret))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PAUSED"));
+                if ("other-fixture".equals(secret)) {
+                    mvc.perform(post("/api/download/batches/{id}/resume", id)).andExpect(status().isOk());
+                    assertThat(awaitIdle(service).code()).isEqualTo("batch.account-changed");
+                    assertThat(observed).isEmpty();
+                }
+            }
+            service.stop();
+            service.start();
+            service.queuePaused(false);
+            mvc.perform(post("/api/download/batches/{id}/resume", id)).andExpect(status().isOk());
+            awaitCompleted(service, id);
+            assertThat(observed).containsExactly("replacement-fixture");
+        } finally { service.stop(); }
+    }
+
+    @Test
     void initialCredentialProbeCanRequestDelayedRetryBeforeDiscovery() throws Exception {
         var source = spy(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()));
         var fixture = service(source, workExecutor(context -> ScheduledWorkResult.completed()));
@@ -752,6 +809,57 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .containsExactly(committed ? ScheduleRunQueue.STATUS_DOWNLOADED : ScheduleRunQueue.STATUS_CANCELLED,
                             ScheduleRunQueue.STATUS_DOWNLOADED);
             assertThat(executions).hasValue(2);
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = ManualBatchService.ItemAction.class, names = {"PAUSE", "CANCEL"})
+    void queuePausePreservesExplicitWorkStopAcrossRestart(ManualBatchService.ItemAction action) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        var item = work("selected");
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(item);
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> {
+            if (attempts.incrementAndGet() == 1) {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("release timeout");
+                } catch (InterruptedException interrupted) {
+                    throw ScheduledExecutionException.cancelled();
+                }
+                context.cancellation().throwIfCancellationRequested();
+            }
+            return ScheduledWorkResult.completed();
+        }));
+        var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+        when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
+        var service = fixture.service();
+        try {
+            var packet = service.create(request(fixture.token()), "saved-fixture").id();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            service.item(packet, item.key(), action, null);
+            service.queuePaused(true);
+            release.countDown();
+            assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            service.stop();
+            service.start();
+            service.queuePaused(false);
+            var afterRestart = awaitIdle(service);
+            boolean held = action == ManualBatchService.ItemAction.PAUSE;
+            assertThat(afterRestart.state()).isEqualTo(held ? ManualBatchService.State.PAUSED : ManualBatchService.State.COMPLETED);
+            assertThat(service.items(packet, 0, 1).items()).extracting(ScheduleRunQueue.Item::status)
+                    .containsExactly(held ? "held" : ScheduleRunQueue.STATUS_CANCELLED);
+            assertThat(attempts).hasValue(1);
+            if (held) {
+                service.item(packet, item.key(), ManualBatchService.ItemAction.RESUME, null);
+                awaitCompleted(service, packet);
+                assertThat(attempts).hasValue(2);
+            }
         } finally { release.countDown(); service.stop(); }
     }
 

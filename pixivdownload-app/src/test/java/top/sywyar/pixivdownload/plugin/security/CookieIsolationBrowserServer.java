@@ -19,7 +19,6 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import tools.jackson.databind.json.JsonMapper;
 import top.sywyar.pixivdownload.common.GuiTokenProvider;
 import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
-import top.sywyar.pixivdownload.common.UuidUtils;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.i18n.AppLocaleResolver;
@@ -81,7 +80,7 @@ public final class CookieIsolationBrowserServer {
         var config = new DownloadConfig(); config.setRootFolder(root.resolve("works").toString() + "/{artwork_id}");
         var messages = TestI18nBeans.appMessages();
         var setup = new SetupService(config, JsonMapper.builderWithJackson2Defaults().build(), new DefaultApplicationArguments(), messages);
-        if (!setup.isSetupComplete()) setup.init("cookie-fixture", "cookie-fixture-password", args.length > 2 ? args[2] : "solo");
+        if (!setup.isSetupComplete()) setup.init("cookie-fixture", "cookie-fixture-password", "solo");
         var catalog = LocaleCatalog.defaultCatalog();
         var locale = new AppLocaleResolver(catalog);
         var plugins = new PluginRegistry(List.of(new CorePlugin()));
@@ -90,8 +89,7 @@ public final class CookieIsolationBrowserServer {
         declarations.addAll(List.of(WebRouteContribution.publicRoute("/cookie-fixture.html"),
                 WebRouteContribution.publicRoute("/api/cookie-fixture/**"),
                 WebRouteContribution.admin("/api/cookie-fixture/admin"),
-                WebRouteContribution.invitedGuest("/api/cookie-fixture/guest"),
-                WebRouteContribution.admin("/api/cookie-fixture/visitor")));
+                WebRouteContribution.invitedGuest("/api/cookie-fixture/guest")));
         routes.register("core", declarations);
         var sessions = ConcurrentHashMap.<String>newKeySet();
         var invites = mock(GuestInviteService.class);
@@ -168,9 +166,6 @@ public final class CookieIsolationBrowserServer {
             return Map.of("lang", locale.resolveLocale(request).toLanguageTag());
         }
         @GetMapping({"/api/cookie-fixture/admin", "/api/cookie-fixture/guest"}) Map<String, Boolean> access() { return Map.of("allowed", true); }
-        @GetMapping("/api/cookie-fixture/visitor") Map<String, String> visitor(HttpServletRequest request) {
-            return Map.of("uuid", UuidUtils.extractOrGenerateUuid(request));
-        }
         @PostMapping("/api/cookie-fixture/invalidate") Map<String, Boolean> invalidate() { invites.clear(); return Map.of("ok", true); }
 
         private HookChallenges.Target target(HttpServletRequest request, HttpServletResponse response) {

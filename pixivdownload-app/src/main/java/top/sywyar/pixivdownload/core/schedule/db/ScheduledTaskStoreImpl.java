@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.schedule.db;
 
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
@@ -86,7 +87,7 @@ public class ScheduledTaskStoreImpl implements ScheduledTaskStore {
         row.setNextRunTime(command.nextRunTime());
         row.setCreatedTime(command.createdTime());
         mapper.insert(row);
-        if (row.getId() == null || row.getId() <= 0 || row.getId() >= ScheduledTask.MANUAL_RUN_ID_FLOOR) {
+        if (row.getId() == null || row.getId() <= 0 || row.getId() >= PacketStore.MANUAL_RUN_ID_FLOOR) {
             throw new IllegalStateException("scheduled task insert did not return a generated id");
         }
         return row.getId();

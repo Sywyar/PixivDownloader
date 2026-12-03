@@ -34,7 +34,7 @@ import java.util.zip.ZipOutputStream;
 public class AdminArchiveService {
 
     private static final java.util.regex.Pattern OWNED_ARCHIVE = java.util.regex.Pattern.compile(
-            "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.zip(?:\\.part)?");
+            "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.zip(?:\\.part)?");
     private final ArchiveConfig config;
     private final DownloadConfig downloadConfig;
     private final PixivDatabase pixivDatabase;

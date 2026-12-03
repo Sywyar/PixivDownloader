@@ -1,9 +1,6 @@
 package top.sywyar.pixivdownload.common;
 
-import jakarta.servlet.http.Cookie;
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.experimental.UtilityClass;
-import top.sywyar.pixivdownload.config.InstanceCookies;
 
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -13,8 +10,6 @@ import java.util.regex.Pattern;
  */
 @UtilityClass
 public class UuidUtils {
-
-    private static final String GENERATED_UUID_ATTRIBUTE = UuidUtils.class.getName() + ".generated";
 
     /** 标准 UUID 格式（小写或大写 hex，8-4-4-4-12） */
     public static final Pattern UUID_PATTERN =
@@ -45,37 +40,4 @@ public class UuidUtils {
         }
     }
 
-    /**
-     * 仅读取已存在的 UUID（cookie 或请求头），不自动生成。
-     * 返回 null 表示请求方未提供 UUID。
-     */
-    public static String extractExistingUuid(HttpServletRequest request) {
-        String cookieName = InstanceCookies.name(request, "pixiv_user_id");
-        Cookie[] cookies = request.getCookies();
-        if (cookies != null) {
-            for (Cookie c : cookies) {
-                if (cookieName.equals(c.getName())) {
-                    UUID uuid = parseUuidV4(c.getValue());
-                    if (uuid != null) {
-                        return uuid.toString();
-                    }
-                }
-            }
-        }
-        UUID headerUuid = parseUuidV4(request.getHeader("X-User-UUID"));
-        return headerUuid == null ? null : headerUuid.toString();
-    }
-
-    /**
-     * 读取已存在的 UUID，或随机生成一个 UUID v4；同一请求内重复调用返回同一值。
-     */
-    public static String extractOrGenerateUuid(HttpServletRequest request) {
-        String existing = extractExistingUuid(request);
-        if (existing != null) return existing;
-        Object generated = request.getAttribute(GENERATED_UUID_ATTRIBUTE);
-        if (generated instanceof String value && parseUuidV4(value) != null) return value;
-        String uuid = UUID.randomUUID().toString();
-        request.setAttribute(GENERATED_UUID_ATTRIBUTE, uuid);
-        return uuid;
-    }
 }

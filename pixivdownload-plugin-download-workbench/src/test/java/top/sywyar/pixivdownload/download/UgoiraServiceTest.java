@@ -115,7 +115,7 @@ class UgoiraServiceTest {
         Path zipPath = tempDir.resolve("_ugoira_frames.zip");
         List<UgoiraProgress> progress = new ArrayList<>();
 
-        boolean downloaded = service.downloadZip(
+        boolean downloaded = service.downloadZip(100L,
                 "https://public-img-zip.pximg.net/img-zip-ugoira/test.zip",
                 zipPath,
                 " ",
@@ -155,7 +155,7 @@ class UgoiraServiceTest {
         };
         TestUgoiraService service = service(downloader, fallbackResolver());
 
-        assertThat(service.downloadZip(
+        assertThat(service.downloadZip(100L,
                 "https://public-img-zip.pximg.net/img-zip-ugoira/retry.zip",
                 tempDir.resolve("_ugoira_frames.zip"),
                 "https://www.pixiv.net/artworks/100",
@@ -185,7 +185,7 @@ class UgoiraServiceTest {
         };
         TestUgoiraService service = service(downloader, fallbackResolver());
 
-        assertThat(service.downloadZip(
+        assertThat(service.downloadZip(100L,
                 "https://public-img-zip.pximg.net/img-zip-ugoira/retry.zip",
                 tempDir.resolve("_ugoira_frames.zip"),
                 "https://www.pixiv.net/artworks/100",
@@ -233,7 +233,7 @@ class UgoiraServiceTest {
         };
         TestUgoiraService service = service(downloader, fallbackResolver());
 
-        assertThatThrownBy(() -> service.downloadZip(
+        assertThatThrownBy(() -> service.downloadZip(100L,
                 "https://public-img-zip.pximg.net/img-zip-ugoira/oversized.zip",
                 tempDir.resolve("_ugoira_frames.zip"),
                 "https://www.pixiv.net/artworks/100",

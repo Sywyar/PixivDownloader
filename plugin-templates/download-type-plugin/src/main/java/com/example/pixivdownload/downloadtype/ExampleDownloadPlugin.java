@@ -98,7 +98,7 @@ public final class ExampleDownloadPlugin implements PixivFeaturePlugin {
     @Override
     public List<DownloadTypeDescriptor> downloadTypes() {
         return List.of(new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 TYPE,
                 NAMESPACE,
                 "batch.kind",

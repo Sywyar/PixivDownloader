@@ -31,6 +31,7 @@ function ok(label, condition) {
     {
         const legacyUiSlotsInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 uiSlots: {'cookie-tools': '<span data-legacy-ui-slot></span>'}
             }};
@@ -55,6 +56,7 @@ function ok(label, condition) {
     {
         const badSlotInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 slots: {'cookie-tools': function () { throw new Error('broken slot'); }}
             }};
@@ -87,6 +89,7 @@ function ok(label, condition) {
     {
         const badInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 acquisition: {search: {
                     buildRequest: function () { return {endpoint: '/api/bad'}; }
@@ -111,6 +114,7 @@ function ok(label, condition) {
     {
         const contributionInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 filters: {
                     'allowed-filter': {
@@ -232,6 +236,7 @@ function ok(label, condition) {
         // settings-card 槽位：类型 typed settings 声明的 cardId 已被宿主原生渲染时不再注入片段。
         const settingsCardInitializer = `(function () {
             return {descriptor: {
+                contractVersion: 2,
                 packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 settings: {
                     'allowed-setting': {cardId: 'native-settings-card', type: 'forged'},

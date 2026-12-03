@@ -101,7 +101,7 @@ function run(relativePath, windowOverrides) {
     return {window, document};
 }
 
-test('queue module exposes only the declared contract-version-1 behavior', async () => {
+test('queue module exposes only the declared Packet contract version 2 behavior', async () => {
     let initializer;
     let failPreview = false;
     const requests = [];
@@ -148,7 +148,7 @@ test('queue module exposes only the declared contract-version-1 behavior', async
         onCleanup() {}
     });
     const descriptor = result.descriptor;
-    assert.equal(descriptor.contractVersion, 1);
+    assert.equal(descriptor.contractVersion, 2);
     assert.equal(descriptor.packetSource, 'example-download.ids');
     assert.equal(descriptor.type, undefined);
     assert.deepEqual(

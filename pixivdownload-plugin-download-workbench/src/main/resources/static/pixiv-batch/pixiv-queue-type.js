@@ -367,6 +367,7 @@
         }
 
         const descriptor = {
+            contractVersion: 2,
             packetSource: 'explicit-list',
             packetDefinition: items => window.PixivBatch.pixivExplicitDefinition(items),
             async queryDownloadStatus(item, signal) {

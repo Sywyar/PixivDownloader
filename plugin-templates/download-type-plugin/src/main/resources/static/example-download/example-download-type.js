@@ -160,7 +160,7 @@
     }
 
     var descriptor = {
-        contractVersion: 1,
+        contractVersion: 2,
         packetSource: 'example-download.ids',
         packetDefinition: function (items) {
             var ids = items.map(workId);

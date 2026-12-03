@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.download;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -1509,10 +1513,12 @@ class ArtworkDownloadExecutorTest {
         @Test
         @DisplayName("图片端口返回失败后应退避并重试")
         void shouldRetryWhenImagePortReturnsFalse() throws Exception {
+            LocaleContextHolder.setLocale(Locale.SIMPLIFIED_CHINESE);
+            String url = IMAGE_URL + "?signed=fixture-query";
             byte[] payload = {9, 10};
             AtomicInteger attempts = new AtomicInteger();
             when(pixivImageDownloader.downloadImage(
-                    eq(URI.create(IMAGE_URL)), any(URI.class), any(Path.class),
+                    eq(URI.create(url)), any(URI.class), any(Path.class),
                     nullable(String.class), any()))
                     .thenAnswer(invocation -> {
                         if (attempts.incrementAndGet() == 1) {
@@ -1523,12 +1529,27 @@ class ArtworkDownloadExecutorTest {
                         return "jpg";
                     });
 
-            boolean succeeded = artworkDownloadExecutor.downloadImagesBlocking(
-                    32345L, "title", List.of(IMAGE_URL), "https://www.pixiv.net/",
-                    new DownloadRequest.Other(), null, null);
-
-            assertThat(succeeded).isTrue();
-            assertThat(attempts).hasValue(2);
+            var logger = (Logger) LoggerFactory.getLogger(ArtworkDownloadExecutor.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                boolean succeeded = artworkDownloadExecutor.downloadImagesBlocking(
+                        32345L, "title", List.of(url), "https://www.pixiv.net/",
+                        new DownloadRequest.Other(), null, null);
+                assertThat(succeeded).isTrue();
+                assertThat(attempts).hasValue(2);
+                var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+                assertThat(messages).anyMatch(message -> message.contains("artworkId=32345 page=1")
+                        && message.contains("Image transfer did not complete successfully"));
+                assertThat(messages).anyMatch(message -> message.contains("Download completed"));
+                assertThat(messages).noneMatch(message -> message.contains("fixture-query") || message.contains(tempDir.toString()));
+                var status = artworkDownloadExecutor.getDownloadStatus(32345L);
+                assertThat(MESSAGES.get(status.getStatusMessageCode(), status.getStatusMessageArgs())).contains("已完成");
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
         }
 
         @Test
