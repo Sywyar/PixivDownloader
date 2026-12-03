@@ -512,24 +512,35 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     public synchronized int clearCandidates(ProgramIdentity program) {
-        List<UUID> drafts;
+        UUID owner = program == null ? null : program.id();
+        return clearPackets(program, "Candidate", b -> b.state == State.CANDIDATE && Objects.equals(b.programId, owner));
+    }
+
+    public synchronized int clearSubmitted(ProgramIdentity program) {
+        return clearPackets(program, "Submitted packet", b -> b.state != State.CANDIDATE && (program == null || program.id().equals(b.programId)));
+    }
+
+    private int clearPackets(ProgramIdentity program, String kind, java.util.function.Predicate<Batch> matches) {
         String scope = program == null ? "administrator" : "program";
         try {
             load();
-            drafts = packets.values().stream().filter(b -> b.state == State.CANDIDATE && Objects.equals(b.programId,
-                    program == null ? null : program.id())).map(b -> b.id).toList();
-            store.deleteAll(drafts);
+            var selected = packets.values().stream().filter(matches).toList();
+            if (selected.stream().noneMatch(ManualBatchService::active)) {
+                if (!selected.isEmpty()) store.deleteAll(selected.stream().map(b -> b.id).toList());
+                for (var batch : selected) {
+                    packets.remove(batch.id);
+                    batch.clearCredentials();
+                    progress.changed(batch.id, batch.programId, null, "deleted");
+                }
+                LOG.info("{} clear finished scope={} cleared={}", kind, scope, selected.size());
+                return selected.size();
+            }
         } catch (RuntimeException failure) {
-            LOG.error("Candidate clear failed scope={} errorType={}", scope, failure.getClass().getSimpleName());
+            LOG.error("{} clear failed scope={} errorType={}", kind, scope, failure.getClass().getSimpleName());
             throw failure;
         }
-        for (UUID id : drafts) {
-            var removed = packets.remove(id);
-            removed.clearCredentials();
-            progress.changed(id, removed.programId, null, "deleted");
-        }
-        LOG.info("Candidate clear finished scope={} cleared={}", scope, drafts.size());
-        return drafts.size();
+        LOG.warn("{} clear rejected scope={} reason=active", kind, scope);
+        throw new IllegalStateException("batch.clear-active");
     }
 
     private final Set<ScheduledWorkKey> executingWorks = new HashSet<>();

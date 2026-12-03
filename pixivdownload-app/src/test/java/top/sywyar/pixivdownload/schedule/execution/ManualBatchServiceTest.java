@@ -142,6 +142,40 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    void clearsSubmittedPacketsAtomicallyAcrossPagesAndRespectsProgramOwnership() {
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var key = new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(java.util.UUID.randomUUID(),
+                java.util.Set.of("core:batches.create", "fixture:batches.execute", "core:batches.delete"));
+        try {
+            service.queuePaused(true);
+            var command = request(fixture.token());
+            var candidate = service.enqueue(command, null, null,
+                    new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID())).packet().id();
+            service.create(command, null, key);
+            for (int i = 0; i < 21; i++) service.create(command, null);
+            assertThat(service.clearSubmitted(key)).isOne();
+            assertThat(service.clearSubmitted(key)).isZero();
+            var last = service.queue(20, 20, null).packets().getFirst().id();
+            fixture.jdbc().execute("CREATE TRIGGER reject_last BEFORE DELETE ON download_packets WHEN OLD.packet_id = '" + last
+                    + "' BEGIN SELECT RAISE(ABORT, 'fixture-clear-failure'); END");
+            assertThatThrownBy(() -> service.clearSubmitted(null)).isInstanceOf(RuntimeException.class);
+            assertThat(service.queue(0, 20, null).total()).isEqualTo(21);
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packets", Integer.class)).isEqualTo(22);
+            fixture.jdbc().execute("DROP TRIGGER reject_last");
+            service.create(command, null, key);
+            assertThat(service.clearSubmitted(null)).isEqualTo(22);
+            assertThat(service.clearSubmitted(null)).isZero();
+            service.stop();
+            service.start();
+            var remaining = service.queue(0, 20, null);
+            assertThat(remaining.total()).isZero();
+            assertThat(remaining.candidates()).extracting(ManualBatchService.View::id).containsExactly(candidate);
+        } finally { service.stop(); }
+    }
+
+    @Test
     void queueFillsAcrossPacketsAndUsesTheirOwnDefinitionAndCredential() throws Exception {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
@@ -183,6 +217,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.get(ids.getFirst()).active()).isOne();
             assertThat(service.get(ids.getFirst()).pending()).isZero();
             assertThat(service.get(ids.getLast()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThatThrownBy(() -> service.clearSubmitted(null)).hasMessage("batch.clear-active");
+            assertThat(service.queue(0, 20, null).total()).isEqualTo(3);
             release.countDown();
             awaitCompleted(service, ids.getLast());
             for (var id : ids) awaitCompleted(service, id);

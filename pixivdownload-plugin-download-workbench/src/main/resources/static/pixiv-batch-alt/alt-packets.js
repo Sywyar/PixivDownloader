@@ -176,6 +176,14 @@ function buildQueueBar() {
         packetMenuItem('refresh', 'candidate.retry-all', '重试所有包中的失败作品', () => window.PixivBatch.packets.command('queue/retry')),
         packetMenuItem('trash', 'candidate.clear', '清空候选包', async () => {
             if (await abConfirm('candidate.confirm-clear')) await window.PixivBatch.packets.command('queue/clear-candidates');
+        }, true),
+        packetMenuItem('trash', 'packet.clear-all', '清空所有下载包', async button => {
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                if (await abConfirm('packet.confirm-clear-all', undefined, undefined, {danger: true, confirmLabel: bt('packet.clear-all')}))
+                    await window.PixivBatch.packets.command('queue/clear-submitted');
+            } finally { button.disabled = false; }
         }, true)
     ]));
     const status = el('p', 'ab-dock-status');

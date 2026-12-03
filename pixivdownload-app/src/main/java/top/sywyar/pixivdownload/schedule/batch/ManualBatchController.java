@@ -98,6 +98,14 @@ public final class ManualBatchController {
 
     public record ClearResult(int cleared) {}
 
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ClearResult.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = "batch.clear-active")
+    @PostMapping("/queue/clear-submitted")
+    public ClearResult clearSubmitted(HttpServletRequest request) {
+        return new ClearResult(service.clearSubmitted(ProgramAccess.identity(request).orElse(null)));
+    }
+
     @Parameter(name = "Prefer", in = ParameterIn.HEADER, schema = @Schema(type = "string", allowableValues = "return=representation"))
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ClearResult.class)))
     @ApiResponse(responseCode = "204", content = @Content)

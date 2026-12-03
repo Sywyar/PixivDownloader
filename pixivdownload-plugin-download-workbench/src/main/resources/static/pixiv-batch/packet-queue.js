@@ -33,7 +33,7 @@ window.PixivBatch.packets = (() => {
         current(owner);
         if (!response.ok) {
             const error = await response.json().catch(() => ({}));
-            throw new Error(error.error || error.message || 'HTTP ' + response.status);
+            throw Object.assign(new Error(error.error || error.message || 'HTTP ' + response.status), {code: error.code});
         }
         const data = response.status === 204 || response.headers.get('content-length') === '0'
             ? null : (await response.text().then(text => text ? JSON.parse(text) : null));
@@ -194,8 +194,16 @@ window.PixivBatch.packets = (() => {
     async function works() {
         const revision = ++itemRevision;
         const id = selected;
-        const page = id ? await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit)
-            : {items: [], total: 0};
+        let page = {items: [], total: 0};
+        if (id) {
+            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit); }
+            catch (error) {
+                if (id !== selected || revision !== itemRevision) return;
+                if (error.code !== 'batch.not-found') throw error;
+                changed(true, true);
+                return;
+            }
+        }
         if (id !== selected || revision !== itemRevision) return;
         itemTotal = page.total;
         if (itemOffset > 0 && itemOffset >= itemTotal) {
@@ -308,6 +316,9 @@ window.PixivBatch.packets = (() => {
             else if (action === 'queue/submit') {
                 const {candidates} = await request('?offset=0&limit=1');
                 await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
+            } else if (action === 'queue/clear-submitted') {
+                const {cleared} = await request('/' + action, 'POST');
+                setDockStatus({key: cleared ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: cleared}}, 'info');
             } else if (action === 'queue/clear-candidates') {
                 const result = await request('/' + action, 'POST', undefined, {Prefer: 'return=representation'});
                 const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';

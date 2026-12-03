@@ -178,6 +178,18 @@ public class OpenApiResponseAcceptance {
             new ArtworkRecoveryAcceptance(client, request, base, app).verify(app, repo);
             new NovelOwnershipAcceptance(client, request, base, app).verify(app);
             new DirectoryHashRecoveryAcceptance(client, request, base, app).verify(app);
+            var submitted = "/api/download/batches/queue/clear-submitted";
+            var clear = spec.required("paths").required(submitted).required("post");
+            clear.requiredAt("/responses/409");
+            var schema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
+            var total = validatedGet(client, request, base, spec, "/api/download/batches").required("total").asInt();
+            for (int expected : List.of(total, 0)) {
+                var response = post(client, request, base, submitted, Map.of());
+                if (response.statusCode() != 200) throw new AssertionError(submitted + " returned " + response.statusCode());
+                var result = JSON.readTree(response.body());
+                if (result.required("cleared").asInt() != expected || !schema.validate(result).isEmpty())
+                    throw new AssertionError(result);
+            }
             System.out.println("OpenAPI response acceptance passed");
         }
     }
@@ -1281,7 +1293,8 @@ public class OpenApiResponseAcceptance {
             }
         }
         for (var denied : Map.of("/api/library/artworks/42/move", "core:library.move",
-                "/api/tools/classifier/moves", "core:classifier.write").entrySet())
+                "/api/tools/classifier/moves", "core:classifier.write",
+                "/api/download/batches/queue/clear-submitted", "core:batches.delete").entrySet())
             expectError(post(client, key, base, denied.getKey(), Map.of()), 403, "auth.program.forbidden", denied.getValue());
         expectError(client.send(key.copy().uri(base.resolve("/api/tools/classifier/settings")).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray()), 403, "auth.program.forbidden", "core:classifier.read");

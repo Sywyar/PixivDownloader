@@ -272,6 +272,28 @@ test('状态变化隐藏聚焦按钮时把焦点交给下一步的主按钮', ()
     assert.equal(h.document.activeElement, h.get('abPacketDetail').querySelector('summary'));
 });
 
+test('清空所有下载包紧跟候选包操作，只在确认后提交一次', async () => {
+    const h = harness();
+    const menu = h.root.querySelectorAll('details').find(node => node.name === 'queue-actions');
+    const buttons = menu.querySelectorAll('button');
+    assert.equal(buttons.at(-2).lastChild.textContent, 'candidate.clear');
+    const clear = buttons.at(-1);
+    assert.equal(clear.lastChild.textContent, 'packet.clear-all');
+    h.context.confirmResult = false;
+    clear.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.confirms[0].key, 'packet.confirm-clear-all');
+    assert.equal(h.confirms[0].options.danger, true);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+    h.context.confirmResult = true;
+    clear.click();
+    clear.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.confirms.length, 2);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), [['command', 'queue/clear-submitted']]);
+    assert.equal(clear.disabled, false);
+});
+
 test('危险操作先确认并带下载包名称，取消确认不提交，执行中忽略重复点击', async () => {
     const h = harness();
     h.view([packet('a', {state: 'FAILED', failed: 1})], 'a');
@@ -303,6 +325,37 @@ test('危险操作先确认并带下载包名称，取消确认不提交，执�
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.calls.filter(call => call[0] === 'command').at(-1), ['command', 'delete']);
     assert.deepEqual(h.toasts, ['packet.deleted {"name":"Packet a"}']);
+});
+
+test('刷新详情时包已被清空，重新加载列表并保留实际清空数量', async () => {
+    const f = fixture('alt');
+    f.c.setDockStatus = f.c.setStatus;
+    f.queue.packets.push(header('old'));
+    await f.mount();
+    let read, rejectRead;
+    const started = new Promise(resolve => { read = resolve; });
+    f.respond((req, fallback) => {
+        if (req.url.includes('/old/items')) {
+            read();
+            return new Promise(resolve => { rejectRead = () => resolve(Response.json(
+                {code: 'batch.not-found', error: 'gone'}, {status: 404})); });
+        }
+        if (req.url.endsWith('/queue/clear-submitted')) {
+            f.queue.packets.length = 0;
+            return {cleared: 1};
+        }
+        return fallback(req);
+    });
+    f.emit('old', null, 'changed');
+    const refresh = f.flush();
+    await started;
+    assert.equal(await f.api.command('queue/clear-submitted'), true);
+    rejectRead();
+    await refresh;
+    await f.flush();
+    assert.equal(f.api.selectedPacket(), undefined);
+    assert.deepEqual(f.messages.map(entry => [entry.message.key, entry.message.args.count, entry.tone]),
+        [['packet.cleared-all', 1, 'info']]);
 });
 
 test('登记视图后客户端按所选下载包与页码读取作品并通知视图', async () => {
