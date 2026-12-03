@@ -45,7 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
     javax.sql.DataSource dataSource() {
-        return new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + directory.resolve("queue.db"));
+        return new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + directory.resolve("queue.db") + "?foreign_keys=on");
     }
 
     private record Fixture(ManualBatchService service, String token, AtomicInteger probes, ScheduledCredentialPolicy policy,
@@ -101,6 +101,34 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication, library, jdbc);
     }
 
+    private void blockPacketDeletion(Fixture fixture, java.util.UUID packet) {
+        fixture.jdbc().execute("CREATE TABLE fixture_packet_reference (packet_id TEXT NOT NULL REFERENCES download_packets(packet_id))");
+        fixture.jdbc().update("INSERT INTO fixture_packet_reference (packet_id) VALUES (?)", packet.toString());
+    }
+
+    @Test
+    void failedPacketInsertDoesNotConsumeTheSubmissionId() {
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            service.queuePaused(true);
+            service.create(request(fixture.token()), null, null);
+            var command = new ManualBatchService.Request("Retry after rejected insert", SOURCE, fixture.token(), "{}", null);
+            var policy = new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID());
+            fixture.jdbc().execute("CREATE UNIQUE INDEX fixture_single_packet ON download_packets ((1))");
+            assertThatThrownBy(() -> service.enqueue(command, null, null, policy)).isInstanceOf(RuntimeException.class);
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isZero();
+            assertThat(service.queue(0, 20, null).candidates()).isEmpty();
+
+            fixture.jdbc().execute("DROP INDEX fixture_single_packet");
+            var accepted = service.enqueue(command, null, null, policy);
+            assertThat(accepted.added()).isOne();
+            assertThat(service.enqueue(command, null, null, policy)).isEqualTo(accepted);
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isOne();
+        } finally { service.stop(); }
+    }
+
     @Test
     void aRetriedSubmissionKeepsItsReceiptAndAnUnsubmittedCandidateSurvivesRestart() {
         var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
@@ -127,13 +155,12 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var changed = new ManualBatchService.CandidateStamp(original.packet().id(), original.packet().candidateRevision() + 1);
             assertThatThrownBy(() -> service.submitCandidates(null, List.of(changed))).hasMessage("batch.action-changed");
             assertThat(service.queue(0, 20, null).candidates()).hasSize(1);
-            fixture.jdbc().execute("CREATE TRIGGER reject_clear BEFORE DELETE ON download_packets "
-                    + "BEGIN SELECT RAISE(ABORT, 'fixture-clear-failure'); END");
+            blockPacketDeletion(fixture, original.packet().id());
             assertThatThrownBy(() -> service.clearCandidates(null)).isInstanceOf(RuntimeException.class);
             assertThat(service.queue(0, 20, null).candidates()).extracting(ManualBatchService.View::id)
                     .containsExactly(original.packet().id());
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isEqualTo(1);
-            fixture.jdbc().execute("DROP TRIGGER reject_clear");
+            fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
             assertThat(service.clearCandidates(null)).isEqualTo(1);
             assertThat(service.clearCandidates(null)).isZero();
             assertThat(service.queue(0, 20, null).candidates()).isEmpty();
@@ -158,12 +185,11 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.clearSubmitted(key)).isOne();
             assertThat(service.clearSubmitted(key)).isZero();
             var last = service.queue(20, 20, null).packets().getFirst().id();
-            fixture.jdbc().execute("CREATE TRIGGER reject_last BEFORE DELETE ON download_packets WHEN OLD.packet_id = '" + last
-                    + "' BEGIN SELECT RAISE(ABORT, 'fixture-clear-failure'); END");
+            blockPacketDeletion(fixture, last);
             assertThatThrownBy(() -> service.clearSubmitted(null)).isInstanceOf(RuntimeException.class);
             assertThat(service.queue(0, 20, null).total()).isEqualTo(21);
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packets", Integer.class)).isEqualTo(22);
-            fixture.jdbc().execute("DROP TRIGGER reject_last");
+            fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
             service.create(command, null, key);
             assertThat(service.clearSubmitted(null)).isEqualTo(22);
             assertThat(service.clearSubmitted(null)).isZero();

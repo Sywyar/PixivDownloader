@@ -97,42 +97,43 @@ public class PacketStore {
             return new SavedReceipt(UUID.fromString((String)r.get("packet_id")), ((Number)r.get("added")).intValue());
         }).findFirst().orElse(null));
     }
-    private void receipt(DatabaseSession session, Submission request, UUID packet, int added) throws java.sql.SQLException {
-        if (request == null) return;
-        var count = new Query(RECEIPTS, Map.of("n", call(COUNT)), eq(RECEIPTS, "packet_id", packet.toString()), List.of(), List.of(), 1, 0);
-        if ((Long)session.query(count).getFirst().get("n") >= BatchWorkLedger.MAX_ITEMS) throw new IllegalStateException("batch.capacity-exceeded");
-        session.insert(RECEIPTS, Map.of("request_id", request.request().toString(), "principal", request.principal(),
-                "request_hash", request.hash(), "packet_id", packet.toString(), "added", (long)added), DatabaseSession.Conflict.error());
-    }
     void duplicateReceipt(Submission request, UUID packet) {
-        if (request != null) database.transaction(s -> { receipt(s, request, packet, 0); return null; });
+        if (request != null) saveAdmission(packet, request, 0, null, session -> null);
     }
 
     long create(Header header, String definition, top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskPresentation presentation, PacketSelection selection, Submission request) {
-        return database.transaction(s -> {
-            receipt(s, request, header.id(), selection == null ? 1 : selection.items.size());
-            if (selection != null) addSelection(s, header.id(), selection.items);
-            return s.insertGenerated(PACKETS, Map.of("packet_id", header.id().toString(),
-                "definition_json", definition, "presentation_json", json.writeValueAsString(presentation), "state_json", json.writeValueAsString(header)), "position");
-        });
-    }
-
-    private void addSelection(DatabaseSession session, UUID id,
-                              Map<ScheduledWorkKey, tools.jackson.databind.JsonNode> items) throws java.sql.SQLException {
-        for (var entry : items.entrySet()) {
-            var key = entry.getKey();
-            session.insert(SELECTION, Map.of("packet_id", id.toString(), "work_type", key.workType(),
-                    "work_id", key.id(), "signature", PacketSelection.hash(entry.getValue())),
-                    DatabaseSession.Conflict.ignore("packet_id", "work_type", "work_id"));
-        }
+        int added = selection == null ? 1 : selection.items.size();
+        return saveAdmission(header.id(), request, added, selection, session -> session.insertGenerated(PACKETS,
+                Map.of("packet_id", header.id().toString(), "definition_json", definition,
+                        "presentation_json", json.writeValueAsString(presentation), "state_json", json.writeValueAsString(header)), "position"));
     }
 
     void append(Header header, String definition, PacketSelection added, Submission request) {
-        database.transaction(s -> {
-            receipt(s, request, header.id(), added.items.size());
-            addSelection(s, header.id(), added.items);
-            return s.update(PACKETS, Map.of("definition_json", value(definition),
-                    "state_json", value(json.writeValueAsString(header))), eq(PACKETS, "packet_id", header.id().toString()));
+        saveAdmission(header.id(), request, added.items.size(), added, session -> session.update(PACKETS,
+                Map.of("definition_json", value(definition), "state_json", value(json.writeValueAsString(header))),
+                eq(PACKETS, "packet_id", header.id().toString())));
+    }
+
+    private <T> T saveAdmission(UUID packet, Submission request, int added, PacketSelection selection,
+                                DatabaseSession.Work<T> savePacket) {
+        String id = packet.toString();
+        return database.transaction(session -> {
+            if (request != null) {
+                var count = new Query(RECEIPTS, Map.of("n", call(COUNT)), eq(RECEIPTS, "packet_id", id), List.of(), List.of(), 1, 0);
+                if ((Long) session.query(count).getFirst().get("n") >= BatchWorkLedger.MAX_ITEMS) {
+                    throw new IllegalStateException("batch.capacity-exceeded");
+                }
+                session.insert(RECEIPTS, Map.of("request_id", request.request().toString(), "principal", request.principal(),
+                        "request_hash", request.hash(), "packet_id", id, "added", (long) added), DatabaseSession.Conflict.error());
+            }
+            if (selection != null) {
+                for (var entry : selection.items.entrySet()) {
+                    var key = entry.getKey();
+                    session.insert(SELECTION, Map.of("packet_id", id, "work_type", key.workType(), "work_id", key.id(),
+                            "signature", PacketSelection.hash(entry.getValue())), DatabaseSession.Conflict.ignore("packet_id", "work_type", "work_id"));
+                }
+            }
+            return savePacket.run(session);
         });
     }
 
