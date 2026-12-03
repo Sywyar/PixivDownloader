@@ -3,6 +3,8 @@ package top.sywyar.pixivdownload.archive;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import jakarta.annotation.PostConstruct;
 import lombok.Getter;
 import lombok.Setter;
@@ -36,6 +38,7 @@ public class AdminArchiveService {
     private static final java.util.regex.Pattern OWNED_ARCHIVE = java.util.regex.Pattern.compile(
             "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.zip(?:\\.part)?");
     private final ArchiveConfig config;
+    private final WorkStorageAccess storage;
     private final DownloadConfig downloadConfig;
     private final PixivDatabase pixivDatabase;
     private final AppMessages messages;
@@ -45,12 +48,13 @@ public class AdminArchiveService {
                             DownloadConfig downloadConfig,
                             PixivDatabase pixivDatabase,
                             AppMessages messages,
-                            @Qualifier("archiveTaskExecutor") TaskExecutor archiveTaskExecutor) {
+                            @Qualifier("archiveTaskExecutor") TaskExecutor archiveTaskExecutor, WorkStorageAccess storage) {
         this.config = config;
         this.downloadConfig = downloadConfig;
         this.pixivDatabase = pixivDatabase;
         this.messages = messages;
         this.archiveTaskExecutor = archiveTaskExecutor;
+        this.storage = storage;
     }
 
     /** token → 压缩包信息 */
@@ -248,7 +252,9 @@ public class AdminArchiveService {
                                     LinkOption.NOFOLLOW_LINKS);
                             zos.putNextEntry(new ZipEntry(entryName));
                             if (afterReady == null) {
-                                Files.copy(item.sourcePath(), zos);
+                                try (var input = storage.open(WorkStorageReference.file(item.sourcePath()))) {
+                                    input.transferTo(zos);
+                                }
                             } else {
                                 Path source = item.sourcePath().toAbsolutePath().normalize();
                                 var fingerprint = new ArchivedSource(before, copyAndDigest(source, zos));
@@ -338,12 +344,15 @@ public class AdminArchiveService {
 
     private record ArchivedSource(java.nio.file.attribute.BasicFileAttributes attributes, String digest) {}
 
-    private static String copyAndDigest(Path source, OutputStream target) throws IOException, java.security.NoSuchAlgorithmException {
+    private String copyAndDigest(Path source, OutputStream target) throws IOException, java.security.NoSuchAlgorithmException {
         var digest = java.security.MessageDigest.getInstance("SHA-256");
-        try (var input = new java.security.DigestInputStream(Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS), digest)) {
-            input.transferTo(target);
-        }
-        return HexFormat.of().formatHex(digest.digest());
+        return storage.withFile(WorkStorageReference.file(source), file -> {
+            PlainFilePathGuard.requirePlainRegularFile(file);
+            try (var input = new java.security.DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest)) {
+                input.transferTo(target);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        });
     }
 
     private static void requireUnchangedSource(Path path, java.nio.file.attribute.BasicFileAttributes before)

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -76,7 +77,7 @@ class WorkDeletionFileRollbackTest {
         LocalWorkAssetService assetService = new LocalWorkAssetService(
                 mock(ArtworkFileService.class), locator, pixivDatabase, novelMetadataRepository,
                 downloadConfig, TestI18nBeans.appMessages(), helper, org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class),
-                mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class));
+                mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class), WorkStorageTestFixture.local());
         return new CoreWorkDeletionService(workQueryService, assetService, pixivDatabase,
                 novelMetadataRepository, TestI18nBeans.appMessages());
     }

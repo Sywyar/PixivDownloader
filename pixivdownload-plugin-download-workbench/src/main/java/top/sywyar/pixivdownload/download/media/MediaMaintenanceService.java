@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.download.media;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaStore;
 import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
@@ -31,6 +34,7 @@ public final class MediaMaintenanceService implements AutoCloseable {
     static final int MAX_WORKS = 500;
     static final int MAX_FILES = 10_000;
     private final WorkAssetService assets;
+    private final WorkStorageAccess storage;
     private final WorkMetadataRepository metadata;
     private final WorkQueryService query;
     private final ArtworkMediaStore mediaStore;
@@ -57,8 +61,9 @@ public final class MediaMaintenanceService implements AutoCloseable {
     public MediaMaintenanceService(WorkAssetService assets, WorkMetadataRepository metadata, WorkQueryService query, ImageOutputService images,
                                    top.sywyar.pixivdownload.download.UgoiraService animations, ArtworkMediaStore mediaStore,
                                    top.sywyar.pixivdownload.core.database.DatabaseAvailability database,
-                                   top.sywyar.pixivdownload.i18n.MessageResolver messages, PluginRuntimeTaskRegistrar tasks, DownloadPathGuard paths) {
+                                   top.sywyar.pixivdownload.i18n.MessageResolver messages, PluginRuntimeTaskRegistrar tasks, DownloadPathGuard paths, WorkStorageAccess storage) {
         this.assets = assets;
+        this.storage = storage;
         this.metadata = metadata;
         this.query = query;
         this.images = images;
@@ -75,7 +80,7 @@ public final class MediaMaintenanceService implements AutoCloseable {
     public record Preview(String token, List<Item> files, int scanned, int skipped, boolean limited) {}
     public record Failure(long artworkId, int page) {}
     public record Status(String state, int total, int completed, int failed, List<Failure> failures) {}
-    private record Candidate(long artworkId, WorkAssetFile file, long bytes, long modified,
+    private record Candidate(long artworkId, WorkAssetFile file, WorkStorageMetadata source,
                              List<String> formats, boolean thumbnail, boolean animation, boolean unavailable) {}
     private record Plan(String token, List<Candidate> files) {}
 
@@ -187,7 +192,7 @@ public final class MediaMaintenanceService implements AutoCloseable {
         boolean animation = manifest.map(value -> value.originalExtension().equals("zip")).orElse(false)
                 || List.of("gif", "apng", "mp4", "zip").contains(file.extension());
         if (!animation && file.extension().equals("webp")) {
-            try (var input = Files.newInputStream(file.path())) {
+            try (var input = storage.open(WorkStorageReference.file(file.path()))) {
                 byte[] header = input.readNBytes(21);
                 animation = header.length == 21
                         && new String(header, 12, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("VP8X")
@@ -212,7 +217,8 @@ public final class MediaMaintenanceService implements AutoCloseable {
         if (unavailable) missing.clear();
         boolean thumbnail = request.repairThumbnails() && assets.existingThumbnail(WorkType.ARTWORK, id, file.page()).isEmpty();
         if (missing.isEmpty() && !thumbnail && !unavailable) return null;
-        return new Candidate(id, file, Files.size(file.path()), Files.getLastModifiedTime(file.path()).toMillis(),
+        var source = storage.stat(WorkStorageReference.file(file.path())).orElseThrow(() -> new IOException("Missing work file"));
+        return new Candidate(id, file, source,
                 List.copyOf(missing), thumbnail, animation, unavailable);
     }
 
@@ -312,18 +318,23 @@ public final class MediaMaintenanceService implements AutoCloseable {
                     var current = assets.rawFile(WorkType.ARTWORK, candidate.artworkId(), file.page());
                     if (assets.isReadOnly(WorkType.ARTWORK, candidate.artworkId())
                             || metadata.find(WorkType.ARTWORK, candidate.artworkId()).isEmpty() || current.isEmpty()
-                            || !current.get().equals(file) || Files.size(file.path()) != candidate.bytes()
-                            || Files.getLastModifiedTime(file.path()).toMillis() != candidate.modified()) {
+                            || !current.get().equals(file)
+                            || storage.stat(WorkStorageReference.file(file.path())).filter(candidate.source()::equals).isEmpty()) {
                         throw new IOException("Source changed after preview");
                     }
                     checkCancelled();
                     if (!candidate.formats().isEmpty()) {
                         String formats = String.join(",", candidate.formats());
-                        if (candidate.animation()) {
-                            if (!animations.addMissingFormats(candidate.artworkId(), current.get(), formats, this::shouldStop, paths)) {
-                                throw new IOException("Animation source unavailable");
+                        storage.withFile(WorkStorageReference.file(file.path()), source -> {
+                            if (candidate.animation()) {
+                                var input = new WorkAssetFile(file.page(), source, file.extension());
+                                if (!animations.addMissingFormats(candidate.artworkId(), input, formats, this::shouldStop, paths))
+                                    throw new IOException("Animation source unavailable");
+                            } else {
+                                images.addMissingFormats(candidate.artworkId(), file.page(), source, formats, this::shouldStop, paths);
                             }
-                        } else images.addMissingFormats(candidate.artworkId(), current.get().page(), current.get().path(), formats, this::shouldStop, paths);
+                            return null;
+                        });
                     }
                     checkCancelled();
                     if (candidate.thumbnail()

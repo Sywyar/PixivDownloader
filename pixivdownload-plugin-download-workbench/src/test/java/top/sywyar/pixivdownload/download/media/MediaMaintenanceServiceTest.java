@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.download.media;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,6 +29,22 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MediaMaintenanceServiceTest {
+
+    private static WorkStorageAccess storage() throws java.io.IOException {
+        var access = mock(WorkStorageAccess.class);
+        org.mockito.Mockito.lenient().when(access.stat(any())).thenAnswer(call -> {
+            WorkStorageReference reference = call.getArgument(0);
+            Path file = Path.of(java.net.URI.create(reference.key()));
+            if (!Files.exists(file)) return Optional.empty();
+            return Optional.of(new WorkStorageMetadata(Files.size(file), Files.getLastModifiedTime(file).toString()));
+        });
+        org.mockito.Mockito.lenient().when(access.open(any())).thenAnswer(call ->
+                Files.newInputStream(Path.of(java.net.URI.create(call.<WorkStorageReference>getArgument(0).key()))));
+        org.mockito.Mockito.lenient().when(access.withFile(any(), any())).thenAnswer(call ->
+                call.<WorkStorageRead.FileAction<?>>getArgument(1).apply(
+                        Path.of(java.net.URI.create(call.<WorkStorageReference>getArgument(0).key()))));
+        return access;
+    }
     @TempDir Path directory;
     private final DownloadPathGuard paths = mock(DownloadPathGuard.class);
     @org.junit.jupiter.api.BeforeEach
@@ -52,7 +72,7 @@ class MediaMaintenanceServiceTest {
                 "missing-ffmpeg", new java.io.IOException("not found")))
                 .when(images).addMissingFormats(anyLong(), anyInt(), any(), anyString(), any(), any());
         try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
-                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var desktop = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
             var request = new DesktopMediaTool.Request("png", null, false);
             var preview = desktop.preview(request).valueOrThrow();
@@ -85,7 +105,7 @@ class MediaMaintenanceServiceTest {
         when(metadata.find(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(mock(WorkMetadata.class)));
         when(assets.findAsset(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(new LocalWorkAsset(WorkType.ARTWORK, 42, directory, 1, List.of(file))));
         when(assets.rawFile(WorkType.ARTWORK, 42L, 0)).thenReturn(Optional.of(file));
-        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, animations, new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, animations, new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             when(assets.isReadOnly(WorkType.ARTWORK, 42L)).thenReturn(true);
             assertTrue(service.preview(new MediaMaintenanceService.Request("png", null, false)).get(5, TimeUnit.SECONDS).files().isEmpty());
             when(assets.isReadOnly(WorkType.ARTWORK, 42L)).thenReturn(false);
@@ -118,7 +138,7 @@ class MediaMaintenanceServiceTest {
             while (!cancelled.getAsBoolean()) Thread.sleep(10);
             throw new java.util.concurrent.CancellationException();
         }).when(images).addMissingFormats(eq(42L), eq(0), eq(source), eq("png"), any(), any());
-        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var desktop = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
             var rejected = assertThrows(DesktopMediaTool.OperationException.class, () -> desktop.start("unreviewed").valueOrThrow());
             assertEquals("media.error.preview-required", rejected.text().key());
@@ -147,7 +167,7 @@ class MediaMaintenanceServiceTest {
         when(metadata.find(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(mock(WorkMetadata.class)));
         when(assets.findAsset(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(new LocalWorkAsset(WorkType.ARTWORK, 42, directory, 1, List.of(file))));
         when(assets.rawFile(WorkType.ARTWORK, 42L, 0)).thenReturn(Optional.of(file));
-        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+        try (var service = new MediaMaintenanceService(assets, metadata, query(), images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var preview = service.preview(new MediaMaintenanceService.Request( "png", null, false)).get(5, TimeUnit.SECONDS);
             Files.writeString(source, "new content");
             service.start(preview.token());
@@ -184,7 +204,7 @@ class MediaMaintenanceServiceTest {
                     ids.stream().map(id -> new top.sywyar.pixivdownload.core.work.model.WorkSummary(WorkType.ARTWORK, id)).toList(),
                     4, request.page(), 100, 2);
         });
-        try (var service = new MediaMaintenanceService(assets, metadata, query, images, animations, new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+        try (var service = new MediaMaintenanceService(assets, metadata, query, images, animations, new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var result = service.preview(new MediaMaintenanceService.Request("png", "webp", true)).get(5, TimeUnit.SECONDS);
             assertEquals(List.of(2L, 3L), result.files().stream().map(MediaMaintenanceService.Item::artworkId).toList());
             assertEquals(List.of("png"), result.files().get(0).missingFormats());
@@ -211,7 +231,7 @@ class MediaMaintenanceServiceTest {
                 WorkType.ARTWORK, 42, directory, 1, List.of(new WorkAssetFile(0, source, "webp")))));
         var images = mock(ImageOutputService.class);
         try (var service = new MediaMaintenanceService(assets, mock(WorkMetadataRepository.class), query(), images,
-                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var result = service.preview(new MediaMaintenanceService.Request("png", "gif", false)).get(5, TimeUnit.SECONDS);
             assertTrue(result.files().isEmpty());
             assertEquals(1, result.skipped());
@@ -256,7 +276,7 @@ class MediaMaintenanceServiceTest {
         var images = new ImageOutputService(encode, tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build(), media, new TestMediaTransactions());
         try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
                 mock(top.sywyar.pixivdownload.download.UgoiraService.class), media, () -> true,
-                mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var tool = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
             var request = new DesktopMediaTool.Request("png", null, false);
             var preview = tool.preview(request).valueOrThrow();
@@ -313,7 +333,7 @@ class MediaMaintenanceServiceTest {
         var downloader = mock(top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader.class);
         var animations = new top.sywyar.pixivdownload.download.UgoiraService(downloader, runner, messages, media, new TestMediaTransactions());
         try (var service = new MediaMaintenanceService(assets, metadata, query(), mock(ImageOutputService.class),
-                animations, media, () -> true, messages, runtimeTasks.registrarForPlugin("sample"), paths)) {
+                animations, media, () -> true, messages, runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var tool = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
             var request = new DesktopMediaTool.Request("original", "gif", false);
             var skipped = tool.preview(request).valueOrThrow();
@@ -354,7 +374,7 @@ class MediaMaintenanceServiceTest {
             throw new AssertionError("Query should be interrupted");
         });
         try (var service = new MediaMaintenanceService(mock(WorkAssetService.class), mock(WorkMetadataRepository.class), query,
-                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var future = service.preview(new MediaMaintenanceService.Request("png", "webp", true));
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             assertFalse(future.isDone());
@@ -380,7 +400,7 @@ class MediaMaintenanceServiceTest {
             return new top.sywyar.pixivdownload.core.work.model.PagedResult<>(List.of(), 0, 0, 100, 0);
         });
         var service = new MediaMaintenanceService(mock(WorkAssetService.class), mock(WorkMetadataRepository.class), query,
-                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths);
+                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage());
         var closer = java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
             var result = service.preview(new MediaMaintenanceService.Request("png", null, false));
@@ -418,7 +438,7 @@ class MediaMaintenanceServiceTest {
                     501, page, 100, 6);
         });
         try (var service = new MediaMaintenanceService(assets, mock(WorkMetadataRepository.class), query,
-                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new top.sywyar.pixivdownload.download.media.MemoryMediaStore(), () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var result = service.preview(new MediaMaintenanceService.Request("png", "webp", false)).get(5, TimeUnit.SECONDS);
             assertTrue(result.limited());
             assertEquals(500, result.files().size());
@@ -447,7 +467,7 @@ class MediaMaintenanceServiceTest {
         var results = new java.util.concurrent.LinkedBlockingQueue<MediaMaintenanceService.Status>();
         try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
                 mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var preview = service.preview(new MediaMaintenanceService.Request("png", null, false)).get(5, TimeUnit.SECONDS);
             service.start(preview.token(), results::add);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -488,7 +508,7 @@ class MediaMaintenanceServiceTest {
             return new top.sywyar.pixivdownload.core.work.model.PagedResult<>(List.of(), 0, 0, 100, 0);
         });
         try (var service = new MediaMaintenanceService(assets, mock(WorkMetadataRepository.class), query,
-                images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), available::get, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                images, mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), available::get, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var failure = assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> service.preview(new MediaMaintenanceService.Request("png", null, false)).get(5, TimeUnit.SECONDS));
             assertInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class, failure.getCause());
@@ -518,7 +538,7 @@ class MediaMaintenanceServiceTest {
             throw new java.util.concurrent.CancellationException();
         }).when(images).addMissingFormats(eq(42L), eq(0), eq(source), eq("png"), any(), any());
         try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
-                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), available::get, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), available::get, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var preview = service.preview(new MediaMaintenanceService.Request("png", null, true)).get(5, TimeUnit.SECONDS);
             var terminal = new java.util.concurrent.CompletableFuture<MediaMaintenanceService.Status>();
             service.start(preview.token(), terminal::complete);
@@ -543,7 +563,7 @@ class MediaMaintenanceServiceTest {
         });
         try (var service = new MediaMaintenanceService(mock(WorkAssetService.class), mock(WorkMetadataRepository.class), query,
                 mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), tasks.registrarForPlugin("independent"), paths); scan) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), tasks.registrarForPlugin("independent"), paths, storage()); scan) {
             var preview = service.preview(new MediaMaintenanceService.Request("png", null, false));
             assertTrue(scan.entered.await(5, TimeUnit.SECONDS));
             assertEquals(1, tasks.activeTaskCount("independent"));
@@ -588,7 +608,7 @@ class MediaMaintenanceServiceTest {
         var release = new CountDownLatch(1);
         try (var service = new MediaMaintenanceService(assets, mock(WorkMetadataRepository.class), query, images,
                 mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var request = new MediaMaintenanceService.Request("png", null, false);
             var token = processing ? service.preview(request).get(5, TimeUnit.SECONDS).token() : null;
             var executor = executor(service);
@@ -642,7 +662,7 @@ class MediaMaintenanceServiceTest {
         var completions = new java.util.concurrent.atomic.AtomicInteger();
         try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
                 mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             executor(service).submit(() -> Thread.currentThread().setUncaughtExceptionHandler(
                     (thread, failure) -> escaped.complete(failure))).get(5, TimeUnit.SECONDS);
             var desktop = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
@@ -667,13 +687,13 @@ class MediaMaintenanceServiceTest {
 
     @Test
     @DisplayName("扫描的进程级错误保留原身份，不降格为普通操作失败")
-    void previewPreservesFatalFailure() {
+    void previewPreservesFatalFailure() throws java.io.IOException {
         var query = mock(WorkQueryService.class);
         var fatal = new OutOfMemoryError("simulated fatal failure");
         when(query.search(any())).thenThrow(fatal);
         try (var service = new MediaMaintenanceService(mock(WorkAssetService.class), mock(WorkMetadataRepository.class), query,
                 mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage())) {
             var desktop = new DesktopMediaMaintenance(service, mock(MediaCapabilityService.class));
             assertSame(fatal, assertThrows(OutOfMemoryError.class,
                     () -> desktop.preview(new DesktopMediaTool.Request("png", null, false))));
@@ -683,7 +703,7 @@ class MediaMaintenanceServiceTest {
 
     @Test
     @DisplayName("注册后排队前撤回仍完成取消，关闭不会留下等待中的预览")
-    void cancellationBeforeSubmissionReleasesPreview() {
+    void cancellationBeforeSubmissionReleasesPreview() throws java.io.IOException {
         var scoped = runtimeTasks.registrarForPlugin("independent");
         var registrar = mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar.class,
                 org.mockito.AdditionalAnswers.delegatesTo(scoped));
@@ -697,7 +717,7 @@ class MediaMaintenanceServiceTest {
         var query = mock(WorkQueryService.class);
         try (var service = new MediaMaintenanceService(mock(WorkAssetService.class), mock(WorkMetadataRepository.class), query,
                 mock(ImageOutputService.class), mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), registrar, paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), registrar, paths, storage())) {
             var preview = service.preview(new MediaMaintenanceService.Request("png", null, false));
             assertTrue(drain.get().awaitDrained(System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
             assertThrows(java.util.concurrent.CancellationException.class, () -> preview.get(1, TimeUnit.SECONDS));
@@ -730,7 +750,7 @@ class MediaMaintenanceServiceTest {
         var completions = new java.util.concurrent.LinkedBlockingQueue<MediaMaintenanceService.Status>();
         try (var service = new MediaMaintenanceService(assets, mock(WorkMetadataRepository.class), query(), images,
                 mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(),
-                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), registrar, paths)) {
+                () -> true, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), registrar, paths, storage())) {
             var preview = service.preview(new MediaMaintenanceService.Request("png", null, false)).get(5, TimeUnit.SECONDS);
             assertEquals(1, preview.files().size());
             quiesce.set(true);

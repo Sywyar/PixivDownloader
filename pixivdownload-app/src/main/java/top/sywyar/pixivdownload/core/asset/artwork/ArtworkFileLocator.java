@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.asset.artwork;
 
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Qualifier;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -41,7 +42,6 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class ArtworkFileLocator {
 
     private static final Set<String> HASHABLE_IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp", "apng", "mp4", "webm", "zip");
@@ -49,10 +49,27 @@ public class ArtworkFileLocator {
     private final PixivDatabase pixivDatabase;
     private final DownloadConfig downloadConfig;
     private final AppMessages messages;
-    private final StagedFileDeletion stagedFileDeletion;
+    private final WorkFileOperations workFiles;
     private final top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore;
     private final top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles;
     private final DownloadDirectories directories;
+
+    public ArtworkFileLocator(
+            PixivDatabase pixivDatabase,
+            DownloadConfig downloadConfig,
+            AppMessages messages,
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles,
+            top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore,
+            top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles,
+            DownloadDirectories directories) {
+        this.pixivDatabase = pixivDatabase;
+        this.downloadConfig = downloadConfig;
+        this.messages = messages;
+        this.workFiles = workFiles;
+        this.mediaStore = mediaStore;
+        this.externalFiles = externalFiles;
+        this.directories = directories;
+    }
 
     private static final List<String> READ_ORDER = List.of("webp", "png", "jpg", "jpeg", "gif", "apng", "mp4", "webm", "zip");
 
@@ -374,8 +391,8 @@ public class ArtworkFileLocator {
                     throw incompleteOwnership(artwork);
                 }
                 try (reservation) {
-                    if (archived != null) filesDeleted = stagedFileDeletion.deleteArchivedFiles(archived, commitRecord);
-                    else if (exists) filesDeleted = stagedFileDeletion.deleteAtomically(files, commitRecord);
+                    if (archived != null) filesDeleted = workFiles.deleteArchivedFiles(archived, commitRecord);
+                    else if (exists) filesDeleted = workFiles.deleteAtomically(files, commitRecord);
                     else commitRecord.run();
                 }
             } catch (IOException e) {

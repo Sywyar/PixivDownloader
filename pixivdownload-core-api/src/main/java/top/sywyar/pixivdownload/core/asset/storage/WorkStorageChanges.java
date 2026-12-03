@@ -1,0 +1,38 @@
+package top.sywyar.pixivdownload.core.asset.storage;
+
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 单个位置内的发布意图。源是本次调用期间有效的暂存文件，键由目标引擎解析。
+ * @param writes 目标键及暂存源
+ * @param deletes 需要删除的键
+ * @param createOnly 只允许创建的写入目标
+ * @param expectedHashes 覆盖或删除前必须匹配的 SHA-256
+ */
+public record WorkStorageChanges(Map<String, Path> writes, Set<String> deletes,
+                                 Set<String> createOnly, Map<String, String> expectedHashes) {
+    /**
+     * Validate the supplied storage values.
+     * @param writes 目标键及暂存源
+     * @param deletes 需要删除的键
+     * @param createOnly 只允许创建的写入目标
+     * @param expectedHashes 覆盖或删除前必须匹配的 SHA-256
+     */
+    public WorkStorageChanges {
+        for (var entry : writes.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isEmpty() || entry.getValue() == null)
+                throw new IllegalArgumentException("Invalid work storage write");
+        }
+        writes = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(writes));
+        deletes = Set.copyOf(deletes);
+        createOnly = Set.copyOf(createOnly);
+        expectedHashes = Map.copyOf(expectedHashes);
+        if (!java.util.Collections.disjoint(writes.keySet(), deletes) || !writes.keySet().containsAll(createOnly)
+                || !java.util.Collections.disjoint(createOnly, expectedHashes.keySet()))
+            throw new IllegalArgumentException("Conflicting work storage changes");
+        for (String key : expectedHashes.keySet())
+            if (!writes.containsKey(key) && !deletes.contains(key)) throw new IllegalArgumentException("Unknown verified target");
+    }
+}

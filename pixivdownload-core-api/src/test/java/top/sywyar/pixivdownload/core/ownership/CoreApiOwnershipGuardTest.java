@@ -165,6 +165,8 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.work.filename", "WorkTemplateVariables"),
                     types("top.sywyar.pixivdownload.core.work.directory", "WorkDirectoryTemplate", "DirectoryTemplateException"),
                     types("top.sywyar.pixivdownload.core.work.importing", "WorkFileImporter", "WorkFileImportHandler", "WorkFileImportRequest", "LocalWorkFileImportRequest"),
+                    types("top.sywyar.pixivdownload.core.asset.storage", "WorkStorageReference", "WorkStorageMetadata",
+                            "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations"),
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",
@@ -221,6 +223,8 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Set<String> APPROVED_PUBLIC_NESTED_TYPES = Set.of(
+            "top.sywyar.pixivdownload.core.work.service.WorkAssetService$StoredFile",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead$FileAction",
             "top.sywyar.pixivdownload.core.archive.ArchiveExportRules$EntryNames",
             "top.sywyar.pixivdownload.core.artwork.download.PartialArtwork$PageRepair",
             "top.sywyar.pixivdownload.core.web.KnownErrorCodes$Group",
@@ -252,6 +256,8 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Map<String, Object> APPROVED_PUBLIC_CONSTANTS = Map.ofEntries(
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations#MANAGED:java.lang.String", "workStorageTransactions"),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference#FILESYSTEM:java.net.URI", java.net.URI.create("file:/")),
             Map.entry("top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest#UNKNOWN_ORIGINAL:java.lang.String", "unknown"),
             Map.entry("top.sywyar.pixivdownload.core.work.service.DownloadPathPlan$NeedsAction#REASON:java.lang.String",
                     "DOWNLOAD_PATH_ACTION_REQUIRED"),

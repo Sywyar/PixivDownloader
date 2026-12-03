@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -97,8 +99,9 @@ public class DownloadWorkbenchPluginConfiguration {
             top.sywyar.pixivdownload.download.media.ImageOutputService images,
             UgoiraService animations, top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore,
             top.sywyar.pixivdownload.core.database.DatabaseAvailability database,
-            @Qualifier("downloadWorkbenchMessages") MessageResolver messages, PluginRuntimeTaskRegistrar tasks, DownloadPathGuard paths) {
-        return new top.sywyar.pixivdownload.download.media.MediaMaintenanceService(assets, metadata, query, images, animations, mediaStore, database, messages, tasks, paths);
+            @Qualifier("downloadWorkbenchMessages") MessageResolver messages, PluginRuntimeTaskRegistrar tasks, DownloadPathGuard paths,
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage) {
+        return new top.sywyar.pixivdownload.download.media.MediaMaintenanceService(assets, metadata, query, images, animations, mediaStore, database, messages, tasks, paths, storage);
     }
 
     @Bean
@@ -114,7 +117,7 @@ public class DownloadWorkbenchPluginConfiguration {
             top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner runner,
             ObjectMapper mapper,
             top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore,
-            top.sywyar.pixivdownload.core.asset.FileTransactionService transactions) {
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations transactions) {
         return new top.sywyar.pixivdownload.download.media.ImageOutputService(runner, mapper, mediaStore, transactions);
     }
 
@@ -180,7 +183,7 @@ public class DownloadWorkbenchPluginConfiguration {
                                        top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner ffmpegRunner,
                                        @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
                                        top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore,
-                                       top.sywyar.pixivdownload.core.asset.FileTransactionService transactions,
+                                       @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations transactions,
                                        top.sywyar.pixivdownload.download.media.UgoiraEncoderSettings settings) {
         return new UgoiraService(pixivImageDownloader, ffmpegRunner, messages, mediaStore, transactions, settings);
     }
@@ -216,7 +219,7 @@ public class DownloadWorkbenchPluginConfiguration {
                                                            @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
                                                            top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle downloadLifecycle,
             top.sywyar.pixivdownload.core.database.DatabaseAvailability database, RuntimePathProvider paths,
-            top.sywyar.pixivdownload.core.asset.FileTransactionService fileTransactions) {
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations fileTransactions) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
                 artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
                 pixivImageDownloader, taskScheduler, interactiveDownloadExecutionLane,

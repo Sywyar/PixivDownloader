@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.asset;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,10 +48,12 @@ class WorkAssetFileControllerTest {
     @TempDir
     Path tempDir;
 
-    @Mock
+    @Mock(answer = org.mockito.Answers.CALLS_REAL_METHODS)
     private WorkAssetService workAssetService;
     @Mock
     private GuestAccessGuard guestAccessGuard;
+    @Mock
+    private PixivDatabase artworks;
 
     private MockMvc mockMvc;
     private Path pngFile;
@@ -58,8 +61,9 @@ class WorkAssetFileControllerTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        lenient().when(artworks.hasActiveArtwork(12345L)).thenReturn(true);
         WorkAssetFileController controller =
-                new WorkAssetFileController(workAssetService, guestAccessGuard);
+                new WorkAssetFileController(workAssetService, guestAccessGuard, WorkStorageTestFixture.local(), artworks);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(TestI18nBeans.appMessages()))
                 .build();
@@ -226,15 +230,16 @@ class WorkAssetFileControllerTest {
         var record = new ArtworkRecord(42L, "animation", tempDir.toString(), 1, extensions,
                 1000L, false, null, null, 0, false, 1L, null);
         when(database.getArtwork(42L)).thenReturn(record);
+        when(database.hasActiveArtwork(42L)).thenReturn(true);
         when(database.getArtworkFileNames(42L)).thenReturn(List.of("animation"));
         var external = mock(ExternalWorkFiles.class);
         var locator = new ArtworkFileLocator(database, null, TestI18nBeans.appMessages(), null, media, external,
                 mock(DownloadDirectories.class));
         var decoder = new ArtworkMediaDecoder(mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class),
                 tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
-        var assets = new LocalWorkAssetService(new ArtworkFileService(database, locator, decoder), locator,
-                database, null, null, TestI18nBeans.appMessages(), null, external, null);
-        return MockMvcBuilders.standaloneSetup(new WorkAssetFileController(assets, guestAccessGuard)).build();
+        var assets = new LocalWorkAssetService(new ArtworkFileService(database, locator, decoder, WorkStorageTestFixture.local()), locator,
+                database, null, null, TestI18nBeans.appMessages(), null, external, null, WorkStorageTestFixture.local());
+        return MockMvcBuilders.standaloneSetup(new WorkAssetFileController(assets, guestAccessGuard, WorkStorageTestFixture.local(), database)).build();
     }
 
     @Test
@@ -275,6 +280,7 @@ class WorkAssetFileControllerTest {
     @ValueSource(strings = {"thumbnail", "thumbnail-file"})
     @DisplayName("获取缩略图不存在应返回 404")
     void shouldReturn404ForMissingThumbnail(String endpoint) throws Exception {
+        when(artworks.hasActiveArtwork(99999L)).thenReturn(true);
         when(workAssetService.thumbnail(WorkType.ARTWORK, 99999L, 0, 512)).thenReturn(Optional.empty());
 
         mockMvc.perform(get("/api/downloaded/{endpoint}/99999/0", endpoint))
@@ -304,8 +310,8 @@ class WorkAssetFileControllerTest {
     @ValueSource(strings = {"thumbnail", "thumbnail-file"})
     @DisplayName("缩略图请求把展示尺寸传给资产服务且保留可见性检查")
     void forwardsPreviewSize(String endpoint) throws Exception {
-        when(workAssetService.thumbnail(WorkType.ARTWORK, 12345L, 0, 300))
-                .thenReturn(Optional.of(new WorkAssetFile(0, pngFile, "png")));
+        doReturn(Optional.of(new WorkAssetFile(0, pngFile, "png"))).when(workAssetService)
+                .thumbnail(WorkType.ARTWORK, 12345L, 0, 300);
         mockMvc.perform(get("/api/downloaded/{endpoint}/12345/0", endpoint).param("size", "300"))
                 .andExpect(status().isOk());
         verify(guestAccessGuard).requireVisible(any(), eq(12345L));
@@ -332,6 +338,7 @@ class WorkAssetFileControllerTest {
     @ValueSource(strings = {"image", "rawfile"})
     @DisplayName("获取原始图片不存在应返回 404")
     void shouldReturn404ForMissingImage(String endpoint) throws Exception {
+        when(artworks.hasActiveArtwork(99999L)).thenReturn(true);
         mockMvc.perform(get("/api/downloaded/{endpoint}/99999/0", endpoint))
                 .andExpect(status().isNotFound());
     }

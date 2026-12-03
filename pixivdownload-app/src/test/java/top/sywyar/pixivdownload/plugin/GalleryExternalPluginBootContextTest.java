@@ -117,6 +117,17 @@ class GalleryExternalPluginBootContextTest {
         System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess workStorage;
+
+    @Test
+    void readsRegisteredFileThroughPackagedFilesystemPlugin(@org.junit.jupiter.api.io.TempDir Path directory) throws IOException {
+        Path work = Files.writeString(directory.resolve("existing work.txt"), "existing");
+        try (var stream = workStorage.open(top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference.file(work))) {
+            assertThat(stream.readAllBytes()).isEqualTo("existing".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
     @Test
     @DisplayName("运行时状态 / 发现结果 Bean：POPULATED、started 含 gallery、无失败、发现 gallery")
     void runtimeStatusAndDiscoveryBeansSeeGallery() {
@@ -132,7 +143,7 @@ class GalleryExternalPluginBootContextTest {
     @DisplayName("双来源 PluginRegistry Bean：内置核心与市场、外置数据库与画廊")
     void pluginRegistryBeanContainsGalleryAsExternal() {
         assertThat(pluginRegistry.plugins()).extracting(PixivFeaturePlugin::id)
-                .containsExactlyInAnyOrder("core", "plugin-market", "database-sqlite", "gallery");
+                .containsExactlyInAnyOrder("core", "plugin-market", "database-sqlite", "gallery", "storage-filesystem");
         assertThat(pluginRegistry.source("gallery")).contains(PluginSource.EXTERNAL);
         assertThat(externalGalleryClassLoader()).isNotSameAs(getClass().getClassLoader());
     }
@@ -290,6 +301,7 @@ class GalleryExternalPluginBootContextTest {
             zipDirectoryAsJar(galleryClasses, jar);
             PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
             PluginTestProvenance.stageSqliteProvider(PLUGINS_DIR);
+            PluginTestProvenance.stageOfficialPlugin(PLUGINS_DIR, "storage-filesystem");
             return true;
         } catch (IOException | RuntimeException ex) {
             return false;

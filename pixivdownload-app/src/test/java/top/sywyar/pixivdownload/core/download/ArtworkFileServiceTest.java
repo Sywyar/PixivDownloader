@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -65,7 +66,7 @@ class ArtworkFileServiceTest {
             runtime.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(tempDir.resolve("thumbnails"));
             var service = new ArtworkFileService(database, locator,
                     new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
-                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()));
+                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()), WorkStorageTestFixture.local());
             assertThat(service.existingThumbnail(119L, 0)).isNull();
             assertThat(Files.exists(tempDir.resolve("thumbnails"))).isFalse();
             var result = service.getThumbnailFile(119L, 0);
@@ -147,7 +148,7 @@ class ArtworkFileServiceTest {
         when(locator.resolveThumbnailSourceFile(artwork, 0)).thenReturn(first.toFile());
         var decoder = new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
                 mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.shared());
-        var service = new ArtworkFileService(db, locator, decoder);
+        var service = new ArtworkFileService(db, locator, decoder, WorkStorageTestFixture.local());
         try (var runtime = mockStatic(RuntimeFiles.class)) {
             runtime.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(tempDir.resolve("cache"));
             var old = service.getThumbnailFile(42L, 0);
@@ -189,7 +190,7 @@ class ArtworkFileServiceTest {
             runtime.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(directory);
             var service = new ArtworkFileService(database, locator,
                     new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
-                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()));
+                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()), WorkStorageTestFixture.local());
             assertThat(service.existingThumbnail(42L, 0)).isNull();
             var fit = service.getThumbnailFile(42L, 0);
             assertThat(fit.path()).isNotEqualTo(legacy);
@@ -226,7 +227,7 @@ class ArtworkFileServiceTest {
             runtime.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(tempDir.resolve("thumbs"));
             var service = new ArtworkFileService(database, locator,
                     new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
-                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()));
+                            mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build()), WorkStorageTestFixture.local());
             var file = service.getThumbnailFile(42L, 0, 256, true);
             BufferedImage cover = ImageIO.read(file.path().toFile());
             assertThat(cover.getWidth()).isEqualTo(256);
@@ -251,7 +252,7 @@ class ArtworkFileServiceTest {
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), anyLong(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         var service = new ArtworkFileService(database, locator,
-                new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(runner, JsonMapper.builderWithJackson2Defaults().build()));
+                new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(runner, JsonMapper.builderWithJackson2Defaults().build()), WorkStorageTestFixture.local());
         Path cache = tempDir.resolve("thumbnails");
         int capacity = ArtworkFileService.MAX_CONCURRENT_THUMBNAILS;
         var started = new CountDownLatch(capacity);
@@ -363,7 +364,7 @@ class ArtworkFileServiceTest {
             assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
             return new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
         });
-        var service = new ArtworkFileService(database, locator, decoder);
+        var service = new ArtworkFileService(database, locator, decoder, WorkStorageTestFixture.local());
         var pool = Executors.newFixedThreadPool(active + 1);
         var jobs = new ArrayList<Future<?>>();
         var existing = new ArrayList<Path>();

@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.core.hash;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,13 +36,16 @@ public class ArtworkHashService {
     private final AppMessages messages;
     private final TransactionTemplate transactionTemplate;
     private final ArtworkMediaDecoder mediaDecoder;
+    private final WorkStorageAccess storage;
     private final top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec paths;
 
     public ArtworkHashService(ImageHashMapper imageHashMapper,
                               ArtworkFileLocator artworkFileLocator,
                               AppMessages messages,
                               PlatformTransactionManager transactionManager,
-                              ArtworkMediaDecoder mediaDecoder, top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec paths) {
+                              ArtworkMediaDecoder mediaDecoder, top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec paths,
+                              WorkStorageAccess storage) {
+        this.storage = storage;
         this.paths = paths;
         this.imageHashMapper = imageHashMapper;
         this.artworkFileLocator = artworkFileLocator;
@@ -98,17 +104,19 @@ public class ArtworkHashService {
                 log.warn(messages.getForLog("core.hash.log.source-missing", artwork.artworkId(), page));
                 return new PageHashResult(page, null, null);
             }
-            Optional<ImageHasher.Hashes> hashes = ImageHasher.hash(source.file().toPath());
-            if (hashes.isEmpty()) {
-                var image = mediaDecoder.read(source.file().toPath(), 0);
-                hashes = ImageHasher.hashDecodedImage(image);
-            }
+            Optional<ImageHasher.Hashes> hashes = storage.withFile(WorkStorageReference.file(source.file().toPath()), path -> {
+                var nativeHashes = ImageHasher.hash(path);
+                return nativeHashes.isPresent() ? nativeHashes : ImageHasher.hashDecodedImage(mediaDecoder.read(path, 0));
+            });
             if (hashes.isEmpty()) {
                 log.warn(messages.getForLog("core.hash.log.decode-failed",
                         artwork.artworkId(), page, source.file().getAbsolutePath()));
                 return new PageHashResult(page, null, null);
             }
             return new PageHashResult(page, source.extension(), hashes.get());
+        } catch (WorkStorageUnavailableException unavailable) {
+            // Leave existing hashes intact until the provider can read this work again.
+            throw new java.io.UncheckedIOException(unavailable);
         } catch (Exception e) {
             log.warn(messages.getForLog("core.hash.log.page-failed",
                     artwork.artworkId(), page, e.getMessage()), e);

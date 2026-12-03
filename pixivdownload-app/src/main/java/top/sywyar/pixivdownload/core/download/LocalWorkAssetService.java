@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.core.download;
 
-import lombok.RequiredArgsConstructor;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import org.springframework.beans.factory.annotation.Qualifier;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -49,18 +52,40 @@ import java.util.Set;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class LocalWorkAssetService implements WorkAssetService {
 
+    private final WorkStorageAccess storage;
     private final ArtworkFileService artworkFileService;
     private final ArtworkFileLocator artworkFileLocator;
     private final PixivDatabase pixivDatabase;
     private final NovelMetadataRepository novelMetadataRepository;
     private final DownloadConfig downloadConfig;
     private final AppMessages messages;
-    private final StagedFileDeletion stagedFileDeletion;
+    private final WorkFileOperations workFiles;
     private final top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles;
     private final DownloadDirectories downloadDirectories;
+
+    public LocalWorkAssetService(
+            ArtworkFileService artworkFileService,
+            ArtworkFileLocator artworkFileLocator,
+            PixivDatabase pixivDatabase,
+            NovelMetadataRepository novelMetadataRepository,
+            DownloadConfig downloadConfig,
+            AppMessages messages,
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles,
+            top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles,
+            DownloadDirectories downloadDirectories, WorkStorageAccess storage) {
+        this.artworkFileService = artworkFileService;
+        this.artworkFileLocator = artworkFileLocator;
+        this.pixivDatabase = pixivDatabase;
+        this.novelMetadataRepository = novelMetadataRepository;
+        this.downloadConfig = downloadConfig;
+        this.messages = messages;
+        this.workFiles = workFiles;
+        this.externalFiles = externalFiles;
+        this.downloadDirectories = downloadDirectories;
+        this.storage = storage;
+    }
 
     @Override public boolean isReadOnly(WorkType type, long id) {
         requireDatabase();
@@ -75,7 +100,7 @@ public class LocalWorkAssetService implements WorkAssetService {
     public void publishFiles(WorkType type, long id, java.util.Map<Path, Path> files, Runnable records) throws IOException {
         requireDatabase();
         try (var ignored = WorkFileLock.acquire(type, id)) {
-            stagedFileDeletion.publishFiles(files, records);
+            workFiles.publishFiles(files, records);
         }
     }
 
@@ -117,11 +142,13 @@ public class LocalWorkAssetService implements WorkAssetService {
         }
     }
 
-    private static boolean completeFile(Path file) throws IOException {
+    private boolean completeFile(Path file) throws IOException {
         if (file == null || Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
         PlainFilePathGuard.requirePlainRegularFile(file);
         if (!Files.isReadable(file)) throw new IOException("Unreadable work file: " + file);
-        return Files.size(file) > 0;
+        try (var input = storage.open(WorkStorageReference.file(file))) {
+            return input.read() >= 0;
+        }
     }
 
     private static void requireFileName(String name) {
@@ -265,7 +292,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             Path dir = record == null ? null : exclusiveNovelDirectory(record, true);
             if (dir == null) return false;
             try (var reservation = reserveNovelDeletion(id, dir)) {
-                if (!stagedFileDeletion.deleteArchivedFiles(archived, checkedCommit)) return false;
+                if (!workFiles.deleteArchivedFiles(archived, checkedCommit)) return false;
                 removeEmptyDirectoryTree(dir, record);
                 return true;
             }
@@ -452,7 +479,7 @@ public class LocalWorkAssetService implements WorkAssetService {
                 commitRecord.run();
                 return true;
             }
-            if (!stagedFileDeletion.deleteAtomically(novelDeletionFiles(dir), commitRecord)) return false;
+            if (!workFiles.deleteAtomically(novelDeletionFiles(dir), commitRecord)) return false;
             removeEmptyDirectoryTree(dir, record);
             return true;
         } catch (IOException e) {

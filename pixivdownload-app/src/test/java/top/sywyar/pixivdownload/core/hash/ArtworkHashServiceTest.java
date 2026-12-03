@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.hash;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -70,7 +71,7 @@ class ArtworkHashServiceTest {
                     new ExternalWorkFiles(main, paths, initializer), new DownloadDirectories(main, paths, initializer));
             var rows = new ImageHashMapper(main);
             var decoder = new ArtworkMediaDecoder(mock(FfmpegRunner.class), JsonMapper.shared());
-            var writer = new ArtworkHashService(rows, locator, messages, new DataSourceTransactionManager(db), decoder, paths);
+            var writer = new ArtworkHashService(rows, locator, messages, new DataSourceTransactionManager(db), decoder, paths, WorkStorageTestFixture.local());
             var index = new ArtworkHashIndexAdapter(rows, library, writer);
             rows.upsert(42, 0, "webp", wrong.dHash(), wrong.aHash(), 10);
             assertThat(index.artworkIdsMissingHashes(10)).isEmpty();

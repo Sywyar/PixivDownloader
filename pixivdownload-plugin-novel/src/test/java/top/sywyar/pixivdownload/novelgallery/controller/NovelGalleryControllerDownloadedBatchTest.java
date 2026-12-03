@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.sywyar.pixivdownload.novel.NovelSeriesService;
 import top.sywyar.pixivdownload.novel.db.NovelDatabase;
+import top.sywyar.pixivdownload.novel.db.NovelRecord;
 import top.sywyar.pixivdownload.novel.db.NovelDownloadedStatusRow;
 import top.sywyar.pixivdownload.novelgallery.NovelBatchService;
 import top.sywyar.pixivdownload.novelgallery.NovelGalleryService;
@@ -49,7 +50,20 @@ class NovelGalleryControllerDownloadedBatchTest {
                 mock(NovelSeriesService.class),
                 novelDatabase,
                 assets,
-                workVisibilityService, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class));
+                workVisibilityService, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), null);
+    }
+
+    @Test
+    void deletedNovelDoesNotServeStoredContentTranslationsOrImages() throws Exception {
+        var record = mock(NovelRecord.class);
+        when(record.deleted()).thenReturn(true);
+        when(novelDatabase.getNovel(77L)).thenReturn(record);
+        var scope = WorkVisibilityScope.unrestricted();
+        assertThat(controller.getNovelContent(77L, null, null, scope).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.getNovelContent(77L, "en", null, scope).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.getNovelEmbeddedImage(77L, "picture", scope).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.getNovelCover(77L, scope).getStatusCode().value()).isEqualTo(404);
+        verifyNoInteractions(assets);
     }
 
     @Test

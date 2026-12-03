@@ -461,8 +461,8 @@ public class NovelPluginConfiguration {
                                                          NovelDatabase novelDatabase,
                                                          WorkAssetService workAssetService,
                                                          WorkVisibilityService workVisibilityService,
-                                                         @Qualifier("novelPluginMessages") MessageResolver messages) {
+                                                         @Qualifier("novelPluginMessages") MessageResolver messages, top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage) {
         return new NovelGalleryController(novelGalleryService, novelBatchService, novelSeriesService,
-                novelDatabase, workAssetService, workVisibilityService, messages);
+                novelDatabase, workAssetService, workVisibilityService, messages, storage);
     }
 }

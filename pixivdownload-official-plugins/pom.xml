@@ -58,6 +58,12 @@
         </dependency>
         <dependency>
             <groupId>top.sywyar.lovepopup</groupId>
+            <artifactId>pixivdownload-plugin-storage-filesystem</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>top.sywyar.lovepopup</groupId>
             <artifactId>pixivdownload-plugin-pixiv-batch-downloader-import</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>

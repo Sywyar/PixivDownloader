@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.asset;
 
+import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
+import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -8,7 +10,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.FileSystemResource;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorage;
+import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -18,13 +21,13 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
+import top.sywyar.pixivdownload.core.work.service.WorkAssetService.StoredFile;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
 import top.sywyar.pixivdownload.setup.guest.GuestAccessGuard;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.util.Optional;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
@@ -44,11 +47,15 @@ public class WorkAssetFileController {
 
     private final WorkAssetService workAssetService;
     private final GuestAccessGuard guestAccessGuard;
+    private final WorkStorage storage;
+    private final PixivDatabase artworks;
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "304", content = @Content)
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @Parameter(name = "Range", in = ParameterIn.HEADER, example = "bytes=0-99", schema = @Schema(type = "string"))
     @Parameter(name = "If-None-Match", in = ParameterIn.HEADER, schema = @Schema(type = "string"))
     @GetMapping({
@@ -62,17 +69,16 @@ public class WorkAssetFileController {
             @RequestParam(defaultValue = "512") int size,
             @RequestParam(defaultValue = "false") boolean cover,
             HttpServletRequest httpRequest) throws IOException {
-        guestAccessGuard.requireVisible(httpRequest, artworkId);
-        WorkAssetFile thumbnail = (cover
-                ? workAssetService.coverThumbnail(WorkType.ARTWORK, artworkId, page, size)
-                : workAssetService.thumbnail(WorkType.ARTWORK, artworkId, page, size)).orElse(null);
-        return fileResponse(thumbnail);
+        if (!hasVisibleArtwork(httpRequest, artworkId)) return ResponseEntity.notFound().build();
+        return fileResponse(workAssetService.thumbnailContent(WorkType.ARTWORK, artworkId, page, size, cover));
     }
 
     @ApiResponse(responseCode = "200", content = {
             @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")),
             @Content(mediaType = "video/*", schema = @Schema(type = "string", format = "binary"))})
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @Parameter(name = "Range", in = ParameterIn.HEADER, example = "bytes=0-99", schema = @Schema(type = "string"))
     @Parameter(name = "If-None-Match", in = ParameterIn.HEADER, schema = @Schema(type = "string"))
     @ApiResponse(responseCode = "304", content = @Content)
@@ -82,12 +88,8 @@ public class WorkAssetFileController {
             @Parameter(example = "0", schema = @Schema(type = "integer", format = "int32", minimum = "0"))
             @PathVariable int page,
             HttpServletRequest httpRequest) throws IOException {
-        guestAccessGuard.requireVisible(httpRequest, artworkId);
-        WorkAssetFile preview = workAssetService.previewFile(WorkType.ARTWORK, artworkId, page).orElse(null);
-        if (preview != null && "zip".equalsIgnoreCase(preview.extension())) {
-            preview = workAssetService.thumbnail(WorkType.ARTWORK, artworkId, page).orElse(null);
-        }
-        return fileResponse(preview);
+        if (!hasVisibleArtwork(httpRequest, artworkId)) return ResponseEntity.notFound().build();
+        return fileResponse(workAssetService.previewContent(WorkType.ARTWORK, artworkId, page));
     }
 
     @ApiResponse(responseCode = "200", content = {
@@ -95,6 +97,8 @@ public class WorkAssetFileController {
             @Content(mediaType = "video/*", schema = @Schema(type = "string", format = "binary")),
             @Content(mediaType = "application/zip", schema = @Schema(type = "string", format = "binary"))})
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @Parameter(name = "Range", in = ParameterIn.HEADER, example = "bytes=0-99", schema = @Schema(type = "string"))
     @Parameter(name = "If-None-Match", in = ParameterIn.HEADER, schema = @Schema(type = "string"))
     @ApiResponse(responseCode = "304", content = @Content)
@@ -104,20 +108,27 @@ public class WorkAssetFileController {
             @Parameter(example = "0", schema = @Schema(type = "integer", format = "int32", minimum = "0"))
             @PathVariable int page,
             HttpServletRequest httpRequest) throws IOException {
-        guestAccessGuard.requireVisible(httpRequest, artworkId);
-        return fileResponse(workAssetService.rawFile(WorkType.ARTWORK, artworkId, page).orElse(null));
+        if (!hasVisibleArtwork(httpRequest, artworkId)) return ResponseEntity.notFound().build();
+        return fileResponse(workAssetService.originalContent(WorkType.ARTWORK, artworkId, page));
     }
 
-    private ResponseEntity<Resource> fileResponse(WorkAssetFile file) throws IOException {
-        if (file == null || !Files.isRegularFile(file.path())) {
-            return ResponseEntity.notFound().build();
-        }
-        // 作品可切换到同名、同时间戳的另一份文件，只有当前表示的 ETag 能用于条件读取。
-        String identity = file.path() + "\n" + Files.getLastModifiedTime(file.path()) + "\n" + Files.size(file.path());
-        var version = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
+    private boolean hasVisibleArtwork(HttpServletRequest request, long artworkId) {
+        guestAccessGuard.requireVisible(request, artworkId);
+        return artworks.hasActiveArtwork(artworkId);
+    }
+
+    private ResponseEntity<Resource> fileResponse(Optional<StoredFile> content) throws IOException {
+        if (content.isEmpty()) return ResponseEntity.notFound().build();
+        var file = content.get();
+        var resource = storage.resource(file.reference());
+        if (resource.isEmpty()) return ResponseEntity.notFound().build();
+        var body = resource.get();
+        var reference = file.reference();
+        String representation = reference.location() + "\n" + reference.key() + "\n" + body.version();
+        var version = UUID.nameUUIDFromBytes(representation.getBytes(StandardCharsets.UTF_8));
         return ResponseEntity.ok().contentType(mediaTypeForImageExtension(file.extension()))
                 .eTag("W/\"" + version + "\"").cacheControl(CacheControl.noCache().cachePrivate())
-                .body(new FileSystemResource(file.path()));
+                .body(body);
     }
 
     private MediaType mediaTypeForImageExtension(String extension) {

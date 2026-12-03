@@ -167,7 +167,7 @@ class NovelBatchServiceTest {
         var http = new MockHttpServletRequest();
         http.setAttribute(ProgramIdentity.REQUEST_ATTRIBUTE, new ProgramIdentity(java.util.UUID.randomUUID(),
                 java.util.Set.of("novel:library.export")));
-        var controller = new NovelGalleryController(novelGalleryService, service, null, null, null, null, null);
+        var controller = new NovelGalleryController(novelGalleryService, service, null, null, null, null, null, null);
         assertThatThrownBy(() -> controller.exportNovels(request, http))
                 .isInstanceOfSatisfying(MissingProgramPermissionException.class,
                         error -> assertThat(error.permission()).isEqualTo("novel:library.delete"));
@@ -361,7 +361,7 @@ class NovelBatchServiceTest {
         Path original = translatedFixture();
         when(workAssetService.findAsset(WorkType.NOVEL, 7L)).thenReturn(Optional.of(
                 new LocalWorkAsset(WorkType.NOVEL, 7L, null, 1, List.of(new WorkAssetFile(0, original, "txt")))));
-        var controller = new NovelGalleryController(novelGalleryService, service, null, null, workAssetService, null, null);
+        var controller = new NovelGalleryController(novelGalleryService, service, null, null, workAssetService, null, null, null);
         var body = JsonMapper.shared().readValue("""
                 {"mode":"ids","ids":[7],"groupBy":"id","format":"zip"}
                 """, NovelBatchRequest.class);

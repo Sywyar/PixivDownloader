@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.db;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
@@ -939,8 +940,8 @@ class PixivDatabaseTest {
                 pixivDatabase, config, messages, journal, media, external,
                 new top.sywyar.pixivdownload.core.asset.DownloadDirectories(db, codec, null));
         var assets = new top.sywyar.pixivdownload.core.download.LocalWorkAssetService(
-                new top.sywyar.pixivdownload.core.download.ArtworkFileService(pixivDatabase, locator, null),
-                locator, pixivDatabase, null, config, messages, journal, external, null);
+                new top.sywyar.pixivdownload.core.download.ArtworkFileService(pixivDatabase, locator, null, WorkStorageTestFixture.local()),
+                locator, pixivDatabase, null, config, messages, journal, external, null, WorkStorageTestFixture.local());
         var type = top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK;
         var query = org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.work.service.WorkQueryService.class);
         org.mockito.Mockito.when(query.hasActiveWork(type, id)).thenReturn(true);
@@ -948,7 +949,7 @@ class PixivDatabaseTest {
         var queue = new java.util.ArrayList<Runnable>();
         var settings = new top.sywyar.pixivdownload.core.appconfig.ArchiveConfig();
         var quota = new top.sywyar.pixivdownload.archive.AdminArchiveService(settings, config, pixivDatabase, messages,
-                queue::add);
+                queue::add, WorkStorageTestFixture.local());
         var exporter = new top.sywyar.pixivdownload.archive.AdminArchiveExportServiceAdapter(
                 quota, settings, deletion, pixivDatabase, null, assets);
         var sources = assets.archiveSources(type, id);

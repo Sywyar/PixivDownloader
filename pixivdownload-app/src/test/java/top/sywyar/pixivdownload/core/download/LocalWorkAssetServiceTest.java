@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -63,7 +64,7 @@ class LocalWorkAssetServiceTest {
         service = new LocalWorkAssetService(artworkFileService, artworkFileLocator, pixivDatabase,
                 novelMetadataRepository, downloadConfig, TestI18nBeans.appMessages(),
                 new StagedFileDeletion(TestI18nBeans.appMessages(), top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.journal()), org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class),
-                directories);
+                directories, WorkStorageTestFixture.local());
     }
 
     @AfterEach
@@ -439,7 +440,7 @@ class LocalWorkAssetServiceTest {
                     artworkFileService, artworkFileLocator, pixivDatabase, novelMetadataRepository,
                     downloadConfig, TestI18nBeans.appMessages(),
                     failOn(dir.resolve("7.meta.json")), org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class),
-                    mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class));
+                    mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class), WorkStorageTestFixture.local());
 
             assertFalse(failingService.deleteLocalFiles(WorkType.NOVEL, 7L), "删除失败应返回 false");
             assertTrue(Files.exists(txt), "正文文件应被回滚复原");

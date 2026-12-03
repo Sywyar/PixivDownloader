@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import org.springframework.stereotype.Service;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
@@ -38,6 +40,7 @@ public class ArtworkFileService {
 
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp", "apng", "mp4", "webm", "zip");
 
+    private final WorkStorageAccess storage;
     private final PixivDatabase pixivDatabase;
     private final ArtworkFileLocator artworkFileLocator;
     private final ArtworkMediaDecoder mediaDecoder;
@@ -55,10 +58,11 @@ public class ArtworkFileService {
 
     public ArtworkFileService(PixivDatabase pixivDatabase,
                               ArtworkFileLocator artworkFileLocator,
-                              ArtworkMediaDecoder mediaDecoder) {
+                              ArtworkMediaDecoder mediaDecoder, WorkStorageAccess storage) {
         this.pixivDatabase = pixivDatabase;
         this.artworkFileLocator = artworkFileLocator;
         this.mediaDecoder = mediaDecoder;
+        this.storage = storage;
     }
 
     public ThumbnailFile getThumbnailFile(Long artworkId, int page) throws IOException {
@@ -70,10 +74,10 @@ public class ArtworkFileService {
         if (artwork == null || page < 0 || page >= artwork.count()) return null;
         File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
         if (source == null) return null;
-        String format = "png";
-        Path cache = thumbnailCachePath(artworkId, page, 512, false, source);
-        return isFreshThumbnailCache(cache, Files.getLastModifiedTime(source.toPath()))
-                ? new ThumbnailFile(cache, format) : null;
+        return storage.withFile(WorkStorageReference.file(source.toPath()), path -> {
+            Path cache = thumbnailCachePath(artworkId, page, 512, false, path.toFile());
+            return isFreshThumbnailCache(cache, Files.getLastModifiedTime(path)) ? new ThumbnailFile(cache, "png") : null;
+        });
     }
 
     public ThumbnailFile getThumbnailFile(Long artworkId, int page, int maximumEdge) throws IOException {
@@ -94,6 +98,12 @@ public class ArtworkFileService {
         if (imageFile == null) {
             return null;
         }
+        int selectedEdge = edge;
+        return storage.withFile(WorkStorageReference.file(imageFile.toPath()),
+                path -> generateThumbnail(artworkId, page, selectedEdge, cover, path.toFile()));
+    }
+
+    private ThumbnailFile generateThumbnail(long artworkId, int page, int edge, boolean cover, File imageFile) throws IOException {
         String writeFormat = "png";
         Path cachePath = thumbnailCachePath(artworkId, page, edge, cover, imageFile);
         FileTime sourceTime = Files.getLastModifiedTime(imageFile.toPath());
@@ -234,8 +244,8 @@ public class ArtworkFileService {
             if (file == null || !IMAGE_EXTENSIONS.contains(getFileExtension(file.getName()).toLowerCase(Locale.ROOT))) {
                 return false;
             }
-            try (var input = Files.newByteChannel(file.toPath())) {
-                if (input.size() == 0) return false;
+            try (var input = storage.open(WorkStorageReference.file(file.toPath()))) {
+                if (input.read() < 0) return false;
             } catch (IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }

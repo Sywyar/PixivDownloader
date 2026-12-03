@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.work.service;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.work.model.LocalWorkAsset;
 import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
@@ -22,6 +23,55 @@ import java.util.Optional;
  * 文件名、迁移方式或递归删除守卫，这些布局细节由实际资产 owner 保持私有。
  */
 public interface WorkAssetService {
+
+    /**
+     * 所选作品表示的访问位置与格式。
+     * @param reference 该版本的作品存储位置及对象键
+     * @param extension 表示格式的扩展名
+     */
+    record StoredFile(WorkStorageReference reference, String extension) {
+        static StoredFile fromFile(WorkAssetFile file) {
+            return new StoredFile(WorkStorageReference.file(file.path()), file.extension());
+        }
+    }
+
+    /**
+     * {@return 已登记的原始产物}
+     * @param type 作品类型
+     * @param id 作品标识
+     * @param page 从零开始的页号
+     */
+    default Optional<StoredFile> originalContent(WorkType type, long id, int page) {
+        return rawFile(type, id, page).map(StoredFile::fromFile);
+    }
+
+    /**
+     * {@return 适于展示的产物，ZIP 预览使用默认缩略图}
+     * @param type 作品类型
+     * @param id 作品标识
+     * @param page 从零开始的页号
+     * @throws IOException 文件、引擎调用或处理失败
+     */
+    default Optional<StoredFile> previewContent(WorkType type, long id, int page) throws IOException {
+        var preview = previewFile(type, id, page);
+        if (preview.isPresent() && "zip".equalsIgnoreCase(preview.get().extension())) {
+            preview = thumbnail(type, id, page);
+        }
+        return preview.map(StoredFile::fromFile);
+    }
+
+    /**
+     * {@return 指定尺寸和裁剪方式的缩略图}
+     * @param type 作品类型
+     * @param id 作品标识
+     * @param page 从零开始的页号
+     * @param size 预览图最长边
+     * @param cover 是否生成正方形封面
+     * @throws IOException 文件、引擎调用或处理失败
+     */
+    default Optional<StoredFile> thumbnailContent(WorkType type, long id, int page, int size, boolean cover) throws IOException {
+        return (cover ? coverThumbnail(type, id, page, size) : thumbnail(type, id, page, size)).map(StoredFile::fromFile);
+    }
 
     /** 同卷发布临时文件需要的 ASCII 文件名长度预算，下载路径预检必须保留。 */
     int PUBLICATION_TEMPORARY_NAME_LENGTH = 64;

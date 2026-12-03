@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -347,6 +348,13 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
     private ResponseEntity<HttpParameterError> parameter(HttpParameterError error) {
         log.warn("HTTP input rejected: code={} in={} reason={}", error.code(), error.in(), error.reason());
         return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(error);
+    }
+
+    @ExceptionHandler(WorkStorageUnavailableException.class)
+    public ResponseEntity<ApiErrorResponse> handleWorkStorageUnavailable(WorkStorageUnavailableException failure, Locale locale) {
+        log.warn("{}", failure.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(error("WORK_STORAGE_UNAVAILABLE", messages.get(locale, "work.storage.unavailable")));
     }
 
     @ExceptionHandler(IOException.class)

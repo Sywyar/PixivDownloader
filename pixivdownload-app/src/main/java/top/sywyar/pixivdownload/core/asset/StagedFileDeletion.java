@@ -20,7 +20,8 @@ import java.util.*;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class StagedFileDeletion implements FileTransactionService {
+@org.springframework.context.annotation.Primary
+public class StagedFileDeletion implements top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations {
     private static final int MAX_FILES = 10_000;
     private final AppMessages messages;
     private final FileOperationJournal journal;
