@@ -97,7 +97,7 @@ class UserscriptPacketQueue {
         if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
         this.ui.setStatus(failure.message, 'error');
     }
-    async submit(sourceType, kind, source) {
+    async submit(sourceType, kind, source, startImmediately = false) {
         const base = serverBase;
         if (this.packetBase !== base) this.targetChanged();
         const signal = this._queueController.signal;
@@ -124,18 +124,21 @@ class UserscriptPacketQueue {
             wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
         const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
             redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
-            novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelFormat,
+            novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
             novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
             fileNameTemplate: options.fileNameTemplate || undefined, collectionId: options.collectionId || undefined,
             novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
             novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
             novelTranslateMergeFormat: options.autoTranslateMergeFormat};
-        const receipt = await this.request(base, '/api/download/batches', 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
+        const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
+            whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
+        query.set('submissionId', crypto.randomUUID());
+        const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
             sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
             library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
-        if (!packetUuid.test(receipt?.id))
+        if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added))
             throw new Error(UserscriptDownloadOptions.text('unavailable'));
-        this.packetId = receipt.id;
+        this.packetId = receipt.packet.id;
         this.packetOffset = null;
         this.pageOffset = 0;
         await this.refresh();
@@ -148,9 +151,11 @@ class UserscriptPacketQueue {
     async explicit(works) {
         if (!works.length) return 0;
         try {
-            await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works});
-            return works.length;
+            return (await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works})).added;
         } catch (error) { this.error(error); return 0; }
+    }
+    pageItems(page) {
+        return page.candidateWorks?.length ? page.candidateWorks.map(key => ({key, status:'pending', presentation:{}})) : page.items;
     }
     project(item) {
         const {workType: kind, id} = item.key;
@@ -177,7 +182,7 @@ class UserscriptPacketQueue {
                 const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200',
                     'GET', undefined, {}, signal);
                 if (id !== this.packetId) return null;
-                rows.push(...page.items.map(item => this.project(item)));
+                rows.push(...this.pageItems(page).map(item => this.project(item)));
                 if (offset + 200 >= page.total) return rows;
             }
         } catch (error) { this.error(error); return null; }
@@ -252,7 +257,9 @@ class UserscriptPacketQueue {
             const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
             this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
             if (this.packetOffset !== offset) return this.refresh();
-            this.isRunning = !queue.paused;
+            this.hasCandidates = !!queue.candidates?.length;
+            if (offset === 0 && this.hasCandidates) queue.packets = [...queue.candidates, ...queue.packets];
+            this.isRunning = !!queue.downloading;
             this.isPaused = queue.paused;
             this.serverSettings = queue.settings;
             const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
@@ -275,7 +282,7 @@ class UserscriptPacketQueue {
                     this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                     return this.refresh();
                 }
-                rows = page.items.map(item => this.project(item));
+                rows = this.pageItems(page).map(item => this.project(item));
             }
             await this.readProgress(rows, packet?.runIdentity, base, revision);
             if (revision !== this.revision) return;
@@ -289,7 +296,7 @@ class UserscriptPacketQueue {
             const current = rows.find(item => item.status === 'downloading') || null;
             const currentDigest = JSON.stringify(current);
             if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
-            const summary = JSON.stringify([this.stats, this.isPaused, rows.length]);
+            const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
             if (this.summary !== summary) {
                 this.ui.updateStats(this.stats);
                 this.ui.updateButtonsState(this.isRunning, this.isPaused);
@@ -340,6 +347,17 @@ class UserscriptPacketQueue {
             const outcome = document.createElement('span');
             outcome.setAttribute('role', 'status');
             controls.append(outcome);
+            for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
+                const label = document.createElement('label');
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.checked = GM_getValue(pref, false);
+                box.addEventListener('change', () => GM_setValue(pref, box.checked));
+                const caption = document.createElement('span');
+                caption.textContent = t(key);
+                label.append(box, caption);
+                controls.append(label);
+            }
             anchor.after(controls);
             this.pageControls = controls;
         }
@@ -364,7 +382,7 @@ class UserscriptPacketQueue {
         if (outcome.textContent !== detail) outcome.textContent = detail;
         const label = t('packet.workbench');
         if (link.textContent !== label) link.textContent = label;
-        link.href = serverBase + '/pixiv-batch.html';
+        link.href = serverBase + '/pixiv-batch-alt.html';
         previous.disabled = this.pageOffset === 0;
         next.disabled = this.pageOffset + 50 >= total;
     }
@@ -374,32 +392,24 @@ class UserscriptPacketQueue {
             const route = '/api/download/batches/';
             if (!action.startsWith('queue/') && !this.packetId) return false;
             const path = action.startsWith('queue/') ? action : this.packetId + '/' + (item ? 'items/' : '') + action;
-            await this.request(base, route + path, 'POST', item?.key);
+            const signal = this._queueController.signal;
+            let body = item?.key;
+            if (action === 'queue/submit') {
+                const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
+                body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
+            }
+            await this.request(base, route + path, 'POST', body, {}, signal);
             await this.refresh();
             return true;
         } catch (error) { this.error(error); return false; }
     }
-    start() { return this.command('queue/start'); }
+    start() { return this.command('queue/submit'); }
     pause() { return this.command('queue/pause'); }
-    resume() { return this.start(); }
-    retry() { return this.command('retry'); }
+    resume() { return this.command('queue/start'); }
+    retry() { return this.command('queue/retry'); }
     async stopAndClear() {
         this.resetObservation();
-        const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
-        if (!id) { await this.refresh(); return true; }
-        try {
-            let packet = await this.request(base, '/api/download/batches/' + id, 'GET', undefined, {}, signal);
-            if (['RUNNING','PAUSING','QUEUED'].includes(packet.state))
-                packet = await this.request(base, '/api/download/batches/' + id + '/cancel','POST', undefined, {}, signal);
-            while (['RUNNING','PAUSING','CANCELLING'].includes(packet.state)) {
-                await new Promise(resolve => setTimeout(resolve, 250));
-                packet = await this.request(base, '/api/download/batches/' + id, 'GET', undefined, {}, signal);
-            }
-            await this.request(base, '/api/download/batches/' + id, 'DELETE', undefined, {}, signal);
-            if (this.packetId === id) this.packetId = null;
-            return true;
-        } catch (error) { this.error(error); return false; }
-        finally { if (!signal.aborted && base === serverBase) await this.refresh(); }
+        return this.command('queue/clear-candidates');
     }
     removeFromQueue(id) {
         const item = this.queue.find(row => row.id === id);

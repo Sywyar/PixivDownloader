@@ -7,6 +7,14 @@ import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledExecution
 public interface ScheduleWorkAdmission {
     Permit acquire(long taskId, String workType, int executorLimit, ScheduledCancellation cancellation)
             throws ScheduledExecutionException;
+    interface Attempt {
+        top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult run() throws ScheduledExecutionException;
+    }
+    default top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult execute(long taskId,
+            top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork work, long publication,
+            java.util.Map<String,String> actions, ScheduledCancellation cancellation, Attempt attempt) throws ScheduledExecutionException {
+        return attempt.run();
+    }
     default int parallelism(int planLimit) { return planLimit; }
     default long interval(long planDelayMillis) { return planDelayMillis; }
     interface Permit extends AutoCloseable {

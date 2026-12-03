@@ -205,7 +205,7 @@ test('页面缩略图未变时保留勾选文字，队列移除仍更新标记',
     const method = source.slice(source.indexOf('        updateOverlays() {'),
         source.indexOf('    /* ========== 初始化 ========== */')).trim();
     vm.runInContext('this.actions = {' + method.slice(0, method.lastIndexOf('}')) + '};', context);
-    const ui = {manager: {thumbnailMembership: {ids: new Set(['123']), complete: true}, globalSettings: {}}, _injectOverlayStyles() {}};
+    const ui = {manager: {thumbnailMembership: {visible:new Set(), matches:new Map([['123',[{packet:'fixture'}]]]), checked:new Set(['123'])}, globalSettings: {}}, _injectOverlayStyles() {}};
     context.actions.updateOverlays.call(ui);
     const overlay = anchor.querySelector('.pixiv-queue-overlay');
     assert.equal(overlay.textContent, '✓');
@@ -213,7 +213,7 @@ test('页面缩略图未变时保留勾选文字，队列移除仍更新标记',
     context.actions.updateOverlays.call(ui);
     assert.equal(writes, before);
     assert.equal(anchor.querySelector('.pixiv-queue-overlay'), overlay);
-    ui.manager.thumbnailMembership.ids.clear();
+    ui.manager.thumbnailMembership.matches.clear();
     context.actions.updateOverlays.call(ui);
     assert.equal(overlay.textContent, '');
     assert.equal(anchor.querySelector('.pixiv-queue-frame'), null);
@@ -375,7 +375,7 @@ for (const file of batchFiles) {
                 const r = packetHarness(file, req => {
                     if (phase === 'catalog' && req.url.endsWith('/sources')
                         || phase === 'credential' && req.url.endsWith('/credentials')
-                        || phase === 'receipt' && req.method === 'POST') return later.promise;
+                        || phase === 'receipt' && new URL(req.url).pathname.endsWith('/queue/enqueue')) return later.promise;
                 });
                 if (phase === 'options') r.context.options.other = () => later.promise;
                 const run = r.manager.explicit([{kind:'novel',id:'42'}]);
@@ -383,10 +383,10 @@ for (const file of batchFiles) {
                 if (invalidate === 'switch') { r.context.serverBase = 'http://localhost:8102'; await r.manager.targetChanged(); }
                 if (invalidate === 'leave') r.events.get('pagehide')({});
                 if (invalidate === 'clear') await r.manager.stopAndClear();
-                later.resolve(phase === 'options' ? {} : phase === 'receipt' ? {body:entry()} : undefined);
+                later.resolve(phase === 'options' ? {} : phase === 'receipt' ? {body:{packet:entry(),added:1}} : undefined);
                 assert.equal(await run, 0);
                 assert.equal(r.manager.packetId, null);
-                assert.equal(r.requests.filter(req => req.method === 'POST').length, phase === 'receipt' ? 1 : 0);
+                assert.equal(r.requests.filter(req => new URL(req.url).pathname.endsWith('/queue/enqueue')).length, phase === 'receipt' ? 1 : 0);
                 assert.ok(r.requests.every(req => !req.url.startsWith('http://localhost:8102')));
                 assert.equal(r.ui.messages.length, 0);
             });
@@ -421,17 +421,14 @@ for (const file of batchFiles) {
         assert.equal(r.timers.size, 0);
         assert.equal(r.requests.some(req => req.method !== 'GET'), false);
     });
-    test(file + ' cancels then deletes only the captured Packet and retains server errors', async () => {
-        const r = packetHarness(file, req => {
-            if (req.url.endsWith('/cancel')) return {body:{...entry(), state:'CANCELLED'}};
-            if (req.method === 'DELETE') return {status:409,body:{error:'still draining'}};
-        });
+    test(file + ' clears only candidates and reports a server refusal', async () => {
+        const r = packetHarness(file, req => req.url.endsWith('/queue/clear-candidates')
+            ? {status:409,body:{error:'still draining'}} : undefined);
         r.manager.packetId = packetId;
         assert.equal(await r.manager.stopAndClear(), false);
         assert.equal(r.manager.packetId, packetId);
-        assert.deepEqual(r.requests.map(req => [req.method, new URL(req.url).pathname]), [
-            ['GET','/api/download/batches/'+packetId], ['POST','/api/download/batches/'+packetId+'/cancel'],
-            ['DELETE','/api/download/batches/'+packetId]]);
+        assert.deepEqual(r.requests.filter(req => req.method !== 'GET').map(req => [req.method,new URL(req.url).pathname]),
+            [['POST','/api/download/batches/queue/clear-candidates']]);
         assert.equal(r.ui.messages.at(-1).message, 'still draining');
     });
     test(file + ' validates source availability before submitting and does not forward volatile credentials', async () => {
@@ -442,14 +439,14 @@ for (const file of batchFiles) {
     });
 }
 
-test('URL import appends one mixed Packet on each submission and deduplicates within the input', async () => {
+test('URL import adds one mixed selection per action and deduplicates within the input', async () => {
     const r = packetHarness(batchFiles[0]);
     const input = 'https://www.pixiv.net/artworks/42\nhttps://www.pixiv.net/novel/show.php?id=42\nhttps://www.pixiv.net/artworks/42';
     await r.manager.parseAndSetFromText(input);
     await r.manager.parseAndSetFromText(input);
     const writes = r.requests.filter(req => req.method !== 'GET');
     assert.equal(writes.length, 2);
-    assert.ok(writes.every(req => req.url.endsWith('/api/download/batches') && req.method === 'POST'));
+    assert.ok(writes.every(req => new URL(req.url).pathname.endsWith('/queue/enqueue') && req.method === 'POST'));
     assert.deepEqual(JSON.parse(writes[1].data).definition.source.works, [{kind:'illust',id:'42'},{kind:'novel',id:'42'}]);
 });
 
@@ -468,11 +465,12 @@ test('User Batch snapshots the target user and sends one whole-source request wi
     r.manager.setUserKind('novel');
     await operate(true);
     const writes = r.requests.filter(req => req.method === 'POST');
-    assert.equal(writes.length,2);
+    assert.equal(writes.length,1);
     assert.deepEqual(JSON.parse(writes[0].data).definition.source, {userId:'9',username:'target user',acquisitionMode:'user'});
     assert.equal(JSON.parse(writes[0].data).sourceType,'user-new');
     assert.equal(JSON.parse(writes[0].data).definition.download.skipHistory,true);
-    assert.ok(writes[1].url.endsWith('/queue/start'));
+    assert.equal(new URL(writes[0].url).searchParams.get('whenIdle'), 'true');
+    assert.equal(new URL(writes[0].url).searchParams.get('whileDownloading'), 'true');
 });
 
 test('Page Scrape drops a related-work response after clearing and keeps the first valid occurrence', async () => {
@@ -484,9 +482,9 @@ test('Page Scrape drops a related-work response after clearing and keeps the fir
     await r.manager.stopAndClear();
     getIds.resolve({illusts:[{id:'14'},{id:'12'}],nextIds:['14','15','invalid']});
     await pending;
-    assert.equal(r.requests.length,0);
+    assert.equal(r.requests.filter(req => new URL(req.url).pathname.endsWith('/queue/enqueue')).length,0);
     await operate();
-    const writes = r.requests.filter(req => req.method === 'POST');
+    const writes = r.requests.filter(req => new URL(req.url).pathname.endsWith('/queue/enqueue'));
     assert.equal(writes.length,1);
     assert.deepEqual(JSON.parse(writes[0].data).definition.source.works,[{id:'14',kind:'illust'},{id:'15',kind:'illust'}]);
 });
@@ -603,34 +601,22 @@ for (const file of batchFiles) {
     });
 }
 
-test('Page Scrape paginates the selected packet for thumbnails only when needed and discards stale membership', async () => {
-    const rows = Array.from({length: 205}, (_, index) => ({key: {workType: index % 2 ? 'illust' : 'novel', id: String(index)}, status:'pending'}));
-    let delayed = null;
+test('Page Scrape resolves visible works across packets in bounded pages and discards obsolete replies', async () => {
+    let delay;
     const r = packetHarness(batchFiles[2], req => {
-        const url = new URL(req.url);
-        if (url.searchParams.get('limit') === '200') {
-            const offset = Number(url.searchParams.get('offset'));
-            if (delayed) return delayed.promise;
-            return {body: {items: rows.slice(offset, offset + 200), total: rows.length}};
-        }
+        const keys = JSON.parse(req.data).keys;
+        return delay?.promise || {body: {matches:keys.map(key => ({key, packet:packetId, candidate:true}))}};
     });
-    r.manager.packetId = packetId;
-    const visible = rows.slice(0,50).map(row => r.manager.project(row));
-    r.manager.syncThumbnailMembership(entry(), 205, visible);
-    const view = r.manager.thumbnailMembership;
-    assert.equal(r.requests.length, 0);
+    const visible = new Set(Array.from({length:205}, (_,i) => i === 204 ? 'n204' : String(i)));
+    const view = r.manager.thumbnailMembership = {visible, matches:new Map(), checked:new Set()};
     await r.manager.loadThumbnailMembership(view);
-    await r.manager.loadThumbnailMembership(view);
-    assert.deepEqual(r.requests.map(req => new URL(req.url).searchParams.get('offset')), ['0','200']);
-    assert.ok(view.ids.has('203') && view.ids.has('n204'));
-    assert.equal(view.complete,true);
-    delayed = deferred();
-    r.manager.syncThumbnailMembership({...entry(), state:'RUNNING'},205, visible);
-    const loading = r.manager.loadThumbnailMembership(r.manager.thumbnailMembership);
-    r.manager.packetId = null;
-    r.manager.syncThumbnailMembership(null,0,[]);
-    delayed.resolve({body:{items:rows.slice(0,200),total:rows.length}});
-    await loading;
-    assert.equal(r.manager.thumbnailMembership.ids.size,0);
-    assert.equal(r.manager.thumbnailMembership.complete,true);
+    assert.deepEqual(r.requests.map(req => JSON.parse(req.data).keys.length), [200,5]);
+    assert.ok(r.requests.every(req => new URL(req.url).pathname.endsWith('/queue/membership')));
+    assert.ok(view.matches.has('203') && view.matches.has('n204'));
+    delay = deferred();
+    const reading = r.manager.loadThumbnailMembership(view);
+    r.manager.resetObservation();
+    delay.resolve({body:{matches:[]}});
+    await reading;
+    assert.equal(r.manager.thumbnailMembership,null);
 });

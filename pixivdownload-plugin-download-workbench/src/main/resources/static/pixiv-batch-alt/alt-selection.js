@@ -129,7 +129,7 @@ function syncWorkSelection() {
     const selected = currentWorkSelection();
     document.querySelectorAll('.ab-work[data-work-id]').forEach(card => {
         const check = card.querySelector('.ab-work-select');
-        const queued = queueHas(card.dataset.workId);
+        const queued = queueHas(card.dataset.workId, card.dataset.kind);
         const active = !direct && selected.has(card.dataset.workId);
         card.classList.toggle('is-selected', active);
         if (check) {

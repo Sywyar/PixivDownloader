@@ -208,6 +208,7 @@ test('空列表显示引导，加载前只显示读取提示；队列条与角�
     h.context.renderPacketView({loaded: false, packets: [], selected: null, settings: null,
         packetPage: {offset: 0, limit: 20, total: 0}, itemPage: {offset: 0, limit: 50, total: 0}});
     assert.deepEqual([h.get('abPacketsLoading').hidden, h.get('abPacketsEmpty').hidden, h.get('abPackets').hidden], [false, true, true]);
+    h.context.state.isRunning = false;
     h.view([], null);
     assert.deepEqual([h.get('abPacketsLoading').hidden, h.get('abPacketsEmpty').hidden, h.get('abPackets').hidden], [true, false, true]);
     assert.equal(h.get('abDockBadge').hidden, true);
@@ -215,6 +216,7 @@ test('空列表显示引导，加载前只显示读取提示；队列条与角�
     assert.equal(h.get('abQueueLamp').lastChild.textContent, 'dock.queue-idle');
     assert.match(h.get('abQueueSettings').textContent, /^dock\.queue-settings \{"concurrency":2,"interval":"1\.5 sec"\}$/);
 
+    h.context.state.isRunning = true;
     h.view([packet('a', {state: 'RUNNING', active: 1, pending: 3}), packet('b', {state: 'QUEUED', pending: 5})], 'a',
         {packetPage: {offset: 0, limit: 20, total: 3}});
     assert.equal(h.get('abDockBadge').textContent, '9+');
@@ -235,7 +237,11 @@ test('队列开关只显示当前可执行的一项，语言切换复用按钮�
     h.context.updateButtonsState();
     assert.deepEqual([start.hidden, start.disabled, pause.hidden, pause.disabled], [true, true, false, false]);
     assert.equal(label.textContent, 'dock.pause');
+    h.context.window.PixivBatch.candidates = {count: 1};
+    h.context.updateButtonsState();
+    assert.deepEqual([start.hidden, pause.hidden], [false, false], '已有运行任务仍可提交候选');
     h.context.state.isRunning = false;
+    h.context.state.isPaused = true;
     h.context.updateButtonsState();
     assert.deepEqual([start.hidden, pause.hidden], [false, true]);
     vm.runInContext("pageI18n = {lang: 'en-US', t: key => 'Translated ' + key};", h.context);

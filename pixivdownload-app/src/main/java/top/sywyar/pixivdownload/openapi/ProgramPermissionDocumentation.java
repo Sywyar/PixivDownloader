@@ -50,7 +50,7 @@ final class ProgramPermissionDocumentation {
             boolean post = method == PathItem.HttpMethod.POST;
             boolean scheduleDefinition = post && path.equals(SCHEDULE)
                     || method == PathItem.HttpMethod.PUT && path.equals(SCHEDULE + "/{id}");
-            boolean createBatch = post && path.equals(BATCH);
+            boolean createBatch = post && (path.equals(BATCH) || path.equals(BATCH + "/queue/enqueue"));
             Object fixedSource = extensions.get("x-manual-batch-source");
             boolean retryBatch = post && (path.equals(BATCH + "/{id}/resume") || path.equals(BATCH + "/{id}/retry"));
 

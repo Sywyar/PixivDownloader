@@ -124,6 +124,7 @@ public final class PixivScheduledSourceDescriptors {
                     addContextFields(definition, context);
                 }
                 properties.set("source", definition);
+                if (source.has("x-packet-items")) schema.set("x-packet-items", source.get("x-packet-items"));
                 schema.set("required", source.get("required"));
                 schema.set("examples", source.get("examples"));
                 schemas.put(entry.getKey(), schema.toString());

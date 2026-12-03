@@ -114,6 +114,7 @@ final class ScheduleSourceDocumentation {
             batchRequest.setDiscriminator(discriminator);
         }
         addExamples(api, "/api/download/batches", examplesByType, false);
+        addExamples(api, "/api/download/batches/queue/enqueue", examplesByType, false);
     }
 
     private static void bindTaskRequest(OpenAPI api, String route, HttpMethod method,

@@ -285,6 +285,12 @@ function buildSettingsDrawerBody() {
             () => bt('batch:label.settings.auto-start.help', null)
         );
         pace.appendChild(row);
+        const activeControl = switchControl(s.autoStartWhileDownloading, value => {
+            s.autoStartWhileDownloading = value;
+            saveSettings();
+        });
+        activeControl.querySelector('input').id = 's-auto-start-while-downloading';
+        pace.appendChild(settingsRow(() => bt('settings.auto-start-active'), activeControl));
     }
     pace.appendChild(settingsRow(
         bt('settings.work-interval', '作品间隔'),

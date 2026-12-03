@@ -225,7 +225,7 @@ test('重复刷新和语言切换保留已有筛选标签与焦点', () => {
     assert.equal(buttons[1].textContent, 'translated:filters.ai.hide');
 });
 
-test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列岛', () => {
+test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列岛', async () => {
     const h = pageHarness('alt-queue-model.js', 'alt-queue.js', 'alt-packets.js');
     const body = h.document.getElementById('abDockBody');
     const calls = [];
@@ -234,6 +234,8 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
         'renderQueue', 'updateStats', 'updateButtonsState', 'ensureDockVue']) {
         h.context[name] = () => calls.push(name);
     }
+    h.context.abConfirm = async () => true;
+    h.context.PixivBatch.packets.command = action => calls.push(action);
     h.context.runPacketAction = (button, action) => calls.push('packet:' + action);
     Object.assign(h.context.PixivBatch.packets, {
         renderPanel: () => calls.push('renderPanel'),
@@ -252,7 +254,7 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
     assert.equal(body.querySelector('.ab-dock-stats').parentNode.className, 'ab-packet-progress');
     calls.length = 0;
     body.querySelectorAll('button').forEach(button => button.click());
-    assert.deepEqual(calls, ['handleStart', 'handlePause', 'handleClear', 'page:packet:-1', 'page:packet:1',
+    assert.deepEqual(calls, ['handleStart', 'handlePause', 'queue/retry', 'page:packet:-1', 'page:packet:1',
         'packet:pause', 'packet:resume', 'packet:retry', 'packet:credentials', 'packet:cancel',
         'packet:credentials', 'handleExport', 'handleExportFailed', 'triggerAdminPack', 'packet:delete',
         'page:item:-1', 'page:item:1']);
@@ -268,7 +270,7 @@ test('导入页面保留来源、格式帮助和贡献槽位，清空后导入�
     h.context.runImportParse = clear => calls.push(clear);
     let confirmed = false;
     h.context.abConfirm = async key => {
-        assert.equal(key, 'dialog.confirm-reparse');
+        assert.equal(key, 'candidate.confirm-clear');
         return confirmed;
     };
     const panel = h.document.getElementById('abModePanel');

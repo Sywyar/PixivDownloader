@@ -1153,7 +1153,10 @@
             'packet.select': "Select a packet",
             'packet.previous-packets': "Previous packets",
             'packet.next-packets': "Next packets",
-            'packet.clear': "Stop and delete the selected packet? Completed downloads will be kept.",
+            'packet.clear': "Clear the unsubmitted candidates?",
+            'packet.auto-idle': "Automatically submit when idle",
+            'packet.auto-busy': "Automatically submit additions while downloads are running",
+            'packet.state.candidate': "Candidate batch",
             'packet.state.queued': "Queued",
             'packet.state.running': "Running",
             'packet.state.pausing': "Pausing",
@@ -1209,7 +1212,10 @@
             'packet.select': "选择工作包",
             'packet.previous-packets': "上一页工作包",
             'packet.next-packets': "下一页工作包",
-            'packet.clear': "停止并删除选中的工作包？已完成的下载文件将保留。",
+            'packet.clear': "清空尚未提交的候选包？",
+            'packet.auto-idle': "空闲时加入作品自动提交",
+            'packet.auto-busy': "入队时已有下载任务则自动提交",
+            'packet.state.candidate': "候选包",
             'packet.state.queued': "排队中",
             'packet.state.running': "下载中",
             'packet.state.pausing': "正在暂停",
@@ -1265,7 +1271,10 @@
             'packet.select': "選擇工作包",
             'packet.previous-packets': "上一頁工作包",
             'packet.next-packets': "下一頁工作包",
-            'packet.clear': "要停止並刪除選取的工作包嗎？已完成的下載檔案將保留。",
+            'packet.clear': "清空尚未提交的候選包？",
+            'packet.auto-idle': "閒置時加入作品自動提交",
+            'packet.auto-busy': "下載進行時自動提交新加入的作品",
+            'packet.state.candidate': "候選包",
             'packet.state.queued': "排隊中",
             'packet.state.running': "下載中",
             'packet.state.pausing': "正在暫停",
@@ -1321,7 +1330,10 @@
             'packet.select': "パケットを選択",
             'packet.previous-packets': "前のパケット",
             'packet.next-packets': "次のパケット",
-            'packet.clear': "選択したパケットを停止して削除しますか？ダウンロード済みのファイルは保持されます。",
+            'packet.clear': "未送信の候補をクリアしますか？",
+            'packet.auto-idle': "待機中は追加した作品を自動送信",
+            'packet.auto-busy': "ダウンロード中は追加した作品を自動的に送信",
+            'packet.state.candidate': "候補パケット",
             'packet.state.queued': "待機中",
             'packet.state.running': "実行中",
             'packet.state.pausing': "一時停止中",
@@ -1377,7 +1389,10 @@
             'packet.select': "패킷 선택",
             'packet.previous-packets': "이전 패킷",
             'packet.next-packets': "다음 패킷",
-            'packet.clear': "선택한 패킷을 중지하고 삭제하시겠습니까? 다운로드가 완료된 파일은 유지됩니다.",
+            'packet.clear': "아직 제출하지 않은 후보를 비울까요?",
+            'packet.auto-idle': "대기 중에 추가한 작품 자동 제출",
+            'packet.auto-busy': "다운로드 중에 추가한 작품 자동 제출",
+            'packet.state.candidate': "후보 패킷",
             'packet.state.queued': "대기 중",
             'packet.state.running': "실행 중",
             'packet.state.pausing': "일시 정지 처리 중",
@@ -1835,7 +1850,7 @@
             if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
             this.ui.setStatus(failure.message, 'error');
         }
-        async submit(sourceType, kind, source) {
+        async submit(sourceType, kind, source, startImmediately = false) {
             const base = serverBase;
             if (this.packetBase !== base) this.targetChanged();
             const signal = this._queueController.signal;
@@ -1862,18 +1877,21 @@
                 wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
             const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
                 redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
-                novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelFormat,
+                novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
                 novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
                 fileNameTemplate: options.fileNameTemplate || undefined, collectionId: options.collectionId || undefined,
                 novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
                 novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
                 novelTranslateMergeFormat: options.autoTranslateMergeFormat};
-            const receipt = await this.request(base, '/api/download/batches', 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
+            const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
+                whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
+            query.set('submissionId', crypto.randomUUID());
+            const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
                 sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
                 library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
-            if (!packetUuid.test(receipt?.id))
+            if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added))
                 throw new Error(UserscriptDownloadOptions.text('unavailable'));
-            this.packetId = receipt.id;
+            this.packetId = receipt.packet.id;
             this.packetOffset = null;
             this.pageOffset = 0;
             await this.refresh();
@@ -1886,9 +1904,11 @@
         async explicit(works) {
             if (!works.length) return 0;
             try {
-                await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works});
-                return works.length;
+                return (await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works})).added;
             } catch (error) { this.error(error); return 0; }
+        }
+        pageItems(page) {
+            return page.candidateWorks?.length ? page.candidateWorks.map(key => ({key, status:'pending', presentation:{}})) : page.items;
         }
         project(item) {
             const {workType: kind, id} = item.key;
@@ -1915,7 +1935,7 @@
                     const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200',
                         'GET', undefined, {}, signal);
                     if (id !== this.packetId) return null;
-                    rows.push(...page.items.map(item => this.project(item)));
+                    rows.push(...this.pageItems(page).map(item => this.project(item)));
                     if (offset + 200 >= page.total) return rows;
                 }
             } catch (error) { this.error(error); return null; }
@@ -1990,7 +2010,9 @@
                 const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
                 this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
                 if (this.packetOffset !== offset) return this.refresh();
-                this.isRunning = !queue.paused;
+                this.hasCandidates = !!queue.candidates?.length;
+                if (offset === 0 && this.hasCandidates) queue.packets = [...queue.candidates, ...queue.packets];
+                this.isRunning = !!queue.downloading;
                 this.isPaused = queue.paused;
                 this.serverSettings = queue.settings;
                 const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
@@ -2013,7 +2035,7 @@
                         this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                         return this.refresh();
                     }
-                    rows = page.items.map(item => this.project(item));
+                    rows = this.pageItems(page).map(item => this.project(item));
                 }
                 await this.readProgress(rows, packet?.runIdentity, base, revision);
                 if (revision !== this.revision) return;
@@ -2027,7 +2049,7 @@
                 const current = rows.find(item => item.status === 'downloading') || null;
                 const currentDigest = JSON.stringify(current);
                 if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
-                const summary = JSON.stringify([this.stats, this.isPaused, rows.length]);
+                const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
                 if (this.summary !== summary) {
                     this.ui.updateStats(this.stats);
                     this.ui.updateButtonsState(this.isRunning, this.isPaused);
@@ -2078,6 +2100,17 @@
                 const outcome = document.createElement('span');
                 outcome.setAttribute('role', 'status');
                 controls.append(outcome);
+                for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
+                    const label = document.createElement('label');
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.checked = GM_getValue(pref, false);
+                    box.addEventListener('change', () => GM_setValue(pref, box.checked));
+                    const caption = document.createElement('span');
+                    caption.textContent = t(key);
+                    label.append(box, caption);
+                    controls.append(label);
+                }
                 anchor.after(controls);
                 this.pageControls = controls;
             }
@@ -2102,7 +2135,7 @@
             if (outcome.textContent !== detail) outcome.textContent = detail;
             const label = t('packet.workbench');
             if (link.textContent !== label) link.textContent = label;
-            link.href = serverBase + '/pixiv-batch.html';
+            link.href = serverBase + '/pixiv-batch-alt.html';
             previous.disabled = this.pageOffset === 0;
             next.disabled = this.pageOffset + 50 >= total;
         }
@@ -2112,32 +2145,24 @@
                 const route = '/api/download/batches/';
                 if (!action.startsWith('queue/') && !this.packetId) return false;
                 const path = action.startsWith('queue/') ? action : this.packetId + '/' + (item ? 'items/' : '') + action;
-                await this.request(base, route + path, 'POST', item?.key);
+                const signal = this._queueController.signal;
+                let body = item?.key;
+                if (action === 'queue/submit') {
+                    const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
+                    body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
+                }
+                await this.request(base, route + path, 'POST', body, {}, signal);
                 await this.refresh();
                 return true;
             } catch (error) { this.error(error); return false; }
         }
-        start() { return this.command('queue/start'); }
+        start() { return this.command('queue/submit'); }
         pause() { return this.command('queue/pause'); }
-        resume() { return this.start(); }
-        retry() { return this.command('retry'); }
+        resume() { return this.command('queue/start'); }
+        retry() { return this.command('queue/retry'); }
         async stopAndClear() {
             this.resetObservation();
-            const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
-            if (!id) { await this.refresh(); return true; }
-            try {
-                let packet = await this.request(base, '/api/download/batches/' + id, 'GET', undefined, {}, signal);
-                if (['RUNNING','PAUSING','QUEUED'].includes(packet.state))
-                    packet = await this.request(base, '/api/download/batches/' + id + '/cancel','POST', undefined, {}, signal);
-                while (['RUNNING','PAUSING','CANCELLING'].includes(packet.state)) {
-                    await new Promise(resolve => setTimeout(resolve, 250));
-                    packet = await this.request(base, '/api/download/batches/' + id, 'GET', undefined, {}, signal);
-                }
-                await this.request(base, '/api/download/batches/' + id, 'DELETE', undefined, {}, signal);
-                if (this.packetId === id) this.packetId = null;
-                return true;
-            } catch (error) { this.error(error); return false; }
-            finally { if (!signal.aborted && base === serverBase) await this.refresh(); }
+            return this.command('queue/clear-candidates');
         }
         removeFromQueue(id) {
             const item = this.queue.find(row => row.id === id);
@@ -3316,8 +3341,7 @@
                     this.manager.setSkipHistory(true);
                 }
                 await this.manager.submit('user-new', this.manager.globalSettings.userKind,
-                    {userId: id, username: username || id, acquisitionMode: 'user'});
-                if (onlyNew && !signal.aborted && target === serverBase) await this.manager.start();
+                    {userId: id, username: username || id, acquisitionMode: 'user'}, onlyNew);
             } catch (error) { this.manager.error(error); }
         }
 
@@ -3459,7 +3483,7 @@
         }
 
         updateButtonsState(isRunning, isPaused) {
-            this.elements.startBtn.disabled = isRunning;
+            this.elements.startBtn.disabled = isRunning && !this.manager?.hasCandidates;
             this.elements.pauseBtn.disabled = !isRunning && !isPaused;
             this.elements.pauseBtn.innerText = isPaused
                 ? t('common.button.resume', '▶️ 继续下载')

@@ -102,6 +102,38 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    void aRetriedSubmissionKeepsItsReceiptAndAnUnsubmittedCandidateSurvivesRestart() {
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            var policy = new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID());
+            var command = request(fixture.token());
+            var original = service.enqueue(command, null, null, policy);
+            assertThat(original.packet().state()).isEqualTo(ManualBatchService.State.CANDIDATE);
+            assertThat(service.queue(0, 20, null).total()).isZero();
+            service.stop();
+            service.start();
+            assertThat(service.queue(0, 20, null).candidates()).extracting(ManualBatchService.View::id)
+                    .containsExactly(original.packet().id());
+            var replay = service.enqueue(command, null, null, policy);
+            assertThat(replay.packet().id()).isEqualTo(original.packet().id());
+            assertThat(replay.added()).isEqualTo(original.added());
+            var different = new ManualBatchService.Request("Other work", command.sourceType(), command.activationToken(), "{}", null);
+            assertThatThrownBy(() -> service.enqueue(different, null, null, policy)).hasMessage("batch.action-changed");
+            assertThatThrownBy(() -> service.membership(java.util.Collections.nCopies(201,
+                    new top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey("test", "1")), null))
+                    .isInstanceOf(top.sywyar.pixivdownload.plugin.api.contract.InputFieldException.class);
+            var changed = new ManualBatchService.CandidateStamp(original.packet().id(), original.packet().candidateRevision() + 1);
+            assertThatThrownBy(() -> service.submitCandidates(null, List.of(changed))).hasMessage("batch.action-changed");
+            assertThat(service.queue(0, 20, null).candidates()).hasSize(1);
+            service.clearCandidates(null);
+            assertThat(service.queue(0, 20, null).candidates()).isEmpty();
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isZero();
+        } finally { service.stop(); }
+    }
+
+    @Test
     void queueFillsAcrossPacketsAndUsesTheirOwnDefinitionAndCredential() throws Exception {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);

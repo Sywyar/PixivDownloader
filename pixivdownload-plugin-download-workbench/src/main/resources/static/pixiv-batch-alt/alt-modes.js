@@ -613,8 +613,12 @@ function enqueueBar(opts) {
 // 队列增删后统一刷新当前舞台各网格的 ✓ 标记（聚合入口，等价 syncAllResultsQueueState）
 function syncAllResultsQueueState() {
     syncWorkSelection();
+    document.querySelectorAll('.ab-import-row[data-work-id]').forEach(row => {
+        const badge = row.querySelector('.ab-pill');
+        if (badge) badge.hidden = !queueHas(row.dataset.workId, row.dataset.kind);
+    });
     document.querySelectorAll('.ab-work[data-work-id]').forEach(card => {
-        const inQueue = queueHas(card.dataset.workId);
+        const inQueue = queueHas(card.dataset.workId, card.dataset.kind);
         card.classList.toggle('in-queue', inQueue);
         const btn = card.querySelector('.ab-work-enqueue');
         if (btn) {

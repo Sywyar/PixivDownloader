@@ -115,8 +115,8 @@ function renderDownloadSpeed(bytesPerSec) {
 function updateButtonsState() {
     const startBtn = document.getElementById('abBtnStart');
     const pauseBtn = document.getElementById('abBtnPause');
-    if (startBtn) startBtn.disabled = startBtn.hidden = state.isRunning;
-    if (pauseBtn) pauseBtn.disabled = pauseBtn.hidden = !state.isRunning;
+    if (startBtn) startBtn.disabled = startBtn.hidden = state.isRunning && !window.PixivBatch.candidates?.count;
+    if (pauseBtn) pauseBtn.disabled = pauseBtn.hidden = state.isPaused;
     syncQueueBar();
     syncPacketActions();
 }
@@ -234,6 +234,7 @@ function queueRowActions(q) {
     const resume = action('resume', 'play', 'button.resume', '继续');
     const packet = window.PixivBatch.packets.selectedPacket();
     const idle = !!packet && packet.id === q.packetId && !packetActive(packet);
+    if (packet?.state === 'CANDIDATE') return [action('delete', 'x', 'queue.remove', '移除')];
     const actions = {
         running: [pause, cancel],
         pending: [pause, cancel],

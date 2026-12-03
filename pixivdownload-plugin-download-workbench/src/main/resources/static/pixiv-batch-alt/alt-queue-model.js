@@ -1,6 +1,7 @@
 'use strict';
 
-function queueHas(id) {
+function queueHas(id, kind) {
+    if (window.PixivBatch?.candidates) return window.PixivBatch.candidates.has(id, kind);
     const key = String(id);
     return state.queue.some(q => String(q.id) === key);
 }

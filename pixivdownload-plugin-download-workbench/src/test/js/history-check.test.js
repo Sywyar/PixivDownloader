@@ -102,6 +102,6 @@ for (const file of batchFiles) {
         reject = true;
         assert.equal(await f.manager.explicit([{id:'42', kind:'novel'}]), 0);
         assert.equal(f.ui.messages.at(-1).message, 'History unavailable');
-        assert.ok(f.requests.filter(req => req.method === 'POST').every(req => req.url.endsWith('/api/download/batches')));
+        assert.ok(f.requests.filter(req => req.method === 'POST').every(req => new URL(req.url).pathname.endsWith('/api/download/batches/queue/enqueue')));
     });
 }

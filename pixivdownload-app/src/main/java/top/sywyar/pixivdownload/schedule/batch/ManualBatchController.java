@@ -47,6 +47,71 @@ public final class ManualBatchController {
     public ManualBatchController(ManualBatchService service, ToolApiRequests requests, AppMessages messages) {
         this.service = service; this.requests = requests; this.messages = messages;
     }
+    @io.swagger.v3.oas.annotations.Operation(summary = "Add to the current submission batch; optionally submit immediately when idle or downloading")
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = Create.class)))
+    @Parameter(name = AcquisitionCredentialResolver.HEADER_NAME, in = ParameterIn.HEADER, schema = @Schema(type = "string"))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.capacity-exceeded", "batch.stopping"})
+    @PostMapping(value = "/queue/enqueue", consumes = "application/json")
+    public ManualBatchService.Receipt enqueue(@RequestParam(defaultValue = "false") boolean whenIdle,
+            @RequestParam(defaultValue = "false") boolean whileDownloading, @RequestParam(required = false) UUID submissionId, HttpServletRequest request) throws IOException {
+        var body = ToolApiRequests.readStrictStrings(request, Create.class, BODY_LIMIT);
+        if (body.definition() == null) throw new InputFieldException("/definition", "required");
+        return service.enqueue(new ManualBatchService.Request(body.name(), body.sourceType(), body.activationToken(),
+                body.definition().toString(), body.proxy()), AcquisitionCredentialResolver.resolve(request.getHeader(AcquisitionCredentialResolver.HEADER_NAME)),
+                ProgramAccess.identity(request).orElse(null), new ManualBatchService.EnqueuePolicy(whenIdle, whileDownloading, submissionId));
+    }
+
+    public record Matches(java.util.List<ManualBatchService.Match> matches) {}
+    public record Keys(java.util.List<top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey> keys) {}
+
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = Keys.class)))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @PostMapping(value = "/queue/membership", consumes = "application/json")
+    public Matches membership(HttpServletRequest request) throws IOException {
+        return new Matches(service.membership(ToolApiRequests.read(request, Keys.class, BODY_LIMIT).keys(), ProgramAccess.identity(request).orElse(null)));
+    }
+
+    public record CandidateSubmission(java.util.List<ManualBatchService.CandidateStamp> candidates) {}
+
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json", schema = @Schema(implementation = CandidateSubmission.class)))
+    @ApiResponse(responseCode = "204", content = @Content)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.credentials-required"})
+    @PostMapping("/queue/submit")
+    public ResponseEntity<Void> submitCandidates(HttpServletRequest request) throws IOException {
+        var body = request.getContentLengthLong() == 0 || request.getContentType() == null ? null :
+                ToolApiRequests.read(request, CandidateSubmission.class, BODY_LIMIT);
+        service.submitCandidates(ProgramAccess.identity(request).orElse(null), body == null ? null : body.candidates());
+        return ResponseEntity.noContent().build();
+    }
+
+    @ApiResponse(responseCode = "204", content = @Content)
+    @PostMapping("/queue/clear-candidates")
+    public ResponseEntity<Void> clearCandidates(HttpServletRequest request) {
+        service.clearCandidates(ProgramAccess.identity(request).orElse(null));
+        return ResponseEntity.noContent().build();
+    }
+
+    @ApiResponse(responseCode = "204", content = @Content)
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = {"batch.credentials-required", "batch.not-idle"})
+    @PostMapping("/queue/retry")
+    public ResponseEntity<Void> retryQueue(HttpServletRequest request) {
+        service.retryFailed(ProgramAccess.identity(request).orElse(null));
+        return ResponseEntity.noContent().build();
+    }
+
     public record Create(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, minLength = 1, maxLength = 200) String name,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, pattern = "[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}") String sourceType,

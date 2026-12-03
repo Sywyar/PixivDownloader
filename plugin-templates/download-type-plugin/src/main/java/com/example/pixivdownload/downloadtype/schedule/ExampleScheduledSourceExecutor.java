@@ -61,6 +61,7 @@ public final class ExampleScheduledSourceExecutor implements ScheduledSourceExec
                         FRONTEND_MODULE_URL),
                 """
                 {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,
+                 "x-packet-items":{"array":"/ids","workType":"example-download","id":""},
                  "$defs":{"id":{"type":"string","pattern":"^[0-9]{1,18}$"}},
                  "properties":{"id":{"$ref":"#/$defs/id"},"ids":{"type":"array","minItems":1,
                  "uniqueItems":true,"items":{"$ref":"#/$defs/id"}}},

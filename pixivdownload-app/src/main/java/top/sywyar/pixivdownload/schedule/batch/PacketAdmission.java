@@ -11,11 +11,22 @@ import java.util.concurrent.TimeUnit;
 
 /** Gives the next available slot to the oldest eligible Packet. Each run has one discovery thread. */
 final class PacketAdmission implements ScheduleWorkAdmission {
+    @FunctionalInterface interface WorkResults {
+        top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult execute(long taskId,
+                top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork work, long publication, Map<String,String> actions,
+                ScheduledCancellation cancellation, Attempt attempt) throws ScheduledExecutionException;
+    }
+    private final WorkResults results;
     private final TreeMap<Long, Run> byPosition = new TreeMap<>();
     private final Map<Long, Run> byId = new HashMap<>();
     private final top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors;
 
     PacketAdmission(top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors) {
+        this(executors, (id, work, publication, actions, cancellation, attempt) -> attempt.run());
+    }
+
+    PacketAdmission(top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors, WorkResults results) {
+        this.results = results;
         this.executors = executors;
     }
     private PacketStore.Settings settings = new PacketStore.Settings(3, 0);
@@ -43,6 +54,12 @@ final class PacketAdmission implements ScheduleWorkAdmission {
     synchronized void settings(PacketStore.Settings value) {
         settings = value;
         notifyAll();
+    }
+
+    @Override public top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult execute(long taskId,
+            top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork work, long publication, Map<String,String> actions,
+            ScheduledCancellation cancellation, Attempt attempt) throws ScheduledExecutionException {
+        return results.execute(taskId, work, publication, actions, cancellation, attempt);
     }
 
     @Override public int parallelism(int planLimit) { return 16; }

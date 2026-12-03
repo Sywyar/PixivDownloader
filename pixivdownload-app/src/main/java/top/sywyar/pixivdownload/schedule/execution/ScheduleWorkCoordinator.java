@@ -422,7 +422,8 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                         String workType = work.key().workType();
                         runQueue.dispatched(work.key(), executorOwners.get(workType), executorPublicationIds.get(workType));
                         workCancellation.throwIfCancellationRequested();
-                        return executor.execute(work, context);
+                        return concurrencyLimiter.execute(taskId, work, executorPublicationIds.get(workType), userActions,
+                                workCancellation, () -> executor.execute(work, context));
                     }));
                 } catch (ScheduledExecutionException failure) {
                     return Completion.failure(

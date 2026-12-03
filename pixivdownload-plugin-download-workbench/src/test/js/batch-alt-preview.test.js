@@ -181,7 +181,7 @@ test('已知总页数可跳页，非法页码不请求，游标分页只允许�
     assert.equal(context.paginationBar({page: 2, hasNext: true, onPage() {}}).querySelector('.ab-page-jump'), null);
 });
 
-test('操作模式切换不提交选择，直接模式的复选框与卡片每次提交一个 Packet', async () => {
+test('操作模式切换不提交选择，直接模式的复选框与卡片均保留入队反馈并阻止重复添加', async () => {
     const {context, root} = previewContext();
     const queued = new Set();
     const added = [];
@@ -191,7 +191,7 @@ test('操作模式切换不提交选择，直接模式的复选框与卡片每�
     context.normalizeAuthorId = id => id || null;
     context.abToast = (level, message) => notices.push({level, message});
     context.addItemsToQueue = (ids, metadata) => {
-        if (!accept) return 0;
+        if (!accept || ids.every(id => queued.has(id))) return 0;
         ids.forEach(id => queued.add(id));
         added.push(...metadata);
         return ids.length;
@@ -234,14 +234,14 @@ test('操作模式切换不提交选择，直接模式的复选框与卡片每�
     choose(cards[2]);
     click(cards[2]);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(added.map(item => item.id), ['2', 'n3', 'n3', 'n3']);
+    assert.deepEqual(added.map(item => item.id), ['2', 'n3']);
     cards[2].dispatchEvent({type: 'click', target: cards[2].querySelector('summary')});
-    assert.equal(added.length, 4, '展开详情不提交 Packet');
+    assert.equal(added.length, 2, '重复点击和展开详情均不追加作品');
     accept = false;
     choose(cards[0]);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(cards[0].querySelector('.ab-work-select').checked, false);
-    assert.equal(notices.filter(note => note.level === 'success').length, 4);
+    assert.equal(notices.filter(note => note.level === 'success').length, 2);
     const nextPage = context.workCard({id: '4'});
     assert.equal(nextPage.querySelector('.ab-work-enqueue').hidden, true);
     click(modes[0]);

@@ -19,7 +19,9 @@ final class BatchDefinitionSchema {
 
     static void validate(ObjectMapper json, String schema, String definition) {
         try {
-            var errors = SCHEMAS.getSchema(json.readTree(schema)).validate(json.readTree(definition));
+            var inputSchema = json.readTree(schema);
+            if (inputSchema instanceof tools.jackson.databind.node.ObjectNode object) object.remove("x-packet-items");
+            var errors = SCHEMAS.getSchema(inputSchema).validate(json.readTree(definition));
             if (!errors.isEmpty()) throw invalid(errors.getFirst());
         } catch (FailFastAssertionException failure) {
             throw invalid(failure.getError());

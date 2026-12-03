@@ -63,9 +63,9 @@ function renderImportMode(panel) {
     const freshBtn = el('button', 'ab-btn ab-btn--danger-ghost');
     freshBtn.type = 'button';
     freshBtn.appendChild(abIconEl('refresh'));
-    freshBtn.appendChild(el('span', '', () => bt('import.reimport', '清空队列后重新导入')));
+    freshBtn.appendChild(el('span', '', () => bt('import.reimport', '清空候选包后重新导入')));
     freshBtn.addEventListener('click', async () => {
-        if (!await abConfirm('dialog.confirm-reparse', '确认清除当前队列并重新解析？')) return;
+        if (!await abConfirm('candidate.confirm-clear')) return;
         runImportParse(true);
     });
     actions.appendChild(importBtn);
@@ -149,7 +149,7 @@ function parseImportText(text) {
     return {items: unique, skippedUnavailable, rejected};
 }
 
-function runImportParse(clearFirst) {
+async function runImportParse(clearFirst) {
     const textarea = document.getElementById('abImportInput');
     const result = document.getElementById('abImportResult');
     if (!textarea || !result) return;
@@ -172,10 +172,8 @@ function runImportParse(clearFirst) {
         return;
     }
     const summary = el('p', 'ab-import-summary');
-    bindAltText(summary, () => bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
-        {total: parsed.items.length, added: parsed.items.filter(i => !queueHas(i.id)).length}));
+    summary.setAttribute('aria-busy', 'true');
     result.appendChild(summary);
-    announce(summary.textContent);
     textarea.removeAttribute('aria-invalid');
     const preview = el('div', 'ab-import-preview');
     parsed.items.slice(0, 60).forEach(item => {
@@ -184,8 +182,11 @@ function runImportParse(clearFirst) {
         row.appendChild(el('span', 'ab-import-id', String(item.id)));
         row.appendChild(el('span', 'ab-import-title',
             item.title || bt('import.auto-title', '（下载前自动获取标题）')));
-        const inQueue = queueHas(item.id);
-        if (inQueue) row.appendChild(el('span', 'ab-pill ab-pill--ok', () => bt('queue.toast.in-queue', '已在队列中')));
+        row.dataset.workId = String(item.id);
+        row.dataset.kind = item.kind || 'illust';
+        const badge = el('span', 'ab-pill ab-pill--ok', () => bt('queue.toast.in-queue', '已在队列中'));
+        badge.hidden = !queueHas(item.id, item.kind);
+        row.appendChild(badge);
         preview.appendChild(row);
     });
     if (parsed.items.length > 60) {
@@ -193,16 +194,17 @@ function runImportParse(clearFirst) {
             () => bt('import.preview-more', '…以及另外 {count} 个', {count: parsed.items.length - 60})));
     }
     result.appendChild(preview);
-    commitImport(!!clearFirst);
-}
-
-async function commitImport(clearFirst) {
-    if (clearFirst && !await stopAndClear()) return;
-    const items = importState.parsed;
-    if (!items.length) return;
-    const added = await window.PixivBatch.packets.enqueue(items.map(item => ({...item,
-        ...buildQueueMeta(item, item.kind, {}), source: item.source || SINGLE_IMPORT_MODE})));
-    if (!added) return;
-    abToast('success', bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
-        {total: items.length, added}));
+    const items = parsed.items;
+    if (clearFirst && !await window.PixivBatch.packets.command('queue/clear-candidates')) return;
+    try {
+        const added = await window.PixivBatch.packets.enqueue(items.map(item => ({...item,
+            ...buildQueueMeta(item, item.kind, {}), source: item.source || SINGLE_IMPORT_MODE})), true);
+        if (importState.parsed !== items) return;
+        bindAltText(summary, () => bt('status.parsed-summary', '解析完成：共 {total} 个，新增 {added} 个',
+            {total: items.length, added}));
+        announce(summary.textContent);
+        abToast('success', summary.textContent);
+    } catch (error) {
+        if (importState.parsed === items) { summary.textContent = error.message; announce(error.message); }
+    } finally { summary.removeAttribute('aria-busy'); }
 }

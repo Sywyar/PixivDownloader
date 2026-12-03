@@ -175,10 +175,12 @@ window.PixivBatch.packets = (() => {
             packetOffset = Math.floor(Math.max(0, packetTotal - 1) / packetLimit) * packetLimit;
             return list();
         }
-        packets = queue.packets;
+        const candidates = window.PixivBatch.candidates;
+        if (candidates) candidates.update(queue);
+        packets = candidates && packetOffset === 0 ? [...(queue.candidates || []), ...queue.packets] : queue.packets;
         loaded = true;
         state.isPaused = queue.paused;
-        state.isRunning = !queue.paused;
+        state.isRunning = candidates ? !!queue.downloading : !queue.paused;
         applySettings(queue.settings);
         if (!selectedPacket()) {
             selected = packets[0]?.id;
@@ -202,7 +204,7 @@ window.PixivBatch.packets = (() => {
         }
         const previous = new Map(state.queue.map(row => [row.queueKey, row]));
         const dirty = [];
-        const next = page.items.map(item => {
+        const next = pageItems(page).map(item => {
             const row = project(item), old = previous.get(row.queueKey);
             row.packetStamp = JSON.stringify(item);
             if (!old || old.packetId !== row.packetId || old.runIdentity !== row.runIdentity) return row;
@@ -230,6 +232,10 @@ window.PixivBatch.packets = (() => {
         }
         renderPanel();
     }
+    function pageItems(page) {
+        return page.candidateWorks?.length
+            ? page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}})) : page.items;
+    }
     async function allWorks() {
         const packet = selectedPacket();
         if (!packet) return [];
@@ -238,13 +244,14 @@ window.PixivBatch.packets = (() => {
             for (let offset = 0; ; offset += 200) {
                 const page = await request('/' + packet.id + '/items?offset=' + offset + '&limit=200');
                 if (selected !== packet.id) return null;
-                rows.push(...page.items.map(item => project(item, packet)));
+                rows.push(...pageItems(page).map(item => project(item, packet)));
                 if (offset + 200 >= page.total) return rows;
             }
         } catch (error) { report(error); return null; }
     }
     function delta(event) {
         const {packetId, work, status: raw} = JSON.parse(event.data);
+        window.PixivBatch.candidates?.invalidate(work);
         if (!work) { changed(true, packetId === selected); return; }
         if (packetId !== selected) return;
         const row = state.queue.find(item => item.workKey.workType === work.workType && item.workKey.id === work.id);
@@ -298,7 +305,10 @@ window.PixivBatch.packets = (() => {
                     workId: row.workKey.id, reasonCode: 'DOWNLOAD_PATH_ACTION_REQUIRED',
                     userAction: choice.value, rememberForRun: !!choice.remember});
             } else if (row) await request('/' + id + '/items/' + action, 'POST', row.workKey);
-            else if (action.startsWith('queue/')) await request('/' + action, 'POST');
+            else if (action === 'queue/submit') {
+                const {candidates} = await request('?offset=0&limit=1');
+                await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
+            } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
             else if (action === 'delete') await request('/' + id, 'DELETE');
             else if (action === 'credentials') await request('/' + id + '/credentials', 'PUT',
                 {expectedRun: selectedPacket().run}, pixivHeader());
@@ -456,6 +466,7 @@ window.PixivBatch.packets = (() => {
     }
     function close() {
         hidden = true;
+        window.PixivBatch.candidates?.close();
         releaseMedia();
         if (state.sharedSse) closeAllSSE();
         lifetime?.abort();
@@ -468,6 +479,17 @@ window.PixivBatch.packets = (() => {
         queueRevision++; itemRevision++;
     }
     async function submit(snapshot, name, count, credentials) {
+        if (window.PixivBatch.candidates) {
+            const {autoStartOnEnqueue, autoStartWhileDownloading} = state.settings;
+            const query = new URLSearchParams({whenIdle: autoStartOnEnqueue === true, whileDownloading: autoStartWhileDownloading === true});
+            query.set('submissionId', window.PixivBatch.candidates.submissionId());
+            const receipt = await request('/queue/enqueue?' + query, 'POST', {name: Array.from(String(name)).slice(0, 100).join(''),
+                sourceType: snapshot.sourceType, activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
+            if (!receipt?.packet?.id || !Number.isInteger(receipt.added)) throw new Error(bt('packet.missing-receipt'));
+            window.PixivBatch.candidates.invalidate();
+            changed(true, true);
+            return receipt.added;
+        }
         const receipt = await request('', 'POST', {name: Array.from(String(name)).slice(0, 100).join(''), sourceType: snapshot.sourceType,
             activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id.trim()) throw new Error(bt('packet.missing-receipt'));
@@ -475,7 +497,7 @@ window.PixivBatch.packets = (() => {
         if (state.settings.autoStartOnEnqueue === true && state.isPaused) await command('queue/start');
         return count;
     }
-    async function enqueue(items) {
+    async function enqueue(items, propagateError = false) {
         if (!items.length) return 0;
         try {
             const owner = session(), credentials = {...pixivHeader()};
@@ -499,7 +521,7 @@ window.PixivBatch.packets = (() => {
             if (!activationToken || [...owners].some(([type, owner]) => runtime.get(type) !== owner))
                 throw new Error(bt('packet.incompatible'));
             return await submit({sourceType, activationToken, params}, items[0].title || sourceType, items.length, credentials);
-        } catch (error) { report(error); return 0; }
+        } catch (error) { report(error); if (propagateError) throw error; return 0; }
     }
     async function whole(range, context) {
         try {
@@ -542,7 +564,7 @@ window.PixivBatch.packets = (() => {
     function settingsChanged(concurrency, intervalMs) {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
-    return {open, close, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
+    return {open, close, request, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
         selectedPacket, setView, select, page};
 })();
 
@@ -561,9 +583,9 @@ function requestQueueItemCancel(id) {
     const item = state.queue.find(row => row.id === String(id));
     return item ? window.PixivBatch.packets.command('cancel', item) : Promise.resolve(false);
 }
-function start() { return window.PixivBatch.packets.command('queue/start'); }
+function start() { return window.PixivBatch.packets.command(window.PixivBatch.candidates ? 'queue/submit' : 'queue/start'); }
 function pause() { return window.PixivBatch.packets.command('queue/pause'); }
-function resume() { return start(); }
+function resume() { return window.PixivBatch.packets.command('queue/start'); }
 function handleStart() { return start(); }
 function handlePause() { return state.isPaused ? resume() : pause(); }
 function handleRetry() { return window.PixivBatch.packets.command('retry'); }

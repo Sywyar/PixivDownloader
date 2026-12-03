@@ -128,6 +128,7 @@
       "examples": [{"kind": "mixed", "source": {"collectionId": "42"}}]
     },
     "explicit-list": {
+      "x-packet-items": {"array":"/source/works","type":"/kind","id":"/id"},
       "required": ["kind", "source"],
       "kind": {"const": "mixed", "description": "Fixed to mixed. Each work specifies its own kind."},
       "source": { "description": "Parameters for the selected discovery source.",

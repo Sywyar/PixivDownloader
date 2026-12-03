@@ -35,6 +35,7 @@ let state = {
         imageDelayUnit: 'ms',
         pageDelayMs: null,
         autoStartOnEnqueue: false,
+        autoStartWhileDownloading: false,
         verifyHistoryFiles: false,
         redownloadDeleted: false,
         bookmark: false,

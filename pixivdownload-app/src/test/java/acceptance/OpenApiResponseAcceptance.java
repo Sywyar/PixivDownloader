@@ -302,6 +302,39 @@ public class OpenApiResponseAcceptance {
         }
     }
 
+    private static void verifyCandidateAdmission(HttpClient client, HttpRequest.Builder admin, URI base,
+                                                 JsonNode spec, tools.jackson.databind.node.ObjectNode example) throws Exception {
+        String route = "/api/download/batches";
+        var draft = example.deepCopy();
+        var works = draft.withArray("/definition/source/works");
+        int before = validatedGet(client, admin, base, spec, route).required("total").asInt();
+        String packetId = null;
+        for (String id : List.of("123001", "123002", "123001")) {
+            works.removeAll();
+            works.addObject().put("kind", "illust").put("id", id);
+            var response = post(client, admin, base, route + "/queue/enqueue", draft);
+            if (response.statusCode() != 200) throw new AssertionError("Enqueue returned " + response.statusCode());
+            var receipt = JSON.readTree(response.body());
+            String actual = receipt.requiredAt("/packet/id").asString();
+            if (!"CANDIDATE".equals(receipt.requiredAt("/packet/state").asString())
+                    || packetId != null && !packetId.equals(actual)) throw new AssertionError(receipt);
+            if (receipt.required("added").asInt() != (packetId != null && id.equals("123001") ? 0 : 1))
+                throw new AssertionError(receipt);
+            packetId = actual;
+        }
+        var queue = validatedGet(client, admin, base, spec, route);
+        if (queue.required("total").asInt() != before || queue.required("candidates").size() != 1
+                || queue.requiredAt("/candidates/0/total").asInt() != 2) throw new AssertionError(queue);
+        var member = post(client, admin, base, route + "/queue/membership",
+                Map.of("keys", List.of(Map.of("workType", "illust", "id", "123002"), Map.of("workType", "novel", "id", "123002"))));
+        var matches = JSON.readTree(member.body()).required("matches");
+        if (member.statusCode() != 200 || matches.size() != 1 || !packetId.equals(matches.requiredAt("/0/packet").asString()))
+            throw new AssertionError(matches);
+        if (post(client, admin, base, route + "/queue/clear-candidates", Map.of()).statusCode() != 204
+                || !validatedGet(client, admin, base, spec, route).required("candidates").isEmpty())
+            throw new AssertionError("Candidate clear failed");
+    }
+
     private static void verifyTaskStates(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec, Path root,
                                          JdbcTemplate db) throws Exception {
         var sources = validatedGet(client, admin, base, spec, "/api/schedule/sources").required("sources");
@@ -311,6 +344,7 @@ public class OpenApiResponseAcceptance {
         var source = sources.valueStream().filter(s -> s.required("sourceType").asString().equals("explicit-list"))
                 .findFirst().orElseThrow();
         batch.set("activationToken", source.required("activationToken"));
+        verifyCandidateAdmission(client, admin, base, spec, batch);
         var invalid = batch.deepCopy();
         ((tools.jackson.databind.node.ObjectNode) invalid.requiredAt("/definition/source")).remove("acquisitionMode");
         var rejected = post(client, admin, base, batchPath, invalid);

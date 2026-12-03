@@ -55,6 +55,11 @@ function packetCreatedText(packet) {
     }
 }
 
+function packetSubmissionText(packet) {
+    return packet.submissionGroup && packet.submissionGroup !== packet.id
+        ? bt('packets.submission-group', '提交批次 {id}', {id: packet.submissionGroup.slice(0, 8)}) : '';
+}
+
 function packetSourceText(packet) {
     const label = scheduleTypeLabel(packet.sourceType);
     return label && label !== packet.sourceType ? label : '';
@@ -168,7 +173,10 @@ function buildQueueBar() {
     pause.append(abIconEl('pause'), el('span', '', () => bt('dock.pause', '暂停下载')));
     pause.addEventListener('click', handlePause);
     actions.append(start, pause, packetMoreMenu('queue-actions', 'dock.more', '更多队列操作', [
-        packetMenuItem('trash', 'queue.clear', '清除队列', handleClear, true)
+        packetMenuItem('refresh', 'candidate.retry-all', '重试所有包中的失败作品', () => window.PixivBatch.packets.command('queue/retry')),
+        packetMenuItem('trash', 'candidate.clear', '清空候选包', async () => {
+            if (await abConfirm('candidate.confirm-clear')) await window.PixivBatch.packets.command('queue/clear-candidates');
+        }, true)
     ]));
     const status = el('p', 'ab-dock-status');
     status.id = 'abDockStatus';
@@ -185,7 +193,7 @@ function buildPacketWorkspace(stats, current, list) {
     empty.id = 'abPacketsEmpty';
     empty.hidden = true;
     empty.append(abIconEl('download'), el('strong', '', () => bt('packets.empty', '还没有下载任务')),
-        el('p', '', () => bt('packets.empty.hint', '从左侧选择获取方式并添加作品，每次添加都会作为一个下载包出现在这里。')));
+        el('p', '', () => bt('packets.empty.hint', '添加的作品会进入候选包。点击“开始下载”提交本批作品。')));
 
     const loading = el('p', 'ab-loading-line ab-packets-loading', () => bt('packets.loading', '正在读取下载包…'));
     loading.id = 'abPacketsLoading';
@@ -332,7 +340,7 @@ function updatePacketListItem(item, packet, current) {
     setPacketBar(bar, packet);
     setText(meta.children[0], packetProcessed(packet) + ' / ' + packet.total);
     setText(meta.children[1], packet.failed > 0 ? bt('packets.failed-count', '失败 {count}', {count: packet.failed}) : '');
-    setText(meta.children[2], packetCreatedText(packet));
+    setText(meta.children[2], [packetCreatedText(packet), packetSubmissionText(packet)].filter(Boolean).join(' · '));
 }
 
 function renderPacketList(model) {
@@ -356,7 +364,7 @@ function renderPacketDetail(model) {
     setText(document.getElementById('abPacketName'), packet.name);
     setPacketLamp(document.getElementById('abPacketLamp'), packetTone(packet), packetStateText(packet));
     const source = document.getElementById('abPacketSource');
-    setText(source, packetSourceText(packet));
+    setText(source, [packetSourceText(packet), packetSubmissionText(packet)].filter(Boolean).join(' · '));
     source.hidden = !source.textContent;
     setText(document.getElementById('abPacketCreated'),
         bt('packets.created', '添加于 {time}', {time: packetCreatedText(packet)}));
@@ -392,7 +400,7 @@ function renderPacketDetail(model) {
 // 下载包操作只给出所选下载包当前状态能执行的动作，最可能的下一步使用主按钮。
 function packetActionPlan(packet) {
     const idle = !packetActive(packet);
-    const open = idle && packet.state !== 'COMPLETED';
+    const open = idle && packet.state !== 'COMPLETED' && packet.state !== 'CANDIDATE';
     const bind = open && packet.code === 'batch.credentials-required';
     const retryFirst = open && packet.state === 'FAILED' && packet.failed > 0;
     // 这些原因下原样继续会再次失败，需要重新添加或缩小来源范围。
@@ -401,7 +409,7 @@ function packetActionPlan(packet) {
         pause: ['QUEUED', 'RUNNING', 'PAUSING'].includes(packet.state),
         pauseDisabled: packet.state === 'PAUSING',
         cancel: ['QUEUED', 'RUNNING'].includes(packet.state),
-        bind,
+        bind: bind || packet.state === 'CANDIDATE' && packet.code === 'batch.credentials-required',
         bindMenu: open && !bind,
         resume: open && !bind && !stuck && packet.state !== 'QUEUED',
         retry: open && !bind && packet.failed > 0,
@@ -471,9 +479,9 @@ async function runPacketAction(button, action, confirm) {
 function syncQueueBar() {
     const lamp = document.getElementById('abQueueLamp');
     if (!lamp) return;
-    const busy = !!packetModel?.packets.some(packet => packet.state === 'QUEUED' || packetActive(packet));
+    const busy = state.isRunning;
     setPacketLamp(lamp, state.isPaused ? 'idle' : busy ? 'run' : 'ok', state.isPaused ? bt('dock.queue-paused', '已暂停')
-        : busy ? bt('dock.queue-running', '正在下载') : bt('dock.queue-idle', '空闲，新的下载包会自动开始'));
+        : busy ? bt('dock.queue-running', '正在下载') : bt('dock.queue-idle', '空闲'));
     const settings = packetModel?.settings;
     setText(document.getElementById('abQueueSettings'), settings ? bt('dock.queue-settings', '最大并发 {concurrency} · 作品间隔 {interval}', {
         concurrency: settings.concurrency,
@@ -486,7 +494,7 @@ function syncQueueBar() {
 function syncPacketBadge(model) {
     const badge = document.getElementById('abDockBadge');
     if (!badge) return;
-    const open = model.packets.reduce((sum, packet) => sum + packet.pending + packet.active, 0);
+    const open = model.packets.reduce((sum, packet) => sum + (packet.state === 'CANDIDATE' ? packet.total : packet.pending + packet.active), 0);
     const text = open + (model.packets.length < model.packetPage.total ? '+' : '');
     setText(badge, text);
     badge.hidden = open === 0;
