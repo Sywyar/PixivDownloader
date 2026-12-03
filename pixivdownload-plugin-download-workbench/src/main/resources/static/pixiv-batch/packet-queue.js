@@ -308,6 +308,10 @@ window.PixivBatch.packets = (() => {
             else if (action === 'queue/submit') {
                 const {candidates} = await request('?offset=0&limit=1');
                 await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
+            } else if (action === 'queue/clear-candidates') {
+                const result = await request('/' + action, 'POST', undefined, {Prefer: 'return=representation'});
+                const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';
+                setDockStatus({key, args: {count: result?.cleared}}, 'info');
             } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
             else if (action === 'delete') await request('/' + id, 'DELETE');
             else if (action === 'credentials') await request('/' + id + '/credentials', 'PUT',

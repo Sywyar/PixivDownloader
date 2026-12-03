@@ -330,7 +330,21 @@ public class OpenApiResponseAcceptance {
         var matches = JSON.readTree(member.body()).required("matches");
         if (member.statusCode() != 200 || matches.size() != 1 || !packetId.equals(matches.requiredAt("/0/packet").asString()))
             throw new AssertionError(matches);
-        if (post(client, admin, base, route + "/queue/clear-candidates", Map.of()).statusCode() != 204
+        String clearPath = route + "/queue/clear-candidates";
+        var clear = spec.required("paths").required(clearPath).required("post");
+        if (clear.required("parameters").valueStream().noneMatch(param -> "Prefer".equals(param.path("name").asString())
+                && "header".equals(param.path("in").asString()))) throw new AssertionError("Missing Prefer header in " + clearPath);
+        var clearSchema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
+        clear.requiredAt("/responses/204");
+        var counted = admin.copy().header("Prefer", "return=representation");
+        for (int expected : List.of(1, 0)) {
+            var response = post(client, counted, base, clearPath, Map.of());
+            if (response.statusCode() != 200) throw new AssertionError(clearPath + " returned " + response.statusCode());
+            var result = JSON.readTree(response.body());
+            if (result.required("cleared").asInt() != expected || !clearSchema.validate(result).isEmpty())
+                throw new AssertionError(result);
+        }
+        if (post(client, admin, base, clearPath, Map.of()).statusCode() != 204
                 || !validatedGet(client, admin, base, spec, route).required("candidates").isEmpty())
             throw new AssertionError("Candidate clear failed");
     }

@@ -453,9 +453,6 @@ public class NovelDownloadService implements NovelDownloader {
             }
 
             ensureNotCancelled(status);
-            status.complete();
-            log.info("Novel download completed: novelId={}, format={}", novelId, ext);
-            succeeded = true;
             recorded = true;
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
 
@@ -477,10 +474,13 @@ public class NovelDownloadService implements NovelDownloader {
                     log.warn("Novel auto-translate submission failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
                 }
             }
+            status.complete();
+            succeeded = true;
         } catch (CancellationException e) {
             cancelTrackedStatus(status);
+            log.info("Novel download stopped novelId={} attempt={} reason=cancelled", novelId, attempt.attemptId());
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
-            succeeded = false;
+            log.error("Novel download failed novelId={} attempt={} reason=database-unavailable", novelId, attempt.attemptId());
             status.fail(messages.get("plugin.recovery.database-unavailable"));
             throw unavailable;
         } catch (top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {
@@ -522,6 +522,7 @@ public class NovelDownloadService implements NovelDownloader {
                         () -> statusMap.remove(statusKey, status));
             }
         }
+        if (succeeded) log.info("Novel download completed: novelId={}, format={}, attempt={}", novelId, format.ext(), attempt.attemptId());
         return succeeded;
     }
 

@@ -92,7 +92,7 @@ public class ArchiveController {
 
             Path folder = Path.of(folderString);
             if (!Files.isDirectory(folder)) {
-                log.info(message("archive.log.admin-pack.skip.folder-not-found", artworkId, folder));
+                log.info("Archive skipped artworkId={} reason=folder-not-found", artworkId);
                 continue;
             }
             uniqueFolders.add(folder);

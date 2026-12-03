@@ -91,6 +91,7 @@ test('单作品小说下载拒绝损坏响应，且不显示提交成功', async
         [401, 'null', 'unauthorized'], [429, '{"message":"queue full"}', 'failed']
     ]) {
         const requests = [], alerts = [];
+        const errors = [];
         let settled = false, unauthorized = false, rebuilt = false;
         const context = vm.createContext({
             URL, serverBase: 'http://localhost:8101',
@@ -100,7 +101,7 @@ test('单作品小说下载拒绝损坏响应，且不显示提交成功', async
             GM_xmlhttpRequest: request => requests.push(request),
             KEY_SKIP_HISTORY: 'history', KEY_NOVEL_FORMAT: 'format', KEY_BOOKMARK_AFTER_DL: 'bookmark',
             UserscriptDownloadOptions: {matches: () => true, other: async () => ({}), text: key => key},
-            t: key => key, alert: message => alerts.push(message), console: {warn() {}, error() {}},
+            t: key => key, alert: message => alerts.push(message), console: {warn() {}, error: (...args) => errors.push(args)},
             handleUnauthorized: () => { unauthorized = true; },
             createDownloadUI: () => { rebuilt = true; }
         });
@@ -113,6 +114,8 @@ test('单作品小说下载拒绝损坏响应，且不显示提交成功', async
         await flush();
         assert.equal(settled, true, '响应回调不得遗留未结算的下载请求');
         await operation;
+        assert.deepEqual(errors, outcome === 'success' ? [] :
+            [['%s download failed: workId=%s reason=%s', 'Novel', '123', status >= 400 ? 'http-' + status : 'response-rejected']]);
         assert.equal(rebuilt, outcome === 'success');
         assert.equal(alerts.includes('single.alert.download-submitted'), outcome === 'success');
         assert.equal(alerts.includes('single.alert.download-failed'), ['failed', 'unauthorized'].includes(outcome));
@@ -368,6 +371,16 @@ for (const file of batchFiles) {
             assert.equal(r.requests.filter(req => req.method === 'POST').length, 1);
         });
     }
+    for (const [cleared, key] of [[0, 'packet.none-to-clear'], [2, 'packet.cleared']]) {
+        test(file + ' reports ' + cleared + ' cleared candidates', async () => {
+            const r = packetHarness(file, req => req.url.endsWith('/queue/clear-candidates')
+                ? {status: 200, body: {cleared}} : undefined);
+            assert.equal(await r.manager.stopAndClear(), true);
+            const write = r.requests.find(req => req.method === 'POST');
+            assert.equal(write.headers.Prefer, 'return=representation');
+            assert.deepEqual(r.ui.messages.map(item => item.message), [key]);
+        });
+    }
     for (const phase of ['catalog', 'credential', 'options', 'receipt']) {
         for (const invalidate of ['switch', 'leave', 'clear']) {
             test(file + ' discards delayed ' + phase + ' after ' + invalidate, async () => {
@@ -388,7 +401,7 @@ for (const file of batchFiles) {
                 assert.equal(r.manager.packetId, null);
                 assert.equal(r.requests.filter(req => new URL(req.url).pathname.endsWith('/queue/enqueue')).length, phase === 'receipt' ? 1 : 0);
                 assert.ok(r.requests.every(req => !req.url.startsWith('http://localhost:8102')));
-                assert.equal(r.ui.messages.length, 0);
+                assert.deepEqual(r.ui.messages.map(item => item.message), invalidate === 'clear' ? ['packet.clear-processed'] : []);
             });
         }
     }

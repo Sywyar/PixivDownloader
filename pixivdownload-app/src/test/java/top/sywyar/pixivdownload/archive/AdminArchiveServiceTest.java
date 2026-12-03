@@ -65,6 +65,30 @@ class AdminArchiveServiceTest {
         );
     }
 
+    @Test
+    void archiveLogsUseIndependentRunIdAndKeepSourcePathsAndTokensPrivate() throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AdminArchiveService.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            Path folder = Files.createDirectory(tempDir.resolve("private-source-name"));
+            Files.writeString(folder.resolve("private-work.txt"), "fixture");
+            String ready = archiveService.triggerAdminArchive(List.of(folder));
+            String failed = archiveService.triggerAdminArchive(List.of(folder.resolve("missing-private-folder")));
+            assertThat(archiveService.getArchive(ready).getStatus()).isEqualTo("ready");
+            assertThat(archiveService.getArchive(failed).getStatus()).isEqualTo("error");
+            var messages = events.list.stream().map(event -> event.getFormattedMessage()).toList();
+            assertThat(messages).anyMatch(line -> line.contains("runId=") && line.contains("state=ready") && line.contains("files=1"));
+            assertThat(messages).anyMatch(line -> line.contains("state=error") && line.contains("errorType=IOException"));
+            assertThat(messages).allMatch(line -> !line.contains(ready) && !line.contains(failed) && !line.contains(tempDir.toString()));
+            assertThat(events.list).allMatch(event -> event.getThrowableProxy() == null);
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
     @AfterEach
     void restoreDataDirectory() {
         System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);

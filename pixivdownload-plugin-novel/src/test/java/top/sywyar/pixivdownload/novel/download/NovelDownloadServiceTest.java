@@ -555,15 +555,27 @@ class NovelDownloadServiceTest {
     @Test
     @DisplayName("元数据明确缺库时下载不返回成功也不提交后续自动翻译")
     void shouldStopAfterUnavailableMetadataCapture() {
-        doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
-                .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
-        NovelDownloadRequest request = txtRequest(103L, RAW_META);
-        request.getOther().setAutoTranslate(true);
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadService.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
+                    .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
+            NovelDownloadRequest request = txtRequest(103L, RAW_META);
+            request.getOther().setAutoTranslate(true);
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
-                .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-        assertThat(service.getStatus(103L).isFailed()).isTrue();
-        org.mockito.Mockito.verifyNoInteractions(novelAutoTranslateService);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
+                    .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
+            assertThat(service.getStatus(103L).isFailed()).isTrue();
+            org.mockito.Mockito.verifyNoInteractions(novelAutoTranslateService);
+            assertThat(events.list).anyMatch(event -> event.getLevel() == ch.qos.logback.classic.Level.ERROR
+                    && event.getFormattedMessage().contains("reason=database-unavailable"));
+            assertThat(events.list).noneMatch(event -> event.getFormattedMessage().contains("Novel download completed:"));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     @Test

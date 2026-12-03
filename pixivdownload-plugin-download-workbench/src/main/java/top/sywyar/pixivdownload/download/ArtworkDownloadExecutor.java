@@ -490,9 +490,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             status.setFailedCount(0);
             status.setCurrentImageIndex(-1); // 完成后重置索引
 
-            log.info(logMessage("download.log.completed",
-                    id(artworkId), text(successCount.get()), text(imageUrls.size())));
-
             applyCollectionActions(status, artworkId, other, cookie);
 
             ensureNotCancelled(status);
@@ -507,7 +504,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
 
             // 发送最终完成状态更新
             eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
-            succeeded = true;
             ensureNotCancelled(status);
             recordDownloadStatistics(covered);
 
@@ -515,16 +511,19 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             // 普通辅助失败不影响下载；数据库失效会停止本次流程。
             ensureNotCancelled(status);
             captureForwardedMeta(artworkId, other);
+            succeeded = true;
 
         } catch (CancellationException e) {
             boolean unavailable = !database.available();
+            log.atLevel(unavailable ? org.slf4j.event.Level.ERROR : org.slf4j.event.Level.INFO)
+                    .log("Artwork download stopped artworkId={} attempt={} reason={}", artworkId, attempt.attemptId(), unavailable ? "database-unavailable" : "cancelled");
             status.setCancelled(!unavailable);
             status.setCompleted(true);
             status.setFailed(unavailable);
             status.setErrorMessage(messages.get(unavailable ? "plugin.recovery.database-unavailable" : "download.cancelled"));
             eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
-            succeeded = false;
+            log.error("Artwork download failed artworkId={} attempt={} reason=database-unavailable", artworkId, attempt.attemptId());
             status.setCompleted(true);
             status.setFailed(true);
             status.setErrorMessage(messages.get("plugin.recovery.database-unavailable"));
@@ -577,6 +576,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                         () -> downloadStatusMap.remove(statusKey, status));
             }
         }
+        if (succeeded) log.info("{}: attempt={}", logMessage("download.log.completed",
+                id(artworkId), text(status.getSuccessCount()), text(imageUrls.size())), attempt.attemptId());
         return succeeded;
     }
 
@@ -609,9 +610,9 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         status.setCurrentImageIndex(-1);
         status.setCompleted(true);
         downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
+        eventPublisher.publishEvent(new DownloadProgressEvent(this, status.getArtworkId(), status, userUuid));
         log.info("Artwork page selection completed: artwork={} attempt={} selected={} covered={}",
                 status.getArtworkId(), attempt.attemptId(), count, covered);
-        eventPublisher.publishEvent(new DownloadProgressEvent(this, status.getArtworkId(), status, userUuid));
     }
 
     private void processDownloadedImage(DownloadStatus status, Path stem, String extension, top.sywyar.pixivdownload.download.media.MediaOutputSettings settings,
@@ -828,11 +829,11 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             int retryCount,
             int maxRetries,
             BooleanSupplier cancellationRequested) {
-        log.error(logMessage("download.log.retry", page, reason, retryCount, maxRetries));
         if (retryCount < maxRetries) {
+            log.warn(logMessage("download.log.retry", page, reason, retryCount, maxRetries));
             sleepCancellable(2000L * retryCount, cancellationRequested);
         } else {
-            log.error(logMessage("download.log.retry.exhausted", page));
+            log.error("{}: reason={}, attempts={}", logMessage("download.log.retry.exhausted", page), reason, retryCount);
         }
     }
 

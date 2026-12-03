@@ -96,10 +96,16 @@ public final class ManualBatchController {
         return ResponseEntity.noContent().build();
     }
 
+    public record ClearResult(int cleared) {}
+
+    @Parameter(name = "Prefer", in = ParameterIn.HEADER, schema = @Schema(type = "string", allowableValues = "return=representation"))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ClearResult.class)))
     @ApiResponse(responseCode = "204", content = @Content)
     @PostMapping("/queue/clear-candidates")
-    public ResponseEntity<Void> clearCandidates(HttpServletRequest request) {
-        service.clearCandidates(ProgramAccess.identity(request).orElse(null));
+    public ResponseEntity<ClearResult> clearCandidates(HttpServletRequest request) {
+        int cleared = service.clearCandidates(ProgramAccess.identity(request).orElse(null));
+        if ("return=representation".equalsIgnoreCase(request.getHeader("Prefer")))
+            return ResponseEntity.ok(new ClearResult(cleared));
         return ResponseEntity.noContent().build();
     }
 

@@ -118,25 +118,38 @@ public class AdminArchiveService {
         try {
             if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
             archiveTaskExecutor.execute(() -> {
+                long started = System.nanoTime();
+                log.info("Archive started runId={} requestedWorks={}", entry.diagnosticId, entry.getWorkCount());
                 try {
                     if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
                     task.acceptWithException(entry.getToken());
+                    String state = entry.getStatus();
+                    if (("pending".equals(state) || "creating".equals(state)) && entry.getExpireTime() <= System.currentTimeMillis()) state = "expired";
+                    var deletion = entry.getSourceDeletion();
+                    boolean incomplete = "failed".equals(deletion.status()) || "partial".equals(deletion.status());
+                    log.atLevel(incomplete ? org.slf4j.event.Level.WARN : org.slf4j.event.Level.INFO)
+                            .log("Archive finished runId={} state={} files={} sourceDeletion={} deletedWorks={} requestedDeletions={} elapsedMs={}",
+                                    entry.diagnosticId, state, entry.getFileCount(), deletion.status(), deletion.deletedWorks(), deletion.requestedWorks(),
+                                    (System.nanoTime() - started) / 1_000_000);
                 } catch (Exception failure) {
                     synchronized (entry) {
                         if (archiveMap.get(entry.getToken()) == entry && !"cancelled".equals(entry.getStatus())) {
                             entry.setStatus("error");
                         }
                     }
-                    log.error(message("archive.log.admin.create.failed", entry.getToken()), failure);
+                    log.atLevel("cancelled".equals(entry.getStatus()) ? org.slf4j.event.Level.INFO : org.slf4j.event.Level.ERROR)
+                            .log("Archive finished runId={} state={} errorType={} elapsedMs={}", entry.diagnosticId, entry.getStatus(),
+                                    failure.getClass().getSimpleName(), (System.nanoTime() - started) / 1_000_000);
                 }
             });
         } catch (RuntimeException failure) {
             archiveMap.remove(entry.getToken(), entry);
+            log.warn("Archive submission rejected runId={} errorType={}", entry.diagnosticId, failure.getClass().getSimpleName());
             throw failure;
         }
     }
 
-    private void buildFolderArchive(String token, List<Path> folders, Runnable afterReady) throws IOException {
+    private void buildFolderArchive(String token, List<Path> folders, Runnable afterReady) throws Exception {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
         ArchiveEntry entry = archiveMap.get(token);
         if (entry == null) return;
@@ -181,7 +194,7 @@ public class AdminArchiveService {
     }
 
     private void buildAdminFileArchive(String token, List<ArchiveExportEntry> items,
-                                       BiConsumer<Map<Path, String>, Runnable> afterReady) {
+                                       BiConsumer<Map<Path, String>, Runnable> afterReady) throws Exception {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
         ArchiveEntry entry = archiveMap.get(token);
         if (entry == null) return;
@@ -282,7 +295,7 @@ public class AdminArchiveService {
                         afterReady.accept(Collections.unmodifiableMap(archived), entry::recordDeletedWork);
                     } catch (Exception e) {
                         // ZIP 已完整关闭；删源失败必须保留这份可下载副本。
-                        log.warn(message("archive.log.admin.post-action.failed", token), e);
+                        log.warn("{}: errorType={}", message("archive.log.admin.post-action.failed", entry.diagnosticId), e.getClass().getSimpleName());
                     } finally {
                         entry.finishDeletion();
                     }
@@ -293,12 +306,11 @@ public class AdminArchiveService {
                 entry.setFileCount(written);
                 entry.setStatus("ready");
             }
-            log.info(message("archive.log.admin.file-archive.created", token, archivePath, written));
         } catch (Exception e) {
             boolean cancelled = "cancelled".equals(entry.getStatus()) || archiveMap.get(token) != entry;
             entry.setStatus(cancelled ? "cancelled" : "error");
             if (!completeArchive) deletePartialArchive(entry);
-            log.error(message("archive.log.admin.create.failed", token), e);
+            throw e;
         }
     }
 
@@ -316,7 +328,7 @@ public class AdminArchiveService {
                 try {
                     Files.deleteIfExists(entry.getArchivePath());
                 } catch (IOException failure) {
-                    log.warn(message("archive.log.file.delete.failed", entry.getArchivePath()), failure);
+                    log.warn("Archive deletion failed runId={} errorType={}", entry.diagnosticId, failure.getClass().getSimpleName());
                     return;
                 }
             }
@@ -351,7 +363,7 @@ public class AdminArchiveService {
         try {
             if (entry.getArchivePath() != null) Files.deleteIfExists(entry.getArchivePath());
         } catch (Exception e) {
-            log.warn(message("archive.log.partial.delete.failed", entry.getToken()), e);
+            log.warn("Partial archive deletion failed runId={} errorType={}", entry.diagnosticId, e.getClass().getSimpleName());
         }
     }
 
@@ -359,37 +371,34 @@ public class AdminArchiveService {
     @PostConstruct
     public void cleanupOrphanArchivesOnStartup() {
         if (pixivDatabase.isUnavailable()) return;
-        cleanupOrphans(RuntimeFiles.archiveDirectory());
-        cleanupOrphans(Paths.get(downloadConfig.getRootFolder(), "_archives"));
+        cleanupOrphans(RuntimeFiles.archiveDirectory(), "current");
+        cleanupOrphans(Paths.get(downloadConfig.getRootFolder(), "_archives"), "legacy");
     }
 
-    private void cleanupOrphans(Path archiveDir) {
+    private void cleanupOrphans(Path archiveDir, String location) {
         if (!PlainFilePathGuard.isPlainDirectory(archiveDir)) {
             return;
         }
-        log.info(message("archive.log.startup.cleanup.scanning", archiveDir));
         int deleted = 0;
+        int failed = 0;
         try (var stream = Files.list(archiveDir)) {
             for (var iterator = stream.iterator(); iterator.hasNext();) {
                 Path file = iterator.next();
                 String name = file.getFileName().toString();
                 if (OWNED_ARCHIVE.matcher(name).matches() && PlainFilePathGuard.isPlainRegularFile(file)) {
                     try {
-                        Files.deleteIfExists(file);
-                        deleted++;
-                        log.info(message("archive.log.startup.cleanup.deleted", file.getFileName()));
+                        if (Files.deleteIfExists(file)) deleted++;
                     } catch (Exception e) {
-                        log.warn(message("archive.log.startup.cleanup.delete.failed", file.getFileName()), e);
+                        failed++;
                     }
                 }
             }
         } catch (Exception e) {
-            log.warn(message("archive.log.startup.cleanup.scan.failed", archiveDir), e);
+            log.warn("Archive cleanup interrupted location={} deleted={} failed={} errorType={}", location, deleted, failed, e.getClass().getSimpleName());
             return;
         }
-        if (deleted == 0) {
-            log.info(message("archive.log.startup.cleanup.none"));
-        }
+        log.atLevel(failed > 0 ? org.slf4j.event.Level.WARN : org.slf4j.event.Level.INFO)
+                .log("Archive cleanup finished location={} deleted={} failed={}", location, deleted, failed);
     }
 
     /** 每分钟清理过期压缩包 */
@@ -411,6 +420,7 @@ public class AdminArchiveService {
     @Getter
     public static class ArchiveEntry {
         private final String token;
+        @Getter(lombok.AccessLevel.NONE) private final UUID diagnosticId = UUID.randomUUID();
         @Setter private volatile Path archivePath;
         @Setter private volatile String status = "pending";
         private final long expireTime;

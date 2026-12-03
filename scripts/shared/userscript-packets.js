@@ -398,7 +398,12 @@ class UserscriptPacketQueue {
                 const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
                 body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
             }
-            await this.request(base, route + path, 'POST', body, {}, signal);
+            const clearing = action === 'queue/clear-candidates';
+            const result = await this.request(base, route + path, 'POST', body, clearing ? {Prefer: 'return=representation'} : {}, signal);
+            if (clearing) {
+                const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
+                this.ui.setStatus(t(key, null, {count: result?.cleared}));
+            }
             await this.refresh();
             return true;
         } catch (error) { this.error(error); return false; }

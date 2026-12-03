@@ -1146,6 +1146,9 @@
     // >>> SHARED:download-options-i18n.js
     PixivUserscriptI18n.register({
         'en-US': {
+            'packet.cleared': "Cleared {count} candidate packets.",
+            'packet.none-to-clear': "There are no candidate packets to clear. Manage submitted packets in their details.",
+            'packet.clear-processed': "Clear request processed. Check the candidate list.",
             'packet.workbench': "Open backend queue",
             'packet.source-unavailable': "Download source unavailable",
             'packet.previous': "Previous works",
@@ -1205,6 +1208,9 @@
             'download.options.translate.STOPPED': 'Stopped checking translation status; check the backend'
         },
         'zh-CN': {
+            'packet.cleared': "已清空 {count} 个候选包。",
+            'packet.none-to-clear': "没有可清空的候选包。已经提交的下载包可在包详情中管理。",
+            'packet.clear-processed': "已处理清空请求。请查看候选包列表。",
             'packet.workbench': "查看后端队列",
             'packet.source-unavailable': "下载来源不可用",
             'packet.previous': "上一页作品",
@@ -1264,6 +1270,9 @@
             'download.options.translate.STOPPED': '已停止查询翻译状态，请到后端查看'
         },
         'zh-Hant': {
+            'packet.cleared': "已清除 {count} 個候選包。",
+            'packet.none-to-clear': "沒有可清除的候選包。已送出的下載包可在詳細資料中管理。",
+            'packet.clear-processed': "已處理清除要求。請查看候選包清單。",
             'packet.workbench': "查看後端佇列",
             'packet.source-unavailable': "下載來源無法使用",
             'packet.previous': "上一頁作品",
@@ -1323,6 +1332,9 @@
             'download.options.translate.STOPPED': '已停止查詢翻譯狀態，請到後端查看'
         },
         'ja-JP': {
+            'packet.cleared': "候補を {count} 件削除しました。",
+            'packet.none-to-clear': "削除できる候補はありません。送信済みのパケットは詳細画面で管理できます。",
+            'packet.clear-processed': "削除リクエストを処理しました。候補一覧を確認してください。",
             'packet.workbench': "バックエンドのキューを開く",
             'packet.source-unavailable': "ダウンロード元を利用できません",
             'packet.previous': "前の作品",
@@ -1382,6 +1394,9 @@
             'download.options.translate.STOPPED': '翻訳状態の確認を停止しました。バックエンドで確認してください'
         },
         'ko-KR': {
+            'packet.cleared': "후보 패킷 {count}개를 비웠습니다.",
+            'packet.none-to-clear': "비울 후보 패킷이 없습니다. 제출한 패킷은 상세 화면에서 관리할 수 있습니다.",
+            'packet.clear-processed': "비우기 요청을 처리했습니다. 후보 목록을 확인하세요.",
             'packet.workbench': "백엔드 대기열 열기",
             'packet.source-unavailable': "다운로드 소스를 사용할 수 없습니다",
             'packet.previous': "이전 작품",
@@ -2151,7 +2166,12 @@
                     const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
                     body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
                 }
-                await this.request(base, route + path, 'POST', body, {}, signal);
+                const clearing = action === 'queue/clear-candidates';
+                const result = await this.request(base, route + path, 'POST', body, clearing ? {Prefer: 'return=representation'} : {}, signal);
+                if (clearing) {
+                    const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
+                    this.ui.setStatus(t(key, null, {count: result?.cleared}));
+                }
                 await this.refresh();
                 return true;
             } catch (error) { this.error(error); return false; }

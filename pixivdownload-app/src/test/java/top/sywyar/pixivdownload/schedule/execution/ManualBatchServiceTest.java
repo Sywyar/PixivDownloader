@@ -127,7 +127,15 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var changed = new ManualBatchService.CandidateStamp(original.packet().id(), original.packet().candidateRevision() + 1);
             assertThatThrownBy(() -> service.submitCandidates(null, List.of(changed))).hasMessage("batch.action-changed");
             assertThat(service.queue(0, 20, null).candidates()).hasSize(1);
-            service.clearCandidates(null);
+            fixture.jdbc().execute("CREATE TRIGGER reject_clear BEFORE DELETE ON download_packets "
+                    + "BEGIN SELECT RAISE(ABORT, 'fixture-clear-failure'); END");
+            assertThatThrownBy(() -> service.clearCandidates(null)).isInstanceOf(RuntimeException.class);
+            assertThat(service.queue(0, 20, null).candidates()).extracting(ManualBatchService.View::id)
+                    .containsExactly(original.packet().id());
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isEqualTo(1);
+            fixture.jdbc().execute("DROP TRIGGER reject_clear");
+            assertThat(service.clearCandidates(null)).isEqualTo(1);
+            assertThat(service.clearCandidates(null)).isZero();
             assertThat(service.queue(0, 20, null).candidates()).isEmpty();
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isZero();
         } finally { service.stop(); }
@@ -997,6 +1005,10 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             return ScheduledWorkResult.completed();
         }));
         var service = fixture.service();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ManualBatchService.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
         try {
             var accepted = service.create(request(fixture.token()), "fixture-secret");
             assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.FAILED);
@@ -1006,7 +1018,18 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(done.completed()).isEqualTo(2);
             assertThat(executions).hasValue(3);
             assertThat(discoveries).hasValue(1);
-        } finally { service.stop(); }
+            var results = events.list.stream().filter(event -> event.getFormattedMessage().startsWith("Manual batch finished packetId=" + accepted.id())).toList();
+            assertThat(results).hasSize(2);
+            assertThat(results.get(0).getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
+            assertThat(results.get(0).getFormattedMessage()).contains("run=1 ", "state=FAILED", "failed=1");
+            assertThat(results.get(1).getLevel()).isEqualTo(ch.qos.logback.classic.Level.INFO);
+            assertThat(results.get(1).getFormattedMessage()).contains("run=2 ", "state=COMPLETED", "failed=0");
+            assertThat(results).allSatisfy(event -> assertThat(event.getFormattedMessage())
+                    .contains("submissionGroup=" + accepted.submissionGroup()).doesNotContain("fixture-secret"));
+        } finally {
+            logger.detachAppender(events);
+            service.stop();
+        }
     }
 
     @Test

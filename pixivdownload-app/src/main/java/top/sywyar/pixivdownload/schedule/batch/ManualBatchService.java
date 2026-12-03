@@ -364,6 +364,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                             draft.selectionCount = merged.items.size();
                             try { store.append(draft.header(), combined, selection, submission); }
                             catch (RuntimeException failure) { draft.selectionCount = previous; draft.candidateRevision--; throw failure; }
+                            LOG.info("Candidate updated packetId={} revision={} added={} total={}", draft.id, draft.candidateRevision, selection.items.size(), draft.selectionCount);
                             progress.changed(draft.id, draft.programId, null, "candidate");
                             return new Receipt(view(draft), selection.items.size());
                         }
@@ -380,6 +381,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                 batch.position = store.create(batch.header(), definition,
                         batch.owner == null ? ScheduledTaskPresentation.empty() : batch.definition.presentation(), selection, submission);
                 packets.put(batch.id, batch);
+                LOG.info("Manual packet admitted packetId={} submissionGroup={} state={} explicitWorks={}", batch.id, batch.submissionGroup, batch.state, batch.selectionCount);
                 progress.changed(batch.id, batch.programId, null, batch.state.name());
                 batch.releaseDefinition();
                 if (auto) paused = false;
@@ -493,7 +495,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         drafts.forEach(b -> { b.state = State.QUEUED; b.submissionGroup = group; });
         try { store.saveAll(drafts.stream().map(Batch::header).toList()); }
         catch (RuntimeException failure) { drafts.forEach(b -> { b.state = State.CANDIDATE; b.submissionGroup = null; }); throw failure; }
-        LOG.info("Manual download candidates submitted count={}", drafts.size());
+        LOG.info("Manual download candidates submitted submissionGroup={} count={}", drafts.isEmpty() ? null : group, drafts.size());
         queuePaused(false);
     }
 
@@ -505,19 +507,29 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             requireSource(b.request.sourceType(), program);
             if (b.memoryMissing) throw new IllegalStateException("batch.credentials-required");
         }
+        LOG.info("Manual queue retry requested failedPackets={}", failed.size());
         failed.forEach(b -> resume(b.id, true, program));
     }
 
-    public synchronized void clearCandidates(ProgramIdentity program) {
-        load();
-        var drafts = packets.values().stream().filter(b -> b.state == State.CANDIDATE && Objects.equals(b.programId,
-                program == null ? null : program.id())).map(b -> b.id).toList();
-        store.deleteAll(drafts);
+    public synchronized int clearCandidates(ProgramIdentity program) {
+        List<UUID> drafts;
+        String scope = program == null ? "administrator" : "program";
+        try {
+            load();
+            drafts = packets.values().stream().filter(b -> b.state == State.CANDIDATE && Objects.equals(b.programId,
+                    program == null ? null : program.id())).map(b -> b.id).toList();
+            store.deleteAll(drafts);
+        } catch (RuntimeException failure) {
+            LOG.error("Candidate clear failed scope={} errorType={}", scope, failure.getClass().getSimpleName());
+            throw failure;
+        }
         for (UUID id : drafts) {
             var removed = packets.remove(id);
             removed.clearCredentials();
             progress.changed(id, removed.programId, null, "deleted");
         }
+        LOG.info("Candidate clear finished scope={} cleared={}", scope, drafts.size());
+        return drafts.size();
     }
 
     private final Set<ScheduledWorkKey> executingWorks = new HashSet<>();
@@ -820,9 +832,10 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             batch.runs.clear(claim); batch.state = State.FAILED; batch.code = "batch.dispatch-failed";
             batch.releaseLedger();
             paused = true;
+            LOG.error("Manual batch dispatch failed packetId={} submissionGroup={} run={} errorType={}", batch.id, batch.submissionGroup,
+                    batch.run, failure.getClass().getSimpleName());
             throw failure;
         }
-        LOG.info("Manual batch accepted id={} run={} retryOnly={}", batch.id, batch.run, pendingOnly);
     }
 
     private void execute(Batch batch, ScheduleRunState.Claim claim, boolean pendingOnly) {
@@ -833,6 +846,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         State result = State.COMPLETED;
         long started = System.nanoTime();
         try {
+            LOG.info("Manual batch started packetId={} submissionGroup={} run={} runIdentity={} retryOnly={}",
+                    batch.id, batch.submissionGroup, batch.run, batch.taskId, pendingOnly);
             if (batch.runs.isCancelRequested(batch.taskId)) throw ScheduledExecutionException.cancelled();
             batch.program = batch.originalProgram == null ? null : programKeys.backgroundIdentity(batch.originalProgram);
             requirePermission(batch.program, "core", "batches.create");
@@ -877,6 +892,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             LOG.warn("Manual batch failed id={} run={} type={}", batch.id, batch.run, failure.getClass().getSimpleName());
         } finally {
             synchronized (this) {
+                View finished = null;
                 try {
                     synchronized (batch) { batch.ledger.pauseUndispatched(batch.taskId, codec, batch.pending); }
                     if (result == State.COMPLETED) {
@@ -900,10 +916,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     batch.programPermission = "auth.program.forbidden".equals(code) ? missingPermission : null;
                     if (result == State.COMPLETED) batch.clearCredentials();
                     persist(batch);
-                    View view = view(batch);
-                    LOG.info("Manual batch finished id={} run={} state={} code={} total={} completed={} skipped={} failed={} elapsedMs={}",
-                            batch.id, batch.run, result, code, view.total(), view.completed(), view.skipped(), view.failed(),
-                            (System.nanoTime() - started) / 1_000_000);
+                    finished = view(batch);
                 } catch (RuntimeException persistenceFailure) {
                     paused = true;
                     batch.state = State.FAILED;
@@ -916,6 +929,16 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     admission.finish(batch.position, batch.taskId);
                     batch.runs.clear(claim);
                     notifyAll();
+                }
+                if (finished != null) {
+                    var level = switch (finished.state()) {
+                        case FAILED -> finished.completed() + finished.skipped() > 0 ? org.slf4j.event.Level.WARN : org.slf4j.event.Level.ERROR;
+                        case RETRY_LATER, SUSPENDED -> org.slf4j.event.Level.WARN;
+                        default -> org.slf4j.event.Level.INFO;
+                    };
+                    LOG.atLevel(level).log("Manual batch finished packetId={} submissionGroup={} run={} runIdentity={} state={} code={} total={} completed={} skipped={} failed={} elapsedMs={}",
+                            batch.id, batch.submissionGroup, finished.run(), finished.runIdentity(), finished.state(), finished.code(),
+                            finished.total(), finished.completed(), finished.skipped(), finished.failed(), (System.nanoTime() - started) / 1_000_000);
                 }
                 dispatch();
             }

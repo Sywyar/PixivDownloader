@@ -1167,15 +1167,27 @@ class ArtworkDownloadExecutorTest {
         @Test
         @DisplayName("元数据写入明确缺库时同步下载不返回成功且保留已写历史")
         void shouldPropagateUnavailableMetadataAfterDownload() {
-            DownloadRequest.Other other = ugoiraOther();
-            other.setRawMetaJson("{\"illustTitle\":\"fixture\"}");
-            doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
-                    .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
+            var logger = (Logger) LoggerFactory.getLogger(ArtworkDownloadExecutor.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                DownloadRequest.Other other = ugoiraOther();
+                other.setRawMetaJson("{\"illustTitle\":\"fixture\"}");
+                doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
+                        .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
 
-            assertThatThrownBy(() -> artworkDownloadExecutor.downloadImagesBlocking(12345L, "title",
-                    List.of("https://public-img-zip.pximg.net/test.zip"), "https://www.pixiv.net/", other, null, null))
-                    .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-            assertThat(capturedDownloadCompletion().artworkId()).isEqualTo(12345L);
+                assertThatThrownBy(() -> artworkDownloadExecutor.downloadImagesBlocking(12345L, "title",
+                        List.of("https://public-img-zip.pximg.net/test.zip"), "https://www.pixiv.net/", other, null, null))
+                        .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
+                assertThat(capturedDownloadCompletion().artworkId()).isEqualTo(12345L);
+                assertThat(events.list).anyMatch(event -> event.getLevel() == ch.qos.logback.classic.Level.ERROR
+                        && event.getFormattedMessage().contains("reason=database-unavailable"));
+                assertThat(events.list).noneMatch(event -> event.getFormattedMessage().contains("Download completed:"));
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
         }
     }
 
