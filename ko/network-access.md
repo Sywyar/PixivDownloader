@@ -8,7 +8,7 @@
 
 - **요청 발생 조건**: AI, 번역, TTS, 푸시, 이메일, CAPTCHA와 Douyin은 활성화되고 호출될 때만 네트워크에 연결합니다. 관리자나 프로그램 키의 HTTP API 호출(메타데이터 보완, 소스 탐색, 다운로드와 백그라운드 배치, AI·이메일·푸시 테스트, FFmpeg 설치, 업데이트 확인·다운로드)도 필요에 따라 담당 플러그인의 요청을 시작합니다(테스트 옵션은 해당 요청에만 적용되며 저장 설정을 바꾸지 않고, HTTP 배치는 클라이언트 연결이 끊어져도 계속 실행 가능. 작업 중지나 기능 비활성화로 후속 요청을 멈출 수 있음). `notification` 플러그인은 활성화 후 백그라운드에서 서명된 공지 색인을 주기적으로 가져옵니다. 온라인 업데이트와 자동 확인을 켜면 호스트가 시작 준비를 마친 후 GitHub Releases를 확인합니다. 데스크톱과 헤드리스 서비스는 준비 후 등록된 작품의 누락 메타데이터를 필요에 따라 백그라운드에서 보완합니다.
 - **플러그인 마켓**: `plugin-catalog.enabled`, 공식 저장소와 커뮤니티 저장소는 기본적으로 켜져 있지만 애플리케이션 시작 자체로 원격 매니페스트를 가져오지는 않습니다. 관리자 페이지에서 플러그인 업데이트 확인, 마켓 열기/새로고침, 저장소 미리보기, 플러그인 설치 또는 취소 정보 수동 갱신을 할 때만 해당 저장소에 요청합니다.
-- **PostHog 설문**: 레이아웃 설문(`download-workbench`)과 다중 사용자 모드 설문(`multi-mode-decision-survey`)의 공개 인수는 플러그인 소스의 `posthog-config.js`에 저장됩니다. 일반 소스와 fork 빌드가 생성하는 `release-activation.js`는 기본 `false`이므로 PostHog에 기본 연결하지 않습니다.
+- 다운로드 작업대를 열 때는 PostHog에 설문 요청을 보내지 않습니다.
 - **아웃바운드 프록시 경로 및 재시도 경계**:
   - Pixiv, 온라인 업데이트, FFmpeg 자동 다운로드, 공식/커뮤니티 플러그인 저장소, 서버 CAPTCHA 검증과 공지 동기화는 호스트 또는 작업별 프록시 설정을 사용합니다.
   - AI, 번역, TTS와 Douyin은 기능별 또는 작업별 직접 연결 / 프록시 선택을 지원합니다. `direct-strict` 사용자 정의 플러그인 저장소는 직접 연결을 강제합니다.
@@ -121,7 +121,7 @@ DeepL은 번역 창에서 대상 언어를 불러오거나 새로 고칠 때 같
   - 설치된 플러그인의 업데이트 확인 결과는 5분간 캐시하며 일부 실패 시 30초입니다. 호환되는 이전 버전 대체 조회는 플러그인당 최대 10페이지이며 10초의 공유 시간 예산을 사용합니다. `plugin-catalog.enabled`나 해당 저장소 스위치를 끄면 비활성화됩니다.
 - **FFmpeg 자동 설치**: 데스크톱 상태 페이지에서 다운로드하거나 Windows 설치 프로그램에서 FFmpeg 작업을 선택하면 `https://github.com/Sywyar/PixivDownloader-Remote-Content/releases/download/ffmpeg-stable/ffmpeg-release.json`, `.sig`와 해당 플랫폼의 `ffmpeg-*.zip`을 요청합니다. 공식 Ed25519 서명, 크기와 SHA-256을 검증한 후 압축을 풉니다. 데스크톱은 호스트 프록시를 사용하며 Windows 설치 프로그램은 현재 사용자의 시스템 HTTP/HTTPS 프록시를 우선 사용합니다.
 - **사용자 스크립트 업데이트**: 저장소에서 설치한 개별 스크립트는 Tampermonkey가 `https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/*.user.js`에 접근합니다. 백엔드에서 설치한 스크립트는 해당 백엔드의 `/api/scripts/*.user.js`를 가리킵니다.
-- **공식 PostHog 설문 플러그인**: 공식 배포 빌드에서 활성화되어(`release-activation.js`가 `true`) 관리자가 유효한 설문이 있는 알림함 메시지를 열거나 다운로드 페이지 레이아웃 설문을 실행할 때만 브라우저가 `https://layout-survey.sywyar.top`과 `https://us.posthog.com`에 직접 접근합니다. 파생된 설문 범위 익명 식별자와 답변만 보내며 설치 UUID, 계정, Cookie나 경로는 보내지 않습니다. `posthog` 플러그인을 끄면 비활성화됩니다.
+- 관리자가 활성 플러그인의 설문을 열면 브라우저가 해당 플러그인에 설정된 HTTPS 서비스에 연결할 수 있습니다. PostHog 어댑터는 연결 주소가 플러그인의 허용 목록에 있는지 확인합니다.
 - **PostgreSQL 데이터베이스 플러그인**: JDBC로 관리자가 설정한 `database.jdbc-url`에 연결합니다. 기본 포트는 5432이며 연결 사전 검사 시간 제한은 10초입니다. 데이터베이스 인증 정보, 업무 데이터와 전용 DB 데이터를 보내며 대상 서버에 직접 연결하고 HTTP 프록시를 거치지 않습니다. [설정 참조](/ko/configuration#주-데이터베이스-및-엔진-전환)를 참고하세요.
 - **고정 외부 공인 대상이 없는 플러그인**: `gallery`, `gallery-tools`, `gui-compose`, `gui-swing`, `page-editor` 자체는 현재 인스턴스의 동일 출처 API만 사용하며 고정된 외부 공인 요청을 보내지 않습니다. `page-editor`는 로컬 GrapesJS와 CodeMirror를 내장하고 CDN과 원격 측정을 끕니다.
 - **`captcha` 작업 CAPTCHA 플러그인**:

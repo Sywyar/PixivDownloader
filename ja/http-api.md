@@ -374,7 +374,6 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 | `core:updates.download` | アプリの更新をダウンロード | POST `/api/admin/update/download` |
 | `core:updates.install` | アプリの更新をインストール | POST `/api/admin/update/install` |
 | `core:updates.read` | アプリの更新とダウンロード状況を確認 | GET `/api/admin/update/check`; GET `/api/admin/update/download/progress`; GET `/api/admin/update/last` |
-| `download-workbench:page.write` | ダウンロードワークベンチのページを切り替え | POST `/api/batch/page` |
 | `download-workbench:pixiv.read` | Pixiv のオンラインデータを取得 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 共有ダウンロードプリセットを読む | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 共有ダウンロードプリセットを編集 | PUT `/api/batch/profiles` |

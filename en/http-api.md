@@ -374,7 +374,6 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 | `core:updates.download` | Download application updates | POST `/api/admin/update/download` |
 | `core:updates.install` | Install application updates | POST `/api/admin/update/install` |
 | `core:updates.read` | Check application updates and download progress | GET `/api/admin/update/check`; GET `/api/admin/update/download/progress`; GET `/api/admin/update/last` |
-| `download-workbench:page.write` | Switch the download workbench page | POST `/api/batch/page` |
 | `download-workbench:pixiv.read` | Query online Pixiv data | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | Read shared download profiles | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | Edit shared download profiles | PUT `/api/batch/profiles` |

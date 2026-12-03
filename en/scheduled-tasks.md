@@ -12,7 +12,7 @@ The application host provides the scheduler and management API. Disabling `downl
 
 ## Create your first scheduled task
 
-Create a scheduled task by saving the current download-page configuration as a snapshot (available in both download-page layouts). This example tracks an artist's new works regularly:
+Create a scheduled task by saving the current download-page configuration as a snapshot. This example tracks an artist's new works regularly:
 
 1. Open the download page, switch to "User mode", and enter an artist's profile URL or numeric ID (for example, `https://www.pixiv.net/users/123456`; replace it with the actual artist ID).
 2. Expand "Download settings" and configure as needed:

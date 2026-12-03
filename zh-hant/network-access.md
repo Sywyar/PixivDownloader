@@ -8,7 +8,7 @@
 
 - **觸發原則**：AI、翻譯、TTS、推播、郵件、驗證碼和 Douyin 僅在啟用且被呼叫時連網；管理員或程式金鑰呼叫 HTTP API（資料回填、來源探索、下載與背景批次、AI/郵件/推播測試、FFmpeg 安裝、更新檢查與下載）同樣會依需求觸發對應外掛請求（測試參數僅當次有效，HTTP 批次可在用戶端斷線後繼續執行，停止任務或停用功能即停止後續請求）。`notification` 外掛啟用後會在背景定期取得簽署公告索引；啟用線上更新與自動檢查時，宿主在啟動就緒後檢查 GitHub Releases；桌面與無頭服務在就緒後依需求於背景回填已登記作品缺少的中繼資料。
 - **外掛市場**：`plugin-catalog.enabled`、官方儲存庫與社群儲存庫預設開啟，但應用程式啟動本身不會取得遠端清單；僅在管理員頁面檢查外掛更新、開啟/重新整理市場、預覽儲存庫、安裝外掛或手動重新整理撤銷資訊時，才請求對應儲存庫。
-- **PostHog 調查**：版面調查（`download-workbench`）與多人模式調查（`multi-mode-decision-survey`）的公開參數儲存在外掛原始碼的 `posthog-config.js`；一般原始碼與 fork 建置產生的 `release-activation.js` 預設為 `false`，預設不連線至 PostHog。
+- 開啟下載工作台不會向 PostHog 傳送調查請求。
 - **出站代理路由與重試邊界**：
   - Pixiv、線上更新、FFmpeg 自動下載、官方/社群外掛儲存庫、伺服器端驗證碼核驗與公告同步，沿用宿主或任務層級代理設定。
   - AI、翻譯、TTS 和 Douyin 支援功能層級或任務層級的直接連線 / 代理選擇；`direct-strict` 自訂外掛儲存庫強制直接連線。
@@ -121,7 +121,7 @@ AI 外掛使用 OpenAI 相容協定：連線測試、小說翻譯和多角色分
   - 已安裝外掛更新檢查結果快取 5 分鐘（部分失敗快取 30 秒）；相容舊版回退查詢單一外掛最多讀取 10 頁、共用 10 秒時間額度。關閉 `plugin-catalog.enabled` 或對應儲存庫開關即可停用。
 - **FFmpeg 自動安裝**：桌面狀態頁下載或 Windows 安裝程式勾選 FFmpeg 任務時，請求 `https://github.com/Sywyar/PixivDownloader-Remote-Content/releases/download/ffmpeg-stable/ffmpeg-release.json`、`.sig` 及對應平台 `ffmpeg-*.zip`，核驗官方 Ed25519 簽章、大小與 SHA-256 後解壓縮（桌面端使用宿主代理，Windows 安裝程式優先使用目前使用者的系統 HTTP/HTTPS 代理）。
 - **使用者腳本更新**：從儲存庫安裝的獨立腳本，由 Tampermonkey 存取 `https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/*.user.js`；從後端安裝的腳本指向該後端 `/api/scripts/*.user.js`。
-- **官方 PostHog 調查外掛**：僅在官方發行建置啟用（`release-activation.js` 為 `true`），且管理員開啟含有效調查的站內信或觸發下載頁版面調查時，瀏覽器才直接存取 `https://layout-survey.sywyar.top` 與 `https://us.posthog.com`（僅傳送衍生的調查範圍匿名識別碼與答卷，不傳送安裝 UUID、帳號、Cookie 或路徑；停用 `posthog` 外掛即關閉）。
+- 管理員開啟已啟用外掛提供的調查後，瀏覽器可連線到該外掛設定的 HTTPS 服務。PostHog 適配器會核對外掛宣告的允許來源。
 - **PostgreSQL 資料庫外掛**：透過 JDBC 連線至管理員設定的 `database.jdbc-url`（預設連接埠 5432，連線預先檢查逾時 10 秒），傳送資料庫驗證資料、業務與私有資料庫資料；直接連線至目標伺服器，不經 HTTP 代理。詳見[設定參考](/zh-hant/configuration#主資料庫與引擎切換)。
 - **無固定外部公網目標的外掛**：`gallery`、`gallery-tools`、`gui-compose`、`gui-swing`、`page-editor`（內建本地 GrapesJS 與 CodeMirror，關閉 CDN 與遙測）本身僅存取目前執行個體的同源 API，不發起固定第三方公網請求。
 - **`captcha` 操作驗證碼外掛**：

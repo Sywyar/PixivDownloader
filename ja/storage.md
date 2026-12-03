@@ -27,7 +27,7 @@ PixivDownloader は、ダウンロードした作品、ホストの実行時フ�
 | `config/image_classifier.properties` | 提供を終了した画像分類ツールの設定（保持） |
 | `config/web-publications.enrolled` | ページエディターの正式公開登録ファイル（キャッシュとして削除しないこと） |
 | `state/setup_config.json` | 初期化時のアカウント、動作モード、ログイン状態（削除すると再初期化が必要） |
-| `state/download-workbench/` | ダウンロードワークベンチの一括キューの再開位置とレイアウトフィードバックの状態 |
+| `state/download-workbench/batch_state.json` | ダウンロード画面の設定と保存した入力内容 |
 | `state/gui/`、`state/download_root_marker.txt` | GUI のガイド表示記録、最後に解決したダウンロードルートの絶対パス |
 | `state/{pluginId}/` | プラグインが `RuntimePathProvider` で取得する owner の状態ディレクトリ |
 | `data/pixiv_download.db` | デフォルトの SQLite 主データベース（実行中は `-wal` / `-shm` が伴う場合があるため、バックアップ前に正常終了させること） |

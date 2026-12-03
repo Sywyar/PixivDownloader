@@ -141,6 +141,7 @@ public List<WebRouteContribution> routes() {
 
 1. **声明 `DownloadTypeDescriptor`**：在 `PixivFeaturePlugin.downloadTypes()` 中返回 descriptor（`contractVersion = DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION`、全局唯一 `type`、i18n 键、图标与颜色 token、同源行为模块 `moduleUrl`、支持的取得模式 `single-import` / `user` / `series` / `search` / `quick`、`cancelSupported`、筛选与设置白名单）。
 2. **实现前端行为模块**：在 `moduleUrl` 中调用 `PixivBatch.queueTypes.registerModule(initializer)`，实现 `process(item, context)`（必填，通过 `context.updateItem(patch)` 更新状态，使用 `DownloadTasks` 时通过 `context.bindTask(taskId)` 绑定执行 UUID）及已声明的 `import`、`acquisition.*`、`filters`、`settings`。异步回调写回前须检查 `AbortSignal` / `isActive()`，并在 `onCleanup()` 释放资源。
+   工作台负责绘制作品卡片，`acquisition.*` 可以省略 `render`、`cardId`、`gridCardId` 和 `innerCardHtml`。如果插件也支持要求这些钩子的旧版工作台，请保留相应实现。
 3. **后端解析可信身份**：Controller 注入父上下文提供的 `RequestOwnerIdentityResolver` 解析当前请求身份（严禁信任请求体或参数自报的 owner UUID），并在文件耐久落盘且记录提交后才标记完成。
 4. **实现 `QueueOperations` 与真实排空（Quiesce / Drain）**：`workKey` 为不透明字符串（由宿主通过 `POST /api/download/queue/{queueType}/cancel` 的 JSON 请求体传递）。凡有异步或后台任务的队列，必须覆写 `prepareQuiesce` 停止新接纳并返回正代际的真实 `QueueDrain`，待在途任务归零后完成 drain。
 5. **UI 槽位与计划任务能力（可选）**：通过 `uiSlots()` 贡献 `WebUiSlotContribution`（使用宿主 `PixivVue.mountUiSlot`，不打包 Vue runtime）；通过 `scheduledSourceDescriptors()` 及子上下文 `ScheduledSourceExecutor` / `ScheduledWorkExecutor` Bean 贡献计划任务支持（宿主负责调度、锁、凭据与水位线提交）。当来源执行器需在翻页或切换作品类别前等待本批完成时，可调用 `context.workSink().drain()`，返回后再通过 `context.isPending(key)` 检查当前页是否仍有待重试作品。

@@ -374,7 +374,6 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 | `core:updates.download` | 下载程序更新 | POST `/api/admin/update/download` |
 | `core:updates.install` | 安装程序更新 | POST `/api/admin/update/install` |
 | `core:updates.read` | 检查程序更新与下载进度 | GET `/api/admin/update/check`; GET `/api/admin/update/download/progress`; GET `/api/admin/update/last` |
-| `download-workbench:page.write` | 切换下载工作台页面 | POST `/api/batch/page` |
 | `download-workbench:pixiv.read` | 查询 Pixiv 在线数据 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 读取共享下载预设 | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 修改共享下载预设 | PUT `/api/batch/profiles` |

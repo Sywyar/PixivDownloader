@@ -8,7 +8,7 @@
 
 - **触发原则**：AI、翻译、TTS、推送、邮件、验证码和 Douyin 仅在启用且被调用时联网；管理员或程序密钥调用 HTTP API（数据回填、来源发现、下载与后台批次、AI/邮件/推送测试、FFmpeg 安装、更新检查与下载）同样按需触发对应插件请求（测试参数仅当次有效，HTTP 批次可在客户端断开后继续执行，停止任务或停用功能即停止后续请求）。`notification` 插件启用后在后台定期拉取签名公告索引；启用在线更新与自动检查时，宿主在启动就绪后检查 GitHub Releases；桌面与无头服务在就绪后按需后台回填缺失的已登记作品元数据。
 - **插件市场**：`plugin-catalog.enabled`、官方仓库与社区仓库默认开启，但应用启动本身不拉取远程清单；仅在管理员页面检查插件更新、打开/刷新市场、预览仓库、安装插件或手动刷新撤销信息时请求对应仓库。
-- **PostHog 调查**：布局调查（`download-workbench`）与多人模式调查（`multi-mode-decision-survey`）的公开参数保存在插件源码的 `posthog-config.js`；普通源码与 fork 构建生成的 `release-activation.js` 默认为 `false`，默认不连接 PostHog。
+- 打开下载工作台不会向 PostHog 发送调查请求。
 - **出站代理路由与重试边界**：
   - Pixiv、在线更新、FFmpeg 自动下载、官方/社区插件仓库、服务端验证码校验与公告同步沿用宿主或任务级代理设置。
   - AI、翻译、TTS 和 Douyin 支持功能级或任务级的直连 / 代理选择；`direct-strict` 自定义插件仓库强制直连。
@@ -122,7 +122,7 @@ AI 插件使用 OpenAI 兼容协议：连接测试、小说翻译和多角色分
   - 已安装插件更新检查结果缓存 5 分钟（部分失败缓存 30 秒）；兼容旧版回退查询单插件最多读取 10 页、共享 10 秒预算。关闭 `plugin-catalog.enabled` 或对应仓库开关即可停用。
 - **FFmpeg 自动安装**：桌面状态页下载或 Windows 安装器勾选 FFmpeg 任务时，请求 `https://github.com/Sywyar/PixivDownloader-Remote-Content/releases/download/ffmpeg-stable/ffmpeg-release.json`、`.sig` 及对应平台 `ffmpeg-*.zip`，校验官方 Ed25519 签名、大小与 SHA-256 后解压（桌面端走宿主代理，Windows 安装器优先使用当前用户系统 HTTP/HTTPS 代理）。
 - **油猴脚本更新**：从仓库安装的独立脚本由 Tampermonkey 访问 `https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/*.user.js`；从后端安装的脚本指向该后端 `/api/scripts/*.user.js`。
-- **官方 PostHog 调查插件**：仅在官方发行构建激活（`release-activation.js` 为 `true`）且管理员打开含有效调查的站内信或触发下载页布局调查时，浏览器才直接访问 `https://layout-survey.sywyar.top` 与 `https://us.posthog.com`（仅发送派生的调查作用域匿名标识与答卷，不发送安装 UUID、账号、Cookie 或路径；停用 `posthog` 插件即关闭）。
+- 管理员打开已启用插件提供的调查后，浏览器可连接该插件配置的 HTTPS 服务。PostHog 适配器会核对插件声明的允许来源。
 - **PostgreSQL 数据库插件**：通过 JDBC 连接管理员配置的 `database.jdbc-url`（默认端口 5432，连接预检超时 10 秒），发送数据库认证材料、业务与私库数据；直连目标服务器，不经过 HTTP 代理。详见[配置参考](/zh-cn/configuration#主数据库与引擎切换)。
 - **无固定外部公网目标的插件**：`gallery`、`gallery-tools`、`gui-compose`、`gui-swing`、`page-editor`（内置本地 GrapesJS 与 CodeMirror，关闭 CDN 与遥测）本身只访问当前实例同源 API，不发起固定第三方公网请求。
 - **`captcha` 操作验证码插件**：

@@ -4,7 +4,7 @@ This tutorial covers fetching and downloading one Pixiv work, then confirming it
 
 ## 1. Open the download workbench
 
-Open `http://localhost:6999/pixiv-batch.html` in your browser, or click Batch download on the desktop GUI's Status page, and sign in as the administrator. A new environment opens the new layout, `pixiv-batch-alt.html`, by default. You can switch between the new and old layouts at the top of the page; the preference is saved automatically.
+Open `http://localhost:6999/pixiv-batch.html` in your browser, or click Batch download on the desktop GUI's Status page, and sign in as the administrator. The address opens the download workbench at `pixiv-batch-alt.html`.
 
 The first administrator login starts an onboarding guide across pages. It introduces your display name, the Pixiv connectivity check, cookies and userscripts, queuing a single work for download, and browsing the gallery. The name you enter is used on the gallery sidebar card and in greetings in system notification emails; leaving it blank displays Administrator by default. You can skip the guide at any time or reopen it through Usage guide at the bottom right of the page.
 

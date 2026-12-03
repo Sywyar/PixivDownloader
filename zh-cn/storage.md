@@ -27,7 +27,7 @@ PixivDownloader 将下载作品、宿主运行期文件与外置插件包分目�
 | `config/image_classifier.properties` | 保留的旧版图片分类配置 |
 | `config/web-publications.enrolled` | 页面编辑器正式发布登记文件（不可当作缓存清理） |
 | `state/setup_config.json` | 首次初始化账号、运行模式与登录状态（删除会导致需要重新初始化） |
-| `state/download-workbench/` | 下载工作台批量队列断点与布局反馈状态 |
+| `state/download-workbench/batch_state.json` | 下载工作台偏好和已保存的输入 |
 | `state/gui/`、`state/download_root_marker.txt` | GUI 引导标记、上次解析的下载根绝对路径 |
 | `state/{pluginId}/` | 插件通过 `RuntimePathProvider` 取得的 owner 状态目录 |
 | `data/pixiv_download.db` | 默认 SQLite 主库（运行期可能伴随 `-wal` / `-shm`，备份前须正常停止程序） |

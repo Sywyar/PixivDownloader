@@ -374,7 +374,6 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 | `core:updates.download` | 앱 업데이트 다운로드 | POST `/api/admin/update/download` |
 | `core:updates.install` | 앱 업데이트 설치 | POST `/api/admin/update/install` |
 | `core:updates.read` | 앱 업데이트 및 다운로드 진행 상황 확인 | GET `/api/admin/update/check`; GET `/api/admin/update/download/progress`; GET `/api/admin/update/last` |
-| `download-workbench:page.write` | 다운로드 작업대 페이지 전환 | POST `/api/batch/page` |
 | `download-workbench:pixiv.read` | Pixiv 온라인 데이터 조회 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 공유 다운로드 프리셋 읽기 | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 공유 다운로드 프리셋 수정 | PUT `/api/batch/profiles` |

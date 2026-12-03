@@ -27,7 +27,7 @@ Work metadata and per-page media records are stored centrally in the selected da
 | `config/image_classifier.properties` | Retained settings for the retired image classifier |
 | `config/web-publications.enrolled` | Page editor live-publication enrollment file; do not remove it as cache |
 | `state/setup_config.json` | First-time account initialization, operating mode and login state; deleting it requires initialization again |
-| `state/download-workbench/` | Download workbench batch-queue checkpoints and layout-feedback state |
+| `state/download-workbench/batch_state.json` | Download workbench preferences and saved inputs |
 | `state/gui/`, `state/download_root_marker.txt` | GUI onboarding markers and the last resolved absolute download-root path |
 | `state/{pluginId}/` | Owner state directory obtained by a plugin through `RuntimePathProvider` |
 | `data/pixiv_download.db` | Default SQLite main database; runtime may also create `-wal` / `-shm`, so stop the app normally before backing up |

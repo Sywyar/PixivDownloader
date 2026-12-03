@@ -27,7 +27,7 @@ PixivDownloader는 다운로드 작품, 호스트 실행 파일과 외부 플러
 | `config/image_classifier.properties` | 지원이 종료된 이미지 분류 도구의 기존 설정 |
 | `config/web-publications.enrolled` | 페이지 편집기의 정식 게시 등록 파일. 캐시로 취급하여 삭제하면 안 됨 |
 | `state/setup_config.json` | 초기 관리자 계정, 실행 모드와 로그인 상태. 삭제하면 다시 초기화해야 함 |
-| `state/download-workbench/` | 다운로드 작업 화면의 일괄 대기열 체크포인트와 레이아웃 피드백 상태 |
+| `state/download-workbench/batch_state.json` | 다운로드 작업대 설정 및 저장한 입력값 |
 | `state/gui/`, `state/download_root_marker.txt` | GUI 안내 표시, 마지막으로 해석한 다운로드 루트 절대 경로 |
 | `state/{pluginId}/` | 플러그인이 `RuntimePathProvider`로 얻는 owner 상태 폴더 |
 | `data/pixiv_download.db` | 기본 SQLite 주 DB. 실행 중 `-wal` / `-shm`이 동반될 수 있으므로 백업 전 정상 종료 필요 |
