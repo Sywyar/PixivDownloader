@@ -351,11 +351,14 @@ jobs:
           fi
 
           cat > RELEASE_BODY.md <<'EOF'
-          > [!IMPORTANT]
-          > 我们正在收集多人模式的实际使用情况，用于决定后续维护方向。如果您正在使用或计划使用多人模式，请在「下载页」打开「站内信」，进入「多人模式去留调查」填写问卷。您的反馈将帮助我们了解真实需求。
-
-          > [!NOTE]
-          > 自v1.14.0 版本起，桌面Gui图形界面默认为Compose界面，如需切换回旧版桌面界面，请在「设置」->「界面」->「桌面界面」中切换到 「Swing 图形界面」并跟随指引完全重启应用。
+          > [!WARNING]
+          > 由于主仓库即使在浅克隆的情况下也过大，易造成npx skills超时，现将Agent skill 的安装地址更换到gh-pages中。此前用 `npx skills add Sywyar/PixivDownloader` 安装过的用户，请重新执行一次下面的命令，之后才会从新地址更新：
+          >
+          > ```bash
+          > npx skills add https://sywyar.github.io/PixivDownloader --skill pixivdownloader -g
+          > ```
+          >
+          > 新地址不再克隆整个源码仓库。skill 不会自动更新，需要新版本时请运行 `npx skills update -g`，本地对 skill 文件的修改会被覆盖。
 
           EOF
           cat CHANGELOG_EXCERPT.md >> RELEASE_BODY.md
