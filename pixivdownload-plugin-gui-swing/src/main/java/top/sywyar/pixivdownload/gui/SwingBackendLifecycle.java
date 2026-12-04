@@ -17,6 +17,9 @@ public final class SwingBackendLifecycle {
 
     public static DesktopUiHost.BackendSnapshot snapshot() { return SwingHost.host().backendSnapshot(); }
     public static DesktopUiHost.BackendState state() { return snapshot().state(); }
+    public static boolean inStartupTransactions() {
+        return "startup".equals(SwingHost.host().maintenanceSnapshot().trigger());
+    }
     public static boolean startAsync() { return startAsync(null); }
     public static boolean startAsync(Runnable afterStart) { return SwingHost.host().startBackend(onEdt(afterStart)); }
     public static boolean stopAsync(Runnable afterStop, java.util.function.Consumer<Throwable> onFailure) {

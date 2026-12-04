@@ -398,8 +398,10 @@ public class NovelDownloadService implements NovelDownloader {
                         plan.names().maxLength());
 
                 novelDatabase.saveFileBaseName(novelId, baseName);
-                novelDatabase.clearNovelTags(novelId);
-                if (other.getTags() != null) novelDatabase.saveNovelTags(novelId, other.getTags());
+                if (other.getTags() != null) {
+                    novelDatabase.clearNovelTags(novelId);
+                    novelDatabase.saveNovelTags(novelId, other.getTags());
+                }
                 novelDatabase.clearNovelImages(novelId);
                 embeddedExts.forEach((id, imageExt) -> novelDatabase.saveNovelImage(novelId, id, imageExt));
                 ensureNotCancelled(status);

@@ -341,6 +341,7 @@ class NovelDownloadServiceTest {
 
         assertThat(ok).isTrue();
         verify(workMetadataCapture, never()).captureForwarded(any(), anyLong(), any());
+        verify(novelDatabase, never()).clearNovelTags(102L);
     }
 
     @Test

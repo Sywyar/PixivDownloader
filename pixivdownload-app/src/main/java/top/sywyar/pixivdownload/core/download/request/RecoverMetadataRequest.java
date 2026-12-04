@@ -30,7 +30,7 @@ public class RecoverMetadataRequest {
     @AssertTrue(message = "{error.request.body.invalid}")
     public boolean isMetadataProvided() {
         return StringUtils.hasText(title) || authorId != null || xRestrict != null
-                || isAi != null || StringUtils.hasText(description)
+                || isAi != null || description != null
                 || pageCount != null && pageCount > 0;
     }
 

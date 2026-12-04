@@ -9,11 +9,13 @@ import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DisplayName("作品回填 Pixiv 响应映射")
@@ -58,6 +60,16 @@ class ArtworksBackFillPixivClientTest {
     void incompleteLocalSeriesRemainsUnknown(String body) throws Exception {
         assertFalse(ArtworksBackFillPixivClient.parsePayload(JsonMapper.builderWithJackson2Defaults().build().readTree(body), 1L, false).seriesKnown);
         assertTrue(ArtworksBackFillPixivClient.parsePayload(JsonMapper.builderWithJackson2Defaults().build().readTree("{\"seriesNavData\":null}"), 1L, false).seriesKnown);
+    }
+
+    @Test
+    void onlyExplicitEmptyTagArraysConfirmAbsence() throws Exception {
+        for (String body : List.of("{}", "{\"tags\":null}", "{\"tags\":[{}]}")) {
+            assertNull(ArtworksBackFillPixivClient.parsePayload(mapper.readTree(body), 1L, false).tags);
+        }
+        assertEquals(List.of(), ArtworksBackFillPixivClient.parsePayload(mapper.readTree("{\"tags\":[]}"), 1L, false).tags);
+        assertEquals(List.of(new ArtworksBackFillPixivClient.TagEntry("story", null), new ArtworksBackFillPixivClient.TagEntry("novel", null)),
+                ArtworksBackFillPixivClient.parsePayload(mapper.readTree("{\"tags\":[\"story\",{\"name\":\"novel\"}]}"), 1L, false).tags);
     }
 
     private final ObjectMapper mapper = JsonMapper.builderWithJackson2Defaults().build();

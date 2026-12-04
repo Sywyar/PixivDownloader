@@ -22,6 +22,16 @@ class NovelDownloadHttpProjectionContractTest {
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void detailResponsePreservesMissingAndEmptyDescription() throws Exception {
+        var body = objectMapper.createObjectNode();
+        assertThat(NovelPixivResponseMapper.novelMeta(42L, body, "test").description()).isNull();
+        body.put("description", 42);
+        assertThat(NovelPixivResponseMapper.novelMeta(42L, body, "test").description()).isNull();
+        body.put("description", "");
+        assertThat(NovelPixivResponseMapper.novelMeta(42L, body, "test").description()).isEmpty();
+    }
+
+    @Test
     @DisplayName("小说下载请求应保持年龄分级与标签的 camelCase wire 结构")
     void downloadRequestBindsCamelCaseXRestrict() throws Exception {
         NovelDownloadRequest request = objectMapper.readValue("""

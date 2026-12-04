@@ -70,6 +70,7 @@ class PathPrefixSymbolicRootTest {
 
     private void createPathColumnTables() {
         try (var conn = dataSource.getConnection(); var st = conn.createStatement()) {
+            st.execute("CREATE TABLE file_operation_entries(entry_id TEXT PRIMARY KEY, target_path TEXT)");
             st.execute("CREATE TABLE artwork_image_hashes(artwork_id INTEGER, page INTEGER)");
             for (var table : PATH_COLUMNS.all()) {
                 st.execute("CREATE TABLE " + table.table() + " (" + table.idColumn() + (table.idColumn().equals("reference_id") || table.idColumn().equals("entry_id")

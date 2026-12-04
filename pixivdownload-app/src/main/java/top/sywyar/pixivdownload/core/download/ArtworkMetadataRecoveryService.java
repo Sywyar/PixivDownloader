@@ -76,7 +76,7 @@ public class ArtworkMetadataRecoveryService {
                 pixivDatabase.fillArtworkMetadataIfMissing(artworkId,
                         StringUtils.hasText(meta.getTitle()) ? meta.getTitle() : null,
                         meta.getXRestrict(), meta.getIsAi(), meta.getAuthorId(),
-                        StringUtils.hasText(normalizedDescription) ? normalizedDescription : null);
+                        normalizedDescription);
                 if (existing.authorId() == null || existing.authorId().equals(meta.getAuthorId())) {
                     observeAuthorIfPresent(artworkId, meta);
                 }
@@ -111,7 +111,7 @@ public class ArtworkMetadataRecoveryService {
                     .xRestrict(meta.getXRestrict())
                     .isAi(meta.getIsAi())
                     .authorId(meta.getAuthorId())
-                    .description(normalizedDescription == null ? "" : normalizedDescription)
+                    .description(normalizedDescription)
                     .build();
             boolean registered = directories.recoverArtwork(artworkId, flatDir,
                     () -> pixivDatabase.registerRecoveredArtwork(record, pageExtensions));

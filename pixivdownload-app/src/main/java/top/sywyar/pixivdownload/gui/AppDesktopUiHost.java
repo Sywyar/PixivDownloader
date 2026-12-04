@@ -468,6 +468,8 @@ final class AppDesktopUiHost implements DesktopUiHost {
     }
 
     @Override public MaintenanceSnapshot maintenanceSnapshot() {
+        if (BackendLifecycleManager.inStartupTransactions())
+            return new MaintenanceSnapshot(true, "startup", 1, 1, "path-prefix-repair", 0L, 0, 0);
         var value = MaintenanceStatusHolder.snapshot();
         return new MaintenanceSnapshot(value.active(), value.trigger(), value.index(), value.total(), value.taskName(),
                 value.taskStartedAt(), value.unitsDone(), value.unitsTotal());

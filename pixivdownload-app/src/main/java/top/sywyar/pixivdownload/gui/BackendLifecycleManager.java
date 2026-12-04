@@ -157,7 +157,20 @@ public final class BackendLifecycleManager {
         synchronized (LOCK) { return context == candidate; }
     }
     private static volatile State state = State.STOPPED;
+    private static volatile boolean startupTransactions;
     private static volatile Throwable lastError;
+
+    public static void beginStartupTransactions() {
+        synchronized (LOCK) {
+            if (state == State.STARTING && !shutdownInitiated) {
+                startupTransactions = true;
+                NOTIFICATIONS.publish(new Snapshot(state, lastError));
+            }
+        }
+    }
+
+    static boolean inStartupTransactions() { return startupTransactions; }
+
     private static volatile String[] applicationArgs = new String[0];
     private static volatile Consumer<Throwable> startupFailureHandler = error -> {};
     private static volatile BackendStarter starter = DEFAULT_STARTER;
@@ -658,6 +671,7 @@ public final class BackendLifecycleManager {
     }
 
     private static void updateState(State newState, Throwable error) {
+        startupTransactions = false;
         state = newState;
         lastError = error;
         NOTIFICATIONS.publish(new Snapshot(newState, error));

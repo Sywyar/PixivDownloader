@@ -90,6 +90,14 @@ public class NovelDatabase {
                             Integer pageCount, Boolean isOriginal, String xLanguage,
                             String rawContent, String coverExt) {
         NovelRecord previous = novelMapper.findById(novelId);
+        if (previous != null) {
+            if ((description == null || description.isBlank()) && previous.description() != null)
+                description = previous.description();
+            if (seriesId == null) {
+                seriesId = previous.seriesId();
+                seriesOrder = previous.seriesOrder();
+            }
+        }
         novelMapper.insertOrReplace(novelId, title, pathPrefixCodec.encode(folder),
                 count, extensions, time, xRestrict, isAi, authorId, description,
                 fileName, fileAuthorNameId, seriesId, seriesOrder,

@@ -33,13 +33,13 @@ class HeadlessBackfillStartupTest {
         when(target.displayName()).thenReturn("selected-database");
         var runner = mock(DesktopBackfillRunner.class);
         try (var context = context(application, target, mock(DataSource.class), runner)) {
-            verify(runner, never()).start(any(), any());
+            verify(runner, never()).checkAtStartup(any());
             context.publishEvent(ready(new SpringApplication(), context));
-            verify(runner, never()).start(any(), any());
+            verify(runner, never()).checkAtStartup(any());
             context.publishEvent(ready(application, context));
             context.publishEvent(ready(application, context));
             var options = org.mockito.ArgumentCaptor.forClass(ArtworksBackFill.Options.class);
-            verify(runner, times(1)).start(options.capture(), any());
+            verify(runner, times(1)).checkAtStartup(options.capture());
             var value = options.getValue();
             assertSame(target, value.target());
             assertEquals("selected-database", value.dbPath());
@@ -63,7 +63,7 @@ class HeadlessBackfillStartupTest {
         var runner = mock(DesktopBackfillRunner.class);
         try (var context = context(application, target, new UnavailableDataSource(), runner)) {
             assertDoesNotThrow(() -> context.publishEvent(ready(application, context)));
-            verify(runner, never()).start(any(), any());
+            verify(runner, never()).checkAtStartup(any());
         }
     }
 
@@ -75,11 +75,11 @@ class HeadlessBackfillStartupTest {
         when(target.available()).thenReturn(true);
         when(target.displayName()).thenReturn("fixture");
         var runner = mock(DesktopBackfillRunner.class);
-        when(runner.start(any(), any())).thenThrow(new IllegalStateException("BACKFILL_BUSY"));
+        doThrow(new IllegalStateException("BACKFILL_BUSY")).when(runner).checkAtStartup(any());
         try (var context = context(application, target, mock(DataSource.class), runner)) {
             assertDoesNotThrow(() -> context.publishEvent(ready(application, context)));
             assertDoesNotThrow(() -> context.publishEvent(ready(application, context)));
-            verify(runner, times(1)).start(any(), any());
+            verify(runner, times(1)).checkAtStartup(any());
             assertTrue(context.isActive());
         }
     }

@@ -57,6 +57,7 @@ public final class NovelSchemaContribution {
                                 column("upload_time", "INTEGER", false, null, 0),
                                 column("source_upload_time", "INTEGER", false, null, 0),
                                 column("time_projection_version", "INTEGER", true, "0", 0),
+                                column("tags_known_empty", "INTEGER", true, "0", 0),
                                 column("create_time", "INTEGER", false, null, 0),
                                 column("update_time", "INTEGER", false, null, 0),
                                 column("reupload_time", "INTEGER", false, null, 0),

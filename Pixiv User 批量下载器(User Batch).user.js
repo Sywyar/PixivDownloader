@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pixiv User 批量下载器
 // @namespace    http://tampermonkey.net/
-// @version      2.2.2
+// @version      2.2.3
 // @updateURL    https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20User%20%E6%89%B9%E9%87%8F%E4%B8%8B%E8%BD%BD%E5%99%A8(User%20Batch).user.js
 // @downloadURL  https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20User%20%E6%89%B9%E9%87%8F%E4%B8%8B%E8%BD%BD%E5%99%A8(User%20Batch).user.js
 // @description  适配 Pixiv 用户页面，自动获取所有作品 ID，对接本地 Java 后端。
@@ -2651,7 +2651,7 @@
             bookmarkCount: body && body.bookmarkCount != null ? Number(body.bookmarkCount) : -1,
             authorId: _pn_parsePositiveLong(body && body.userId),
             authorName: String((body && body.userName) || ''),
-            description: String((body && body.description) || ''),
+            description: typeof body?.description === 'string' ? body.description : null,
             tags: _pn_extractTags(body),
             seriesId: hasSeries ? Number(nav.seriesId) : null,
             seriesOrder: hasSeries ? Number(nav.order || 0) : null,
@@ -3051,7 +3051,7 @@
                 isAi: !!isAi,
                 delayMs: delayMs || 0,
                 bookmark: false,
-                description: description || null,
+                description: description ?? null,
                 tags: Array.isArray(tags) && tags.length ? tags : null
             };
             if (seriesInfo && seriesInfo.seriesId) {
@@ -4258,7 +4258,7 @@
 
                 const xRestrict = Number(meta?.xRestrict ?? meta?.xrestrict ?? 0);
                 const isAi = Number(meta?.aiType ?? 0) >= 2;
-                const description = meta?.description || '';
+                const description = meta?.description ?? null;
                 const tagsArr = meta && meta.tags && Array.isArray(meta.tags.tags) ? meta.tags.tags : [];
                 const tags = tagsArr
                     .filter(t => t && t.tag)

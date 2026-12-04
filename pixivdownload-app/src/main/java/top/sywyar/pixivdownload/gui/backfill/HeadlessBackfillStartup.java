@@ -39,7 +39,7 @@ public final class HeadlessBackfillStartup implements ApplicationListener<Applic
             var options = new ArtworksBackFill.Options(target.displayName(), proxy.getHost(), proxy.getPort(),
                     proxy.isEnabled(), defaults.delayMs(), defaults.limit(), false, target)
                     .withSources(download.getRootFolder(), false).forStartup();
-            context.getBean(DesktopBackfillRunner.class).start(options, value -> {});
+            context.getBean(DesktopBackfillRunner.class).checkAtStartup(options);
         } catch (Exception failure) {
             LOG.warn(MessageBundles.getForLog("gui.launcher.log.startup.backfill.failed"), failure);
         }
