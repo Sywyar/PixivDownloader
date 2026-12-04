@@ -419,6 +419,13 @@ async function main() {
         ok('6b: 点击按作品行转交操作', record.rowActs.length === 1 && record.rowActs[0][0] === 'retry' && record.rowActs[0][1] === 'w1');
         ok('6b: 行状态图标与色调来自共享口径', renderNodes(api.__test.listComponent())
             .some(n => /ab-queue-state/.test(n.props?.class || '') && n.props['data-tone'] === 'danger'));
+        failed.status = failed.rawStatus = 'paused';
+        failed.failureCode = 'batch.discovery-incomplete';
+        api.syncList(); api.flush();
+        ok('6b: 未派发作品可以继续', actionsOf().join() === 'resume,cancel,delete');
+        failed.failureCode = 'DOWNLOAD_PATH_ACTION_REQUIRED';
+        api.syncList(); api.flush();
+        ok('6b: 路径冲突才要求确认路径', actionsOf().join() === 'resolve,cancel,delete');
     }
 
     /* ===== 7) 计划任务详情岛：ensure → 异步挂载 → active → reactive 同步，连续同步不整块重建 ===== */

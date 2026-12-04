@@ -215,7 +215,6 @@
         if (context.manualPacket) {
             delete download.concurrent;
             delete download.intervalMs;
-            download.skipHistory = !!state.settings.skipHistory;
             if (sourceType === SOURCE.SEARCH) {
                 selected.source.mode = ['r18', 'r18g', 'r18plus'].includes(filters.content) ? 'r18' : filters.content;
             }
@@ -367,6 +366,7 @@
             pageDelayMs: download.pageDelayMs ?? null,
             imageDelayUnit: 'ms',
             verifyHistoryFiles: !!download.verifyFiles,
+            skipHistory: download.skipHistory,
             redownloadDeleted: !!download.redownloadDeleted,
             novelFormat: download.novelFormat,
             mergeNovelSeries: !!download.novelMerge,

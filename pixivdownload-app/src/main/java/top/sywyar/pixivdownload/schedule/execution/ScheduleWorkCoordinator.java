@@ -224,7 +224,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                 pending.remove(work.key());
                 continue;
             }
-            discover(work);
+            if (!discover(work)) continue;
             if (row.attempts() >= pendingMaxAttempts && !hasUserAction(work.key(), row.reasonCode())) {
                 seen.add(work.key());
                 runQueue.mark(work.key(),
@@ -254,7 +254,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                 ? submitted
                 : persistenceCodec.fromPendingWork(pendingRow);
         validateSubmittedWork(work);
-        discover(work);
+        if (!discover(work) || runQueue.workCancelled(work.key())) return;
         if (pendingRow != null && pendingRow.attempts() >= pendingMaxAttempts
                 && !hasUserAction(work.key(), pendingRow.reasonCode())) {
             seen.add(work.key());
@@ -278,12 +278,12 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                     "schedule.work.type-unplanned");
         }
         if (!seen.add(work.key())) return;
-        discover(work);
         if (result.outcome() == ScheduledWorkResult.Outcome.COMPLETED) {
             throw new ScheduledExecutionException(
                     ScheduledFailure.Category.INTERNAL,
                     "schedule.work.local-completed-forbidden");
         }
+        if (!discover(work) || runQueue.workCancelled(work.key())) return;
         store.deletePendingWork(taskId, work.key().workType(), work.key().id());
         pending.remove(work.key());
         markResult(work, result);
@@ -313,9 +313,15 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         Integer previousTypeCount = inFlightByType.get(workType);
         Integer nextTypeCount = previousTypeCount + 1;
         MutableStatistics typeStatistics = statistics.get(workType);
-        ScheduleWorkAdmission.Permit concurrencyPermit =
-                concurrencyLimiter.acquire(
-                        taskId, workType, maxInFlightByType.get(workType), cancellation);
+        ScheduleWorkAdmission.Permit concurrencyPermit;
+        try {
+            concurrencyPermit = concurrencyLimiter.acquire(taskId, workType, maxInFlightByType.get(workType),
+                    () -> cancellation.isCancellationRequested() || runQueue.workCancelled(work.key()));
+        } catch (ScheduledExecutionException failure) {
+            if (failure.category() == ScheduledFailure.Category.CANCELLED && runQueue.workCancelled(work.key())
+                    && !cancellation.isCancellationRequested()) return;
+            throw failure;
+        }
         TrackedWorkFuture future = null;
         boolean registered = false;
         typeStatistics.attempted++;
@@ -619,14 +625,20 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledWork work = completion.work();
         String workType = work.key().workType();
         MutableStatistics typeStatistics = statistics.get(workType);
-        if (runQueue.workCancelled(work.key())
-                && completion.failure() != null && (completion.failure().category() == ScheduledFailure.Category.CANCELLED
+        if (completion.failure() != null && (completion.failure().category() == ScheduledFailure.Category.CANCELLED
                 || completion.failure().category() == ScheduledFailure.Category.RETRYABLE_NETWORK)) {
-            store.deletePendingWork(taskId, workType, work.key().id());
-            pending.remove(work.key());
-            typeStatistics.skipped++;
-            runQueue.mark(work.key(), ScheduleRunQueue.STATUS_CANCELLED, "batch.work.cancelled");
-            return;
+            if (runQueue.workCancelled(work.key())) {
+                store.deletePendingWork(taskId, workType, work.key().id());
+                pending.remove(work.key());
+                typeStatistics.skipped++;
+                runQueue.mark(work.key(), ScheduleRunQueue.STATUS_CANCELLED, "batch.work.cancelled");
+                return;
+            }
+            if (top.sywyar.pixivdownload.core.download.ManualPacketExecution.active() && cancellation.isCancellationRequested()) {
+                // 下载包收尾会保存未完成作品；用户中断不消费该作品的重试次数。
+                setTerminalFailure(ScheduledExecutionException.cancelled());
+                return;
+            }
         }
         if (completion.result() != null) {
             store.deletePendingWork(taskId, work.key().workType(), work.key().id());
@@ -707,11 +719,11 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         }
     }
 
-    private void discover(ScheduledWork work) {
-        runQueue.discovered(
+    private boolean discover(ScheduledWork work) {
+        return concurrencyLimiter.discover(taskId, work.key(), () -> runQueue.discovered(
                 work,
                 executorOwners.get(work.key().workType()),
-                executorPublicationIds.get(work.key().workType()));
+                executorPublicationIds.get(work.key().workType())));
     }
 
     private void markResult(ScheduledWork work, ScheduledWorkResult result) {

@@ -88,6 +88,10 @@
     margin-bottom: 0;
 }
 
+.ab-dock-status[data-tone="info"] {
+    color: var(--brand-strong);
+}
+
 .ab-dock-status[data-tone="success"] {
     color: var(--ok);
 }

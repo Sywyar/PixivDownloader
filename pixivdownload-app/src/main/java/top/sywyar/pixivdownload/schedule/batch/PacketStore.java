@@ -97,27 +97,29 @@ public class PacketStore {
             return new SavedReceipt(UUID.fromString((String)r.get("packet_id")), ((Number)r.get("added")).intValue());
         }).findFirst().orElse(null));
     }
-    void duplicateReceipt(Submission request, UUID packet) {
-        if (request != null) saveAdmission(packet, request, 0, null, session -> null);
+    void duplicateReceipt(Submission request, UUID packet, java.util.Set<UUID> replaced) {
+        if (request != null || !replaced.isEmpty()) saveAdmission(packet, request, 0, null, replaced, session -> null);
     }
 
-    long create(Header header, String definition, top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskPresentation presentation, PacketSelection selection, Submission request) {
+    long create(Header header, String definition, top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskPresentation presentation,
+                PacketSelection selection, Submission request, java.util.Set<UUID> replaced) {
         int added = selection == null ? 1 : selection.items.size();
-        return saveAdmission(header.id(), request, added, selection, session -> session.insertGenerated(PACKETS,
+        return saveAdmission(header.id(), request, added, selection, replaced, session -> session.insertGenerated(PACKETS,
                 Map.of("packet_id", header.id().toString(), "definition_json", definition,
                         "presentation_json", json.writeValueAsString(presentation), "state_json", json.writeValueAsString(header)), "position"));
     }
 
     void append(Header header, String definition, PacketSelection added, Submission request) {
-        saveAdmission(header.id(), request, added.items.size(), added, session -> session.update(PACKETS,
+        saveAdmission(header.id(), request, added.items.size(), added, java.util.Set.of(), session -> session.update(PACKETS,
                 Map.of("definition_json", value(definition), "state_json", value(json.writeValueAsString(header))),
                 eq(PACKETS, "packet_id", header.id().toString())));
     }
 
     private <T> T saveAdmission(UUID packet, Submission request, int added, PacketSelection selection,
-                                DatabaseSession.Work<T> savePacket) {
+                                java.util.Set<UUID> replaced, DatabaseSession.Work<T> savePacket) {
         String id = packet.toString();
         return database.transaction(session -> {
+            deleteAll(session, replaced);
             if (request != null) {
                 var count = new Query(RECEIPTS, Map.of("n", call(COUNT)), eq(RECEIPTS, "packet_id", id), List.of(), List.of(), 1, 0);
                 if ((Long) session.query(count).getFirst().get("n") >= BatchWorkLedger.MAX_ITEMS) {
@@ -153,16 +155,73 @@ public class PacketStore {
                     boolean selected = table.equals(SELECTION);
                     String field = selected ? "signature" : "status";
                     for (var row : s.query(query(table, match, null, MAX_PACKETS * group.getValue().size(), 0,
-                            "packet_id", "work_id", field))) {
+                            selected ? new String[]{"packet_id", "work_id", "signature", "initial_status"}
+                                    : new String[]{"packet_id", "work_id", field}))) {
                         result.add(new Membership(UUID.fromString((String)row.get("packet_id")),
                                 new ScheduledWorkKey(group.getKey(), (String) row.get("work_id")),
-                                selected ? (String)row.get(field) : null, selected ? null : (String)row.get(field)));
+                                selected ? (String)row.get(field) : null, (String)row.get(selected ? "initial_status" : field)));
                     }
                 }
             }
             return null;
         });
         return result;
+    }
+
+    Map<ScheduledWorkKey, String> initialStatuses(UUID packet) {
+        var where = call(AND, eq(SELECTION, "packet_id", packet.toString()),
+                call(NOT, call(IS_NULL, column(SELECTION, "initial_status"))));
+        var statuses = new java.util.HashMap<ScheduledWorkKey, String>();
+        database.read(s -> s.query(query(SELECTION, where, null, BatchWorkLedger.MAX_ITEMS, 0,
+                "work_type", "work_id", "initial_status"))).forEach(row -> statuses.put(
+                        new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id")), (String) row.get("initial_status")));
+        return statuses;
+    }
+
+    boolean initialStatus(UUID packet, ScheduledWorkKey key, String status) {
+        return database.transaction(s -> s.update(SELECTION, Map.of("initial_status", value(status)),
+                call(AND, eq(SELECTION, "packet_id", packet.toString()), eq(SELECTION, "work_type", key.workType()),
+                        eq(SELECTION, "work_id", key.id())))) > 0;
+    }
+
+    private static Query undiscovered(UUID packet, Map<String, Expression> columns, List<Expression> group,
+                                      List<Query.Order> order, int limit, int offset) {
+        var identity = List.of("packet_id", "work_type", "work_id").stream()
+                .map(field -> call(EQUAL, column(SELECTION, field), column(ITEMS, field))).toArray(Expression[]::new);
+        var status = column(SELECTION, "initial_status");
+        var where = call(AND, eq(SELECTION, "packet_id", packet.toString()), call(IS_NULL, column(ITEMS, "work_id")),
+                call(OR, call(IS_NULL, status), call(NOT_EQUAL, status, value("removed"))));
+        return new Query(new Query.Table(SELECTION), List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS),
+                call(AND, identity))), columns, where, group, null, order, false, limit, offset);
+    }
+
+    record UndiscoveredCounts(int total, long pending, long cancelled) {
+        static final UndiscoveredCounts EMPTY = new UndiscoveredCounts(0, 0, 0);
+    }
+
+    UndiscoveredCounts undiscoveredCounts(UUID packet) {
+        var status = column(SELECTION, "initial_status");
+        var rows = database.read(s -> s.query(undiscovered(packet, Map.of("status", status, "count", call(COUNT)),
+                List.of(status), List.of(), 4, 0)));
+        int total = 0;
+        long pending = 0, cancelled = 0;
+        for (var row : rows) {
+            int count = Math.toIntExact((Long) row.get("count"));
+            total += count;
+            if (row.get("status") == null) pending = count;
+            if ("cancelled".equals(row.get("status"))) cancelled = count;
+        }
+        return new UndiscoveredCounts(total, pending, cancelled);
+    }
+
+    List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit) {
+        var type = column(SELECTION, "work_type");
+        var id = column(SELECTION, "work_id");
+        var query = undiscovered(packet, Map.of("type", type, "id", id, "status", column(SELECTION, "initial_status")),
+                List.of(), List.of(new Query.Order(type, false, false), new Query.Order(id, false, false)), limit, offset);
+        return database.read(s -> s.query(query).stream().map(row -> new ManualBatchService.UndiscoveredWork(
+                new ScheduledWorkKey((String) row.get("type"), (String) row.get("id")),
+                java.util.Objects.requireNonNullElse((String) row.get("status"), "pending"))).toList());
     }
 
     void removeCandidateWork(Header header, ScheduledWorkKey key, String definition) {
@@ -209,12 +268,15 @@ public class PacketStore {
 
     void deleteAll(List<UUID> ids) {
         database.transaction(s -> {
-            for (var id : ids) {
-                for (var table : List.of(RECEIPTS, SELECTION, ITEMS, PACKETS))
-                    s.delete(table, eq(table, "packet_id", id.toString()));
-            }
+            deleteAll(s, ids);
             return null;
         });
+    }
+
+    private static void deleteAll(DatabaseSession session, java.util.Collection<UUID> ids) throws java.sql.SQLException {
+        for (var id : ids)
+            for (var table : List.of(RECEIPTS, SELECTION, ITEMS, PACKETS))
+                session.delete(table, eq(table, "packet_id", id.toString()));
     }
 
     void discover(UUID id, int ordinal, ScheduledWork work, ScheduleRunQueue.Item item) {
@@ -253,13 +315,31 @@ public class PacketStore {
                 key(id, key)));
     }
 
-    void select(UUID id, ScheduledWorkKey key) {
-        database.transaction(s -> s.update(ITEMS, Map.of("selected", value(1L)), key(id, key)));
+    void resolve(UUID id, ScheduleRunQueue.Item item, ScheduledPendingWork decision) {
+        var ready = new ScheduleRunQueue.Item(item.key(), item.presentation(), item.workExecutorOwner(),
+                item.workExecutorPublicationId(), item.result(), item.status(), null);
+        database.transaction(s -> s.update(ITEMS, Map.of("pending_json", value(json.writeValueAsString(decision)),
+                "item_json", value(json.writeValueAsString(ready))), key(id, item.key())));
     }
 
-    void clearSelection(UUID id) {
-        database.transaction(s -> s.update(ITEMS, Map.of("selected", value(0L)),
-                call(AND, eq(ITEMS, "packet_id", id.toString()), eq(ITEMS, "selected", 1L))));
+    void queueReplay(Header header, List<ScheduledPendingWork> retries, ScheduleRunQueue.Item selected, boolean clearSelection) {
+        database.transaction(s -> {
+            UUID id = header.id();
+            if (selected != null && clearSelection) s.update(ITEMS, Map.of("selected", value(0L)),
+                    call(AND, eq(ITEMS, "packet_id", id.toString()), eq(ITEMS, "selected", 1L)));
+            for (var row : retries) {
+                var changes = new LinkedHashMap<String, Expression>();
+                changes.put("pending_json", value(json.writeValueAsString(row)));
+                if (selected != null) {
+                    changes.put("selected", value(1L));
+                    changes.put("item_json", value(json.writeValueAsString(selected)));
+                    changes.put("status", value(selected.status()));
+                }
+                s.update(ITEMS, changes, key(id, new ScheduledWorkKey(row.workType(), row.workId())));
+            }
+            return s.update(PACKETS, Map.of("state_json", value(json.writeValueAsString(header))),
+                    eq(PACKETS, "packet_id", id.toString()));
+        });
     }
 
     List<WorkRow> works(UUID id, int offset, int limit) {
@@ -270,10 +350,32 @@ public class PacketStore {
                 ScheduledPendingWork.class), (Long) row.get("selected") != 0)).toList());
     }
 
-    List<ScheduleRunQueue.Item> items(UUID id, int offset, int limit) {
-        return database.read(s -> s.query(query(ITEMS, call(AND, eq(ITEMS, "packet_id", id.toString()),
-                call(NOT_EQUAL, column(ITEMS, "status"), value("removed"))), "ordinal", limit, offset,
-                "item_json", "status")).stream().map(this::item).toList());
+    List<ScheduledWorkKey> replayKeys(UUID id, int offset, int limit) {
+        var where = call(AND, eq(ITEMS, "packet_id", id.toString()),
+                call(IN, column(ITEMS, "status"), value("pending"), value("failed"), value("paused"), value("held")));
+        return database.read(s -> s.query(query(ITEMS, where, "ordinal", limit, offset, "work_type", "work_id")).stream()
+                .map(row -> new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id"))).toList());
+    }
+
+    private static Expression finished() {
+        return call(IN, column(ITEMS, "status"), value(ScheduleRunQueue.STATUS_DOWNLOADED),
+                value(ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED), value(ScheduleRunQueue.STATUS_SKIPPED_FILTER));
+    }
+
+    ScheduleRunQueue.Item firstActive(UUID id) {
+        var where = call(AND, eq(ITEMS, "packet_id", id.toString()), call(IN, column(ITEMS, "status"),
+                value("running"), value("pausing"), value("cancelling")));
+        return database.read(s -> s.query(query(ITEMS, where, "ordinal", 1, 0, "status", "item_json")).stream()
+                .findFirst().map(this::item).orElse(null));
+    }
+
+    List<ScheduleRunQueue.Item> items(UUID id, int offset, int limit, boolean finishedLast) {
+        var ordinal = new Query.Order(column(ITEMS, "ordinal"), false, false);
+        var status = column(ITEMS, "status");
+        var page = new Query(ITEMS, Map.of("item_json", column(ITEMS, "item_json"), "status", status),
+                call(AND, eq(ITEMS, "packet_id", id.toString()), call(NOT_EQUAL, status, value("removed"))), List.of(),
+                finishedLast ? List.of(new Query.Order(finished(), false, false), ordinal) : List.of(ordinal), limit, offset);
+        return database.read(s -> s.query(page).stream().map(this::item).toList());
     }
 
     private ScheduleRunQueue.Item item(Map<String, Object> row) {

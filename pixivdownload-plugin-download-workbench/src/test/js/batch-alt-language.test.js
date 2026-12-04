@@ -160,6 +160,9 @@ test(('新版') + '后端队列终态按当前语言重绘并保留原始机器�
 
     c.load('../pixiv-batch/packet-queue.js');
     c.load('alt-queue-model.js');
+    c.load('alt-schedule.js');
+    c.load('alt-schedule-actions.js');
+    c.altQueueTypes = () => c.PixivBatch.queueTypes;
     Object.assign(c, {renderQueue: rendered, updateButtonsState() {}, updateStats() {}, refreshCurrentCard() {}});
     c.client = client('zh-CN'); c.run('pageI18n=client');
     c.PixivBatch.packets.open();
@@ -178,7 +181,8 @@ test(('新版') + '后端队列终态按当前语言重绘并保留原始机器�
             assert.ok(message(rows[0]).includes(c.bt('queue.outcome.collection.exists')));
             assert.equal(message(rows[1]), c.bt('schedule.queue.status.skipped-filter'));
             assert.equal(message(rows[2]), c.bt('queue.stage.cancelled'));
-            assert.equal(message(rows[3]), 'provider.unavailable');
+            assert.equal(message(rows[3]), c.bt('queue.status.failed'));
+            assert.equal(rows[3].failureCode, 'provider.unavailable');
         }
     } finally { c.PixivBatch.packets.close(); }
 });

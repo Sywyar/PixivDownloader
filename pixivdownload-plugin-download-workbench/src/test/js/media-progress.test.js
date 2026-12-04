@@ -167,7 +167,7 @@ test('accepts live media only for the selected run and typed work', async t => {
     const items = ['illust', 'novel'].map(workType => ({key: {workType, id: '7'}, status: 'running'}));
     let resolveNovel;
     const novelStatus = new Promise(resolve => { resolveNovel = resolve; });
-    await observe(f, items, undefined, {
+    const header = await observe(f, items, undefined, {
         header: {state: 'RUNNING', runIdentity: run},
         readApi: request => {
             assert.equal(request.url, '/api/novel/status/7?scheduleRunIdentity=' + run);
@@ -178,7 +178,8 @@ test('accepts live media only for the selected run and typed work', async t => {
     const sse = f.streams.find(s => s.url === '/api/sse/download');
     const packet = f.streams.find(s => s.url === '/api/download/batches/events');
     const emit = (workType, scheduleRunIdentity, count) => sse.emit('download-status', {workType,
-        artworkId: 7, scheduleRunIdentity, downloadedCount: count, totalImages: 3, imageProgress: {progress: 22}});
+        artworkId: 7, scheduleRunIdentity, title: 'Live title', presentationAttributes: {xRestrict: '2'},
+        downloadedCount: count, totalImages: 3, imageProgress: {progress: 22}});
     emit('novel', run, 6);
     emit('illust', '9223372036854775801', 5);
     assert.equal(art.downloadedCount, undefined);
@@ -195,6 +196,15 @@ test('accepts live media only for the selected run and typed work', async t => {
     emit('illust', run, 2);
     assert.equal(art.downloadedCount, 1);
     assert.deepEqual(Object.keys(f.c.state.sseListeners), []);
+    items[0].message = 'batch.work.cancelled';
+    for (let i = 0; i < 100 && !art.failureCode; i++) await new Promise(done => setTimeout(done, 10));
+    assert.equal(art.failureCode, 'batch.work.cancelled');
+    assert.equal(art.title, 'Live title');
+    assert.equal(art.xRestrict, 2);
+    header.runIdentity = '9223372036854775799';
+    packet.emit('reset', {});
+    for (let i = 0; i < 100 && f.c.state.queue[0] === art; i++) await new Promise(done => setTimeout(done, 10));
+    assert.equal(f.c.state.queue[0].title, '7');
     f.batch.packets.close();
     emit('illust', run, 3);
     assert.equal(art.downloadedCount, 1);

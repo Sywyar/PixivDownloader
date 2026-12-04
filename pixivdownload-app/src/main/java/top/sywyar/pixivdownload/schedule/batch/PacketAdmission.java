@@ -11,21 +11,27 @@ import java.util.concurrent.TimeUnit;
 
 /** Gives the next available slot to the oldest eligible Packet. Each run has one discovery thread. */
 final class PacketAdmission implements ScheduleWorkAdmission {
+    @FunctionalInterface interface WorkDiscovery {
+        boolean discover(long taskId, top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey key, Runnable record);
+    }
     @FunctionalInterface interface WorkResults {
         top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult execute(long taskId,
                 top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork work, long publication, Map<String,String> actions,
                 ScheduledCancellation cancellation, Attempt attempt) throws ScheduledExecutionException;
     }
     private final WorkResults results;
+    private final WorkDiscovery discovery;
     private final TreeMap<Long, Run> byPosition = new TreeMap<>();
     private final Map<Long, Run> byId = new HashMap<>();
     private final top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors;
 
     PacketAdmission(top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors) {
-        this(executors, (id, work, publication, actions, cancellation, attempt) -> attempt.run());
+        this(executors, (id, key, record) -> { record.run(); return true; },
+                (id, work, publication, actions, cancellation, attempt) -> attempt.run());
     }
 
-    PacketAdmission(top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors, WorkResults results) {
+    PacketAdmission(top.sywyar.pixivdownload.schedule.execution.ScheduleWorkConcurrencyLimiter executors, WorkDiscovery discovery, WorkResults results) {
+        this.discovery = discovery;
         this.results = results;
         this.executors = executors;
     }
@@ -60,6 +66,10 @@ final class PacketAdmission implements ScheduleWorkAdmission {
             top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork work, long publication, Map<String,String> actions,
             ScheduledCancellation cancellation, Attempt attempt) throws ScheduledExecutionException {
         return results.execute(taskId, work, publication, actions, cancellation, attempt);
+    }
+
+    @Override public boolean discover(long taskId, top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey key, Runnable record) {
+        return discovery.discover(taskId, key, record);
     }
 
     @Override public int parallelism(int planLimit) { return 16; }

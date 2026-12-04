@@ -25,13 +25,17 @@ const {packetPage} = require('./pixiv-packet-fixture');
 test('delegates both work kinds to the selected backend history policy', async t => {
     const f = await packetPage();
     t.after(f.close);
+    f.c.crypto = require('node:crypto').webcrypto;
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname,
+        '../../main/resources/static/pixiv-batch-alt/alt-candidates.js'), 'utf8'), f.c);
+    f.respond(() => Response.json({packet: {id: 'candidate-id'}, added: 2}));
     const items = [{kind: 'illust', id: '42'}, {kind: 'novel', novelId: '42', id: 'n42'}];
     for (const skipHistory of [true, false]) {
         Object.assign(f.c.state.settings, {skipHistory, verifyHistoryFiles: true, redownloadDeleted: true});
         assert.equal(await f.batch.packets.enqueue(items), 2);
         const request = f.writes.at(-1);
         assert.equal(request.method, 'POST');
-        assert.equal(request.url, '/api/download/batches');
+        assert.equal(request.url.split('?')[0], '/api/download/batches/queue/enqueue');
         const {download, source} = request.data.definition;
         assert.equal(download.skipHistory, skipHistory);
         assert.equal(download.verifyFiles, true);

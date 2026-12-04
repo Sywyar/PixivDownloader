@@ -139,17 +139,7 @@ function scheduleQueueIdentity(item) {
 function scheduleQueueWorkMessage(code, workType) {
     const safe = safeScheduleMachineCode(code);
     if (!safe) return null;
-    if (safe.startsWith('schedule.')) {
-        const result = bt(safe, '');
-        return result && result !== safe ? result : null;
-    }
-    const runtime = altQueueTypes();
-    const ns = runtime.manifestDescriptor?.(workType)?.i18nNamespace;
-    if (typeof ns !== 'string' || !/^[a-z][a-z0-9._-]{0,63}$/.test(ns)
-            || !safe.startsWith(ns + '.') || typeof pageI18n === 'undefined' || !pageI18n) return null;
-    const key = ns + ':' + safe.slice(ns.length + 1);
-    const result = pageI18n.t(key, '');
-    return result && result !== key ? result : null;
+    return scheduleCodeText(safe, altQueueTypes()?.manifestDescriptor?.(workType)?.i18nNamespace);
 }
 
 function mapScheduleQueueItem(item, task, previous) {

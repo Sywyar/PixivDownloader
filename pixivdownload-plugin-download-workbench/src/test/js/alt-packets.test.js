@@ -84,14 +84,30 @@ function harness({admin = true} = {}) {
     return {context, document, root, get, view, calls, confirms, toasts, visible, primary, renders: () => renders};
 }
 
+test('导出全部与导出未下载沿用列表分组，各组内保留原顺序', async () => {
+    const {context} = harness();
+    const rows = ['completed', 'failed', 'skipped', 'paused', 'pending', 'completed'].map((status, i) => ({
+        status, title: String(i), canonicalUrl: 'https://example.test/' + i
+    }));
+    context.PixivBatch.packets.allWorks = async () => rows;
+    let lines;
+    context.downloadTxt = text => { lines = text.split('\n'); };
+    context.setDockStatus = () => {};
+    const line = i => rows[i].canonicalUrl + ' | ' + rows[i].title;
+    await context.handleExport();
+    assert.deepEqual(Array.from(lines), [1, 3, 4, 0, 2, 5].map(line));
+    await context.handleExportFailed();
+    assert.deepEqual(Array.from(lines), [1, 3, 4, 2].map(line));
+});
+
 test('每种下载包状态只给出后端会接受的操作，最可能的下一步是主按钮', () => {
     const h = harness();
     const cases = [
         [{state: 'RUNNING', active: 1}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], true],
         [{state: 'QUEUED'}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], false],
-        [{state: 'PAUSING', active: 1}, ['abPacketPause'], ['abPacketPause'], true],
-        [{state: 'PAUSED'}, ['abPacketResume'], ['abPacketResume'], false],
-        [{state: 'PAUSED', failed: 2}, ['abPacketResume', 'abBtnRetry'], ['abPacketResume'], false],
+        [{state: 'PAUSING', active: 1}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], true],
+        [{state: 'PAUSED'}, ['abPacketResume', 'abPacketCancel'], ['abPacketResume'], false],
+        [{state: 'PAUSED', failed: 2}, ['abPacketResume', 'abBtnRetry', 'abPacketCancel'], ['abPacketResume'], false],
         [{state: 'FAILED', failed: 2, code: 'batch.work-failed'}, ['abPacketResume', 'abBtnRetry'], ['abBtnRetry'], false],
         [{state: 'SUSPENDED', code: 'batch.credentials-required'}, ['abPacketBind'], ['abPacketBind'], false],
         [{state: 'SUSPENDED', code: 'schedule.error.source-publication-changed'}, [], [], false],
@@ -237,6 +253,10 @@ test('队列开关只显示当前可执行的一项，语言切换复用按钮�
     h.context.updateButtonsState();
     assert.deepEqual([start.hidden, start.disabled, pause.hidden, pause.disabled], [true, true, false, false]);
     assert.equal(label.textContent, 'dock.pause');
+    h.context.state.isPaused = true;
+    h.context.updateButtonsState();
+    assert.deepEqual([start.hidden, pause.hidden], [false, true], '暂停后正在收尾的作品不会隐藏继续入口');
+    h.context.state.isPaused = false;
     h.context.window.PixivBatch.candidates = {count: 1};
     h.context.updateButtonsState();
     assert.deepEqual([start.hidden, pause.hidden], [false, false], '已有运行任务仍可提交候选');
@@ -355,7 +375,7 @@ test('刷新详情时包已被清空，重新加载列表并保留实际清空�
     await f.flush();
     assert.equal(f.api.selectedPacket(), undefined);
     assert.deepEqual(f.messages.map(entry => [entry.message.key, entry.message.args.count, entry.tone]),
-        [['packet.cleared-all', 1, 'info']]);
+        [['packet.cleared-all', 1, 'success']]);
 });
 
 test('登记视图后客户端按所选下载包与页码读取作品并通知视图', async () => {
@@ -369,10 +389,11 @@ test('登记视图后客户端按所选下载包与页码读取作品并通知�
     await f.mount();
     assert.equal(f.root.querySelector('select'), null, '登记视图后不再挂载通用表单面板');
     assert.equal(views.at(-1).selected.id, 'a');
+    assert.ok(f.requests.some(req => req.url === endpoint + '?offset=0&limit=20&finishedLast=true'));
     assert.deepEqual({...views.at(-1).itemPage}, {offset: 0, limit: 50, total: 60});
     f.api.page('item', 1);
     await f.flush();
-    assert.ok(f.requests.some(req => req.url === endpoint + '/a/items?offset=50&limit=50'));
+    assert.ok(f.requests.some(req => req.url === endpoint + '/a/items?offset=50&limit=50&finishedLast=true'));
     assert.equal(views.at(-1).itemPage.offset, 50);
     assert.equal(f.api.select('a'), false);
     assert.equal(f.api.select('missing'), false);
@@ -380,7 +401,7 @@ test('登记视图后客户端按所选下载包与页码读取作品并通知�
     assert.equal(views.at(-1).selected.id, 'b');
     assert.equal(views.at(-1).itemPage.offset, 0);
     await f.flush();
-    assert.ok(f.requests.some(req => req.url === endpoint + '/b/items?offset=0&limit=50'));
+    assert.ok(f.requests.some(req => req.url === endpoint + '/b/items?offset=0&limit=50&finishedLast=true'));
     assert.equal(f.state.queue.map(row => row.packetId).join(), 'b,b');
     f.api.close();
 });

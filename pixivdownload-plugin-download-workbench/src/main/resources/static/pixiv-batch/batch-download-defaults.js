@@ -42,6 +42,7 @@ window.PixivBatch.defaultSearchPageDelay = maxPages => {
             imageDelayMs: getImageDelayMs(),
             pageDelayMs: state.settings.pageDelayMs ?? undefined,
             verifyFiles: !!state.settings.verifyHistoryFiles,
+            skipHistory: !!state.settings.skipHistory,
             redownloadDeleted: !!state.settings.redownloadDeleted,
             novelFormat: state.settings.novelFormat || defaults.download.novelFormat,
             novelMerge: !!state.settings.mergeNovelSeries,
@@ -56,7 +57,7 @@ window.PixivBatch.defaultSearchPageDelay = maxPages => {
     window.PixivBatch.snapshotPixivFilters = snapshotFilters;
     window.PixivBatch.snapshotPixivDownload = snapshotDownload;
     window.PixivBatch.pixivExplicitDefinition = items => {
-        const download = {...snapshotDownload(), skipHistory: !!state.settings.skipHistory};
+        const download = snapshotDownload();
         delete download.concurrent;
         delete download.intervalMs;
         const works = items.map(item => {

@@ -58,7 +58,7 @@ async function fixture(size = 300, production = false) {
         queueProgressSnapshot:q=>Object.assign({},q),
         currentFrontItem:items=>items.find(q=>q.status==='downloading')||null,
         currentCardModel:q=>q?{title:q.title,percent:q.downloadedCount,detail:'current:'+q.downloadedCount}:null,
-        currentRemainingCounts:()=>({downloading:0,queued:0}),currentRemainingLineText:()=>'',
+        currentRemainingCounts:()=>({downloading:0,queued:0}),currentRemainingLineText:()=>'',packetRemainingLine:()=>'',
         currentCardSummary:(keys,rows,paused)=>{
             const items=keys.map(key=>rows.get(key));
             const front=sandbox.currentFrontItem(items,paused);
@@ -130,6 +130,26 @@ async function fixture(size = 300, production = false) {
         unmountCurrent: () => currentApp.unmount(),
         setLanguage(value){language=value;},rowClass:'ab-queue-item'};
 }
+
+test('当前下载卡独立显示其他页的进度和整个包的剩余数量', async () => {
+    const f = await fixture(1, true);
+    let front = {id: 'remote', kind: 'illust', status: 'downloading', title: 'Other page', totalImages: 4, downloadedCount: 1};
+    f.sandbox.PixivBatch.packets = {offPageCurrent: () => front, selectedPacket: () => ({active: 2, pending: 80})};
+    f.api.syncStats({active: 2, pending: 80});
+    f.sync(); await f.flush();
+    assert.match(textOf(f.current), /Other page/);
+    assert.match(textOf(f.current), /"downloading":1,"queued":80/);
+    assert.doesNotMatch(textOf(f.list), /Other page/);
+    const first = byClass(f.list, 'ab-queue-item')[0];
+    front.downloadedCount = 3;
+    f.sync(front); await f.flush();
+    assert.match(textOf(f.current), /"downloaded":3,"total":4/);
+    assert.equal(byClass(f.list, 'ab-queue-item')[0], first);
+    front = null;
+    f.sync(); await f.flush();
+    assert.doesNotMatch(textOf(f.current), /Other page/);
+    assert.deepEqual(f.errors, []);
+});
 
 test('新版动图从元数据就预留下载和转换位置，后续总量、阶段与重试不重建节点', async () => {
     const f = await fixture(1, true), q = f.state.queue[0];

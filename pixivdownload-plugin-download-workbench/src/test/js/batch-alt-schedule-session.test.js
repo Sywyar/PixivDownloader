@@ -217,7 +217,7 @@ test('缺省任务只改名称时补齐同源下载参数，保留凭证降级�
 
 test('显式零值和用户设置不被默认值覆盖，改动筛选仍正常保存', async () => {
     const download = {...defaults.download, concurrent: 6, intervalMs: 0, imageDelayMs: 0,
-        mediaQuality: 77, novelTranslateLanguage: 'custom', novelMerge: true};
+        skipHistory: false, mediaQuality: 77, novelTranslateLanguage: 'custom', novelMerge: true};
     const h = setup({paramsJson: JSON.stringify({source: {word: 'configured', maxPages: -1}, download})});
     h.confirm(true);
     h.context.openScheduleEditor(h.task);
@@ -228,6 +228,19 @@ test('显式零值和用户设置不被默认值覆盖，改动筛选仍正常�
     assert.equal(saved.source.maxPages, -1);
     assert.equal(saved.source.mode, 'safe');
     assert.equal(saved.filters.content, 'safe');
+});
+
+test('计划编辑器恢复原历史策略并保存切换后的值', async () => {
+    for (const initial of [true, false]) {
+        const h = setup({paramsJson: JSON.stringify({source: {word: 'history'}, download: {skipHistory: initial}})});
+        h.run('state.settings.skipHistory=' + !initial);
+        h.confirm(true);
+        h.context.openScheduleEditor(h.task);
+        assert.equal(h.run('scheduleState.editing.settings.skipHistory'), initial);
+        h.run('scheduleState.editing.settings.skipHistory=' + !initial);
+        await h.save();
+        assert.equal(JSON.parse(h.requests[0].body.definitionJson).download.skipHistory, !initial);
+    }
 });
 
 test('编辑跳转来源入口，共用采集逻辑保存原任务，随后恢复手动设置',async()=>{

@@ -155,7 +155,8 @@ class UserscriptPacketQueue {
         } catch (error) { this.error(error); return 0; }
     }
     pageItems(page) {
-        return page.candidateWorks?.length ? page.candidateWorks.map(key => ({key, status:'pending', presentation:{}})) : page.items;
+        if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
+        return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
     }
     project(item) {
         const {workType: kind, id} = item.key;
@@ -288,7 +289,8 @@ class UserscriptPacketQueue {
             if (revision !== this.revision) return;
             await this.readTranslations(rows, base, revision);
             if (revision !== this.revision) return;
-            const fingerprint = JSON.stringify(rows);
+            const fingerprint = JSON.stringify([selected, rows]);
+            this.renderedPacketId = selected;
             if (this.fingerprint !== fingerprint) { this.fingerprint = fingerprint; this.queue = rows; this.ui.renderQueue(rows); }
             this.stats = {success: packet?.completed || 0, failed: packet?.failed || 0, skipped: packet?.skipped || 0,
                 pending: packet?.pending || 0, active: packet?.active || 0};
@@ -378,7 +380,9 @@ class UserscriptPacketQueue {
         select.value = this.packetId || '';
         older.disabled = this.packetOffset === 0;
         newer.disabled = this.packetOffset + 20 >= queue.total;
-        const detail = [packet?.code, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
+        const reason = packet?.code && t('packet.reason.' + packet.code,
+            t(packet.code, t('packet.reason.unknown')));
+        const detail = [reason, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
         if (outcome.textContent !== detail) outcome.textContent = detail;
         const label = t('packet.workbench');
         if (link.textContent !== label) link.textContent = label;
@@ -418,7 +422,7 @@ class UserscriptPacketQueue {
     }
     removeFromQueue(id) {
         const item = this.queue.find(row => row.id === id);
-        return item ? this.command('delete', item) : Promise.resolve(false);
+        return item && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
     }
     async savePacing(concurrency, intervalMs) {
         const base = this.packetBase, signal = this._queueController.signal;
@@ -461,6 +465,19 @@ function renderPacketRows(node, rows, createRow) {
     });
     view.rows.forEach((entry, key) => { if (!next.has(key)) entry.element.remove(); });
     view.rows = next;
+}
+
+function packetStatusDescription(row, label) {
+    if (!row.lastMessage || row.status === 'completed') return label;
+    const message = row.lastMessage;
+    let detail;
+    if (/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(message)) {
+        const http = /^(.*\.http)-(\d{3})$/.exec(message);
+        detail = http ? t(http[1], '', {status: http[2]}) : t(message, '');
+    } else {
+        detail = translateStatusText(message);
+    }
+    return detail ? label + ' · ' + detail : label;
 }
 
 function packetWorkProgressHtml(item) {

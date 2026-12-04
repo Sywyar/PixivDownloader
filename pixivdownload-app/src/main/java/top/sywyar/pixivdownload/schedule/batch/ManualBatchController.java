@@ -58,12 +58,14 @@ public final class ManualBatchController {
     @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.capacity-exceeded", "batch.stopping"})
     @PostMapping(value = "/queue/enqueue", consumes = "application/json")
     public ManualBatchService.Receipt enqueue(@RequestParam(defaultValue = "false") boolean whenIdle,
-            @RequestParam(defaultValue = "false") boolean whileDownloading, @RequestParam(required = false) UUID submissionId, HttpServletRequest request) throws IOException {
+            @RequestParam(defaultValue = "false") boolean whileDownloading, @RequestParam(required = false) UUID submissionId,
+            @Parameter(schema = @Schema(pattern = "^[0-9a-f]{64}$")) @RequestParam(required = false) String replaceCandidateSnapshot,
+            HttpServletRequest request) throws IOException {
         var body = ToolApiRequests.readStrictStrings(request, Create.class, BODY_LIMIT);
         if (body.definition() == null) throw new InputFieldException("/definition", "required");
         return service.enqueue(new ManualBatchService.Request(body.name(), body.sourceType(), body.activationToken(),
                 body.definition().toString(), body.proxy()), AcquisitionCredentialResolver.resolve(request.getHeader(AcquisitionCredentialResolver.HEADER_NAME)),
-                ProgramAccess.identity(request).orElse(null), new ManualBatchService.EnqueuePolicy(whenIdle, whileDownloading, submissionId));
+                ProgramAccess.identity(request).orElse(null), new ManualBatchService.EnqueuePolicy(whenIdle, whileDownloading, submissionId, replaceCandidateSnapshot));
     }
 
     public record Matches(java.util.List<ManualBatchService.Match> matches) {}
@@ -119,7 +121,7 @@ public final class ManualBatchController {
 
     @ApiResponse(responseCode = "204", content = @Content)
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.credentials-required", "batch.not-idle"})
+    @KnownErrorCodes(status = "409", value = {"batch.credentials-required", "batch.not-idle", "batch.work-already-queued"})
     @PostMapping("/queue/retry")
     public ResponseEntity<Void> retryQueue(HttpServletRequest request) {
         service.retryFailed(ProgramAccess.identity(request).orElse(null));
@@ -151,7 +153,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping"})
+    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping", "batch.work-in-candidate"})
     @KnownErrorCodes(status = "500", value = {"batch.operation-failed", "error.io"})
     @PostMapping(consumes = "application/json")
     public ResponseEntity<ManualBatchService.View> create(HttpServletRequest request) throws IOException {
@@ -167,8 +169,10 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
     @GetMapping public ResponseEntity<ManualBatchService.Queue> current(
-            @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit, HttpServletRequest request) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.queue(offset, limit, ProgramAccess.identity(request).orElse(null)));
+            @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(defaultValue = "false") boolean finishedLast, HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.queue(offset, limit,
+                ProgramAccess.identity(request).orElse(null), finishedLast));
     }
 
     @ApiResponse(responseCode = "204", content = @Content)
@@ -217,10 +221,12 @@ public final class ManualBatchController {
             schema = @Schema(type = "integer", format = "int32", defaultValue = "0", minimum = "0"))
     @Parameter(name = "limit", in = ParameterIn.QUERY,
             schema = @Schema(type = "integer", format = "int32", defaultValue = "100", minimum = "1", maximum = "200"))
+    @Parameter(name = "finishedLast", in = ParameterIn.QUERY, schema = @Schema(type = "boolean", defaultValue = "false"))
     @GetMapping("/{id}/items") public ResponseEntity<ManualBatchService.Items> items(@PathVariable UUID id,
-            @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit, HttpServletRequest request) {
+            @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(defaultValue = "false") boolean finishedLast, HttpServletRequest request) {
         authorize(id, request);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.items(id, offset, limit));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.items(id, offset, limit, finishedLast));
     }
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
@@ -238,7 +244,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = "batch.not-found"))))
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = "batch.not-idle")
+    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.credentials-required", "batch.work-already-queued"})
     @PostMapping("/{id}/resume") public ManualBatchService.View resume(@PathVariable UUID id, HttpServletRequest request) {
         authorize(id, request); return service.resume(id, false, ProgramAccess.identity(request).orElse(null));
     }
@@ -246,7 +252,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = "batch.not-found"))))
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.no-failed-work"})
+    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.no-failed-work", "batch.credentials-required", "batch.work-already-queued"})
     @PostMapping("/{id}/retry") public ManualBatchService.View retry(@PathVariable UUID id, HttpServletRequest request) {
         authorize(id, request); return service.resume(id, true, ProgramAccess.identity(request).orElse(null));
     }
@@ -300,7 +306,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @KnownErrorCodes(status = "404", value = "batch.not-found")
-    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.action-changed", "batch.credentials-required"})
+    @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.action-changed", "batch.credentials-required", "batch.work-already-queued"})
     @PostMapping(value = "/{id}/items/{action}", consumes = "application/json")
     public ManualBatchService.View item(@PathVariable UUID id,
             @Parameter(schema = @Schema(allowableValues = {"pause", "resume", "retry", "cancel", "delete"})) @PathVariable String action,

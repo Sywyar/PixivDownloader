@@ -134,10 +134,9 @@ function syncWorkSelection() {
         card.classList.toggle('is-selected', active);
         if (check) {
             check.checked = direct ? queued : active;
-            check.disabled = false;
             const title = workSelectionItems.get(card)?.item.title || card.dataset.workId;
             const label = direct
-                ? bt('card.enqueue', '直接加入队列') + ': ' + title
+                ? (queued ? bt('queue.remove', '移除') : bt('card.enqueue', '直接加入队列')) + ': ' + title
                 : bt('selection.work', '选择 {title}', {title});
             check.setAttribute('aria-label', label);
             check.title = label;

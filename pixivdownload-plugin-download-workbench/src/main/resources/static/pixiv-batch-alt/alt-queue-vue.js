@@ -101,6 +101,7 @@ function aqvBuildStore() {
         stats: {pending: 0, success: 0, failed: 0, active: 0, skipped: 0},
         speed: {value: '0', unit: 'B/s'},
         paused: false,      // 暂停标志镜像（当前卡响应式派生用；暂停 / 恢复时由渲染门面同步）
+        offPageCurrent: null,
         rows: new Map(),    // 复合键 → 行快照；行组件按键订阅，进度变化与完成项沉底都不重建其它行。
         rowKeys: [],        // 队列顺序；仅结构变化或完整同步时替换，不保留另一份作品内容。
         statusRevision: 0   // 结构或任一行状态变化时递增；当前卡据此重新寻找队首。
@@ -195,8 +196,10 @@ function aqvCurrentComponent() {
         render() {
             const summary = this.summary;
             // 完整同步也承接语言刷新，空队列仍需更新当前卡文案。
-            const front = aqvStore.rowKeys.length && summary.key != null ? aqvStore.rows.get(summary.key) || null : null;
-            return aqvRenderCurrent(front, summary.remaining);
+            const front = aqvStore.offPageCurrent || aqvStore.rows.get(summary.key) || null;
+            const remaining = front && window.PixivBatch?.packets?.selectedPacket?.()
+                ? packetRemainingLine(front, aqvStore.stats.active, aqvStore.stats.pending) : summary.remaining;
+            return aqvRenderCurrent(front, remaining);
         }
     };
 }
@@ -423,6 +426,14 @@ function aqvSyncListJob() {
 }
 
 function aqvSyncList(changedItem) {
+    const front = window.PixivBatch?.packets?.offPageCurrent?.();
+    if (!changedItem || changedItem === front || (aqvStore?.offPageCurrent && !front)) {
+        aqvSchedule('offPageCurrent', () => {
+            const row = window.PixivBatch?.packets?.offPageCurrent?.();
+            if (aqvStore) aqvStore.offPageCurrent = row ? queueProgressSnapshot(row) : null;
+        });
+    }
+    if (changedItem && changedItem === front) return;
     aqvRows.mark(changedItem);
     aqvSchedule('list', aqvSyncListJob);
 }

@@ -324,6 +324,22 @@ function method(r, name) {
 }
 
 for (const file of batchFiles) {
+    test(file + ' keeps undiscovered selections actionable and localizes Packet errors', async () => {
+        const r = packetHarness(file);
+        r.context.t = (key, fallback) => key === 'pixiv.illust.fetch-failed' ? 'Artwork unavailable' : fallback;
+        const rows = r.manager.pageItems({items: [{key: {workType:'illust', id:'1'}, status:'downloaded'}],
+            undiscoveredWorks: [{key:{workType:'illust', id:'2'}, status:'held'}]});
+        assert.deepEqual(Array.from(rows, row => r.manager.project(row).status), ['completed', 'paused']);
+        assert.equal(r.context.packetStatusDescription({status: 'failed', lastMessage:'pixiv.illust.fetch-failed'}, 'Failed'),
+            'Failed · Artwork unavailable');
+        assert.equal(r.context.packetStatusDescription({status: 'failed', lastMessage:'unknown.work-error'}, 'Failed'), 'Failed');
+        r.manager.packetId = 'other-packet';
+        r.manager.renderedPacketId = 'old-packet';
+        r.manager.queue = [{id:'1'}];
+        assert.equal(await r.manager.removeFromQueue('1'), false);
+        assert.equal(r.requests.length, 0);
+    });
+
     test(file + ' seals one mixed Packet using only the selected library ID and source activation', async () => {
         const r = packetHarness(file);
         const settings = r.manager.globalSettings || r.manager;

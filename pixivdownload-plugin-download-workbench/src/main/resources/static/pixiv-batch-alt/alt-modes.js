@@ -376,10 +376,17 @@ function workCard(item, opts) {
 
 async function toggleWorkInQueue(item, kind, options) {
     const opts = options || {};
-    const added = await addItemsToQueue([item.id], [buildQueueMeta(item, kind, opts)],
-        opts.source || state.mode, opts.username || '', opts.authorId, opts.authorName);
-    if (added) abToast('success', bt('queue.toast.added'));
-    syncAllResultsQueueState();
+    const enqueue = onAccepted => addItemsToQueue([item.id], [buildQueueMeta(item, kind, opts)],
+        opts.source || state.mode, opts.username || '', opts.authorId, opts.authorName, onAccepted);
+    const candidates = window.PixivBatch?.candidates;
+    if (candidates) {
+        const action = await candidates.toggle(item.id, kind, enqueue);
+        if (action === 'removed') abToast('success', bt('queue.toast.removed'));
+        if (action === 'added') abToast('success', bt('queue.toast.added'));
+    } else {
+        if (await enqueue()) abToast('success', bt('queue.toast.added'));
+        syncAllResultsQueueState();
+    }
 }
 
 // 预览条目 → 队列 meta（与 batch-queue.addItemsToQueue 消费的形状一致）
@@ -619,13 +626,17 @@ function syncAllResultsQueueState() {
     });
     document.querySelectorAll('.ab-work[data-work-id]').forEach(card => {
         const inQueue = queueHas(card.dataset.workId, card.dataset.kind);
+        const busy = window.PixivBatch?.candidates?.isToggling(card.dataset.workId, card.dataset.kind) ?? false;
+        const check = card.querySelector('.ab-work-select');
+        if (check) check.disabled = busy && workInteractionMode === 'direct';
         card.classList.toggle('in-queue', inQueue);
         const btn = card.querySelector('.ab-work-enqueue');
         if (btn) {
+            btn.disabled = busy;
             btn.hidden = workInteractionMode === 'direct';
             btn.classList.toggle('is-queued', inQueue);
             btn.setAttribute('aria-pressed', String(inQueue));
-            btn.setAttribute('aria-label', bt('card.enqueue', '直接加入队列'));
+            btn.setAttribute('aria-label', inQueue ? bt('queue.remove', '移除') : bt('card.enqueue', '直接加入队列'));
             btn.title = btn.getAttribute('aria-label');
             const icon = inQueue ? 'check' : 'plus';
             if (btn.dataset.icon !== icon) {

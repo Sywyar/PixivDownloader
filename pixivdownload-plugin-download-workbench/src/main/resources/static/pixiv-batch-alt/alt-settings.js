@@ -342,7 +342,8 @@ function buildSettingsDrawerBody() {
         saveSettings();
         historyOptions.hidden = !v;
     });
-    history.appendChild(settingsRow(bt('settings.skip-downloaded', '跳过已下载作品'), skipSwitch));
+    history.appendChild(settingsRow(bt('settings.skip-downloaded', '跳过已下载作品'), skipSwitch,
+        () => bt(scheduleState.editing ? 'settings.draft-scope' : 'settings.scope')));
     const verifyRow = settingsRow(
         () => bt('settings.dir-check', '实际目录检测'),
         switchControl(s.verifyHistoryFiles, v => { s.verifyHistoryFiles = v; saveSettings(); }),

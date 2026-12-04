@@ -78,6 +78,7 @@ function packetReason(packet) {
         ? bt('packet.retry-after', '来源建议等待约 {duration} 后再继续。', {duration: packetDuration(packet.retryAfterMillis)})
         : '';
     if (!text && packet.state === 'RETRY_LATER') text = bt('packet.reason.retry-later', '来源暂时不可用。');
+    if (!text && packet.state === 'CANDIDATE') text = bt('packets.empty.hint');
     return {text, hint, tone: packet.state === 'FAILED' ? 'danger'
         : packet.state === 'SUSPENDED' || packet.state === 'RETRY_LATER' ? 'warn' : 'info'};
 }
@@ -201,7 +202,7 @@ function buildPacketWorkspace(stats, current, list) {
     empty.id = 'abPacketsEmpty';
     empty.hidden = true;
     empty.append(abIconEl('download'), el('strong', '', () => bt('packets.empty', '还没有下载任务')),
-        el('p', '', () => bt('packets.empty.hint', '添加的作品会进入候选包。点击“开始下载”提交本批作品。')));
+        el('p', '', () => bt('packets.empty.hint')));
 
     const loading = el('p', 'ab-loading-line ab-packets-loading', () => bt('packets.loading', '正在读取下载包…'));
     loading.id = 'abPacketsLoading';
@@ -416,7 +417,7 @@ function packetActionPlan(packet) {
     return {
         pause: ['QUEUED', 'RUNNING', 'PAUSING'].includes(packet.state),
         pauseDisabled: packet.state === 'PAUSING',
-        cancel: ['QUEUED', 'RUNNING'].includes(packet.state),
+        cancel: ['QUEUED', 'RUNNING', 'PAUSING', 'PAUSED'].includes(packet.state),
         bind: bind || packet.state === 'CANDIDATE' && packet.code === 'batch.credentials-required',
         bindMenu: open && !bind,
         resume: open && !bind && !stuck && packet.state !== 'QUEUED',
@@ -503,9 +504,10 @@ function syncPacketBadge(model) {
     const badge = document.getElementById('abDockBadge');
     if (!badge) return;
     const open = model.packets.reduce((sum, packet) => sum + (packet.state === 'CANDIDATE' ? packet.total : packet.pending + packet.active), 0);
-    const text = open + (model.packets.length < model.packetPage.total ? '+' : '');
+    const partial = model.packetPage.offset > 0 || model.packets.length < model.packetPage.total;
+    const text = open + (partial ? '+' : '');
     setText(badge, text);
-    badge.hidden = open === 0;
+    badge.hidden = open === 0 && !partial;
 }
 
 function renderPacketView(model) {

@@ -5,6 +5,10 @@ import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledExecution
 
 /** Admission at the common dispatch point for scheduled and manual work. */
 public interface ScheduleWorkAdmission {
+    default boolean discover(long taskId, top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey key, Runnable record) {
+        record.run();
+        return true;
+    }
     Permit acquire(long taskId, String workType, int executorLimit, ScheduledCancellation cancellation)
             throws ScheduledExecutionException;
     interface Attempt {

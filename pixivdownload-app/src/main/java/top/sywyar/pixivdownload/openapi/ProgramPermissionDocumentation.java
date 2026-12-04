@@ -51,6 +51,9 @@ final class ProgramPermissionDocumentation {
             boolean scheduleDefinition = post && path.equals(SCHEDULE)
                     || method == PathItem.HttpMethod.PUT && path.equals(SCHEDULE + "/{id}");
             boolean createBatch = post && (path.equals(BATCH) || path.equals(BATCH + "/queue/enqueue"));
+            if (post && path.equals(BATCH + "/queue/enqueue"))
+                submit.add(Map.of("when", Map.of("keyFrom", "query#/replaceCandidateSnapshot"),
+                        "permission", "core:batches.delete", "reportedIn", DENIAL));
             Object fixedSource = extensions.get("x-manual-batch-source");
             boolean retryBatch = post && (path.equals(BATCH + "/{id}/resume") || path.equals(BATCH + "/{id}/retry"));
 

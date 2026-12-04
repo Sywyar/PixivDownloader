@@ -80,7 +80,7 @@ public record ScheduleTaskSnapshot(
                 intOrNull(download.path("imageDelayMs")),
                 intOrNull(download.path("pageDelayMs")),
                 download.path("verifyFiles").asBoolean(DOWNLOAD_VERIFY_FILES),
-                download.path("skipHistory").asBoolean(true),
+                download.path("skipHistory").asBoolean(DOWNLOAD_SKIP_HISTORY),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
                 download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE),

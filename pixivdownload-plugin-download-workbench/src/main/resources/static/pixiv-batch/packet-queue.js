@@ -11,7 +11,8 @@ window.PixivBatch.packets = (() => {
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
     let packets = [], queueRevision = 0, itemRevision = 0;
-    let refreshQueue = false, refreshItems = false;
+    let refreshQueue = false, refreshItems = false, reading, refreshFailed = false;
+    let offPageActive = null;
 
     function report(error) {
         if (error?.name === 'AbortError') return;
@@ -44,16 +45,29 @@ window.PixivBatch.packets = (() => {
         if (!events || !lifetime || lifetime.signal.aborted) return;
         refreshQueue ||= queue;
         refreshItems ||= items;
-        if (timer != null) return;
+        if (timer != null || reading) return;
         timer = setTimeout(async () => {
             timer = null;
+            const owner = reading = lifetime;
             const readQueue = refreshQueue, readItems = refreshItems;
             refreshQueue = false;
             refreshItems = false;
             try {
                 if (readQueue) await list();
-                if (readItems) await works();
-            } catch (error) { report(error); }
+                if (readItems || refreshItems) {
+                    refreshItems = false;
+                    current(owner);
+                    await works();
+                }
+                if (owner === lifetime && readQueue && readItems) refreshFailed = false;
+            } catch (error) {
+                if (owner === lifetime) { refreshFailed = true; report(error); }
+            } finally {
+                if (reading === owner) {
+                    reading = null;
+                    if (refreshQueue || refreshItems) changed(false, false);
+                }
+            }
         }, 80);
     }
     function selectedPacket() { return packets.find(p => p.id === selected); }
@@ -61,37 +75,44 @@ window.PixivBatch.packets = (() => {
         if (raw === 'downloaded') return 'completed';
         if (raw.startsWith('skipped')) return 'skipped';
         if (raw === 'held' || raw === 'paused') return 'paused';
-        if (raw === 'running' || raw === 'active') return 'downloading';
+        if (['running', 'active', 'pausing', 'cancelling'].includes(raw)) return 'downloading';
         return raw;
     }
-    function project(item, packet = selectedPacket()) {
+    function project(item, packet = selectedPacket(), previous) {
         const key = item.key;
         const entry = window.PixivBatch.queueTypes.scheduledQueueItem(key.workType,
-            {...item, resultAttributes: item.result?.attributes ?? item.resultAttributes, workId: key.id}, {sourceType: packet?.sourceType});
+            {...item, resultAttributes: item.result?.attributes ?? item.resultAttributes, workId: key.id}, {sourceType: packet?.sourceType, previous});
         return {...entry, id: entry.kind === 'novel' ? 'n' + key.id
             : entry.kind === 'illust' ? String(key.id) : entry.kind + ':' + key.id,
             title: entry.rawTitle || key.id, packetId: packet?.id, workKey: key,
             status: status(item.status), rawStatus: item.status, runIdentity: packet?.runIdentity,
-            liveStatusAvailable: item.result?.liveStatusAvailable === true, failureCode: item.message, statusMessageKey: messageKey(item.status), lastMessage: ''};
+            liveStatusAvailable: item.result?.liveStatusAvailable === true, failureCode: item.message, statusMessageKey: messageKey(item.status, item.message), lastMessage: ''};
     }
     function failureText(row) {
-        const code = row.failureCode;
-        if (row.rawStatus !== 'failed' || !/^[a-zA-Z][a-zA-Z0-9._-]{0,159}$/.test(code || '')) return '';
-        if (typeof localizeScheduleWorkMachineCode === 'function') return localizeScheduleWorkMachineCode(code, row.kind) || code;
-        const ns = window.PixivBatch.queueTypes.manifestDescriptor(row.kind)?.i18nNamespace;
-        const key = code.startsWith('schedule.') ? code : ns && code.startsWith(ns + '.') ? ns + ':' + code.slice(ns.length + 1) : '';
-        return key ? bt(key, code) : code;
+        if (row.rawStatus !== 'failed') return '';
+        return scheduleQueueWorkMessage(row.failureCode, row.kind) || bt('queue.status.failed', '失败');
     }
-    function messageKey(raw) {
+    function messageKey(raw, reason) {
+        if (raw === 'paused' || raw === 'held') {
+            return reason === 'DOWNLOAD_PATH_ACTION_REQUIRED' ? 'path.overflow.waiting' : 'packet.state.paused';
+        }
         return {downloaded: 'queue.message.completed', cancelled: 'queue.stage.cancelled',
             'skipped-downloaded': 'schedule.queue.status.skipped-downloaded',
-            'skipped-filter': 'schedule.queue.status.skipped-filter', paused: 'path.overflow.waiting',
+            'skipped-filter': 'schedule.queue.status.skipped-filter',
             pausing: 'packet.state.pausing', cancelling: 'packet.state.cancelling'}[raw] || null;
+    }
+    function offPageCurrent() {
+        const packet = selectedPacket();
+        if (!lifetime || !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet?.state)) return null;
+        return offPageActive?.status === 'downloading' && offPageActive.packetId === packet.id
+            && offPageActive.runIdentity === packet.runIdentity ? offPageActive : null;
     }
     function syncMedia() {
         const packet = selectedPacket();
-        const active = packet?.state === 'RUNNING' && lifetime ? state.queue.filter(row =>
+        const active = ['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet?.state) && lifetime ? state.queue.filter(row =>
             row.status === 'downloading' && row.runIdentity === packet.runIdentity && row.packetId === packet.id) : [];
+        const front = offPageCurrent();
+        if (front) active.push(front);
         const results = lifetime && packet ? state.queue.filter(row => row.packetId === packet.id && row.status === 'completed'
             && row.liveStatusAvailable && finishedResults.get(row) !== row.packetStamp
             && typeof window.PixivBatch.queueTypes.get(row.workKey.workType)?.packetResultProgress === 'function') : [];
@@ -113,7 +134,15 @@ window.PixivBatch.packets = (() => {
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
                         imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
                         bookmarkResult: data.bookmarkResult, collectionResult: data.collectionResult});
-                    if (data.title) row.title = data.title;
+                    if (data.title || data.presentationAttributes) {
+                        const presentation = window.PixivBatch.queueTypes.scheduledQueueItem(row.kind,
+                            {workId, title: data.title, presentationAttributes: data.presentationAttributes},
+                            {sourceType: packet.sourceType, previous: row});
+                        Object.assign(row, {title: presentation.rawTitle || data.title || row.title,
+                            rawTitle: presentation.rawTitle || data.title || row.rawTitle,
+                            presentationAttributes: presentation.presentationAttributes, typeData: presentation.typeData,
+                            xRestrict: presentation.xRestrict, isAi: presentation.isAi});
+                    }
                     renderQueue(row);
                 };
                 ensureSharedSSE();
@@ -168,7 +197,7 @@ window.PixivBatch.packets = (() => {
     }
     async function list() {
         const revision = ++queueRevision;
-        const queue = await request('?offset=' + packetOffset + '&limit=' + packetLimit);
+        const queue = await request('?offset=' + packetOffset + '&limit=' + packetLimit + '&finishedLast=true');
         if (revision !== queueRevision) return;
         packetTotal = queue.total;
         if (packetOffset > 0 && packetOffset >= packetTotal) {
@@ -177,7 +206,7 @@ window.PixivBatch.packets = (() => {
         }
         const candidates = window.PixivBatch.candidates;
         if (candidates) candidates.update(queue);
-        packets = candidates && packetOffset === 0 ? [...(queue.candidates || []), ...queue.packets] : queue.packets;
+        packets = queue.packets;
         loaded = true;
         state.isPaused = queue.paused;
         state.isRunning = candidates ? !!queue.downloading : !queue.paused;
@@ -196,7 +225,7 @@ window.PixivBatch.packets = (() => {
         const id = selected;
         let page = {items: [], total: 0};
         if (id) {
-            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit); }
+            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true'); }
             catch (error) {
                 if (id !== selected || revision !== itemRevision) return;
                 if (error.code !== 'batch.not-found') throw error;
@@ -210,39 +239,52 @@ window.PixivBatch.packets = (() => {
             itemOffset = Math.floor(Math.max(0, itemTotal - 1) / itemLimit) * itemLimit;
             return works();
         }
-        const previous = new Map(state.queue.map(row => [row.queueKey, row]));
+        const packet = selectedPacket();
+        const identity = key => JSON.stringify([key.workType, key.id]);
+        const previous = new Map(state.queue.map(row => [identity(row.workKey), row]));
+        const previousFront = offPageActive;
+        if (previousFront) previous.set(identity(previousFront.workKey), previousFront);
         const dirty = [];
-        const next = pageItems(page).map(item => {
-            const row = project(item), old = previous.get(row.queueKey);
-            row.packetStamp = JSON.stringify(item);
-            if (!old || old.packetId !== row.packetId || old.runIdentity !== row.runIdentity) return row;
-            const stamp = row.packetStamp;
-            if (old.packetStamp !== stamp || old.rawStatus !== row.rawStatus) {
-                Object.assign(old, row, {packetStamp: stamp});
-                dirty.push(old);
+        function readRow(item) {
+            const old = previous.get(identity(item.key));
+            const stamp = JSON.stringify(item);
+            if (old && old.packetId === id && old.runIdentity === packet?.runIdentity) {
+                if (old.packetStamp !== stamp || old.rawStatus !== item.status) {
+                    Object.assign(old, project(item, packet, old), {packetStamp: stamp});
+                    dirty.push(old);
+                }
+                return old;
             }
-            return old;
-        });
+            return {...project(item, packet), packetStamp: stamp};
+        }
+        const next = pageItems(page, true).map(readRow);
+        offPageActive = page.offPageActiveWork ? readRow(page.offPageActiveWork) : null;
         const reordered = next.length !== state.queue.length || next.some((row, i) => row !== state.queue[i]);
         state.queue = next;
         syncMedia();
         if (reordered) {
-            if (dirty.length && next.length === previous.size && next.every(row => previous.get(row.queueKey) === row)
+            if (dirty.length && next.length === previous.size && next.every(row => previous.get(identity(row.workKey)) === row)
                     && typeof queueOrderChanged === 'boolean') {
                 queueOrderChanged = true;
                 dirty.forEach(row => renderQueue(row, true));
             } else renderQueue();
             syncAllResultsQueueState();
         } else dirty.forEach(row => renderQueue(row, true));
-        if (reordered || dirty.length) {
+        if (reordered || dirty.length || previousFront !== offPageActive) {
             updateStats();
             refreshCurrentCard();
         }
         renderPanel();
     }
-    function pageItems(page) {
-        return page.candidateWorks?.length
-            ? page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}})) : page.items;
+    function pageItems(page, finishedLast = false) {
+        if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
+        if (!page.undiscoveredWorks?.length) return page.items;
+        const split = finishedLast ? page.items.findIndex(item => finished(item.status)) : -1;
+        if (split < 0) return [...page.items, ...page.undiscoveredWorks];
+        return [...page.items.slice(0, split), ...page.undiscoveredWorks, ...page.items.slice(split)];
+    }
+    function finished(raw) {
+        return raw === 'downloaded' || raw === 'skipped-downloaded' || raw === 'skipped-filter';
     }
     async function allWorks() {
         const packet = selectedPacket();
@@ -260,16 +302,23 @@ window.PixivBatch.packets = (() => {
     function delta(event) {
         const {packetId, work, status: raw} = JSON.parse(event.data);
         window.PixivBatch.candidates?.invalidate(work);
+        if (work && raw === 'downloaded' && typeof notifyFirstDownloadCompleted === 'function') notifyFirstDownloadCompleted();
         if (!work) { changed(true, packetId === selected); return; }
-        if (packetId !== selected) return;
-        const row = state.queue.find(item => item.workKey.workType === work.workType && item.workKey.id === work.id);
-        if (!row || raw === 'removed') { changed(true, true); return; }
+        if (packetId !== selected) { changed(true, false); return; }
+        const matches = item => item.workKey.workType === work.workType && item.workKey.id === work.id;
+        const row = offPageActive && matches(offPageActive) ? offPageActive : state.queue.find(matches);
+        if (!row || raw === 'removed') { itemRevision++; changed(true, true); return; }
+        const wasFinished = finished(row.rawStatus);
+        const statusChanged = raw !== row.rawStatus;
+        if (statusChanged) row.failureCode = null;
         row.status = status(raw);
         row.rawStatus = raw;
-        row.statusMessageKey = messageKey(raw);
-        changed(true, raw === 'failed' || raw === 'paused' || raw === 'downloaded');
+        row.statusMessageKey = messageKey(raw, row.failureCode);
+        const reload = row === offPageActive || wasFinished || (statusChanged && !!reading)
+            || !['running', 'active', 'pending'].includes(raw);
+        if (reload) itemRevision++;
+        changed(true, reload);
         syncMedia();
-        if (raw === 'downloaded' && typeof notifyFirstDownloadCompleted === 'function') notifyFirstDownloadCompleted();
         renderQueue(row, true);
         updateStats();
         refreshCurrentCard(row);
@@ -318,7 +367,8 @@ window.PixivBatch.packets = (() => {
                 await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
             } else if (action === 'queue/clear-submitted') {
                 const {cleared} = await request('/' + action, 'POST');
-                setDockStatus({key: cleared ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: cleared}}, 'info');
+                setDockStatus({key: cleared ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: cleared}},
+                    cleared ? 'success' : 'info');
             } else if (action === 'queue/clear-candidates') {
                 await clearCandidates();
             } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
@@ -337,6 +387,7 @@ window.PixivBatch.packets = (() => {
     function select(id) {
         if (id === selected || !packets.some(packet => packet.id === id)) return false;
         selected = id;
+        offPageActive = null;
         itemRevision++;
         itemOffset = 0;
         releaseMedia();
@@ -364,12 +415,20 @@ window.PixivBatch.packets = (() => {
         hidden = false;
         session();
         const source = events = new EventSource(BASE + endpoint + '/events');
-        source.addEventListener('reset', () => { if (source === events) changed(true, true); });
+        const reload = () => {
+            if (source !== events) return;
+            window.PixivBatch.candidates?.invalidate();
+            changed(true, true);
+        };
+        source.addEventListener('open', reload);
+        source.addEventListener('heartbeat', () => { if (source === events && refreshFailed) changed(true, true); });
+        source.addEventListener('reset', reload);
         source.addEventListener('change', event => { if (source === events) delta(event); });
         changed(true, true);
     }
     function close() {
         hidden = true;
+        offPageActive = null;
         window.PixivBatch.candidates?.close();
         releaseMedia();
         if (state.sharedSse) closeAllSSE();
@@ -378,25 +437,25 @@ window.PixivBatch.packets = (() => {
         events?.close();
         events = null;
         clearTimeout(timer);
-        timer = null;
-        refreshQueue = refreshItems = false;
+        timer = reading = null;
+        refreshQueue = refreshItems = refreshFailed = false;
         queueRevision++; itemRevision++;
     }
     async function clearCandidates() {
         const result = await request('/queue/clear-candidates', 'POST', undefined, {Prefer: 'return=representation'});
         const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';
-        setDockStatus({key, args: {count: result?.cleared}}, 'info');
+        setDockStatus({key, args: {count: result?.cleared}}, result?.cleared ? 'success' : 'info');
     }
     async function submit(snapshot, name, count, credentials, replace = false) {
         const owner = session();
         if (window.PixivBatch.candidates) {
-            if (replace) {
-                await clearCandidates();
-                changed(true, true);
-                current(owner);
-            }
             const {autoStartOnEnqueue, autoStartWhileDownloading} = state.settings;
             const query = new URLSearchParams({whenIdle: autoStartOnEnqueue === true, whileDownloading: autoStartWhileDownloading === true});
+            if (replace) {
+                const {candidateSnapshot} = await request('?offset=0&limit=1');
+                if (!/^[0-9a-f]{64}$/.test(candidateSnapshot)) throw new Error(bt('packet.missing-receipt'));
+                query.set('replaceCandidateSnapshot', candidateSnapshot);
+            }
             query.set('submissionId', window.PixivBatch.candidates.submissionId());
             const receipt = await request('/queue/enqueue?' + query, 'POST', {name: Array.from(String(name)).slice(0, 100).join(''),
                 sourceType: snapshot.sourceType, activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
@@ -493,15 +552,15 @@ window.PixivBatch.packets = (() => {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
     return {open, close, request, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
-        selectedPacket, setView, select, page};
+        selectedPacket, offPageCurrent, setView, select, page};
 })();
 
-function addItemsToQueue(ids, metadata, source, username, authorId, authorName) {
+function addItemsToQueue(ids, metadata, source, username, authorId, authorName, onAccepted) {
     return window.PixivBatch.packets.enqueue(ids.map((id, i) => {
         const item = metadata?.[i] || {};
         return {...item, id: String(id), source: item.source || source, username: item.username || username,
             authorId: item.authorId || authorId, authorName: item.authorName || authorName};
-    }));
+    }), {onAccepted});
 }
 function removeFromQueue(id) {
     const item = state.queue.find(row => row.id === String(id));

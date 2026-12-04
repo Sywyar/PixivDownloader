@@ -116,27 +116,26 @@ function localizeScheduleMachineCode(value, sourceType) {
     if (value === 'DOWNLOAD_PATH_ACTION_REQUIRED') return bt('batch:path.overflow.waiting', null);
     const code = safeScheduleMachineCode(value);
     if (!code || code === 'NEVER') return null;
-    if (code.startsWith('schedule.')) {
-        const translated = bt(code, '');
-        return translated && translated !== code ? translated : null;
-    }
     try {
-        const runtime = altScheduleSources();
-        const descriptor = runtime && runtime.descriptor(sourceType);
-        const presentation = descriptor && descriptor.presentation;
-        const namespace = presentation && presentation.displayNamespace;
-        if (typeof namespace === 'string'
-                && /^[a-z][a-z0-9._-]{0,63}$/.test(namespace)
-                && code.startsWith(`${namespace}.`)
-                && typeof pageI18n !== 'undefined' && pageI18n) {
-            const translated = pageI18n.t(
-                `${namespace}:${code.slice(namespace.length + 1)}`, '');
-            return translated && translated !== code ? translated : null;
-        }
+        return scheduleCodeText(code, altScheduleSources()?.descriptor(sourceType)?.presentation?.displayNamespace);
     } catch (e) {
         return null;
     }
     return null;
+}
+
+function scheduleCodeText(code, namespace) {
+    if (code.startsWith('schedule.')) {
+        const translated = bt(code, '');
+        if (translated && translated !== code) return translated;
+    }
+    if (!namespace || !/^[a-z][a-z0-9._-]{0,63}$/.test(namespace) || !pageI18n) return null;
+    const local = code.startsWith(namespace + '.') ? code.slice(namespace.length + 1) : code;
+    const key = namespace + ':' + local;
+    const translated = pageI18n.t(key, '');
+    if (translated && translated !== key) return translated;
+    const http = /^(.*\.http)-(\d{3})$/.exec(local);
+    return http ? pageI18n.t(namespace + ':' + http[1], '', {status: http[2]}) : null;
 }
 
 function scheduleFailureReason(t) {

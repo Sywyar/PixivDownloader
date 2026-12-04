@@ -44,6 +44,118 @@ function previewContext(localStorage) {
     return {context, root};
 }
 
+test('preview toggles the matching candidate or submitted packet outside the selected page', async () => {
+    const {context} = previewContext();
+    const work = {workType: 'novel', id: '42'};
+    const row = {dataset: {workId: 'n42', kind: 'novel'}};
+    context.document.querySelectorAll = () => [row];
+    context.setTimeout = setTimeout;
+    context.clearTimeout = clearTimeout;
+    const writes = [];
+    const feedback = [];
+    let matches;
+    context.syncAllResultsQueueState = () => {};
+    context.abToast = (_, message) => feedback.push(message);
+    context.PixivBatch = {packets: {async request(path, method, body) {
+        assert.equal(method, 'POST');
+        if (path.endsWith('/membership')) return {matches};
+        writes.push([path, {...body}]);
+        matches = [];
+    }}};
+    vm.runInContext(readFileSync(resolve(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-candidates.js'), 'utf8'), context);
+    const candidates = context.PixivBatch.candidates;
+    try {
+        for (const candidate of [true, false]) {
+            matches = [{key: work, packet: 'other-page', candidate}];
+            const refreshed = new Promise(resolve => { context.syncAllResultsQueueState = resolve; });
+            candidates.has('n42', 'novel');
+            candidates.invalidate(work);
+            await refreshed;
+            assert.equal(candidates.has('n42', 'novel'), true);
+            await context.toggleWorkInQueue({id: 'n42'}, 'novel');
+            assert.equal(candidates.has('n42', 'novel'), false);
+        }
+        assert.deepEqual(writes, [['/other-page/items/delete', work], ['/other-page/items/cancel', work]]);
+        assert.deepEqual(feedback, ['queue.toast.removed', 'queue.toast.removed']);
+    } finally { candidates.close(); }
+});
+
+test('预览切换期间刷新与重复点击不会闪回，失败时恢复已确认的状态', async () => {
+    const {context, root} = previewContext({getItem: () => 'direct'});
+    const item = {id: 'n42', kind: 'novel'};
+    const work = {workType: 'novel', id: '42'};
+    const packet = {id: 'draft', state: 'CANDIDATE'};
+    let timer, matches = [], mutation, delayedRead, writes = 0;
+    const flush = () => {
+        const callback = timer;
+        timer = null;
+        return callback?.();
+    };
+    Object.assign(context, {
+        setTimeout(fn) { timer = fn; return 1; }, clearTimeout() {}, normalizeAuthorId: () => null,
+        abToast() {}, setDockStatus() {},
+        PixivBatch: {packets: {request: async path => {
+            if (path.endsWith('/membership')) {
+                const response = {matches};
+                const delay = delayedRead;
+                delayedRead = null;
+                if (delay) await delay.promise;
+                return response;
+            }
+            assert.equal(path, '/draft/items/delete');
+            writes++;
+            await mutation.promise;
+            matches = [];
+        }}},
+        addItemsToQueue: async (_ids, _metadata, _source, _username, _authorId, _authorName, onAccepted) => {
+            writes++;
+            await mutation.promise;
+            matches = [{key: work, packet: packet.id, candidate: true}];
+            onAccepted(packet);
+            return 1;
+        }
+    });
+    vm.runInContext(readFileSync(resolve(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-candidates.js'), 'utf8'), context);
+    const candidates = context.PixivBatch.candidates;
+    context.queueHas = candidates.has;
+    const card = context.workCard(item);
+    root.appendChild(card);
+    const check = card.querySelector('.ab-work-select'), button = card.querySelector('.ab-work-enqueue');
+    const verify = (checked, busy) => {
+        context.syncAllResultsQueueState();
+        assert.equal(check.checked, checked);
+        assert.equal(card.classList.contains('in-queue'), checked);
+        assert.equal(button.getAttribute('aria-pressed'), String(checked));
+        assert.equal(check.disabled, busy);
+        assert.equal(button.disabled, busy);
+    };
+    verify(false, false);
+    await flush();
+    for (const [target, fail] of [[true, true], [true, false], [false, true], [false, false]]) {
+        mutation = Promise.withResolvers();
+        const stale = delayedRead = Promise.withResolvers();
+        candidates.invalidate(work);
+        const refresh = flush();
+        const before = writes;
+        check.checked = target;
+        check.dispatchEvent({type: 'change'});
+        await new Promise(resolve => setImmediate(resolve));
+        verify(target, true);
+        await context.toggleWorkInQueue(item, item.kind);
+        candidates.invalidate(work);
+        verify(target, true);
+        assert.equal(writes, before + 1);
+        if (fail) mutation.reject(new Error('failed'));
+        else mutation.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        verify(fail ? !target : target, false);
+        stale.resolve();
+        await refresh;
+        verify(fail ? !target : target, false);
+    }
+    candidates.close();
+});
+
 test('User 单张卡片及跨页选择入队保存目标用户名，切换页面不会改成作者或新用户', async () => {
     const {context, root} = previewContext();
     const stage = context.document.createElement('div');
@@ -129,7 +241,7 @@ test('入队提示跟随真实队列状态，小说卡片保留元数据和可�
     assert.match(details, /tag-a/);
     context.queueHas = () => true;
     context.syncAllResultsQueueState();
-    assert.equal(enqueue.title, enqueueLabel);
+    assert.equal(enqueue.title, 'queue.remove');
     assert.equal(enqueue.title, enqueue.getAttribute('aria-label'));
     assert.equal(enqueue.getAttribute('aria-pressed'), 'true');
     context.queueHas = () => false;
@@ -230,7 +342,7 @@ test('操作模式切换不提交选择，直接模式的复选框与卡片均�
     assert.equal(added[1].kind, 'novel');
     assert.equal(added[1].seriesOrder, 3);
     assert.equal(cards[2].querySelector('.ab-work-select').checked, true);
-    assert.match(cards[2].querySelector('.ab-work-select').title, /card\.enqueue/);
+    assert.match(cards[2].querySelector('.ab-work-select').title, /queue\.remove/);
     choose(cards[2]);
     click(cards[2]);
     await new Promise(resolve => setImmediate(resolve));

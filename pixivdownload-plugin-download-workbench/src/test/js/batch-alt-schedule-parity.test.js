@@ -401,3 +401,32 @@ test('恢复缓存后以队列轮次确认继承，完成时间变化不丢失�
         assert.equal(item.downloadedCount, startedTime === 100 ? 2 : 0);
     }
 });
+
+test('下载包失败行按作品类型读取当前语言，未知原因不显示机器码', () => {
+    const h = setup();
+    h.c.addEventListener = () => {};
+    vm.runInContext(readFileSync(resolve(rootPath, '../pixiv-batch/packet-queue.js'), 'utf8'), h.c);
+    h.runtime.manifestDescriptor = kind => ({i18nNamespace: kind === 'novel' ? 'novel' : 'batch'});
+    for (const suffix of ['', '_en', '_ja', '_ko', '_zh-Hant']) {
+        const dictionaries = new Map();
+        for (const [ns, module] of [['batch', 'download-workbench'], ['novel', 'novel']]) {
+            const path = resolve(__dirname, '../../../../pixivdownload-plugin-' + module,
+                'src/main/resources/i18n/web/' + ns + suffix + '.properties');
+            for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+                const index = line.indexOf('=');
+                if (index > 0) dictionaries.set(ns + ':' + line.slice(0, index), line.slice(index + 1));
+            }
+        }
+        h.c.pageI18n = {t: (key, fallback, args) =>
+            dictionaries.get(key)?.replace('{status}', args?.status) || fallback};
+        for (const [kind, code] of [['illust', 'pixiv.illust.fetch-failed'], ['novel', 'pixiv.novel.fetch-retryable']]) {
+            const text = h.c.queueItemMessage({packetId: 'p', status: 'failed', rawStatus: 'failed', kind, failureCode: code});
+            assert.equal(text, dictionaries.get((kind === 'illust' ? 'batch' : 'novel') + ':' + code));
+            assert.ok(text && !text.includes(code));
+        }
+        assert.match(h.c.PixivBatch.packets.failureText({kind: 'illust', rawStatus: 'failed',
+            failureCode: 'pixiv.illust.http-429'}), /429/);
+        assert.equal(h.c.PixivBatch.packets.failureText({kind: 'other', rawStatus: 'failed',
+            failureCode: 'unknown.plugin.reason'}), 'queue.status.failed');
+    }
+});

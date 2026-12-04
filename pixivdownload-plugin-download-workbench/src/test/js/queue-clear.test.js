@@ -21,7 +21,7 @@ for (const accepted of [false, true]) test('reimport removes previous packets on
     f.api.close();
 });
 
-for (const cleared of [false, true]) test('reimport clears only candidates and forwards the new packet receipt: ' + cleared, async () => {
+for (const accepted of [false, true]) test('reimport replaces the observed candidates in one enqueue request: ' + accepted, async () => {
     const f = fixture();
     const packet = header('candidate', {state: 'CANDIDATE'});
     f.queue.packets.push(header('submitted', {state: 'COMPLETED'}));
@@ -30,22 +30,22 @@ for (const cleared of [false, true]) test('reimport clears only candidates and f
     f.c.URLSearchParams = URLSearchParams;
     f.c.setDockStatus = (message, tone) => f.messages.push({message, tone});
     f.window.PixivBatch.candidates = {submissionId: () => 'submission', invalidate() {}, close() {}};
+    const snapshot = 'a'.repeat(64);
     f.respond((req, read) => {
-        if (req.url.endsWith('/queue/clear-candidates')) return cleared
-            ? {cleared: 1} : Response.json({error: 'clear failed'}, {status: 409});
-        if (req.url.includes('/queue/enqueue?')) return {packet, added: 0};
+        if (req.url.includes('?offset=0&limit=1')) return {candidateSnapshot: snapshot};
+        if (req.url.includes('/queue/enqueue?')) return accepted ? {packet, added: 0} : Response.json({error: 'changed'}, {status: 409});
         return read(req);
     });
     const receipts = [], errors = [];
     assert.equal(await f.api.enqueue([{kind: 'demo', id: '42'}], {
         replace: true, onAccepted: receipt => receipts.push(receipt.id), onError: error => errors.push(error.message)
     }), 0);
-    assert.deepEqual(f.writes().map(req => [req.method, req.url.split('?')[0]]), cleared
-        ? [['POST', endpoint + '/queue/clear-candidates'], ['POST', endpoint + '/queue/enqueue']]
-        : [['POST', endpoint + '/queue/clear-candidates']]);
-    assert.deepEqual(receipts, cleared ? ['candidate'] : []);
-    assert.deepEqual(errors, cleared ? [] : ['clear failed']);
-    if (cleared) assert.equal(f.messages.at(-1).message.key, 'candidate.cleared');
+    assert.deepEqual(f.writes().map(req => [req.method, req.url.split('?')[0]]), [['POST', endpoint + '/queue/enqueue']]);
+    const params = new URL(f.writes()[0].url, 'http://localhost').searchParams;
+    assert.equal(params.get('replaceCandidateSnapshot'), snapshot);
+    assert.equal(params.get('submissionId'), 'submission');
+    assert.deepEqual(receipts, accepted ? ['candidate'] : []);
+    assert.deepEqual(errors, accepted ? [] : ['changed']);
     f.api.close();
 });
 

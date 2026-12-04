@@ -83,7 +83,7 @@ record PixivScheduledNovelDefinition(
                 template.isBlank() ? null : template,
                 download.path("bookmark").asBoolean(DOWNLOAD_BOOKMARK),
                 longOrNull(download.path("collectionId")),
-                download.path("skipHistory").asBoolean(true),
+                download.path("skipHistory").asBoolean(DOWNLOAD_SKIP_HISTORY),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
                 merge, mergeFormat,

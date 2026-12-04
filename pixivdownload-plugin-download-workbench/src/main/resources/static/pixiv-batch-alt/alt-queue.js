@@ -115,7 +115,7 @@ function renderDownloadSpeed(bytesPerSec) {
 function updateButtonsState() {
     const startBtn = document.getElementById('abBtnStart');
     const pauseBtn = document.getElementById('abBtnPause');
-    if (startBtn) startBtn.disabled = startBtn.hidden = state.isRunning && !window.PixivBatch.candidates?.count;
+    if (startBtn) startBtn.disabled = startBtn.hidden = !state.isPaused && state.isRunning && !window.PixivBatch.candidates?.count;
     if (pauseBtn) pauseBtn.disabled = pauseBtn.hidden = state.isPaused;
     syncQueueBar();
     syncPacketActions();
@@ -185,7 +185,7 @@ function refreshCurrentCard(changedItem) {
         altQueueVue().syncPaused(state.isPaused);
         return;
     }
-    renderCurrentImperative(currentFrontItem(state.queue, state.isPaused));
+    renderCurrentImperative(window.PixivBatch?.packets?.offPageCurrent?.() || currentFrontItem(state.queue, state.isPaused));
 }
 
 function queueItemTags(q) {
@@ -214,7 +214,7 @@ function packetActive(packet) {
 // 作品行状态图标；路径待处理与用户暂停共用前端 paused，按原始状态区分。
 function queueRowState(q) {
     const raw = q.rawStatus || q.status;
-    if (q.rawStatus === 'paused') return {icon: 'alert', tone: 'warn'};
+    if (q.rawStatus === 'paused' && q.failureCode === 'DOWNLOAD_PATH_ACTION_REQUIRED') return {icon: 'alert', tone: 'warn'};
     const [icon, tone] = {
         completed: ['check', 'ok'], downloaded: ['check', 'ok'], failed: ['x', 'danger'],
         downloading: ['download', 'run'], running: ['download', 'run'],
@@ -239,7 +239,8 @@ function queueRowActions(q) {
         running: [pause, cancel],
         pending: [pause, cancel],
         held: [resume, cancel],
-        paused: [action('resolve', 'folder', 'packet.resolve', '确认保存路径')],
+        paused: q.failureCode === 'DOWNLOAD_PATH_ACTION_REQUIRED'
+            ? [action('resolve', 'folder', 'packet.resolve', '确认保存路径'), cancel] : [resume, cancel],
         failed: [action('retry', 'refresh', 'queue.retry', '重试')],
         cancelled: [resume]
     }[q.rawStatus] || [];
@@ -325,10 +326,17 @@ function renderCurrentImperative(item) {
     while (content.firstChild) card.appendChild(content.firstChild);
     // 剩余计数行：仅队首存在时追加（空闲 / 暂停且无收尾任务时 item 为 null 已提前返回）。
     if (item) {
-        const counts = currentRemainingCounts(state.queue, item);
-        const line = currentRemainingLineText(counts.downloading, counts.queued);
+        const packet = window.PixivBatch?.packets?.selectedPacket?.();
+        const counts = packet ? null : currentRemainingCounts(state.queue, item);
+        const line = packet ? packetRemainingLine(item, packet.active, packet.pending)
+            : currentRemainingLineText(counts.downloading, counts.queued);
         if (line) card.appendChild(el('p', 'ab-current-remaining', line));
     }
+}
+
+function packetRemainingLine(front, active, pending) {
+    return currentRemainingLineText(Math.max(0, active - Number(front.status === 'downloading')),
+        Math.max(0, pending - Number(front.status === 'pending')));
 }
 
 function progressRing(percent) {
@@ -580,7 +588,8 @@ function progressExtrasModel(q) {
             value: '', progress: retainOverallProgress(q, overall), cls: 'is-' + q.status, active: running && !step?.failed});
         if (q.progressStarting ?? altProgressSlots.get(q)?.starting) step = null;
         parts.push({key: 'current', kind: 'progress',
-            label: step?.failed ? bt('queue.media.failed', null) : step?.label || bt('queue.progress.current', '当前步骤'),
+            label: step?.failed ? bt('queue.media.failed', null) : q.status === 'failed' ? bt('queue.status.failed', '失败')
+                : step?.label || bt('queue.progress.current', '当前步骤'),
             value: step ? step.value || '' : bt('queue.progress.inactive', '暂无当前进度'),
             progress: step?.progress ?? null, cls: step?.failed || q.status === 'failed' ? 'is-failed' : step?.cls,
             active: running && !step?.failed});
@@ -627,6 +636,10 @@ const altQueueProgressRows = new Set();
 let altQueueProgressScheduled = false;
 
 function renderQueue(changedItem, statusChanged = false) {
+    if (changedItem && changedItem === window.PixivBatch?.packets?.offPageCurrent?.()) {
+        refreshCurrentCard(changedItem);
+        return;
+    }
     const orderChanged = queueOrderChanged;
     queueOrderChanged = false;
     // 完成项沉底只改变顺序：Vue 列表按复合键保留未变化的行，只需结构同步；

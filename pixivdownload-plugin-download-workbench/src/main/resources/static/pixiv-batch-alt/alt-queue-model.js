@@ -57,8 +57,12 @@ function queueItemMessage(q) {
 
 
 function buildQueueExportLines(items) {
-    return (items || []).map(q =>
-        `${queueItemCanonicalUrl(q)} | ${queueItemDisplayTitle(q)}`);
+    const unfinished = [], finished = [];
+    for (const q of items || []) {
+        const group = q.status === 'completed' || q.status === 'skipped' ? finished : unfinished;
+        group.push(`${queueItemCanonicalUrl(q)} | ${queueItemDisplayTitle(q)}`);
+    }
+    return unfinished.concat(finished);
 }
 
 async function handleExport() {
