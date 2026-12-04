@@ -6,8 +6,24 @@ import java.util.Optional;
 
 /** 作品存储引擎在自己的插件上下文中贡献此同步能力。宿主验证作品归属与访问权后才调用。 */
 public interface WorkStorageProvider {
+    /** Declare the engine scheme on the feature plugin so users can select it before the backend starts. */
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)
+    @interface Protocol {
+        /** {@return the same scheme as the running storage provider} */
+        String value();
+    }
+
     /** {@return 本引擎负责的位置 URI scheme} */
     String scheme();
+
+    /**
+     * Bind a configured destination to a durable location for new objects.
+     * @param selector configured location, possibly without a bucket
+     * @return location to retain with the work record
+     * @throws IOException configuration cannot be used
+     */
+    default URI writeLocation(URI selector) throws IOException { return selector; }
 
     /**
      * 查询对象大小和版本。只有确定对象缺失时返回空。

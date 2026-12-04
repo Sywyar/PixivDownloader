@@ -25,6 +25,10 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
             implements PreparedContribution {}
     /** Translate withdrawal at invocation time even while the registrar is still draining the old publication. */
     private record Published(String scheme, WorkStorageProvider proxy) implements WorkStorageProvider {
+        @Override public URI writeLocation(URI selector) throws IOException {
+            try { return proxy.writeLocation(selector); }
+            catch (ExternalCapabilityUnavailableException withdrawn) { throw new WorkStorageUnavailableException(scheme, withdrawn); }
+        }
         @Override public Optional<WorkStorageMetadata> stat(WorkStorageReference reference) throws IOException {
             try {
                 return proxy.stat(reference);
@@ -65,12 +69,15 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
         if (engines.isEmpty()) return new Prepared(preparation.owner(), null, null);
         WorkStorageProvider engine = engines.iterator().next();
         String scheme = invocations.captureMetadata(preparation, WorkStorageProvider.class, "storage scheme", engine::scheme);
-        return new Prepared(preparation.owner(), scheme, invocations.prepareProxy(preparation, WorkStorageProvider.class, engine));
+        return new Prepared(preparation.owner(), scheme, invocations.prepareProxy(preparation, WorkStorageProvider.class, engine,
+                failure -> failure instanceof WorkStorageUnavailableException unavailable
+                        ? new WorkStorageUnavailableException(scheme, unavailable.reason(), null) : null));
     }
     @Override public void publish(PreparedContribution contribution) {
         var prepared = (Prepared) contribution;
-        if (prepared.provider() != null) storage.register(prepared.scheme(), prepared.owner(),
-                new Published(prepared.scheme(), prepared.provider()));
+        var owner = prepared.owner();
+        if (prepared.provider() != null) storage.register(prepared.scheme(), owner,
+                new Published(prepared.scheme(), prepared.provider()), () -> invocations.acceptsInvocations(owner));
     }
     @Override public void withdraw(ExternalCapabilityOwner owner) { storage.withdraw(owner); }
 }

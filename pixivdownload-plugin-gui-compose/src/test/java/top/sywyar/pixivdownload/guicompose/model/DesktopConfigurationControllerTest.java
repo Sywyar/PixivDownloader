@@ -547,6 +547,29 @@ class DesktopConfigurationControllerTest {
         }
     }
 
+    @Test
+    void validationSelectsPreviouslyHiddenGroup() throws Exception {
+        var flag = new GuiConfigFieldContribution("fixture.flag", "main", "Flag", GuiConfigFieldType.BOOL, "false", 1);
+        var value = new GuiConfigFieldContribution("fixture.value", "secondary", "Value", "", null,
+                GuiConfigFieldType.STRING, "", 1, false, null, List.of(),
+                List.of(GuiConfigCondition.equalsTo("fixture.flag", "never")), List.of(), null, null)
+                .requiredWhen(GuiConfigCondition.isTrue("fixture.flag"));
+        try (var model = model(new HashMap<>(), Map.of(
+                "validateCoreConfigValue", args -> null,
+                "coreConfigGroups", args -> List.of(new GuiConfigGroupContribution("main", "Main", 1),
+                        new GuiConfigGroupContribution("secondary", "Secondary", 2)),
+                "coreConfigFields", args -> List.of(flag, value)))) {
+            var before = (DesktopUiNode.SettingsWorkspace) workspace(model);
+            assertFalse(before.categories().options().stream().anyMatch(option -> option.id().equals("config.secondary")));
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
+                    "config.app.fixture.flag.input", DesktopUiNode.Value.bool(true)));
+            assertSaveRejected(model, "config.app.fixture.value.row");
+            var after = (DesktopUiNode.SettingsWorkspace) workspace(model);
+            assertEquals(List.of("config.secondary"), after.categories().selectedIds());
+            assertEquals(after.invalidRow(), after.locatedRow());
+        }
+    }
+
     private static void assertCredentialSaveRejected(ComposeDesktopUiModel model) {
         assertSaveRejected(model, "config.demo.demo.secret.row");
     }
@@ -926,6 +949,28 @@ class DesktopConfigurationControllerTest {
                 .filter(page -> page.id().equals(id)).findFirst().orElseThrow().content()).content();
     }
 
+    @Test
+    void obsoleteSingleChoiceCanBeRepairedAndSaved() throws Exception {
+        var stored = new HashMap<>(Map.of("fixture.mode", "retired"));
+        var field = new GuiConfigFieldContribution("fixture.mode", "fixture", "Mode", "", null,
+                GuiConfigFieldType.ENUM, "only", 1, false, top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect.HOT_RELOAD,
+                List.of("only"), List.of(), List.of(), null, null);
+        try (var model = model(stored, Map.of(
+                "coreConfigGroups", args -> List.of(new GuiConfigGroupContribution("fixture", "Fixture", 1)),
+                "coreConfigFields", args -> List.of(field), "validateCoreConfigValue", args -> null,
+                "guiPostJson", args -> DesktopUiHost.GuiResponse.unreachable()))) {
+            var id = "config.app.fixture.mode.input";
+            var choice = (DesktopUiNode.Choice) nodes(model).filter(n -> n.id().equals(id)).findFirst().orElseThrow();
+            assertTrue(choice.selectedIds().isEmpty());
+            dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.SELECTION, id,
+                    DesktopUiNode.Value.selection(choice.options().getFirst().id())));
+            assertFalse(nodes(model).anyMatch(n -> n.id().equals(id)));
+            assertEquals("retired", stored.get("fixture.mode"));
+            save(model);
+            assertEquals("only", stored.get("fixture.mode"));
+        }
+    }
+
     private static DesktopUiNode.Choice providerChoice(ComposeDesktopUiModel model) {
         return (DesktopUiNode.Choice) nodes(model).filter(node -> node.id().equals("interface.provider.input"))
                 .findFirst().orElseThrow();
@@ -1020,7 +1065,7 @@ class DesktopConfigurationControllerTest {
                     switch (method.getName()) {
                         case "applicationName": return "PixivDownloader";
                         case "applicationBuildChannel": return DesktopUiHost.BuildChannel.UNKNOWN;
-                        case "applicationConfig": return config;
+                        case "applicationConfig", "pluginConfig": return config;
                         case "supportsDatabaseFileSelection": return true;
                         case "defaultBackfillOptions": return new DesktopUiHost.BackfillOptions(
                                 "data/test.db", "localhost", 8080, false, 1000, 0, false

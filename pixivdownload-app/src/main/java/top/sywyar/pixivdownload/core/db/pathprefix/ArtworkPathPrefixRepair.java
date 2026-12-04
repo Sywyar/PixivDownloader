@@ -142,6 +142,10 @@ public final class ArtworkPathPrefixRepair {
         }
         initializer.retainAdditionalPathReferences(candidates);
         if (candidates.isEmpty()) return 0;
+        // Object storage looks up each location by its exact parent prefix.
+        scan(s, "work_storage_locations", "object_key", List.of("target_path"),
+                row -> candidates.remove(PathPrefixCodec.storedPrefixId((String) row.get("target_path"))));
+        if (candidates.isEmpty()) return 0;
         var remaining = prefixes.stream().filter(p -> !candidates.contains(p.id())).toList();
         var repaired = PathPrefixCodec.snapshot(root, remaining);
         var removable = new HashSet<Long>();

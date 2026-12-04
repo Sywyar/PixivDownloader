@@ -9,7 +9,7 @@ public final class WorkStorageTestFixture {
     public static WorkStorage local() {
         var storage = new WorkStorage();
         var engine = new FileSystemStorage((writes, deletes, records) -> { throw new AssertionError("Read-only storage fixture"); });
-        storage.register(engine.scheme(), new ExternalCapabilityOwner("storage-filesystem", "storage-filesystem", 1, 1), engine);
+        storage.register(engine.scheme(), new ExternalCapabilityOwner("storage-filesystem", "storage-filesystem", 1, 1), engine, () -> true);
         return storage;
     }
 }

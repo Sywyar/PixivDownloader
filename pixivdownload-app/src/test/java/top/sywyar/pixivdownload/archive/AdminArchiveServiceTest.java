@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.archive;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorage;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.BeforeEach;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
@@ -87,6 +90,29 @@ class AdminArchiveServiceTest {
         } finally {
             logger.detachAppender(events);
             events.stop();
+        }
+    }
+
+    @Test
+    void packsRegisteredFilesWithoutALocalArtworkDirectory() throws Exception {
+        Path folder = tempDir.resolve("42");
+        Path file = folder.resolve("page.jpg");
+        var ref = new WorkStorageReference(java.net.URI.create("test://bucket"), "object");
+        var storage = mock(WorkStorage.class);
+        when(storage.registeredBelow(folder)).thenReturn(List.of(file));
+        when(storage.registered(file)).thenReturn(java.util.Optional.of(ref));
+        when(storage.stat(ref)).thenReturn(java.util.Optional.of(new WorkStorageMetadata(3, "version")));
+        when(storage.open(ref)).thenReturn(new java.io.ByteArrayInputStream(new byte[]{1, 2, 3}));
+        var service = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
+                TestI18nBeans.appMessages(), DIRECT_EXECUTOR, storage);
+
+        assertThat(service.hasArchiveFolder(folder)).isTrue();
+        var archive = service.getArchive(service.triggerAdminArchive(List.of(folder)));
+        assertThat(archive.getStatus()).isEqualTo("ready");
+        try (var zip = new ZipInputStream(Files.newInputStream(archive.getArchivePath()))) {
+            assertThat(zip.getNextEntry().getName()).isEqualTo("42/page.jpg");
+            assertThat(zip.readAllBytes()).containsExactly(1, 2, 3);
+            assertThat(zip.getNextEntry()).isNull();
         }
     }
 

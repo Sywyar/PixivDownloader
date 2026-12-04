@@ -166,7 +166,8 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.work.directory", "WorkDirectoryTemplate", "DirectoryTemplateException"),
                     types("top.sywyar.pixivdownload.core.work.importing", "WorkFileImporter", "WorkFileImportHandler", "WorkFileImportRequest", "LocalWorkFileImportRequest"),
                     types("top.sywyar.pixivdownload.core.asset.storage", "WorkStorageReference", "WorkStorageMetadata",
-                            "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations"),
+                            "WorkStorageUnavailableException", "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations",
+                            "WorkStoragePath", "WorkUploadProgress"),
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",
@@ -224,7 +225,12 @@ class CoreApiOwnershipGuardTest {
 
     private static final Set<String> APPROVED_PUBLIC_NESTED_TYPES = Set.of(
             "top.sywyar.pixivdownload.core.work.service.WorkAssetService$StoredFile",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider$Protocol",
             "top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead$FileAction",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Phase",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Tracker",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Tracker$Publication",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException$Reason",
             "top.sywyar.pixivdownload.core.archive.ArchiveExportRules$EntryNames",
             "top.sywyar.pixivdownload.core.artwork.download.PartialArtwork$PageRepair",
             "top.sywyar.pixivdownload.core.web.KnownErrorCodes$Group",
@@ -256,6 +262,10 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Map<String, Object> APPROVED_PUBLIC_CONSTANTS = Map.ofEntries(
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath#CONFIGURED_ROOT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.CONFIGURED_ROOT),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress#CURRENT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress.CURRENT),
             Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations#MANAGED:java.lang.String", "workStorageTransactions"),
             Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference#FILESYSTEM:java.net.URI", java.net.URI.create("file:/")),
             Map.entry("top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest#UNKNOWN_ORIGINAL:java.lang.String", "unknown"),
@@ -349,6 +359,11 @@ class CoreApiOwnershipGuardTest {
                     List.of("MANAGED", "EXTERNAL_REFERENCE")),
             Map.entry("top.sywyar.pixivdownload.core.work.model.WorkType",
                     List.of("ARTWORK", "NOVEL")),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Phase",
+                    List.of("PREPARING", "UPLOADING", "PUBLISHING", "SETTLED", "FAILED")),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException$Reason",
+                    List.of("PROVIDER_UNAVAILABLE", "CONFIGURATION", "MISSING_CREDENTIALS", "ACCESS_DENIED",
+                            "NETWORK", "THROTTLED", "SERVICE_ERROR", "CLIENT_ERROR")),
             Map.entry("top.sywyar.pixivdownload.core.work.service.WorkDeletionException$Reason",
                     List.of("LOCAL_FILE_DELETE_FAILED", "INCOMPLETE_FILE_OWNERSHIP")),
             Map.entry("top.sywyar.pixivdownload.notification.NotificationScenario",

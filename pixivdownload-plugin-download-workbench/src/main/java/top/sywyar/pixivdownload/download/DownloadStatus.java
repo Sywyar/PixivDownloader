@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import lombok.Data;
 import top.sywyar.pixivdownload.core.work.WorkActionResult;
 
@@ -31,6 +32,7 @@ public class DownloadStatus {
     private WorkActionResult collectionResult;
     private UgoiraProgress ugoiraProgress;
     private ImageDownloadProgress imageProgress;
+    private volatile WorkUploadProgress uploadProgress;
     @lombok.Getter(lombok.AccessLevel.NONE)
     @lombok.Setter(lombok.AccessLevel.NONE)
     private final java.util.Map<Integer, ImageDownloadProgress> processingImages = new java.util.TreeMap<>();

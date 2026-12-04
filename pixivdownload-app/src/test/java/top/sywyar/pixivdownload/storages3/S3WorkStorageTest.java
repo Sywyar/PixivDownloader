@@ -1,0 +1,587 @@
+package top.sywyar.pixivdownload.storages3;
+
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
+import top.sywyar.pixivdownload.i18n.LocaleCatalog;
+import top.sywyar.pixivdownload.i18n.CatalogLocaleBundlePolicy;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder;
+import top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner;
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import top.sywyar.pixivdownload.plugin.lifecycle.PluginCapabilityContributionRegistrar;
+import top.sywyar.pixivdownload.plugin.lifecycle.capability.WorkStorageCapabilityAdapter;
+import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityInvocationRegistry;
+import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityPublication;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.core.asset.storage.*;
+import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
+import top.sywyar.pixivdownload.core.db.pathprefix.*;
+import top.sywyar.pixivdownload.i18n.TestI18nBeans;
+import top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry;
+import static org.assertj.core.api.Assertions.*;
+
+@ResourceLock("runtime-paths")
+class S3WorkStorageTest {
+    @Test
+    void concurrentPublicationsKeepTheActiveTransferVisible() {
+        var snapshots = new ArrayList<WorkUploadProgress>();
+        var tracker = new WorkUploadProgress.Tracker(snapshots::add);
+        var first = tracker.beginPublication();
+        first.stage(WorkUploadProgress.Phase.UPLOADING);
+        var second = tracker.beginPublication();
+        assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.UPLOADING);
+        second.stage(WorkUploadProgress.Phase.UPLOADING);
+        first.stage(WorkUploadProgress.Phase.PUBLISHING);
+        first.stage(WorkUploadProgress.Phase.SETTLED);
+        assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.UPLOADING);
+        second.stage(WorkUploadProgress.Phase.PUBLISHING);
+        assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.PUBLISHING);
+        second.stage(WorkUploadProgress.Phase.FAILED);
+        assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.FAILED);
+    }
+
+    @Test
+    void singlePutReportsIntermediateBytesWithoutCountingTheRetryTwice() throws Exception {
+        var snapshots = new ArrayList<WorkUploadProgress>();
+        var tracker = new WorkUploadProgress.Tracker(snapshots::add);
+        byte[] bytes = new byte[512 * 1024];
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+                exchange.sendResponseHeaders(calls.incrementAndGet() == 1 ? 503 : 200, -1);
+            }
+        });
+        server.start();
+        var endpoint = new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true);
+        try (var client = S3StorageConfiguration.client(new S3Target("aws", "us-east-1", "test-bucket"),
+                endpoint, "fixture", "fixture", Proxy.NO_PROXY)) {
+            tracker.schedule(bytes.length);
+            S3UploadTransport.track(tracker, bytes.length, () -> client.putObject(
+                    r -> r.bucket("test-bucket").key("small.jpg"), software.amazon.awssdk.core.sync.RequestBody.fromBytes(bytes)));
+            assertThat(calls.get()).isEqualTo(2);
+            assertThat(snapshots).anyMatch(p -> p.sentBytes() > 0 && p.sentBytes() < bytes.length && p.uploadedBytes() == 0);
+            assertThat(snapshots).extracting(WorkUploadProgress::sentBytes).isSorted();
+            assertThat(snapshots.getLast().uploadedBytes()).isEqualTo(bytes.length);
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("对象请求按作品所属厂商选择直连或代理")
+    void routesRequestsForTheStoredVendor() throws Exception {
+        var aws = new S3Target("aws", "us-east-1", "fixture-bucket");
+        var oss = new S3Target("oss", "cn-hangzhou", "fixture-bucket");
+        var env = new MockEnvironment().withProperty("storage-s3.service", "oss");
+        var settings = new top.sywyar.pixivdownload.config.ProxyConfig();
+        var local = new InetSocketAddress("127.0.0.1", 0);
+        var origin = HttpServer.create(local, 0);
+        var proxy = HttpServer.create(local, 0);
+        var received = new java.util.concurrent.CopyOnWriteArrayList<URI>();
+        var proxied = new java.util.concurrent.CopyOnWriteArrayList<URI>();
+        origin.createContext("/", exchange -> recordHead(exchange, received));
+        proxy.createContext("/", exchange -> recordHead(exchange, proxied));
+        origin.start();
+        proxy.start();
+        try {
+            URI endpoint = URI.create("http://127.0.0.1:" + origin.getAddress().getPort());
+            settings.setHost("127.0.0.1");
+            settings.setPort(proxy.getAddress().getPort());
+            settings.setEnabled(false);
+            assertThat(S3StorageConfiguration.route(env, oss, settings)).isSameAs(Proxy.NO_PROXY);
+            env.setProperty("storage-s3.aws-network-policy", "proxy");
+            env.setProperty("storage-s3.oss-network-policy", "global");
+            env.setProperty("storage-s3.aws-vpc", "true");
+            env.setProperty("storage-s3.aws-vpc-dns", "*.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com");
+            var vpc = aws.endpoint(env);
+            assertThat(vpc.uri()).isEqualTo(URI.create("https://bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com"));
+            // 本地 HTTP 代理接收 SDK 签名的请求并保留真实主机名，无需云端连接。
+            URI proxyTarget = URI.create("http://" + vpc.uri().getHost());
+            for (var target : List.of(aws, oss)) {
+                var route = S3StorageConfiguration.route(env, target, settings);
+                var destination = target.equals(aws) ? new S3Target.Endpoint(proxyTarget, vpc.pathStyle())
+                        : new S3Target.Endpoint(endpoint, true);
+                try (var client = S3StorageConfiguration.client(target, destination, "fixture", "fixture", route)) {
+                    client.headObject(r -> r.bucket(target.bucket()).key(target.service()));
+                }
+            }
+            assertThat(proxied).containsExactly(proxyTarget.resolve("/fixture-bucket/aws"));
+            assertThat(received).containsExactly(URI.create("/fixture-bucket/oss"));
+            settings.setEnabled(true);
+            assertThat(S3StorageConfiguration.route(env, oss, settings)).isEqualTo(S3StorageConfiguration.route(env, aws, settings));
+            env.setProperty("storage-s3.aws-network-policy", "direct");
+            assertThat(S3StorageConfiguration.route(env, aws, settings)).isSameAs(Proxy.NO_PROXY);
+            env.setProperty("storage-s3.aws-network-policy", "unknown");
+            assertThatThrownBy(() -> S3StorageConfiguration.route(env, aws, settings))
+                    .isInstanceOf(WorkStorageUnavailableException.class);
+        } finally {
+            proxy.stop(0);
+            origin.stop(0);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("VPC 域名须属于作品所在地域，配置错误时保留私网选择")
+    void validatesVpcEndpointAndVendorConditions() throws IOException {
+        var aws = new S3Target("aws", "us-east-1", "private-bucket");
+        var env = new MockEnvironment().withProperty("storage-s3.aws-vpc", "true");
+        String host = "vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com";
+        for (String dns : List.of(host, "bucket." + host, "*." + host)) {
+            env.setProperty("storage-s3.aws-vpc-dns", dns);
+            assertThat(aws.endpoint(env)).isEqualTo(new S3Target.Endpoint(URI.create("https://bucket." + host), true));
+        }
+        for (String dns : List.of("", host + ".example.org", host.replace("us-east-1", "eu-west-1"), host + "/path")) {
+            env.setProperty("storage-s3.aws-vpc-dns", dns);
+            assertThatExceptionOfType(WorkStorageUnavailableException.class).isThrownBy(() -> aws.endpoint(env))
+                    .satisfies(failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.CONFIGURATION));
+        }
+        var dnsField = new S3StoragePlugin().guiConfigContributions().getFirst().fields().stream()
+                .filter(field -> field.key().equals("storage-s3.aws-vpc-dns")).findFirst().orElseThrow();
+        var vpc = Map.of("storage-s3.service", "aws", "storage-s3.aws-vpc", "true");
+        assertThat(dnsField.visibleWhen()).allMatch(condition -> condition.matches(vpc));
+        assertThat(dnsField.missingRequiredValue(vpc)).isTrue();
+        assertThat(dnsField.missingRequiredValue(Map.of("storage-s3.service", "oss", "storage-s3.aws-vpc", "true"))).isFalse();
+    }
+
+    private static void recordHead(HttpExchange exchange, List<URI> requests) throws IOException {
+        try (exchange) {
+            if (exchange.getRequestHeaders().getFirst("Authorization") == null) {
+                exchange.sendResponseHeaders(403, -1);
+                return;
+            }
+            requests.add(exchange.getRequestURI());
+            exchange.sendResponseHeaders(200, -1);
+        }
+    }
+
+    @org.junit.jupiter.api.DisplayName("对象存储跨预设发布、恢复和访问失败时保留作品与脱敏日志")
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    @Test void presetsAndPublicationSurviveRestartAndFailedReplacement(@TempDir Path dir,
+            org.springframework.boot.test.system.CapturedOutput logs) throws Exception {
+        var plugin = new S3StoragePlugin();
+        var section = plugin.guiConfigContributions().getFirst().sections().getFirst();
+        assertThat(section.presets()).extracting(preset -> preset.presetId()).contains("aws", "oss");
+        assertThat(section.groupId()).isEqualTo(top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups.WORK_STORAGE);
+        assertThat(section.layout()).isEqualTo(top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout.FIELD_LIST);
+        var fields = plugin.guiConfigContributions().getFirst().fields();
+        for (var preset : section.presets()) {
+            assertThat(preset.cardId()).isNull();
+            var visible = fields.stream().filter(field -> field.visibleWhen().stream()
+                    .allMatch(condition -> condition.matches(preset.values()))).map(field -> field.key()).toList();
+            String vendor = preset.presetId();
+            assertThat(visible).containsExactlyInAnyOrderElementsOf(vendor.equals("oss")
+                    ? List.of("storage-s3.bucket", "storage-s3.region", "storage-s3.oss-internal", "storage-s3.oss-network-policy", "storage-s3.oss-access-key", "storage-s3.oss-secret-key")
+                    : List.of("storage-s3.bucket", "storage-s3.region", "storage-s3.aws-vpc", "storage-s3.aws-network-policy", "storage-s3.aws-access-key", "storage-s3.aws-secret-key"));
+            assertThat(preset.lockedFieldKeys()).containsExactly("storage-s3.service");
+            String region = preset.presetId().equals("aws") ? "eu-west-2" : "cn-shanghai";
+            var draft = new MockEnvironment();
+            draft.setProperty("storage-s3.bucket", "region-fixture");
+            draft.setProperty("storage-s3.service", preset.presetId());
+            assertThat(S3Target.configured(draft).region()).isEqualTo(preset.values().get("storage-s3.region"));
+            preset.values().forEach(draft::setProperty);
+            draft.setProperty("storage-s3.region", region);
+            var target = S3Target.configured(draft);
+            assertThat(target.region()).isEqualTo(region);
+            assertThat(target.endpoint(draft).uri().getHost()).contains(region);
+        }
+        var selected = new AtomicReference<>(new S3Target("aws", "us-east-1", "first-bucket"));
+        var second = new S3Target("oss", "cn-hangzhou", "second-bucket");
+        assertThat(selected.get().endpoint(new MockEnvironment()).uri().getHost()).isEqualTo("s3.us-east-1.amazonaws.com");
+        assertThat(second.endpoint(new MockEnvironment()).uri().getHost()).isEqualTo("s3.oss-cn-hangzhou.aliyuncs.com");
+        assertThat(second.endpoint(new MockEnvironment().withProperty("storage-s3.oss-internal", "true")).uri().getHost()).isEqualTo("s3.oss-cn-hangzhou-internal.aliyuncs.com");
+        var objects = new ConcurrentHashMap<String,byte[]>();
+        var owners = new ConcurrentHashMap<String,Map<String,String>>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
+        var deniedMethod = new AtomicReference<String>();
+        server.createContext("/", exchange -> {
+            boolean copy = exchange.getRequestHeaders().getFirst("x-amz-copy-source") != null;
+            boolean deniedPart = "PART_AND_ABORT".equals(deniedMethod.get()) && exchange.getRequestURI().getRawQuery() != null
+                    && exchange.getRequestURI().getRawQuery().contains("uploadId=")
+                    && java.util.Set.of("PUT", "DELETE").contains(exchange.getRequestMethod());
+            if (exchange.getRequestMethod().equals(deniedMethod.get()) || copy && "COPY".equals(deniedMethod.get()) || deniedPart) {
+                try (exchange) {
+                    // Read the part before replying so the client receives the 403 instead of a broken upload socket.
+                    if (deniedPart) exchange.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
+                    exchange.getResponseHeaders().set("Content-Type", "application/xml");
+                    byte[] body = "<Error><Code>AccessDenied</Code><Message>private-service-detail</Message></Error>"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    boolean head = exchange.getRequestMethod().equals("HEAD");
+                    exchange.sendResponseHeaders(403, head ? -1 : body.length);
+                    if (!head) exchange.getResponseBody().write(body);
+                }
+            } else serve(exchange, objects, owners);
+        });
+        server.start();
+        String previousData = System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, dir.resolve("data").toString());
+        try (var ds = DatabaseProviderTestFixtures.openPool(dir.resolve("library.db"), 2)) {
+            var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
+            plugin.schema().forEach(s -> registry.register(plugin.id(), s));
+            var main = DatabaseProviderTestFixtures.main(ds, registry);
+            var messages = TestI18nBeans.appMessages();
+            var sql = new JdbcTemplate(ds);
+            var initializer = DatabaseProviderTestFixtures.initializer(sql, registry.contributions(), registry.mergedSchema(), messages, event -> {});
+            initializer.initialize();
+            var download = new DownloadConfig();
+            download.setRootFolder(dir + "/{artwork_id}");
+            var codec = new PathPrefixCodec(new PathPrefixMapper(main), download, messages);
+            codec.init();
+            var locations = new WorkStorageLocations(main, codec);
+            try (var ownerDb = main.forOwner(plugin.id(), List.of()); var child = new AnnotationConfigApplicationContext()) {
+                var locales = new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog());
+                var storageMessages = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3");
+                var engine = new S3Storage(selected::get, target -> S3StorageConfiguration.client(target,
+                        new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true), "fixture", "fixture", Proxy.NO_PROXY), ownerDb, storageMessages);
+                child.registerBean(WorkStorageProvider.class, () -> engine);
+                child.refresh();
+                var original = open(locations, child);
+                var storage = original.storage();
+                var publisher = new WorkStorageTransactions(storage, messages);
+                Path first = dir.resolve("42/42_p0.jpg"), next = dir.resolve("43/43_p0.jpg");
+                Path staged = Files.writeString(dir.resolve("source"), "first");
+                publisher.publishFiles(Map.of(first, staged), () -> {
+                    sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
+                            codec.encode(first.getParent().toString()));
+                    sql.update("INSERT INTO artwork_file_names(artwork_id,page,base_name) VALUES(42,0,'42_p0')");
+                });
+                assertThat(first).doesNotExist();
+                String firstObject = "/first-bucket/" + WorkStoragePath.of(first, dir);
+                assertThat(objects.get(firstObject)).isEqualTo("first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                assertThat(objects.keySet()).containsExactly(firstObject);
+                Path root = Path.of("pixiv-download");
+                Path relative = root.resolve("资料/42/图 #1.jpg").toAbsolutePath();
+                String relativeObject = "/first-bucket/pixiv-download/资料/42/图 #1.jpg";
+                ScopedValue.where(WorkStoragePath.CONFIGURED_ROOT, root).call(() -> {
+                    publisher.publishFiles(Map.of(relative, staged), () -> {});
+                    return null;
+                });
+                assertThat(objects.get(relativeObject)).isEqualTo(Files.readAllBytes(staged));
+                byte[] foreign = {9};
+                String foreignObject = relativeObject.replace("图 #1", "other");
+                objects.put(foreignObject, foreign);
+                assertThatThrownBy(() -> ScopedValue.where(WorkStoragePath.CONFIGURED_ROOT, root).call(() -> {
+                    publisher.publishFiles(Map.of(relative.resolveSibling("other.jpg"), staged), () -> fail("foreign object"));
+                    return null;
+                })).isInstanceOf(FileAlreadyExistsException.class);
+                assertThat(objects.get(foreignObject)).containsExactly(9);
+                assertThat(locations.find(relative.resolveSibling("other.jpg"))).isEmpty();
+
+                deniedMethod.set("PUT");
+                assertThatThrownBy(() -> publisher.publishFiles(Map.of(relative, staged), () -> fail("failed PUT")))
+                        .isInstanceOf(WorkStorageUnavailableException.class);
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PUBLISH_FAILED"))).anyMatch(line ->
+                        line.contains("ERROR") && line.contains("stage=UPLOAD reason=ACCESS_DENIED"));
+                deniedMethod.set(null);
+
+                // A pre-path installation has an index entry and a UUID object, with no named-path row.
+                String legacy = S3Paths.STAGING + UUID.randomUUID();
+                var referenceId = locations.find(relative).orElseThrow();
+                String id = S3Index.id(referenceId.location(), referenceId.key());
+                objects.put("/first-bucket/" + legacy, objects.remove(relativeObject));
+                owners.remove(relativeObject);
+                sql.update("DELETE FROM s3_work_paths WHERE work_id=?", id);
+                sql.update("UPDATE s3_work_objects SET generation=? WHERE object_id=?", legacy, id);
+                try (var stream = original.storage().open(WorkStorageReference.file(relative))) {
+                    assertThat(stream.readAllBytes()).isEqualTo(Files.readAllBytes(staged));
+                }
+                ScopedValue.where(WorkStoragePath.CONFIGURED_ROOT, root).call(() -> {
+                    publisher.publishFiles(Map.of(relative, staged), () -> {});
+                    return null;
+                });
+                assertThat(objects).containsKey(relativeObject).doesNotContainKey("/first-bucket/" + legacy);
+                deniedMethod.set("COPY");
+                Files.writeString(staged, "replacement");
+                var smallProgress = new java.util.ArrayList<WorkUploadProgress>();
+                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(smallProgress::add)).call(() -> {
+                    publisher.publishFiles(Map.of(relative, staged), () -> {});
+                    return null;
+                });
+                assertThat(smallProgress).extracting(WorkUploadProgress::phase).containsSubsequence(
+                        WorkUploadProgress.Phase.PREPARING, WorkUploadProgress.Phase.UPLOADING,
+                        WorkUploadProgress.Phase.PUBLISHING, WorkUploadProgress.Phase.SETTLED);
+                assertThat(smallProgress).anyMatch(p -> p.sentBytes() == 11 && p.uploadedBytes() == 0);
+                assertThat(smallProgress.getLast().uploadedBytes()).isEqualTo(11);
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PATH_DEFERRED"))).anyMatch(line ->
+                        line.contains("WARN") && line.contains("phase=PUBLICATION") && line.contains("reason=ACCESS_DENIED"));
+                assertThat(objects.get(relativeObject)).isEqualTo("first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                String deferredSample = logs.getAll().lines().filter(line -> line.contains("S3_PATH_DEFERRED")
+                        && line.contains("phase=PUBLICATION")).findFirst().orElseThrow().split("sample=")[1].split(" ")[0];
+                deniedMethod.set(null);
+                try (var stream = original.storage().open(WorkStorageReference.file(relative))) {
+                    assertThat(stream.readAllBytes()).isEqualTo(Files.readAllBytes(staged));
+                }
+                assertThat(objects.get(relativeObject)).isEqualTo(Files.readAllBytes(staged));
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PATH_COMPLETED"))).anyMatch(line ->
+                        line.contains("phase=RECOVERY") && line.contains("sample=" + deferredSample));
+                var tx = new org.springframework.transaction.support.TransactionTemplate(
+                        new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
+                Files.writeString(staged, "outer rollback");
+                tx.executeWithoutResult(status -> {
+                    try { publisher.publishFiles(Map.of(relative, staged), () -> {}); }
+                    catch (IOException failure) { throw new UncheckedIOException(failure); }
+                    assertThat(objects.get(relativeObject)).isEqualTo("replacement".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    status.setRollbackOnly();
+                });
+                org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                    while (objects.keySet().stream().anyMatch(key -> key.contains("/" + S3Paths.STAGING))) Thread.sleep(10);
+                });
+                assertThat(objects.get(relativeObject)).isEqualTo("replacement".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                selected.set(second);
+                original.close();
+                var restarted = open(locations, child);
+                storage = restarted.storage();
+                var reopened = new WorkStorageTransactions(storage, messages);
+                Files.writeString(staged, "second");
+                reopened.publishFiles(Map.of(next, staged), () -> {});
+                assertThat(locations.find(first).orElseThrow().location().getPath()).contains("first-bucket");
+                assertThat(locations.find(next).orElseThrow().location()).isEqualTo(second.location());
+                assertThat(objects).containsKey("/second-bucket/" + WorkStoragePath.of(next, dir));
+                assertThatThrownBy(() -> reopened.publishFiles(Map.of(first, staged), () -> { throw new IllegalStateException("records"); }))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThat(objects.get(firstObject)).isEqualTo("first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                var db = new top.sywyar.pixivdownload.core.db.PixivDatabase(
+                        new top.sywyar.pixivdownload.core.db.PixivMapper(main), messages, codec, initializer);
+                db.init();
+                var external = new top.sywyar.pixivdownload.core.asset.ExternalWorkFiles(main, codec, null);
+                var locator = new top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator(db, download, messages, reopened,
+                        new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaStoreImpl(main, initializer), external, null);
+                var decoder = new ArtworkMediaDecoder(org.mockito.Mockito.mock(FfmpegRunner.class),
+                        tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
+                var media = new top.sywyar.pixivdownload.core.download.ArtworkFileService(db, locator, decoder, storage);
+                var assets = new top.sywyar.pixivdownload.core.download.LocalWorkAssetService(
+                        media, locator, db, null, download, messages, reopened, external, null, storage);
+                var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                        new top.sywyar.pixivdownload.core.asset.WorkAssetFileController(assets,
+                                org.mockito.Mockito.mock(top.sywyar.pixivdownload.setup.guest.GuestAccessGuard.class), storage, db)).setControllerAdvice(new top.sywyar.pixivdownload.GlobalExceptionHandler(messages)).build();
+                var originalUrl = "/api/downloaded/rawfile/42/0";
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(originalUrl))
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string("first"));
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(originalUrl).header("Range","bytes=1-3"))
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isPartialContent())
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string("irs"));
+                assertThat(storage.<String>withFile(WorkStorageReference.file(first), Files::readString)).isEqualTo("first");
+                try (var stream = storage.open(WorkStorageReference.file(next))) {
+                    assertThat(stream.skip(2)).isEqualTo(2);
+                    assertThat(new String(stream.readNBytes(2), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("co");
+                }
+                ImageIO.write(new BufferedImage(12, 8, BufferedImage.TYPE_INT_RGB), "jpg", staged.toFile());
+                reopened.publishFiles(Map.of(first, staged), () -> {});
+                var thumbnailUrl = "/api/downloaded/thumbnail/42/0";
+                var thumbnail = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(thumbnailUrl))
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                        .andReturn().getResponse().getContentAsByteArray();
+                assertThat(ImageIO.read(new ByteArrayInputStream(thumbnail)).getWidth()).isEqualTo(12);
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(thumbnailUrl))
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().bytes(thumbnail));
+                assertThat(first).doesNotExist();
+
+                deniedMethod.set("HEAD");
+                for (int i = 0; i < 2; i++) {
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(originalUrl)
+                                    .locale(java.util.Locale.JAPANESE))
+                            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isServiceUnavailable())
+                            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("WORK_STORAGE_UNAVAILABLE"));
+                }
+                deniedMethod.set(null);
+                assertThat(logs.getAll().lines().filter(line -> line.contains("WORK_STORAGE_UNAVAILABLE reason=ACCESS_DENIED")))
+                        .singleElement().asString().contains("WARN", "occurrences=1");
+
+                Path movie = dir.resolve("44/44_p0.zip");
+                byte[] large = new byte[16 * 1024 * 1024 + 3];
+                large[large.length - 1] = 19;
+                Files.write(staged, large);
+                var attempt = new top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt(UUID.randomUUID(), "artwork", "44");
+                var progress = new java.util.ArrayList<WorkUploadProgress>();
+                attempt.diagnosticScope().where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(progress::add))
+                        .call(() -> { reopened.publishFiles(Map.of(movie, staged), () -> {}); return null; });
+                assertThat(progress).anyMatch(p -> p.sentBytes() > 0 && p.sentBytes() < large.length - 3 && p.uploadedBytes() == 0);
+                assertThat(progress).extracting(WorkUploadProgress::uploadedBytes).containsSubsequence(
+                        0L, (long) large.length - 3, (long) large.length);
+                assertThat(progress.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.SETTLED);
+                assertThat(objects.get("/second-bucket/" + WorkStoragePath.of(movie, dir))).isEqualTo(large);
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PATH_COMPLETED service=oss")
+                        && line.contains("attempt=" + attempt.attemptId()))).singleElement().asString()
+                        .contains("INFO", "phase=PUBLICATION applied=1 noLongerPending=0");
+                var uploadStart = logs.getAll().lines().filter(line -> line.contains("S3_UPLOAD_STARTED")).findFirst().orElseThrow();
+                assertThat(uploadStart).contains("INFO", "attempt=" + attempt.attemptId());
+                String operation = uploadStart.split("operation=")[1].split(" ")[0];
+                assertThat(logs.getAll()).contains("S3_UPLOAD_COMPLETED operation=" + operation,
+                        "S3_UPLOAD_PROGRESS operation=" + operation);
+                try (var stream = storage.open(WorkStorageReference.file(movie))) {
+                    stream.skipNBytes(large.length - 2);
+                    assertThat(stream.readNBytes(2)).containsExactly(0, 19);
+                }
+                deniedMethod.set("PART_AND_ABORT");
+                assertThatThrownBy(() -> reopened.publishFiles(Map.of(movie, staged), () -> fail("failed multipart upload")))
+                        .isInstanceOf(WorkStorageUnavailableException.class);
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_UPLOAD_FAILED"))).anyMatch(line ->
+                        line.contains("ERROR") && line.contains("reason=ACCESS_DENIED"));
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_UPLOAD_ABORT_FAILED"))).anyMatch(line ->
+                        line.contains("WARN") && line.contains("reason=ACCESS_DENIED"));
+                selected.set(new S3Target("aws", "us-east-1", "first-bucket"));
+                deniedMethod.set("DELETE");
+                assertThat(reopened.deleteAtomically(List.of(first), () -> {})).isTrue();
+                String pendingCleanup = "SELECT count(*) FROM s3_work_paths WHERE location_uri=? AND pending='-'";
+                String location = selected.get().location().toASCIIString();
+                assertThat(sql.queryForObject(pendingCleanup, Integer.class, location)).isPositive();
+                reopened.publishFiles(Map.of(first, staged), () -> {});
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_CLEANUP_DEFERRED"))).singleElement()
+                        .asString().contains("WARN", "retry=NEXT_PUBLICATION", "reason=ACCESS_DENIED");
+                assertThat(logs.getAll()).doesNotContain("private-service-detail");
+                deniedMethod.set(null);
+                assertThat(objects.get(firstObject)).isEqualTo(large);
+                assertThat(reopened.deleteAtomically(List.of(first), () -> {})).isTrue();
+                assertThat(sql.queryForObject(pendingCleanup, Integer.class, location)).isZero();
+                assertThat(logs.getAll()).contains("S3_CLEANUP_COMPLETED");
+                assertThat(locations.find(first)).isEmpty();
+                assertThat(storage.stat(WorkStorageReference.file(next))).isPresent();
+                var noCredentials = new S3StorageConfiguration().s3Storage(new MockEnvironment(), ownerDb, new top.sywyar.pixivdownload.config.ProxyConfig(), messages, locales);
+                var reference = locations.find(next).orElseThrow();
+                assertThatThrownBy(() -> noCredentials.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS));
+                server.stop(0);
+                var active = storage;
+                assertThatThrownBy(() -> active.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
+                        failure -> {
+                            assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.NETWORK);
+                            assertThat(failure.getCause()).isNull();
+                        });
+                restarted.close();
+                var inactive = storage;
+                assertThatThrownBy(() -> inactive.stat(WorkStorageReference.file(next))).isInstanceOf(WorkStorageUnavailableException.class);
+            }
+        } finally {
+            server.stop(0);
+            if (previousData == null) System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
+            else System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, previousData);
+        }
+    }
+
+    @Test
+    void absoluteAndRelativeTemplatesKeepTheirOwnRootEvenForTheSameLocalFile() {
+        var root = Path.of("pixiv-download");
+        var file = root.resolve("42/42_p0.jpg").toAbsolutePath();
+        assertThat(WorkStoragePath.of(file, root)).isEqualTo("pixiv-download/42/42_p0.jpg");
+        if (File.separatorChar == '\\') {
+            assertThat(WorkStoragePath.of(Path.of("D:/资料/作品/42/42_p0.jpg"), Path.of("D:/资料/作品")))
+                    .isEqualTo("D/资料/作品/42/42_p0.jpg");
+            assertThat(WorkStoragePath.of(file, root.toAbsolutePath())).startsWith(file.getRoot().toString().substring(0, 1) + "/");
+        } else {
+            assertThat(WorkStoragePath.of(Path.of("/art/42/p.jpg"), Path.of("/art"))).isEqualTo("art/42/p.jpg");
+        }
+    }
+
+    private record Loaded(WorkStorage storage, PluginCapabilityContributionRegistrar registrar, ExternalCapabilityPublication token) {
+        void close() { registrar.withdraw(token).orElseThrow(); }
+    }
+
+    private static Loaded open(WorkStorageLocations locations, AnnotationConfigApplicationContext child) {
+        var storage = WorkStorageTestFixture.local();
+        ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment()
+                .withProperty("download.storage-location", "s3://storage-s3"));
+        var calls = new ExternalCapabilityInvocationRegistry();
+        var registrar = new PluginCapabilityContributionRegistrar(List.of(), List.of(), List.of(new WorkStorageCapabilityAdapter(storage, calls)), calls);
+        var owner = registrar.allocateOwner("storage-s3", "storage-s3", 1);
+        registrar.prepareInto(owner, child);
+        return new Loaded(storage, registrar, registrar.publish(owner));
+    }
+
+    private static void xml(HttpExchange x, String document) throws IOException {
+        byte[] bytes = document.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        x.getResponseHeaders().set("Content-Type", "application/xml");
+        x.sendResponseHeaders(200, bytes.length);
+        x.getResponseBody().write(bytes);
+    }
+
+    private static void serve(HttpExchange x, Map<String,byte[]> objects, Map<String,Map<String,String>> owners) throws IOException {
+        try (x) {
+            String key = x.getRequestURI().getPath();
+            String tag = "\"fixture-etag\"";
+            x.getResponseHeaders().set("ETag", tag);
+            if (x.getRequestHeaders().getFirst("Authorization") == null) { x.sendResponseHeaders(403,-1); return; }
+            String query = Objects.toString(x.getRequestURI().getRawQuery(), "");
+            String copySource = x.getRequestHeaders().getFirst("x-amz-copy-source");
+            if (copySource != null && !copySource.startsWith("/")) copySource = "/" + copySource;
+            var metadata = new HashMap<String,String>();
+            x.getRequestHeaders().forEach((k, v) -> {
+                if (k.toLowerCase(Locale.ROOT).startsWith("x-amz-meta-")) metadata.put(k.toLowerCase(Locale.ROOT), v.getFirst());
+            });
+            if (query.startsWith("uploads") && x.getRequestMethod().equals("POST")) {
+                owners.put(key + "#upload", metadata);
+                xml(x, "<InitiateMultipartUploadResult><UploadId>test-upload</UploadId></InitiateMultipartUploadResult>");
+                return;
+            }
+            if (query.contains("partNumber=")) {
+                String number = java.util.regex.Pattern.compile("partNumber=(\\d+)").matcher(query).results()
+                        .map(m -> m.group(1)).findFirst().orElseThrow();
+                if (copySource != null) {
+                    var range = x.getRequestHeaders().getFirst("x-amz-copy-source-range").substring(6).split("-");
+                    objects.put(key + "#" + number, Arrays.copyOfRange(objects.get(copySource),
+                            Integer.parseInt(range[0]), Integer.parseInt(range[1]) + 1));
+                    xml(x, "<CopyPartResult><ETag>" + tag + "</ETag></CopyPartResult>");
+                    return;
+                }
+                objects.put(key + "#" + number, x.getRequestBody().readAllBytes());
+                x.sendResponseHeaders(200, -1);
+                return;
+            }
+            if (query.contains("uploadId=") && x.getRequestMethod().equals("POST")) {
+                var body = new ByteArrayOutputStream();
+                for (int n = 1; objects.containsKey(key + "#" + n); n++) body.write(objects.remove(key + "#" + n));
+                objects.put(key, body.toByteArray());
+                owners.put(key, owners.remove(key + "#upload"));
+                xml(x, "<CompleteMultipartUploadResult><ETag>" + tag + "</ETag></CompleteMultipartUploadResult>");
+                return;
+            }
+            switch (x.getRequestMethod()) {
+                case "PUT" -> {
+                    if (copySource == null) {
+                        objects.put(key, x.getRequestBody().readAllBytes());
+                        x.sendResponseHeaders(200,-1);
+                    } else {
+                        if ("*".equals(x.getRequestHeaders().getFirst("If-None-Match")) && objects.containsKey(key)) {
+                            x.sendResponseHeaders(412, -1); return;
+                        }
+                        objects.put(key, objects.get(copySource).clone());
+                        owners.put(key, metadata);
+                        xml(x, "<CopyObjectResult><ETag>" + tag + "</ETag></CopyObjectResult>");
+                    }
+                }
+                case "DELETE" -> { objects.remove(key); owners.remove(key); x.sendResponseHeaders(204,-1); }
+                case "HEAD", "GET" -> {
+                    byte[] bytes = objects.get(key);
+                    if (bytes == null) { x.sendResponseHeaders(404,-1); return; }
+                    owners.getOrDefault(key, Map.of()).forEach(x.getResponseHeaders()::set);
+                    if (x.getRequestMethod().equals("HEAD")) {
+                        x.getResponseHeaders().set("Content-Length",Integer.toString(bytes.length));
+                        x.sendResponseHeaders(200,-1);
+                    } else {
+                        if (!tag.equals(x.getRequestHeaders().getFirst("If-Match"))) { x.sendResponseHeaders(412,-1); return; }
+                        String[] range=x.getRequestHeaders().getFirst("Range").substring(6).split("-");
+                        int start=Integer.parseInt(range[0]), end=Integer.parseInt(range[1]);
+                        x.getResponseHeaders().set("Content-Range","bytes " + start + "-" + end + "/" + bytes.length);
+                        x.sendResponseHeaders(206,end-start+1);
+                        x.getResponseBody().write(bytes,start,end-start+1);
+                    }
+                }
+                default -> x.sendResponseHeaders(405,-1);
+            }
+        }
+    }
+}

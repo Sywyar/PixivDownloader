@@ -21,5 +21,7 @@ public interface CollectionDownloadRootResolver {
      * @param root 有效下载根目录
      * @param name 当前名称；收藏夹不存在时为 null
      */
-    record Context(Path root, String name) {}
+    record Context(Path root, String name, Path configuredRoot) {
+        public Context(Path root, String name) { this(root, name, root); }
+    }
 }

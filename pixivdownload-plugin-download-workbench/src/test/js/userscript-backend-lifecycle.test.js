@@ -762,7 +762,7 @@ for (const file of batchFiles) {
                 assert.equal(url.searchParams.get('scheduleRunIdentity'),identity);
                 assert.ok(url.pathname.endsWith('/42'));
                 return {body: url.pathname.includes('/novel/') ? {success:true,stage:'downloading-cover',
-                    coverDownloadedBytes:75, coverTotalBytes:100} : {success:true,totalImages:3,downloadedCount:1,
+                    coverDownloadedBytes:75, coverTotalBytes:100,uploadProgress:{uploadedBytes:7,totalBytes:10}} : {success:true,totalImages:3,downloadedCount:1,uploadProgress:{uploadedBytes:2,totalBytes:10},
                     imageProgress:{imageNumber:2,progress:22},ugoiraProgress:{phase:'processing'}}};
             }
         });
@@ -775,6 +775,8 @@ for (const file of batchFiles) {
         assert.equal(rows[0].ugoiraProgress.phase,'processing');
         assert.equal(rows[1].stage,'downloading-cover');
         assert.equal(rows[1].coverDownloadedBytes,75);
+        assert.equal(rows[0].uploadProgress.uploadedBytes,2);
+        assert.equal(rows[1].uploadProgress.uploadedBytes,7);
         assert.equal(rows[2].url,null);
         assert.equal(rows[3].totalImages,3);
         assert.equal(rows[3].downloadedCount,2);

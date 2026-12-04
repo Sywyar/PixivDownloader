@@ -107,6 +107,23 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
     }
 
     private final AppMessages messages;
+    private final java.util.EnumMap<WorkStorageUnavailableException.Reason, StorageOutage> storageOutages =
+            new java.util.EnumMap<>(WorkStorageUnavailableException.Reason.class);
+
+    private static final class StorageOutage {
+        long occurrences;
+        long lastWarning;
+    }
+
+    private synchronized long reportStorageOutage(WorkStorageUnavailableException.Reason reason, long now) {
+        var outage = storageOutages.computeIfAbsent(reason, ignored -> new StorageOutage());
+        outage.occurrences++;
+        if (outage.occurrences == 1 || now - outage.lastWarning >= java.util.concurrent.TimeUnit.SECONDS.toNanos(30)) {
+            outage.lastWarning = now;
+            return outage.occurrences;
+        }
+        return 0;
+    }
 
     @ExceptionHandler(top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException.class)
     public ResponseEntity<ApiErrorResponse> handleDirectoryTemplate(
@@ -352,7 +369,8 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
 
     @ExceptionHandler(WorkStorageUnavailableException.class)
     public ResponseEntity<ApiErrorResponse> handleWorkStorageUnavailable(WorkStorageUnavailableException failure, Locale locale) {
-        log.warn("{}", failure.getMessage());
+        long count = reportStorageOutage(failure.reason(), System.nanoTime());
+        if (count > 0) log.warn("WORK_STORAGE_UNAVAILABLE reason={} scheme={} occurrences={}", failure.reason(), failure.scheme(), count);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(error("WORK_STORAGE_UNAVAILABLE", messages.get(locale, "work.storage.unavailable")));
     }

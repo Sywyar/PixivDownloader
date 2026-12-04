@@ -812,6 +812,7 @@ public class SSEController {
                     .bookmarkResult(downloadStatus.getBookmarkResult())
                     .collectionResult(downloadStatus.getCollectionResult())
                     .ugoiraProgress(downloadStatus.getUgoiraProgress())
+                    .uploadProgress(downloadStatus.getUploadProgress())
                     .imageProgress(downloadStatus.getImageProgress());
 
             if (downloadStatus.isCancelled() || downloadStatus.isFailed() || downloadStatus.isCompleted()) {

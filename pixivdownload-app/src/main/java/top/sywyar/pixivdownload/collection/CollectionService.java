@@ -242,7 +242,8 @@ public class CollectionService {
                 collection.id(),
                 defaultRoot
         );
-        return new top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver.Context(root, collection.name());
+        return new top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver.Context(
+                root.toAbsolutePath().normalize(), collection.name(), root);
     }
 
     private void requireDatabase() {
@@ -342,7 +343,7 @@ public class CollectionService {
                     downloadRoot
             );
         }
-        return resolved;
+        return defaultRoot.resolve(root.relativize(resolved)).normalize();
     }
 
     private String expandDownloadRootTemplate(String downloadRoot, String collectionName, long collectionId) {

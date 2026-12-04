@@ -11,6 +11,16 @@ public interface WorkFileOperations extends FileTransactionService {
     /** 作品文件事务的注入限定符；其它应用数据继续使用原文件事务。 */
     String MANAGED = "workStorageTransactions";
 
+    /** Check the stored location of a single output.
+     * @param path logical output path
+     * @return whether a remote publication owns this path */
+    default boolean registered(Path path) { return false; }
+
+    /** Enumerate remote files belonging to a directory.
+     * @param directory logical work directory
+     * @return registered remote descendants */
+    default java.util.List<Path> registeredBelow(Path directory) { return java.util.List.of(); }
+
     /**
      * 发布已完成的作品文件以及关联的业务记录。
      * @param writes 目标文件及对应的暂存文件

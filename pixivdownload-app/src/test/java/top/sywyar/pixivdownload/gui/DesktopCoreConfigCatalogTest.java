@@ -16,6 +16,20 @@ import static org.mockito.Mockito.when;
 class DesktopCoreConfigCatalogTest {
 
     @Test
+    @DisplayName("存储方案独立分组，作品目录及各模式的模板仍归下载")
+    void keepsDownloadDirectoriesInTheirOriginalGroup() {
+        var fields = DesktopCoreConfigCatalog.fields(mock(DesktopUiHost.class));
+        assertThat(fields).filteredOn(field -> field.key().equals("download.storage-location"))
+                .singleElement().satisfies(field -> assertThat(field.groupId()).isEqualTo(GuiConfigGroups.WORK_STORAGE));
+        assertThat(fields).filteredOn(field -> field.key().equals("download.storage-location"))
+                .singleElement().satisfies(field -> assertThat(field.enumValues()).containsExactly("file:/"));
+        assertThat(fields).filteredOn(field -> field.type() == GuiConfigFieldType.DIRECTORY_TEMPLATE)
+                .isNotEmpty().allSatisfy(field -> assertThat(field.groupId()).isEqualTo(GuiConfigGroups.DOWNLOAD));
+        assertThat(DesktopCoreConfigCatalog.sections()).filteredOn(section -> section.sectionId().equals("download-directories"))
+                .singleElement().satisfies(section -> assertThat(section.groupId()).isEqualTo(GuiConfigGroups.DOWNLOAD));
+    }
+
+    @Test
     @DisplayName("连接字段与类型由提供者声明，空声明隐藏地址及凭据")
     void declaresDatabaseFieldsAndVisibility() {
         var host = mock(DesktopUiHost.class);

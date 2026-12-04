@@ -7,6 +7,7 @@ import top.sywyar.pixivdownload.guiswing.SwingHost;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldType;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroupContribution;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
@@ -83,7 +84,11 @@ public final class ConfigFieldRegistry {
         GuiConfigContributionSnapshot contributions = pluginContributions == null
                 ? GuiConfigContributionSnapshot.empty()
                 : pluginContributions;
-        List<ConfigGroupSpec> mergedGroups = new ArrayList<>(coreGroupSpecs());
+        var declaredFields = SwingHost.host().coreConfigFields();
+        List<ConfigGroupSpec> mergedGroups = new ArrayList<>();
+        for (var group : SwingHost.host().coreConfigGroups()) {
+            mergedGroups.add(coreGroupSpec(group));
+        }
         Set<String> groupIds = mergedGroups.stream()
                 .map(ConfigGroupSpec::id)
                 .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
@@ -93,7 +98,7 @@ public final class ConfigFieldRegistry {
             }
         }
 
-        List<ConfigFieldSpec> fields = new ArrayList<>(coreFields());
+        List<ConfigFieldSpec> fields = new ArrayList<>(coreFields(declaredFields));
         fields.addAll(contributions.fields());
         Set<String> groupsWithFields = fields.stream()
                 .filter(ConfigFieldSpec::contributesGroupVisibility)
@@ -218,11 +223,15 @@ public final class ConfigFieldRegistry {
     }
 
     private static List<ConfigFieldSpec> coreFields() {
+        return coreFields(SwingHost.host().coreConfigFields());
+    }
+
+    private static List<ConfigFieldSpec> coreFields(List<GuiConfigFieldContribution> declaredFields) {
         Map<String, ConfigGroupSpec> groups = new LinkedHashMap<>();
         for (ConfigGroupSpec group : coreGroupSpecs()) {
             groups.put(group.id(), group);
         }
-        return SwingHost.host().coreConfigFields().stream()
+        return declaredFields.stream()
                 .map(field -> coreField(field, groups))
                 .toList();
     }
@@ -260,6 +269,18 @@ public final class ConfigFieldRegistry {
             builder.enumValues(field.enumValues().toArray(String[]::new));
             Map<String, String> labels = new LinkedHashMap<>();
             field.enumValueLabelKeys().forEach((value, key) -> labels.put(value, SwingHost.host().message(key)));
+            if (field.key().equals(DesktopUiHost.WORK_STORAGE_SELECTOR) && field.enumValues().size() > 1) {
+                var sources = SwingHost.context().currentPluginSnapshots();
+                for (String selector : field.enumValues()) {
+                    int separator = selector.indexOf("://");
+                    if (separator < 0) continue;
+                    String owner = selector.substring(separator + 3);
+                    sources.stream().filter(source -> source.id().equals(owner)).findFirst()
+                            .ifPresent(source -> labels.put(selector, SwingHost.context().resolveText(
+                                    new top.sywyar.pixivdownload.plugin.api.gui.DesktopUiText(source.displayNamespace(),
+                                            source.displayNameKey(), selector, List.of()))));
+                }
+            }
             builder.enumValueLabels(labels);
         }
         builder.effect(field.effect());

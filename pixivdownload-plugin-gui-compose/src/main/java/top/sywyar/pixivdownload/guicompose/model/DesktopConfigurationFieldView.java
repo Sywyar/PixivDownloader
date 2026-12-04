@@ -282,7 +282,7 @@ final class DesktopConfigurationFieldView {
                             if (index >= 0 && index < spec.enumValues().size()) {
                                 values.put(field.key(), spec.enumValues().get(index));
                                 if (field.owner() == null) model.database.edited();
-                                if (field.affectsConditions()) owner.rebuild();
+                                if (field.affectsConditions() || spec.enumValues().size() == 1) owner.rebuild();
                             }
                         }
                 );
@@ -449,6 +449,12 @@ final class DesktopConfigurationFieldView {
     }
 
     private TextToken enumToken(ConfigField field, String option) {
+        if (field.key().owner() == null && field.spec().key().equals(DesktopUiHost.WORK_STORAGE_SELECTOR) && option.contains("://")) {
+            String id = option.substring(option.indexOf("://") + 3);
+            for (var source : owner.currentSources()) {
+                if (source.id().equals(id)) return pluginToken(source, source.displayNameKey(), option);
+            }
+        }
         String labelKey = field.spec().enumValueLabelKeys().get(option);
         return labelKey == null ? TextToken.raw(option) : token(
                 field.namespace(),

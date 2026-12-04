@@ -74,6 +74,7 @@ public class ArtworkFileService {
         if (artwork == null || page < 0 || page >= artwork.count()) return null;
         File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
         if (source == null) return null;
+        if (artworkFileLocator.registered(source.toPath())) return remoteThumbnail(artworkId, page, 512, false, source, false);
         return storage.withFile(WorkStorageReference.file(source.toPath()), path -> {
             Path cache = thumbnailCachePath(artworkId, page, 512, false, path.toFile());
             return isFreshThumbnailCache(cache, Files.getLastModifiedTime(path)) ? new ThumbnailFile(cache, "png") : null;
@@ -98,14 +99,33 @@ public class ArtworkFileService {
         if (imageFile == null) {
             return null;
         }
+        if (artworkFileLocator.registered(imageFile.toPath())) return remoteThumbnail(artworkId, page, edge, cover, imageFile, true);
         int selectedEdge = edge;
         return storage.withFile(WorkStorageReference.file(imageFile.toPath()),
                 path -> generateThumbnail(artworkId, page, selectedEdge, cover, path.toFile()));
     }
 
+    private ThumbnailFile remoteThumbnail(long id, int page, int edge, boolean cover, File logical, boolean generate) throws IOException {
+        var reference = WorkStorageReference.file(logical.toPath());
+        var metadata = storage.stat(reference);
+        if (metadata.isEmpty()) return null;
+        Path cache = thumbnailCachePath(id, page, edge, cover, metadata.get().version());
+        if (Files.isRegularFile(cache) && Files.size(cache) > 0) return new ThumbnailFile(cache, "png");
+        if (!generate) return null;
+        return storage.withFile(reference, path -> {
+            if (!storage.stat(reference).equals(metadata)) throw new IOException("Thumbnail source changed");
+            var rendered = generateThumbnail(id, page, edge, cover, path.toFile(), cache);
+            if (storage.stat(reference).equals(metadata)) removePreviousSources(cache);
+            return rendered;
+        });
+    }
+
     private ThumbnailFile generateThumbnail(long artworkId, int page, int edge, boolean cover, File imageFile) throws IOException {
+        return generateThumbnail(artworkId, page, edge, cover, imageFile, thumbnailCachePath(artworkId, page, edge, cover, imageFile));
+    }
+
+    private ThumbnailFile generateThumbnail(long artworkId, int page, int edge, boolean cover, File imageFile, Path cachePath) throws IOException {
         String writeFormat = "png";
-        Path cachePath = thumbnailCachePath(artworkId, page, edge, cover, imageFile);
         FileTime sourceTime = Files.getLastModifiedTime(imageFile.toPath());
         if (isFreshThumbnailCache(cachePath, sourceTime)) {
             return new ThumbnailFile(cachePath, writeFormat);
@@ -175,7 +195,11 @@ public class ArtworkFileService {
     }
 
     Path thumbnailCachePath(Long artworkId, int page, int edge, boolean cover, File source) throws IOException {
-        var sourceKey = UUID.nameUUIDFromBytes(source.toPath().toRealPath().toString().getBytes(StandardCharsets.UTF_8));
+        return thumbnailCachePath(artworkId, page, edge, cover, source.toPath().toRealPath().toString());
+    }
+
+    private Path thumbnailCachePath(long artworkId, int page, int edge, boolean cover, String version) {
+        var sourceKey = UUID.nameUUIDFromBytes(version.getBytes(StandardCharsets.UTF_8));
         return RuntimeFiles.galleryThumbnailDirectory()
                 .resolve(String.valueOf(artworkId))
                 .resolve("p" + page + "-" + edge + (cover ? "-cover" : "-fit") + "-v4")
@@ -233,8 +257,9 @@ public class ArtworkFileService {
             String directory = artworkFileLocator.resolveArtworkDirectory(artwork);
             if (!StringUtils.hasText(directory)) throw new IllegalStateException("Missing artwork directory record");
             Path path = Path.of(directory);
-            if (Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
-            try (var entries = Files.newDirectoryStream(path)) {
+            if (Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!artworkFileLocator.hasRemoteFiles(path)) return false;
+            } else try (var entries = Files.newDirectoryStream(path)) {
                 entries.iterator().hasNext();
             } catch (IOException failure) {
                 throw new java.io.UncheckedIOException(failure);

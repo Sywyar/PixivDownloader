@@ -64,8 +64,10 @@ public final class WorkStorageRead {
      */
     public void fromStream(InputStream input) throws IOException {
         claim();
-        if (requiresFile()) throw new IOException("Work media processor requires a file");
-        reader.read(input);
+        if (reader == null) throw new IOException("Work media processor requires a file");
+        try { reader.read(input); }
+        catch (IOException failure) { processorIoFailure = failure; throw failure; }
+        catch (RuntimeException failure) { processorFailure = failure; throw failure; }
         complete = true;
     }
 
@@ -148,16 +150,18 @@ public final class WorkStorageRead {
     public static void transfer(WorkStorageProvider engine, WorkStorageReference ref, String version, long offset,
                                 long length, OutputStream output) throws IOException {
         if (offset < 0 || length < 0) throw new IllegalArgumentException("Invalid read range");
-        new WorkStorageRead(offset, length, input -> {
-            byte[] buffer = new byte[(int) Math.min(8192, length)];
-            long remaining = length;
-            while (remaining > 0) {
-                int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                if (count <= 0) throw new EOFException("Incomplete work storage read");
-                output.write(buffer, 0, count);
-                remaining -= count;
-            }
-        }, null).run(engine, ref, version);
+        new WorkStorageRead(offset, length, input -> copy(input, length, output), null).run(engine, ref, version);
+    }
+
+    private static void copy(InputStream input, long length, OutputStream output) throws IOException {
+        byte[] buffer = new byte[(int) Math.min(8192, length)];
+        long remaining = length;
+        while (remaining > 0) {
+            int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (count <= 0) throw new EOFException("Incomplete work storage read");
+            output.write(buffer, 0, count);
+            remaining -= count;
+        }
     }
 
     /**
@@ -172,11 +176,40 @@ public final class WorkStorageRead {
      */
     public static <T> T withFile(WorkStorageProvider engine, WorkStorageReference ref, WorkStorageMetadata metadata,
                                  FileAction<T> processor) throws IOException {
+        return withFile(engine, ref, metadata, processor, null);
+    }
+
+    /**
+     * Materialize a streamed object only for the duration of the processor callback.
+     * @param engine selected storage provider
+     * @param ref durable object reference
+     * @param metadata length and version captured before reading
+     * @param processor synchronous consumer
+     * @param scratch instance scratch directory, or null when the provider must supply a file
+     * @param <T> result type
+     * @return result of the processor
+     * @throws IOException on incomplete reads or processor failure
+     */
+    public static <T> T withFile(WorkStorageProvider engine, WorkStorageReference ref, WorkStorageMetadata metadata,
+                                 FileAction<T> processor, Path scratch) throws IOException {
         var result = new java.util.concurrent.atomic.AtomicReference<T>();
-        new WorkStorageRead(0, metadata.length(), null, path -> {
-            result.set(processor.apply(path));
-            return null;
-        }).run(engine, ref, metadata.version());
+        FileAction<T> consume = path -> {
+            T value = processor.apply(path);
+            result.set(value);
+            return value;
+        };
+        Reader materialize = scratch == null ? null : input -> {
+            String key = ref.key();
+            int dot = key.lastIndexOf('.');
+            String suffix = dot >= 0 && key.substring(dot).matches("\\.[a-zA-Z0-9]{1,12}") ? key.substring(dot) : ".bin";
+            java.nio.file.Files.createDirectories(scratch);
+            Path file = java.nio.file.Files.createTempFile(scratch, "read-", suffix);
+            try {
+                try (var output = java.nio.file.Files.newOutputStream(file)) { copy(input, metadata.length(), output); }
+                consume.apply(file);
+            } finally { java.nio.file.Files.deleteIfExists(file); }
+        };
+        new WorkStorageRead(0, metadata.length(), materialize, consume).run(engine, ref, metadata.version());
         return result.get();
     }
 }

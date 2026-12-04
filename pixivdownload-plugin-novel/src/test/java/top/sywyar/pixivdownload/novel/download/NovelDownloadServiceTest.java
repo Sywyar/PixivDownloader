@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import org.junit.jupiter.api.AfterEach;
@@ -268,9 +270,14 @@ class NovelDownloadServiceTest {
     @Test
     @DisplayName("落盘失败只发布失败终态，不产生完成事件")
     void reportsPublicationFailure() throws Exception {
-        doThrow(new java.io.IOException("internal-probe C:/private/novel token=private-value"))
-                .when(workAssets).publishFiles(any(), anyLong(), any(), any());
+        org.mockito.Mockito.doAnswer(call -> {
+            var tracker = WorkUploadProgress.CURRENT.get();
+            tracker.schedule(10);
+            tracker.acknowledge(4);
+            throw new java.io.IOException("internal-probe C:/private/novel token=private-value");
+        }).when(workAssets).publishFiles(any(), anyLong(), any(), any());
         assertThat(service.downloadBlocking(txtRequest(90L, null), null)).isFalse();
+        assertThat(service.getStatus(90L).getUploadProgress()).isEqualTo(new WorkUploadProgress(4, 10));
         assertThat(service.getStatus(90L).getErrorMessage())
                 .isEqualTo(NOVEL_MESSAGES.get("error.unexpected"))
                 .doesNotContain("internal-probe", "private-value", "IOException");

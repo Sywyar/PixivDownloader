@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.guicompose.model;
 
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot;
 
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
@@ -1288,8 +1289,14 @@ final class DesktopConfigurationController {
         }
     }
 
+    boolean selectedProvider(String group, String plugin) {
+        if (plugin == null || !GuiConfigGroups.WORK_STORAGE.equals(group)) return true;
+        String selector = values.get(new FieldKey(null, DesktopUiHost.WORK_STORAGE_SELECTOR));
+        return host.workStorageProvider(selector).filter(plugin::equals).isPresent();
+    }
+
     boolean visible(ConfigField field) {
-        return (!"debug.enabled".equals(field.spec().key()) || debugUnlocked) && conditions(
+        return (field.group() == null || field.group().visibleInTabs()) && selectedProvider(field.spec().groupId(), field.owner()) && (!"debug.enabled".equals(field.spec().key()) || debugUnlocked) && conditions(
                 field,
                 field.spec().visibleWhen()
         );
@@ -1399,6 +1406,7 @@ final class DesktopConfigurationController {
             String id,
             LocalizedText text,
             Set<String> cardIds,
+            top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeStyle style,
             int order
     ) {
     }
@@ -1431,6 +1439,7 @@ final class DesktopConfigurationController {
 
     record ConfigSection(
             String id,
+            String owner,
             GuiConfigGroupContribution group,
             GuiConfigSectionLayout layout,
             int order,

@@ -241,3 +241,43 @@ test('restores only persisted outcomes and the exact translation job after reope
     assert.equal(novel.liveStatus.failureReason, undefined);
     assert.equal(f.batch.queueTypes.queueLiveStatus(novel).tone, 'success');
 });
+
+test('alt reuses the current step for remote storage and reserves completion for the task', () => {
+    for (const kind of ['illust', 'novel']) {
+        const {q, bars} = fixture();
+        q.kind = kind;
+        q.downloadedCount = 1;
+        q.novelStage = 'saving';
+        const current = () => {
+            const entries = bars();
+            assert.equal(entries.length, 2);
+            return entries[1];
+        };
+        q.uploadProgress = {phase: 'PREPARING', uploadedBytes: 0, sentBytes: 0, totalBytes: 0};
+        assert.match(current()['aria-label'], /queue.upload.preparing/);
+        assert.equal(current()['aria-valuenow'], undefined);
+        const beforeUpload = Number(bars()[0]['aria-valuenow']);
+        q.uploadProgress = {phase: 'UPLOADING', uploadedBytes: 0, sentBytes: 7, totalBytes: 20};
+        assert.equal(current()['aria-valuenow'], '35');
+        assert.ok(Number(bars()[0]['aria-valuenow']) > beforeUpload);
+        q.uploadProgress.sentBytes = 20;
+        assert.match(current()['aria-label'], /queue.upload.confirming/);
+        assert.equal(bars()[0]['aria-valuenow'], '99');
+        assert.equal(current()['aria-valuenow'], undefined);
+        q.uploadProgress.phase = 'PUBLISHING';
+        assert.match(current()['aria-label'], /queue.upload.publishing/);
+        q.uploadProgress.phase = 'SETTLED';
+        assert.match(current()['aria-label'], /queue.upload.finishing/);
+        if (kind === 'illust') q.imageProgress = {imageNumber: 2, totalImages: 3, progress: 12};
+        else q.novelStage = 'collecting';
+        assert.doesNotMatch(current()['aria-label'], /queue.upload/);
+        assert.ok(Number(bars()[0]['aria-valuenow']) < 100);
+        q.uploadProgress.phase = 'FAILED';
+        q.status = 'failed';
+        assert.match(current()['aria-label'], /queue.upload.failed/);
+        q.status = 'completed';
+        assert.equal(current()['aria-valuenow'], '100');
+        q.status = 'pending';
+        assert.doesNotMatch(current()['aria-label'], /queue.upload/);
+    }
+});

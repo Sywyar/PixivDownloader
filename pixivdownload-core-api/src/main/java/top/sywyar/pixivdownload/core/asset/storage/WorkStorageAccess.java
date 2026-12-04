@@ -8,6 +8,13 @@ import java.util.Optional;
 /** Access to published work media. Callers resolve work membership and authorization before reading. */
 public interface WorkStorageAccess {
     /**
+     * Resolve a managed path to its registered storage object.
+     * @param path logical path of the work file
+     * @return remote reference, or empty for a local file
+     */
+    default Optional<WorkStorageReference> registered(java.nio.file.Path path) { return Optional.empty(); }
+
+    /**
      * {@return metadata of the selected location and key, or empty for a missing object}
      * @param reference 已登记的作品文件引用
      * @throws IOException 文件、引擎调用或处理失败

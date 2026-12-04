@@ -25,9 +25,10 @@ class ConfigFieldRegistryTest {
                 "sample.mode", "sample", "gui.config.field.ffmpeg.max-concurrent.label", "host.help", null,
                 GuiConfigFieldType.ENUM, "one", 1, false, GuiConfigEffect.BACKEND_RESTART,
                 List.of("one"), List.of(), List.of(), null, null, true, Map.of("one", "host.option"));
+        var group = new GuiConfigGroupContribution("sample", "gui.config.group.download", 1);
         var host = (DesktopUiHost) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{DesktopUiHost.class},
                 (proxy, method, args) -> switch (method.getName()) {
-                    case "coreConfigGroups" -> List.of(new GuiConfigGroupContribution("sample", "gui.config.group.download", 1));
+                    case "coreConfigGroups" -> List.of(group);
                     case "coreConfigFields" -> List.of(field);
                     case "coreConfigSections" -> List.of();
                     case "message" -> messages.get(args[0]);

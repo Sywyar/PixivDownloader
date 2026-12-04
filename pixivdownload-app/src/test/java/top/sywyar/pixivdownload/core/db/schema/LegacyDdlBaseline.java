@@ -17,6 +17,7 @@ final class LegacyDdlBaseline {
     static final List<String> STATEMENTS = List.of(
             "CREATE TABLE startup_repairs (repair_id TEXT NOT NULL PRIMARY KEY)",
             "CREATE TABLE download_directories (claim_id TEXT NOT NULL PRIMARY KEY, work_type TEXT NOT NULL, work_id INTEGER NOT NULL, directory TEXT NOT NULL UNIQUE)",
+            "CREATE TABLE work_storage_locations (target_path TEXT NOT NULL, location_uri TEXT NOT NULL, object_key TEXT NOT NULL PRIMARY KEY, UNIQUE(target_path))",
             "CREATE TABLE file_operation_entries (entry_id TEXT NOT NULL PRIMARY KEY, operation_id TEXT NOT NULL, ordinal INTEGER NOT NULL, target_path TEXT NOT NULL, old_hash TEXT, new_hash TEXT, committed INTEGER NOT NULL DEFAULT 0, UNIQUE(operation_id, ordinal), UNIQUE(target_path))",
             "CREATE TABLE IF NOT EXISTS external_work_files (reference_id TEXT NOT NULL PRIMARY KEY, work_type TEXT NOT NULL, work_id INTEGER NOT NULL, page INTEGER NOT NULL, root_path TEXT NOT NULL, file_path TEXT NOT NULL, record_time INTEGER NOT NULL, source_page INTEGER, parsed_metadata TEXT, UNIQUE(work_type, work_id, page))",
             // ── PathPrefixMapper ───────────────────────────────────────────────

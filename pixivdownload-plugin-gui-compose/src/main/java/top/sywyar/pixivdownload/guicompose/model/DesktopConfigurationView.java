@@ -44,6 +44,9 @@ final class DesktopConfigurationView {
     final DesktopConfigurationFieldView fields;
     private final Map<String, String> groupCategories = new LinkedHashMap<>();
 
+    private Set<String> lastIdleGroups;
+    private String groupToLocate;
+
     DesktopConfigurationView(DesktopConfigurationController model) {
         this.model = model;
         this.owner = model.owner;
@@ -79,6 +82,12 @@ final class DesktopConfigurationView {
                 nextSelections,
                 nextActions
         );
+        if (!owner.busy()) lastIdleGroups = Set.copyOf(groupCategories.keySet());
+        if (groupToLocate != null) {
+            String category = groupCategories.get(groupToLocate);
+            if (category != null) formValues.put("settings.category", category);
+            groupToLocate = null;
+        }
         String selectedId = formValues.getOrDefault(
                 "settings.category",
                 tabs.get(0).id()
@@ -103,10 +112,6 @@ final class DesktopConfigurationView {
             Map<String, Runnable> nextActions
     ) {
         Map<String, GuiConfigGroupContribution> groups = new LinkedHashMap<>();
-        host.coreConfigGroups().forEach(group -> groups.put(
-                group.groupId(),
-                group
-        ));
         for (ConfigField field : model.configFields) {
             if (field.group() != null) groups.putIfAbsent(
                     field.group().groupId(),
@@ -125,7 +130,7 @@ final class DesktopConfigurationView {
                 visibleGroups::add);
         Set<FieldKey> locked = fields.lockedFields();
         Set<FieldKey> rendered = new LinkedHashSet<>();
-        List<GuiConfigGroupContribution> orderedGroups = groups.values().stream().filter(group -> !"interface".equals(
+        List<GuiConfigGroupContribution> orderedGroups = groups.values().stream().filter(GuiConfigGroupContribution::visibleInTabs).filter(group -> !"interface".equals(
                 group.groupId())).filter(group -> visibleGroups.contains(group.groupId())).sorted(
                 Comparator.comparingInt(GuiConfigGroupContribution::order).thenComparing(
                         GuiConfigGroupContribution::groupId)).toList();
@@ -136,6 +141,9 @@ final class DesktopConfigurationView {
                 key("gui.config.category.interface"),
                 fields.interfaceSettings()
         ));
+        addConfigCategory(tabs, GuiConfigGroups.WORK_STORAGE, "gui.config.group.work-storage",
+                orderedGroups, Set.of(GuiConfigGroups.WORK_STORAGE), claimed, rendered, locked,
+                nextBindings, nextSelections, nextActions);
         addConfigCategory(
                 tabs,
                 "download",
@@ -212,6 +220,32 @@ final class DesktopConfigurationView {
         return List.copyOf(tabs);
     }
 
+    private boolean keepsGroupVisible(DesktopUiNode node) {
+        return switch (node) {
+            case DesktopUiNode.Button button -> button.enabled();
+            case DesktopUiNode.Link link -> link.enabled();
+            case DesktopUiNode.Toggle toggle -> toggle.enabled();
+            case DesktopUiNode.TextInput input -> input.enabled();
+            case DesktopUiNode.NumberInput number -> number.enabled();
+            case DesktopUiNode.Choice choice -> choice.enabled() && choice.options().stream()
+                    .anyMatch(option -> option.enabled() && (choice.selectionMode() == SelectionMode.MULTIPLE
+                            || !choice.selectedIds().contains(option.id())));
+            case DesktopUiNode.Table table -> table.enabled() && !table.rows().isEmpty();
+            case DesktopUiNode.Tree tree -> tree.enabled() && !tree.items().isEmpty();
+            case DesktopUiNode.Text text -> text.style() == TextStyle.WARNING || text.style() == TextStyle.ERROR;
+            case DesktopUiNode.Surface surface -> surface.actionId() != null || surface.style() == DesktopUiNode.SurfaceStyle.WARNING
+                    || surface.style() == DesktopUiNode.SurfaceStyle.ERROR || keepsGroupVisible(surface.content());
+            case DesktopUiNode.Form form -> form.rows().stream().anyMatch(row -> row.id().equals(model.invalidRow)
+                    || keepsGroupVisible(row.content()) || row.trailing() != null && keepsGroupVisible(row.trailing()));
+            case DesktopUiNode.Icon icon -> switch (icon.tone()) {
+                case WARNING, ERROR -> true;
+                default -> false;
+            };
+            case DesktopUiNode.Progress ignored -> true;
+            default -> node.childNodes().stream().anyMatch(this::keepsGroupVisible);
+        };
+    }
+
     private List<DesktopUiNode> configFooterNodes(Map<String, Runnable> nextActions) {
         List<DesktopUiNode> bottom = new ArrayList<>();
         int pendingChanges = model.pendingConfigurationChangeCount();
@@ -253,7 +287,7 @@ final class DesktopConfigurationView {
 
     private static boolean renderedGroup(String id) {
         return Set.of(
-                GuiConfigGroups.DOWNLOAD,
+                GuiConfigGroups.WORK_STORAGE, GuiConfigGroups.DOWNLOAD,
                 GuiConfigGroups.SERVER,
                 GuiConfigGroups.DATABASE,
                 GuiConfigGroups.PROXY,
@@ -282,7 +316,6 @@ final class DesktopConfigurationView {
         List<DesktopUiNode> content = new ArrayList<>();
         for (GuiConfigGroupContribution group : groups) {
             if (!groupIds.contains(group.groupId())) continue;
-            groupCategories.put(group.groupId(), id);
             List<DesktopUiNode> nodes = configGroupNodes(
                     group,
                     claimed,
@@ -292,7 +325,9 @@ final class DesktopConfigurationView {
                     nextSelections,
                     nextActions
             );
-            if (!nodes.isEmpty()) content.add(new DesktopUiNode.Group(
+            if (nodes.isEmpty()) continue;
+            groupCategories.put(group.groupId(), id);
+            content.add(new DesktopUiNode.Group(
                     "config.category." + id + "." + safeId(group.groupId()),
                     token(group.i18nNamespace(), group.labelKey(), group.groupId()),
                     new DesktopUiNode.Container(
@@ -459,8 +494,7 @@ final class DesktopConfigurationView {
     }
 
     void locateField(ConfigField field) {
-        String category = groupCategories.get(field.spec().groupId());
-        if (category != null) formValues.put("settings.category", category);
+        groupToLocate = field.spec().groupId();
         for (ConfigSection section : model.configSections) {
             if (section.layout() == GuiConfigSectionLayout.DIRECTORY_TEMPLATES
                     && section.layouts().stream().skip(1).anyMatch(layout -> layout.field().equals(field.key()))) {
@@ -511,7 +545,8 @@ final class DesktopConfigurationView {
             Map<String, Runnable> nextActions
     ) {
         List<DesktopUiNode> nodes = new ArrayList<>();
-        model.configSections.stream().filter(section -> group.groupId().equals(section.group().groupId())).sorted(
+        model.configSections.stream().filter(section -> group.groupId().equals(section.group().groupId()))
+                .filter(section -> model.selectedProvider(group.groupId(), section.owner())).sorted(
                 Comparator.comparingInt(ConfigSection::order).thenComparing(ConfigSection::id)).map(
                 section -> configSectionNode(
                         section,
@@ -564,7 +599,8 @@ final class DesktopConfigurationView {
         if (GuiConfigGroups.DATABASE.equals(group.groupId())) {
             nodes.addAll(model.database.nodes(nextActions));
         }
-        return nodes;
+        boolean keepWhileBusy = owner.busy() && (lastIdleGroups == null || lastIdleGroups.contains(group.groupId()));
+        return keepWhileBusy || nodes.stream().anyMatch(this::keepsGroupVisible) ? nodes : List.of();
     }
 
     private DesktopUiNode configSectionNode(
@@ -576,11 +612,15 @@ final class DesktopConfigurationView {
             Map<String, Runnable> nextActions
     ) {
         String base = "config.section." + safeId(section.id());
+        List<DesktopUiNode> nodes = new ArrayList<>();
+        if (section.layout() != GuiConfigSectionLayout.CARD_SWITCHER) {
+            nodes.addAll(configNoticeNodes(base, section.notices(), null));
+        }
         if (section.layout() == GuiConfigSectionLayout.DIRECTORY_TEMPLATES
                 && section.actions().isEmpty() && section.presets().isEmpty()
                 && section.layouts().stream().allMatch(layout -> fields.field(layout.field()) != null
                     && fields.field(layout.field()).spec().type() == GuiConfigFieldType.DIRECTORY_TEMPLATE)) {
-            return new DesktopDirectoryTemplatesView(model, fields).build(
+            var templates = new DesktopDirectoryTemplatesView(model, fields).build(
                     section,
                     rendered,
                     locked,
@@ -588,10 +628,9 @@ final class DesktopConfigurationView {
                     nextSelections,
                     nextActions
             );
-        }
-        List<DesktopUiNode> nodes = new ArrayList<>();
-        if (section.layout() != GuiConfigSectionLayout.CARD_SWITCHER) {
-            nodes.addAll(configNoticeNodes(base, section.notices(), null));
+            if (nodes.isEmpty()) return templates;
+            nodes.add(templates);
+            return column(base + ".with-notices", nodes);
         }
         if (section.title() != null) {
             nodes.add(new DesktopUiNode.Text(
@@ -798,7 +837,11 @@ final class DesktopConfigurationView {
                 selectedCard)).map(notice -> (DesktopUiNode) new DesktopUiNode.Text(
                         base + ".notice." + safeId(notice.id()),
                         notice.text().token(),
-                        TextStyle.CAPTION,
+                        switch (notice.style()) {
+                            case HINT -> TextStyle.CAPTION;
+                            case WARNING -> TextStyle.WARNING;
+                            case ERROR -> TextStyle.ERROR;
+                        },
                         true,
                         true
                 )).toList();

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.novel.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.extensions.ExtensionProperty;
 import io.swagger.v3.oas.annotations.extensions.Extension;
@@ -283,7 +284,7 @@ public class NovelDownloadController {
         if (status == null) {
             return ResponseEntity.ok(new NovelDownloadStatusResponse(
                     false, messages.get("download.status.not-found"),
-                    novelId, null, null, null, false, false, null, 0, 0, 0L, 0L, null, null, null));
+                    novelId, null, null, null, false, false, null, 0, 0, 0L, 0L, null, null, null, null));
         }
         NovelDownloadStatus.State state = status.getState();
         return ResponseEntity.ok(new NovelDownloadStatusResponse(
@@ -301,6 +302,7 @@ public class NovelDownloadController {
                 status.getEmbeddedDone(),
                 status.getCoverTotalBytes(),
                 status.getCoverDownloadedBytes(),
+                status.getUploadProgress(),
                 status.getBookmarkResult(),
                 status.getCollectionResult(),
                 status.getErrorCode()
@@ -547,6 +549,7 @@ public class NovelDownloadController {
             int embeddedDone,
             long coverTotalBytes,
             long coverDownloadedBytes,
+            @HttpApiNullable WorkUploadProgress uploadProgress,
             @HttpApiNullable WorkActionResult bookmarkResult,
             @HttpApiNullable WorkActionResult collectionResult,
             @HttpApiNullable String errorCode

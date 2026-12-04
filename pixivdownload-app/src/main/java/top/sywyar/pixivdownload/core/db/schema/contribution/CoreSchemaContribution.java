@@ -30,6 +30,11 @@ public final class CoreSchemaContribution {
                         column("work_id", "INTEGER", true, null, 0),
                         column("directory", "TEXT", true, null, 0)
                 ), List.of(uniqueConstraint("directory"))),
+                new TableSpec("work_storage_locations", List.of(
+                        column("target_path", "TEXT", true, null, 0),
+                        column("location_uri", "TEXT", true, null, 0),
+                        column("object_key", "TEXT", true, null, 1)
+                ), List.of(uniqueConstraint("target_path"))),
                 new TableSpec("file_operation_entries", List.of(
                         column("entry_id", "TEXT", true, null, 1),
                         column("operation_id", "TEXT", true, null, 0),
@@ -64,6 +69,7 @@ public final class CoreSchemaContribution {
 
         return new SchemaContribution(tables, List.of(), List.of(
                 new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("download_directories", "claim_id", List.of("directory")),
-                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("external_work_files", "reference_id", List.of("root_path", "file_path"))));
+                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("external_work_files", "reference_id", List.of("root_path", "file_path")),
+                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("work_storage_locations", "object_key", List.of("target_path"))));
     }
 }

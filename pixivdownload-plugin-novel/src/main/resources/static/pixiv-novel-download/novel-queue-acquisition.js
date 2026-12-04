@@ -575,7 +575,7 @@ const NOVEL_DESCRIPTOR = {
                     + '?scheduleRunIdentity=' + encodeURIComponent(runIdentity);
                 const data = await novelPreviewJson(path, {signal, requestInit: {}});
                 if (!data.success || String(data.novelId) !== String(id)) return null;
-                return {novelStage: data.stage, novelEmbedded: {done: data.embeddedDone, total: data.embeddedTotal},
+                return {novelStage: data.stage, uploadProgress: data.uploadProgress || null, novelEmbedded: {done: data.embeddedDone, total: data.embeddedTotal},
                     novelCover: {done: data.coverDownloadedBytes, total: data.coverTotalBytes}};
             },
             async packetResultProgress(row, signal) {

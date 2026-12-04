@@ -173,20 +173,23 @@ public class ArtworkFileLocator {
         for (String extension : priority) {
             if (use != ReadUse.RAW && extension.equalsIgnoreCase("zip")) continue;
             Path file = Paths.get(directoryPath, baseName + "." + extension);
-            if (Files.isRegularFile(file)) {
+            if (Files.isRegularFile(file) || workFiles.registered(file)) {
                 if (thumbnail != null && use.prefersOwnedThumbnail(extension)
-                        && Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS)) file = thumbnail;
+                        && (Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(thumbnail))) file = thumbnail;
                 return new LocatedArtworkFile(file.toFile(), extension.toLowerCase(Locale.ROOT));
             }
         }
-        if (thumbnail != null && Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS))
+        if (thumbnail != null && (Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(thumbnail)))
             return new LocatedArtworkFile(thumbnail.toFile(), "jpg");
         if (use != ReadUse.RAW && media != null && media.originalRetained() && media.originalExtension().equals("zip")) {
             Path archive = Paths.get(directoryPath, baseName + ".zip");
-            if (Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS)) return new LocatedArtworkFile(archive.toFile(), "zip");
+            if (Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(archive)) return new LocatedArtworkFile(archive.toFile(), "zip");
         }
         return null;
     }
+
+    public boolean registered(Path path) { return workFiles.registered(path); }
+    public boolean hasRemoteFiles(Path directory) { return !workFiles.registeredBelow(directory).isEmpty(); }
 
     private void requireDatabase() {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
@@ -201,17 +204,19 @@ public class ArtworkFileLocator {
     public Set<Path> managedOutputs(ArtworkRecord artwork) throws IOException {
         if (isReadOnly(artwork)) return Set.of();
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return Set.of();
-        PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            if (!hasRemoteFiles(directory)) return Set.of();
+        } else PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
         var files = recordedOutputs(directory, artwork, OutputUse.REBUILD);
-        files.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS));
+        files.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS) && !workFiles.registered(file));
         return files;
     }
 
     /** 归档须覆盖实际待删除文件，并包含每一项必需的登记媒体。 */
     public Set<Path> archiveSources(ArtworkRecord artwork) throws IOException {
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
+        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || !hasRemoteFiles(directory))
+            PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
         return recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
     }
 
@@ -382,7 +387,8 @@ public class ArtworkFileLocator {
             Path safeDir = resolveSafeArtworkDirectory(directoryPath, artwork.artworkId());
             boolean exists = !Files.notExists(safeDir, LinkOption.NOFOLLOW_LINKS);
             if (exists && !PlainFilePathGuard.isPlainDirectory(safeDir)) throw new UnsafeDeletionPathException(safeDir);
-            if (!exists && archived != null) return false;
+            boolean remote = !exists && !workFiles.registeredBelow(safeDir).isEmpty();
+            if (!exists && !remote && archived != null) return false;
             try {
                 var files = archived == null ? recordedOutputs(safeDir, artwork, OutputUse.DELETE) : archived.keySet();
                 DownloadDirectories.DeletionReservation reservation;
@@ -392,7 +398,7 @@ public class ArtworkFileLocator {
                 }
                 try (reservation) {
                     if (archived != null) filesDeleted = workFiles.deleteArchivedFiles(archived, commitRecord);
-                    else if (exists) filesDeleted = workFiles.deleteAtomically(files, commitRecord);
+                    else if (exists || remote) filesDeleted = workFiles.deleteAtomically(files, commitRecord);
                     else commitRecord.run();
                 }
             } catch (IOException e) {

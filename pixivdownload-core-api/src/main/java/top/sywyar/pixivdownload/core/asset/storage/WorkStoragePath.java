@@ -1,0 +1,25 @@
+package top.sywyar.pixivdownload.core.asset.storage;
+
+import java.io.File;
+import java.nio.file.Path;
+
+/** Preserves a download template's relative or absolute spelling through file publication. */
+public final class WorkStoragePath {
+    public static final ScopedValue<Path> CONFIGURED_ROOT = ScopedValue.newInstance();
+
+    private WorkStoragePath() {}
+
+    public static String of(Path file, Path configuredRoot) {
+        Path path = file.toAbsolutePath().normalize();
+        if (!configuredRoot.isAbsolute() && path.startsWith(configuredRoot.toAbsolutePath().normalize())) {
+            path = Path.of("").toAbsolutePath().relativize(path);
+        } else if (!file.isAbsolute()) {
+            path = file.normalize();
+        }
+        String key = path.toString().replace(File.separatorChar, '/');
+        if (!path.isAbsolute()) return key;
+        if (key.startsWith("//")) return "UNC/" + key.substring(2);
+        if (File.separatorChar == '\\') return Character.toUpperCase(key.charAt(0)) + key.substring(2);
+        return key.substring(1);
+    }
+}

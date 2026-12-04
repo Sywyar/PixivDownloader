@@ -1,0 +1,432 @@
+package top.sywyar.pixivdownload.storages3;
+
+import top.sywyar.pixivdownload.i18n.MessageResolver;
+
+import java.io.*;
+import java.net.URI;
+import java.nio.file.*;
+import java.security.*;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason;
+import java.util.*;
+import java.util.function.Supplier;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.*;
+import top.sywyar.pixivdownload.core.asset.storage.*;
+import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
+
+/** Immutable blobs become visible together when their index rows and the work records commit. */
+public final class S3Storage implements WorkStorageProvider {
+    private static final Logger LOG = LoggerFactory.getLogger(S3Storage.class);
+    private final FailureWarnings cleanupWarnings = new FailureWarnings();
+    private final FailureWarnings recoveryWarnings = new FailureWarnings();
+
+    interface Clients { S3Client open(S3Target target) throws IOException; }
+    private final Supplier<S3Target> selected;
+    private final Clients clients;
+    private final PluginMainDatabase database;
+    private final S3PathPublisher paths;
+    private final MessageResolver messages;
+
+    private static final class Publication {
+        final UUID id = UUID.randomUUID();
+        final UUID attempt = DownloadAttempt.CURRENT_ID.isBound() ? DownloadAttempt.CURRENT_ID.get() : null;
+        String stage = "PREPARE";
+        boolean prepared;
+    }
+
+    S3Storage(Supplier<S3Target> selected, Clients clients, PluginMainDatabase database, MessageResolver messages) {
+        this.selected = selected;
+        this.clients = clients;
+        this.messages = messages;
+        this.database = database;
+        this.paths = new S3PathPublisher(database);
+    }
+
+    @Override public String scheme() { return S3Target.SCHEME; }
+    @Override public URI writeLocation(URI selector) throws IOException {
+        if (S3Target.SELECTOR.equals(selector)) {
+            try { return selected.get().location(); }
+            catch (IllegalArgumentException invalid) { throw new WorkStorageUnavailableException("s3", Reason.CONFIGURATION, null); }
+        }
+        return S3Target.resolve(selector).location();
+    }
+
+    @Override public Optional<WorkStorageMetadata> stat(WorkStorageReference ref) throws IOException {
+        var target = S3Target.resolve(ref.location());
+        String id = S3Index.id(ref.location(), ref.key());
+        var indexed = database.read(s -> S3Index.find(s, id));
+        if (indexed == null) return Optional.empty();
+        try (var client = clients.open(target)) {
+            var entry = indexed;
+            if (S3Paths.isGeneration(entry.generation())) {
+                var pending = database.read(s -> S3Paths.find(s, "work_id", id));
+                if (pending != null && !pending.pending().isEmpty()) {
+                    collect(ref.location(), target, client, List.of(pending), null);
+                    entry = database.read(s -> S3Index.find(s, id));
+                    if (entry == null) return Optional.empty();
+                }
+            }
+            String physicalKey = entry.generation();
+            var meta = client.headObject(r -> r.bucket(target.bucket()).key(physicalKey));
+            return Optional.of(new WorkStorageMetadata(meta.contentLength(), entry.generation() + "\n" + meta.eTag()));
+        } catch (S3Exception failure) {
+            if (failure.statusCode() == 404) return Optional.empty();
+            throw failure(failure);
+        } catch (SdkException failure) { throw failure(failure); }
+    }
+
+    @Override public void read(WorkStorageReference ref, String version, WorkStorageRead read) throws IOException {
+        var target = S3Target.resolve(ref.location());
+        var entry = database.read(s -> S3Index.find(s, S3Index.id(ref.location(), ref.key())));
+        if (entry == null || !version.startsWith(entry.generation() + "\n")) throw new IOException("S3 object changed");
+        if (read.length() == 0 && !read.requiresFile()) { read.fromStream(InputStream.nullInputStream()); return; }
+        try (var client = clients.open(target)) {
+            var get = GetObjectRequest.builder().bucket(target.bucket()).key(entry.generation())
+                    .ifMatch(version.substring(entry.generation().length() + 1));
+            if (read.length() > 0) get.range("bytes=" + read.offset() + "-" + (Math.addExact(read.offset(), read.length()) - 1));
+            try (var response = client.getObject(get.build())) {
+                if (response.response().contentLength() != read.length() ||
+                        (read.length() > 0 && !validRange(response, read))) {
+                    response.abort();
+                    throw new IOException("S3 returned a different range");
+                }
+                read.fromStream(response);
+            }
+        } catch (SdkException failure) { throw failure(failure); }
+    }
+
+    private static boolean validRange(ResponseInputStream<GetObjectResponse> response, WorkStorageRead read) {
+        String actual = response.response().contentRange();
+        return response.response().sdkHttpResponse().statusCode() == 206 && actual != null
+                && actual.startsWith("bytes " + read.offset() + "-" + (read.offset() + read.length() - 1) + "/");
+    }
+
+    @Override public void publish(URI location, WorkStorageChanges changes, WorkStorageCommit commit) throws IOException {
+        var target = S3Target.resolve(location);
+        var keys = new LinkedHashSet<>(changes.writes().keySet());
+        keys.addAll(changes.deletes());
+        var old = new HashMap<String, S3Index.Entry>();
+        var staged = new HashMap<String, S3Index.Entry>();
+        var previousPaths = new HashMap<String, S3Paths>();
+        var scheduled = new LinkedHashMap<String, S3Paths>();
+        var publication = new Publication();
+        info("log.publish.start", target.service(), publication.id, publication.attempt,
+                changes.writes().size(), changes.deletes().size());
+        var tracker = WorkUploadProgress.CURRENT.isBound() ? WorkUploadProgress.CURRENT.get() : null;
+        var progress = tracker != null && !changes.writes().isEmpty() ? tracker.beginPublication() : null;
+        try (var client = clients.open(target)) {
+            collect(location, target, client, List.of(), null);
+            for (String key : keys) {
+                String id = S3Index.id(location, key);
+                var previous = database.read(s -> S3Index.find(s, id));
+                old.put(key, previous);
+                if (previous != null && changes.createOnly().contains(key)) throw commit.alreadyExists(key);
+                var named = database.read(s -> S3Paths.find(s, "work_id", id));
+                if (changes.writes().containsKey(key)) {
+                    String path = named == null ? changes.paths().getOrDefault(key, key) : named.key();
+                    if (named == null) named = database.read(s -> S3Paths.find(s, "path_id", S3Index.id(location, path)));
+                    try {
+                        var next = S3Paths.next(location, path, id, named, S3Paths.STAGING + UUID.randomUUID());
+                        S3PathPublisher.destination(client, target, next);
+                        scheduled.put(key, next);
+                    } catch (FileAlreadyExistsException conflict) {
+                        if (changes.createOnly().contains(key)) throw commit.alreadyExists(key);
+                        throw conflict;
+                    }
+                } else if (named != null) {
+                    scheduled.put(key, S3Paths.next(location, named.key(), id, named, S3Paths.DELETE));
+                }
+                previousPaths.put(key, named);
+                String expected = changes.expectedHashes().get(key);
+                if (expected != null) {
+                    if (previous == null || !expected.equalsIgnoreCase(previous.sha256()))
+                        throw new IOException("S3 work object has changed");
+                    try (var remote = client.getObject(r -> r.bucket(target.bucket()).key(previous.generation()))) {
+                        if (!expected.equalsIgnoreCase(digest(remote))) throw new IOException("Archived S3 contents have changed");
+                    }
+                }
+            }
+            boolean outerTransaction = TransactionSynchronizationManager.isSynchronizationActive();
+            if (outerTransaction) afterTransaction(location, target, List.copyOf(scheduled.values()), publication);
+            publication.stage = "UPLOAD";
+            long bytes = 0;
+            var sizes = new HashMap<String, Long>();
+            for (var write : changes.writes().entrySet()) {
+                long size = Files.size(write.getValue());
+                sizes.put(write.getKey(), size);
+                bytes = Math.addExact(bytes, size);
+            }
+            if (tracker != null) tracker.schedule(bytes);
+            for (var write : changes.writes().entrySet()) {
+                String blob = scheduled.get(write.getKey()).pending();
+                S3Index.Entry entry;
+                try (var source = Files.newInputStream(write.getValue())) { entry = new S3Index.Entry(blob, digest(source)); }
+                staged.put(write.getKey(), entry);
+                database.transaction(s -> {
+                    S3Index.enqueue(s, location, blob, java.time.Instant.now().plus(java.time.Duration.ofDays(1)).toEpochMilli());
+                    return null;
+                });
+                if (progress != null) progress.stage(WorkUploadProgress.Phase.UPLOADING);
+                upload(client, target, blob, write.getValue(), sizes.get(write.getKey()), tracker, publication);
+            }
+            if (!changes.writes().isEmpty())
+                info("log.publish.staged", publication.id, changes.writes().size(), bytes);
+            if (progress != null) progress.stage(WorkUploadProgress.Phase.PUBLISHING);
+            publication.stage = "COMMIT";
+            // A DB commit can have an uncertain outcome. Never remove a generation on that assumption.
+            database.transaction(s -> {
+                for (String key : keys) {
+                    var nextPath = scheduled.get(key);
+                    if (nextPath != null && !nextPath.schedule(s, location, previousPaths.get(key))) {
+                        IOException conflict = changes.createOnly().contains(key) ? commit.alreadyExists(key) : new IOException("Concurrent S3 path publication");
+                        throw new UncheckedIOException(conflict);
+                    }
+                    var next = staged.get(key);
+                    if (next != null && S3Index.publishable(s, next.generation()) != 1)
+                        throw new UncheckedIOException(new IOException("Staged S3 generation expired"));
+                    if (!S3Index.replace(s, S3Index.id(location, key), old.get(key), staged.get(key))) {
+                        IOException conflict = changes.createOnly().contains(key) ? commit.alreadyExists(key) : new IOException("Concurrent S3 publication");
+                        throw new UncheckedIOException(conflict);
+                    }
+                    var previous = old.get(key);
+                    if (previous != null && S3Paths.isGeneration(previous.generation()))
+                        S3Index.enqueue(s, location, previous.generation(), 0L);
+                }
+                commit.commit();
+                return null;
+            });
+            publication.prepared = true;
+            if (!outerTransaction) collect(location, target, client, scheduled.values(), publication);
+        } catch (IOException | RuntimeException error) {
+            String reason = diagnosticReason(error);
+            String message = messages.getForLog("log.publish.failed", target.service(), publication.id, publication.attempt,
+                    publication.stage, reason);
+            if ("PATH_IN_USE".equals(reason) || error instanceof java.util.concurrent.CancellationException) LOG.info(message);
+            else LOG.error(message);
+            if (error instanceof UncheckedIOException conflict) throw conflict.getCause();
+            if (error instanceof SdkException sdk) throw failure(sdk);
+            throw error;
+        } finally {
+            if (progress != null) progress.stage(publication.prepared ? WorkUploadProgress.Phase.SETTLED : WorkUploadProgress.Phase.FAILED);
+        }
+    }
+
+    private void afterTransaction(URI location, S3Target target, List<S3Paths> jobs, Publication publication) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED && publication.prepared) {
+                    LOG.warn(messages.getForLog("log.publish.transaction", target.service(), publication.id, publication.attempt,
+                            status == STATUS_ROLLED_BACK ? "ROLLED_BACK" : "UNKNOWN"));
+                }
+                if (status == STATUS_UNKNOWN) return;
+                // Use a fresh transaction after Spring releases the caller's commit or rollback.
+                Thread.startVirtualThread(() -> {
+                    try (var client = clients.open(target)) {
+                        if (status == STATUS_ROLLED_BACK) {
+                            database.transaction(s -> {
+                                for (var job : jobs) {
+                                    if (!S3Paths.DELETE.equals(job.pending())) S3Index.enqueue(s, location, job.pending(), 0L);
+                                }
+                                return null;
+                            });
+                        }
+                        boolean accepted = status == STATUS_COMMITTED && publication.prepared;
+                        collect(location, target, client, accepted ? jobs : List.of(), accepted ? publication : null);
+                    } catch (IOException | RuntimeException failure) {
+                        LOG.warn(messages.getForLog("log.path.unavailable", target.service(), publication.id, publication.attempt,
+                                diagnosticReason(failure), 1));
+                    }
+                });
+            }
+        });
+    }
+
+    private void upload(S3Client client, S3Target target, String key, Path source, long size,
+                        WorkUploadProgress.Tracker tracker, Publication publication) throws IOException {
+        String bucket = target.bucket();
+        int partSize = 16 * 1024 * 1024;
+        if (size <= partSize) {
+            S3UploadTransport.track(tracker, size, () ->
+                    client.putObject(r -> r.bucket(bucket).key(key), RequestBody.fromFile(source)));
+            return;
+        }
+        UUID operation = UUID.randomUUID();
+        long started = System.nanoTime();
+        info("log.upload.start", target.service(), operation, publication.attempt, size, publication.id);
+        String upload = null;
+        long transferred = 0;
+        int reportedQuarter = 0;
+        var parts = new ArrayList<CompletedPart>();
+        try (var input = Files.newInputStream(source)) {
+            String uploadId = client.createMultipartUpload(r -> r.bucket(bucket).key(key)).uploadId();
+            upload = uploadId;
+            byte[] buffer = new byte[partSize];
+            int count;
+            while ((count = input.readNBytes(buffer, 0, partSize)) > 0) {
+                int part = parts.size() + 1;
+                var body = RequestBody.fromInputStream(new ByteArrayInputStream(buffer, 0, count), count);
+                var response = S3UploadTransport.track(tracker, count, () ->
+                        client.uploadPart(r -> r.bucket(bucket).key(key).uploadId(uploadId).partNumber(part), body));
+                parts.add(CompletedPart.builder().partNumber(part).eTag(response.eTag()).build());
+                transferred += count;
+                int quarter = (int) (4.0 * transferred / size);
+                if (transferred < size && (part == 1 || quarter > reportedQuarter)) {
+                    info("log.upload.progress", operation, transferred, size);
+                    reportedQuarter = quarter;
+                }
+            }
+            client.completeMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(uploadId).multipartUpload(m -> m.parts(parts)));
+        } catch (IOException | RuntimeException failure) {
+            if (upload != null) {
+                String uploadId = upload;
+                try { client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(uploadId)); }
+                catch (SdkException abort) {
+                    LOG.warn(messages.getForLog("log.upload.abort", operation, reason(abort)));
+                    failure.addSuppressed(abort);
+                }
+            }
+            LOG.error(messages.getForLog("log.upload.failed", operation, transferred,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), diagnosticReason(failure)));
+            throw failure;
+        }
+        info("log.upload.completed", operation, transferred,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+    }
+
+    private void collect(URI location, S3Target target, S3Client client, Collection<S3Paths> scheduled,
+                         Publication publication) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) return;
+        int removed = 0;
+        if (publication != null) finishPaths(location, target, client, scheduled, publication);
+        try {
+            var backlog = new LinkedHashSet<S3Paths>();
+            if (publication == null) backlog.addAll(scheduled);
+            backlog.addAll(database.read(s -> S3Paths.due(s, location)));
+            if (publication != null) backlog.removeAll(scheduled);
+            if (!backlog.isEmpty()) finishPaths(location, target, client, backlog, null);
+        } catch (RuntimeException failure) {
+            long occurrences = recoveryWarnings.record(1);
+            if (occurrences > 0)
+                LOG.warn(messages.getForLog("log.path.unavailable", target.service(), null, null, diagnosticReason(failure), occurrences));
+        }
+        try {
+            for (String blob : database.read(s -> S3Index.due(s, location, System.currentTimeMillis()))) {
+                if (database.transaction(s -> S3Index.claim(s, blob)) == 0) continue;
+                client.deleteObject(r -> r.bucket(target.bucket()).key(blob));
+                database.transaction(s -> S3Index.forget(s, blob));
+                removed++;
+            }
+            if (removed > 0) info("log.cleanup.completed", target.service(), removed);
+        } catch (RuntimeException failure) {
+            cleanupFailure(target, removed, failure);
+        }
+    }
+
+    private void finishPaths(URI location, S3Target target, S3Client client, Collection<S3Paths> jobs, Publication publication) {
+        int applied = 0;
+        int noLongerPending = 0;
+        int deferred = 0;
+        S3Paths sample = null;
+        String firstReason = null;
+        for (var job : jobs) {
+            try {
+                if (sample == null) sample = job;
+                if (paths.finish(client, target, location, job)) applied++;
+                else noLongerPending++;
+            } catch (RuntimeException failure) {
+                deferred++;
+                if (firstReason == null) {
+                    firstReason = diagnosticReason(failure);
+                    sample = job;
+                }
+            }
+        }
+        String phase = publication == null ? "RECOVERY" : "PUBLICATION";
+        var operation = publication == null ? null : publication.id;
+        var attempt = publication == null ? null : publication.attempt;
+        // Correlate a recovery sample across restarts without writing a bucket key or ownership token to logs.
+        UUID reference = sample == null ? null : UUID.nameUUIDFromBytes(
+                (sample.token() + "/" + sample.pending()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (deferred > 0) {
+            long occurrences = publication == null ? recoveryWarnings.record(deferred) : deferred;
+            if (occurrences == 0) return;
+            LOG.warn(messages.getForLog("log.path.deferred", target.service(), operation, attempt, phase,
+                    applied, noLongerPending, deferred, firstReason, reference,
+                    S3Paths.DELETE.equals(sample.pending()) ? "DELETE" : "COPY", occurrences));
+        } else {
+            info("log.path.completed", target.service(), operation, attempt, phase, applied, noLongerPending, reference);
+        }
+    }
+
+    private void info(String key, Object... args) {
+        if (LOG.isInfoEnabled()) LOG.info(messages.getForLog(key, args));
+    }
+
+    private static String diagnosticReason(Exception failure) {
+        if (failure instanceof UncheckedIOException io) return diagnosticReason(io.getCause());
+        if (failure instanceof WorkStorageUnavailableException unavailable) return unavailable.reason().name();
+        if (failure instanceof FileAlreadyExistsException) return "PATH_IN_USE";
+        if (failure instanceof java.util.concurrent.CancellationException) return "CANCELLED";
+        if (failure instanceof SdkException) return reason(failure).name();
+        return failure instanceof IOException ? "IO_ERROR" : "INTERNAL_ERROR";
+    }
+
+    private void cleanupFailure(S3Target target, int removed, RuntimeException failure) {
+        long failures = cleanupWarnings.record(1);
+        if (failures > 0) LOG.warn(messages.getForLog("log.cleanup.deferred", target.service(), removed, failures, diagnosticReason(failure)));
+    }
+
+    private static final class FailureWarnings {
+        private long failures;
+        private long lastWarning;
+        synchronized long record(int count) {
+            long now = System.nanoTime();
+            failures += count;
+            if (failures == count || now - lastWarning >= TimeUnit.SECONDS.toNanos(30)) {
+                lastWarning = now;
+                return failures;
+            }
+            return 0;
+        }
+    }
+
+    private static Reason reason(Exception failure) {
+        if (failure instanceof S3Exception service) {
+            if (service.awsErrorDetails() != null && "SlowDown".equals(service.awsErrorDetails().errorCode())) return Reason.THROTTLED;
+            return switch (service.statusCode()) {
+                case 401, 403 -> Reason.ACCESS_DENIED;
+                case 429 -> Reason.THROTTLED;
+                default -> Reason.SERVICE_ERROR;
+            };
+        }
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.SocketException || cause instanceof java.net.UnknownHostException
+                    || cause instanceof java.net.SocketTimeoutException || cause instanceof javax.net.ssl.SSLException) {
+                return Reason.NETWORK;
+            }
+        }
+        return Reason.CLIENT_ERROR;
+    }
+
+    private static IOException failure(SdkException e) {
+        if (e instanceof S3Exception service && service.statusCode() == 412) return new IOException("S3 object version changed", e);
+        return new WorkStorageUnavailableException("s3", reason(e), null);
+    }
+
+    private static String digest(InputStream input) throws IOException {
+        try {
+            var hash = MessageDigest.getInstance("SHA-256");
+            new DigestInputStream(input, hash).transferTo(OutputStream.nullOutputStream());
+            return HexFormat.of().formatHex(hash.digest());
+        } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+}

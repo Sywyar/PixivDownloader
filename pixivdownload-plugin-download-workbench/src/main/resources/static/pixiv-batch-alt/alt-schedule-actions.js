@@ -159,7 +159,7 @@ function mapScheduleQueueItem(item, task, previous) {
         id: workId, kind: workType, workType, workId,
         queueKey: runtime.queueKey(workType, workId),
         status: statuses[status] || 'pending', rawStatus: status, failureCode,
-        totalImages: 0, downloadedCount: 0, imageProgress: null, ugoiraProgress: null,
+        totalImages: 0, downloadedCount: 0, uploadProgress: null, imageProgress: null, ugoiraProgress: null,
         liveStatus
     });
 }
@@ -231,6 +231,7 @@ function subscribeScheduleQueue(task, entry) {
                     Object.assign({}, item, {title: data.title, presentationAttributes: data.presentationAttributes}),
                     {sourceType: task.sourceType, task, previous: item}));
             }
+            if (data.uploadProgress !== undefined) item.uploadProgress = data.uploadProgress;
             if (data.cancelled) { item.status = 'paused'; item.rawStatus = 'cancelled'; item.statusMessageKey = 'queue.stage.cancelled'; }
             else if (data.completed && !data.failed) { item.status = 'completed'; item.rawStatus = 'downloaded'; }
             else if (data.failed) { item.status = 'failed'; item.rawStatus = 'failed'; }
@@ -287,7 +288,7 @@ async function loadScheduleQueue(task, quiet) {
                 if (old && item.status === 'pending' && old.status === 'downloading') {
                     Object.assign(item, {status: old.status, rawStatus: old.rawStatus,
                         totalImages: old.totalImages, downloadedCount: old.downloadedCount,
-                        imageProgress: old.imageProgress, ugoiraProgress: old.ugoiraProgress});
+                        uploadProgress: old.uploadProgress, imageProgress: old.imageProgress, ugoiraProgress: old.ugoiraProgress});
                 } else if (old) {
                     item.totalImages = old.totalImages || 0;
                     item.downloadedCount = old.downloadedCount || 0;

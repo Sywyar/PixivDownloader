@@ -44,6 +44,7 @@ public final class DefaultConfigTemplate {
         appendSetting(config, messages, "debug.enabled: false", "config.template.debug.enabled.comment");
         appendBlankLine(config);
 
+        appendSetting(config, messages, "download.storage-location: file:/", "gui.config.field.download.storage-location.help");
         appendSetting(config, messages, "download.root-folder: " + top.sywyar.pixivdownload.core.appconfig.DownloadConfig.DEFAULT_TEMPLATE,
                 "config.template.download.root-folder.comment");
         config.append(DownloadDirectoryConfigMigration.VERSION_KEY).append(": ")

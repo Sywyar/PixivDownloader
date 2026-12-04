@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -1553,7 +1555,7 @@ class ArtworkDownloadExecutorTest {
                 assertThat(attempts).hasValue(2);
                 var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
                 assertThat(messages).anyMatch(message -> message.contains("artworkId=32345 page=1")
-                        && message.contains("Image transfer did not complete successfully"));
+                        && message.contains("reason=TRANSFER_INCOMPLETE"));
                 assertThat(messages).anyMatch(message -> message.contains("Download completed"));
                 assertThat(messages).noneMatch(message -> message.contains("fixture-query") || message.contains(tempDir.toString()));
                 var status = artworkDownloadExecutor.getDownloadStatus(32345L);
@@ -1566,7 +1568,8 @@ class ArtworkDownloadExecutorTest {
 
         @Test
         @DisplayName("图片端口抛出瞬时异常后应重试并成功")
-        void shouldRetryAfterTransientImagePortException() throws Exception {
+        @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+        void shouldRetryAfterTransientImagePortException(org.springframework.boot.test.system.CapturedOutput output) throws Exception {
             byte[] payload = {11, 12};
             AtomicInteger attempts = new AtomicInteger();
             when(pixivImageDownloader.downloadImage(
@@ -1574,7 +1577,7 @@ class ArtworkDownloadExecutorTest {
                     nullable(String.class), any()))
                     .thenAnswer(invocation -> {
                         if (attempts.incrementAndGet() == 1) {
-                            throw new IOException("transient");
+                            throw new IOException("private-transport-detail");
                         }
                         Path fileStem = invocation.getArgument(2);
                         Files.write(fileStem.resolveSibling(fileStem.getFileName() + ".jpg"), payload);
@@ -1587,6 +1590,8 @@ class ArtworkDownloadExecutorTest {
 
             assertThat(succeeded).isTrue();
             assertThat(attempts).hasValue(2);
+            assertThat(output.getAll()).contains("reason=IOException")
+                    .doesNotContain(IMAGE_URL, "private-transport-detail");
         }
 
         @Test
@@ -1877,7 +1882,10 @@ class ArtworkDownloadExecutorTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void failedAnimationHistoryRollsBackTheSetAndRetryKeepsOnlyItsOwnThumbnail(boolean replaced) throws Exception {
+    @DisplayName("动画登记失败后保留帧包，重试只接管本次生成的缩略图")
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void failedAnimationHistoryRollsBackTheSetAndRetryKeepsOnlyItsOwnThumbnail(boolean replaced,
+            org.springframework.boot.test.system.CapturedOutput output) throws Exception {
         long id = 67890L;
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
         var options = stagedAnimation(true, new java.util.concurrent.atomic.AtomicBoolean());
@@ -1895,6 +1903,8 @@ class ArtworkDownloadExecutorTest {
         assertThat(download(id, urls, options)).isFalse();
         try (var files = Files.list(folder)) { assertThat(files.toList()).isEmpty(); }
         Path retained = tempDir.resolve("runtime/artwork-rebuild/67890-originals");
+        assertThat(output.getAll().lines().filter(line -> line.contains("Animation frame archive retained:")))
+                .singleElement().asString().contains("artwork=" + id, "attempt=").doesNotContain("attempt=null", tempDir.toString());
         assertThat(Files.readString(retained.resolve("animation/frames.zip"))).isEqualTo("frame archive");
         assertThat(Files.readString(retained.resolve("animation/frames.properties"))).contains("a.jpg=25", "b.jpg=70");
         if (replaced) Files.writeString(thumb, "user replacement");
@@ -2078,6 +2088,10 @@ class ArtworkDownloadExecutorTest {
         verify(artworkDownloadHistory, times(1)).record(any());
 
         doAnswer(call -> {
+            var tracker = WorkUploadProgress.CURRENT.get();
+            tracker.schedule(10);
+            tracker.acknowledge(4);
+            assertThat(artworkDownloadExecutor.getDownloadStatus(id).getUploadProgress()).isEqualTo(new WorkUploadProgress(4, 10));
             Map<Path, Path> replacements = call.getArgument(0);
             assertThat(reserved).isTrue();
             for (Path file : files) assertThat(Files.readAllBytes(file)).containsExactly(1);
@@ -2571,7 +2585,8 @@ class ArtworkDownloadExecutorTest {
 
         @Test
         @DisplayName("有图片下载失败时不写下载历史且状态标记为失败")
-        void shouldNotRecordHistoryWhenAnyImageFails() throws Exception {
+        @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+        void shouldNotRecordHistoryWhenAnyImageFails(org.springframework.boot.test.system.CapturedOutput output) throws Exception {
             lenient().when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
             lenient().when(downloadSettings.directoryTemplate("user")).thenReturn(tempDir + "/{username}/{R18}/{artwork_id}");
             lenient().when(artworkDownloadHistory.allocateRecordTime(0L)).thenReturn(1700000200L);
@@ -2586,6 +2601,11 @@ class ArtworkDownloadExecutorTest {
 
             assertThat(succeeded).isFalse();
             DownloadStatus status = artworkDownloadExecutor.getDownloadStatus(67890L);
+            var retry = output.getAll().lines().filter(line -> line.contains("Artwork page retry:")).findFirst().orElseThrow();
+            var attempt = java.util.UUID.fromString(retry.split("attempt=")[1].split(" ")[0]);
+            assertThat(retry).contains("WARN", "page=2", "reason=TRANSFER_INCOMPLETE");
+            assertThat(output.getAll()).contains("Artwork download incomplete: artwork=67890 attempt=" + attempt)
+                    .doesNotContain(FAIL_URL, tempDir.toString());
             assertThat(status.isFailed()).isTrue();
             assertThat(status.isCompleted()).isTrue();
             assertThat(status.getSuccessCount()).isEqualTo(1);

@@ -72,6 +72,11 @@ public final class DatabaseProviderTestFixtures {
     }
 
     public static MainDatabase main(javax.sql.DataSource source) {
+        return main(source, top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins());
+    }
+
+    public static MainDatabase main(javax.sql.DataSource source,
+            top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry registry) {
         DatabaseTarget target;
         if (UnavailableDataSource.isUnavailable(source)) target = DatabaseTarget.unavailable();
         else try (var connection = source.getConnection()) {
@@ -84,7 +89,7 @@ public final class DatabaseProviderTestFixtures {
                     Path.of("target", "neutral-session-fixture.db").toAbsolutePath()));
         } catch (java.sql.SQLException failure) { throw new IllegalStateException(failure); }
         return new MainDatabase(source, target,
-                top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins(),
+                registry,
                 new DatabaseConfig(null, null).transactionManager(source, target));
     }
 

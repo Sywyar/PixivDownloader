@@ -233,13 +233,15 @@ class WorkAssetFileControllerTest {
         when(database.hasActiveArtwork(42L)).thenReturn(true);
         when(database.getArtworkFileNames(42L)).thenReturn(List.of("animation"));
         var external = mock(ExternalWorkFiles.class);
-        var locator = new ArtworkFileLocator(database, null, TestI18nBeans.appMessages(), null, media, external,
+        var local = WorkStorageTestFixture.local();
+        var operations = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageTransactions(local, TestI18nBeans.appMessages());
+        var locator = new ArtworkFileLocator(database, null, TestI18nBeans.appMessages(), operations, media, external,
                 mock(DownloadDirectories.class));
         var decoder = new ArtworkMediaDecoder(mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class),
                 tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
-        var assets = new LocalWorkAssetService(new ArtworkFileService(database, locator, decoder, WorkStorageTestFixture.local()), locator,
-                database, null, null, TestI18nBeans.appMessages(), null, external, null, WorkStorageTestFixture.local());
-        return MockMvcBuilders.standaloneSetup(new WorkAssetFileController(assets, guestAccessGuard, WorkStorageTestFixture.local(), database)).build();
+        var assets = new LocalWorkAssetService(new ArtworkFileService(database, locator, decoder, local), locator,
+                database, null, null, TestI18nBeans.appMessages(), operations, external, null, local);
+        return MockMvcBuilders.standaloneSetup(new WorkAssetFileController(assets, guestAccessGuard, local, database)).build();
     }
 
     @Test

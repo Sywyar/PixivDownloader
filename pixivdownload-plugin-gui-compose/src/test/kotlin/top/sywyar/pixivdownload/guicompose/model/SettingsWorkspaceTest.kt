@@ -613,7 +613,86 @@ class SettingsWorkspaceTest {
         }
     }
 
-    private fun createModel(stored: MutableMap<String, String>): ComposeDesktopUiModel {
+    @Test
+    @DisplayName("存储页切换保留地域草稿并通过设置页保存")
+    fun savesRegionAcrossTopLevelSettings() = runComposeUiTest {
+        val stored = mutableMapOf<String, String>()
+        val model = createModel(stored, includeStorage = true)
+        var snapshot by mutableStateOf(model.snapshot())
+        val subscription = model.subscribeSnapshots { snapshot = it }
+        try {
+            setContent { PixivDownloaderTheme("light") {
+                Box(Modifier.size(1000.dp, 700.dp)) {
+                    SettingsWorkspace(workspace(snapshot), ::resolve, { model.dispatch(snapshot, it) })
+                }
+            } }
+            assertEquals(listOf("interface", GuiConfigGroups.WORK_STORAGE, "download"),
+                workspace(snapshot).tabs().take(3).map { it.id() })
+            val download = onNodeWithTag("settings.category.download")
+            val region = onNodeWithContentDescription("fixture.region")
+            download.performClick()
+            onNodeWithContentDescription("download.root-folder").assertExists()
+            region.assertDoesNotExist()
+            onNodeWithTag("settings.category.work-storage").performClick()
+            onNodeWithContentDescription("download.root-folder").assertDoesNotExist()
+            val selector = onNodeWithTag("config.app.download.storage-location.input")
+            region.assertDoesNotExist()
+            assertFalse(workspace(snapshot).locations().any { it.rowId().contains("fixture.region") })
+            selector.performClick()
+            onNodeWithText("cloud://fixture").performClick()
+            region.performScrollTo().performTextReplacement("eu-west-2")
+            selector.performClick()
+            onNodeWithText("file:/").performClick()
+            region.assertDoesNotExist()
+            assertFalse(workspace(snapshot).locations().any { it.rowId().contains("fixture.region") })
+            selector.performClick()
+            onNodeWithText("cloud://fixture").performClick()
+            region.assertTextEquals("eu-west-2")
+            download.performClick()
+            region.assertDoesNotExist()
+            onNodeWithContentDescription(resolve(settingsKey("search"))).performTextInput("fixture.region")
+            onNodeWithTag("config.fixture.fixture.region.row.locate").performClick()
+            region.assertIsFocused().assertTextEquals("eu-west-2")
+            onNodeWithTag("config.save").performClick()
+            waitUntil(timeoutMillis = 5000) { !model.busy() && stored["fixture.region"] == "eu-west-2" }
+        } finally { subscription.close(); model.close() }
+    }
+
+    @Test
+    @DisplayName("只有本地目标时隐藏存储页及其搜索结果")
+    fun hidesLocalOnlyStorage() {
+        val model = createModel(mutableMapOf(), includeStorage = true, storageChoices = listOf("file:/"))
+        try {
+            val settings = workspace(model.snapshot())
+            assertFalse(settings.tabs().any { it.id() == GuiConfigGroups.WORK_STORAGE })
+            assertFalse(settings.locations().any { it.rowId().contains("storage-location") || it.rowId().contains("fixture.region") })
+            assertTrue(settings.tabs().any { it.id() == "download" })
+        } finally { model.close() }
+    }
+
+    @Test
+    @DisplayName("只有对象存储时仍可编辑地域，子项禁用时隐藏页面和搜索结果")
+    fun singleCloudChoiceFollowsEditableChildren() {
+        val model = createModel(mutableMapOf(), includeStorage = true, storageChoices = listOf("cloud://fixture"))
+        try {
+            fun setAllowed(allowed: Boolean) = model.dispatch(model.snapshot(),
+                Event(EventType.CHANGE, "config.fixture.fixture.allow-region.input", Value.bool(allowed)))
+            fun assertStorageVisible(visible: Boolean) {
+                val settings = workspace(model.snapshot())
+                assertEquals(visible, settings.tabs().any { it.id() == GuiConfigGroups.WORK_STORAGE })
+                assertEquals(visible, settings.locations().any { it.rowId().contains("fixture.region") })
+            }
+
+            assertStorageVisible(true)
+            setAllowed(false)
+            assertStorageVisible(false)
+            setAllowed(true)
+            assertStorageVisible(true)
+        } finally { model.close() }
+    }
+
+    private fun createModel(stored: MutableMap<String, String>, includeStorage: Boolean = false,
+                            storageChoices: List<String> = listOf("file:/", "cloud://fixture")): ComposeDesktopUiModel {
         val fields = listOf(
             GuiConfigFieldContribution("download.root-folder", GuiConfigGroups.DOWNLOAD, "Download folder", "Folder for new downloads",
                 GuiConfigFieldType.PATH_DIR, "D:/Downloads", 1, false, GuiConfigEffect.HOT_RELOAD),
@@ -627,16 +706,32 @@ class SettingsWorkspaceTest {
                 GuiConfigFieldType.BOOL, "false", 5, false, GuiConfigEffect.HOT_RELOAD),
             GuiConfigFieldContribution("server.port", GuiConfigGroups.SERVER, "Server port", "Port used by the local download service",
                 GuiConfigFieldType.PORT, "8080", 1, false, GuiConfigEffect.BACKEND_RESTART),
-        )
+        ) + if (includeStorage) listOf(GuiConfigFieldContribution(
+            DesktopUiHost.WORK_STORAGE_SELECTOR, GuiConfigGroups.WORK_STORAGE, "Destination", "", null,
+            GuiConfigFieldType.ENUM, storageChoices.first(), 0, false, GuiConfigEffect.HOT_RELOAD,
+            storageChoices, emptyList(), emptyList(), null, null)) else emptyList()
+        val allowRegion = GuiConfigFieldContribution("fixture.allow-region", GuiConfigGroups.DOWNLOAD, "Allow region changes",
+            GuiConfigFieldType.BOOL, "true", 1)
+        val region = GuiConfigFieldContribution("fixture.region", GuiConfigGroups.WORK_STORAGE, "Bucket region", "", null,
+            GuiConfigFieldType.STRING, "us-east-1", 1, false, GuiConfigEffect.HOT_RELOAD,
+            emptyList(), listOf(GuiConfigCondition.isTrue(allowRegion.key())), emptyList(), null, null)
+        val section = GuiConfigSectionContribution("cloud-settings", GuiConfigGroups.WORK_STORAGE, "Cloud options", "", null,
+            GuiConfigSectionLayout.FIELD_LIST, 1, listOf(GuiConfigFieldLayoutContribution(region.key(), 1)), emptyList(), emptyList())
+        val providers = if (includeStorage) listOf(DesktopUiPluginSnapshot("fixture", false, "fixture", 1, false,
+            "fixture", "Fixture cloud", emptyList(), listOf(GuiConfigContribution(emptyList(), listOf(region, allowRegion), listOf(section))),
+            emptyList(), emptyList(), emptyList())) else emptyList()
         return DesktopConfigurationControllerTest.model(stored, mapOf(
             "coreConfigFields" to Function { fields },
             "coreConfigGroups" to Function { listOf(
                 GuiConfigGroupContribution(GuiConfigGroups.DOWNLOAD, "gui.config.group.download", null, 1, true),
                 GuiConfigGroupContribution(GuiConfigGroups.SERVER, "Local service", null, 2, true),
+                GuiConfigGroupContribution(GuiConfigGroups.WORK_STORAGE, "gui.config.group.work-storage", null, 3, true),
             ) },
             "validateCoreConfigValue" to Function { null },
+            "snapshotCredentials" to Function { DesktopUiHost.CredentialSnapshot(false, byteArrayOf()) },
+            "workStorageProvider" to Function { args -> java.util.Optional.ofNullable(java.net.URI.create(args[0] as String).host) },
             "guiPostJson" to Function { DesktopUiHost.GuiResponse.unreachable() },
-        ))
+        )) { providers }
     }
 
     private fun workspace(snapshot: DesktopUiSnapshot) = top.sywyar.pixivdownload.guicompose.settings.descendants(

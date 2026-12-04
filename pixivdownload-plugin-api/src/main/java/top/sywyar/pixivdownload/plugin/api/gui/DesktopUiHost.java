@@ -13,6 +13,9 @@ import java.util.function.Consumer;
  * 桌面界面可消费的稳定、工具包无关宿主业务契约。
  */
 public interface DesktopUiHost extends DesktopUiToolHost {
+    /** 选择新作品存储位置的宿主配置键。 */
+    String WORK_STORAGE_SELECTOR = "download.storage-location";
+
     /** {@return 后端活动时可用的本地模板导入入口} */
     default Optional<top.sywyar.pixivdownload.plugin.api.gui.importing.LocalArtworkImports> localArtworkImports() {
         return Optional.empty();
@@ -124,6 +127,13 @@ public interface DesktopUiHost extends DesktopUiToolHost {
      * {@return 宿主拥有的核心配置字段语义}
      */
     List<GuiConfigFieldContribution> coreConfigFields();
+
+    /**
+     * Resolve a draft storage location, including host-defined aliases, without accessing the store.
+     * @param selector configured storage location
+     * @return provider ID, or an empty result for an unrecognized location
+     */
+    java.util.Optional<String> workStorageProvider(String selector);
 
     /** {@return 宿主字段的语义组合；字段与保存仍使用原有配置目录} */
     default List<GuiConfigSectionContribution> coreConfigSections() { return List.of(); }

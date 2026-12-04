@@ -152,7 +152,9 @@ public class PathPrefixCodec implements StoredPathCodec {
     private PrefixSnapshot readSnapshot() {
         List<PathPrefix> all = mapper.findAll();
         List<PathPrefix> prefixes = all == null ? List.of() : List.copyOf(all);
-        return new PrefixSnapshot(prefixes, encodingCandidates(prefixes, symbolicRootActive, symbolicRootPath));
+        var exact = new java.util.HashMap<String, Long>();
+        for (var prefix : prefixes) exact.putIfAbsent(comparisonKey(prefix.path()), prefix.id());
+        return new PrefixSnapshot(prefixes, encodingCandidates(prefixes, symbolicRootActive, symbolicRootPath), Map.copyOf(exact));
     }
 
     private record EncodingPrefix(long id, String key, boolean windows) {}
@@ -400,7 +402,7 @@ public class PathPrefixCodec implements StoredPathCodec {
     }
 
     private PrefixSnapshot currentSnapshot() {
-        if (databaseUnavailable) return new PrefixSnapshot(List.of(), List.of());
+        if (databaseUnavailable) return new PrefixSnapshot(List.of(), List.of(), Map.of());
         var transaction = transactionPrefixes();
         if (transaction != null) {
             if (transaction.snapshot == null) transaction.snapshot = readSnapshot();
@@ -424,7 +426,10 @@ public class PathPrefixCodec implements StoredPathCodec {
         return prefixes;
     }
 
-    private record PrefixSnapshot(List<PathPrefix> prefixes, List<EncodingPrefix> encoding) {}
+    private record PrefixSnapshot(List<PathPrefix> prefixes, List<EncodingPrefix> encoding, Map<String,Long> exact) {}
+
+    /** Return the registered identity of this exact physical directory without changing the database. */
+    public Long existingPrefixId(String directory) { return currentSnapshot().exact().get(comparisonKey(directory)); }
 
     /** 未提交的前缀只随当前事务存活，不发布给其它线程。 */
     private final class TransactionPrefixes implements TransactionSynchronization {

@@ -200,8 +200,33 @@ final class AppDesktopUiHost implements DesktopUiHost {
     @Override public List<top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionContribution> coreConfigSections() {
         return DesktopCoreConfigCatalog.sections();
     }
+    private Supplier<List<String>> storageSelectors = List::of;
+
+    @Override public Optional<String> workStorageProvider(String selector) {
+        if (selector == null || selector.isBlank()) return Optional.empty();
+        try {
+            var ref = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference(java.net.URI.create(selector), "selector");
+            return Optional.ofNullable(top.sywyar.pixivdownload.core.asset.storage.WorkStorage.providerId(ref.location()));
+        } catch (IllegalArgumentException invalid) {
+            return Optional.empty();
+        }
+    }
+
+    AppDesktopUiHost withStorageSelectors(Supplier<List<String>> choices) {
+        storageSelectors = choices;
+        return this;
+    }
+
     @Override public List<top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldContribution> coreConfigFields() {
-        return DesktopCoreConfigCatalog.fields(this);
+        var choices = new java.util.ArrayList<>(storageSelectors.get());
+        try {
+            String saved = applicationConfig.read(DesktopUiHost.WORK_STORAGE_SELECTOR);
+            if (saved != null && !saved.isBlank()) choices.add(saved);
+        } catch (IOException failure) {
+            org.slf4j.LoggerFactory.getLogger(AppDesktopUiHost.class)
+                    .warn("Could not read the configured work storage selector: {}", failure.getClass().getSimpleName());
+        }
+        return DesktopCoreConfigCatalog.fields(this, choices);
     }
     @Override public List<RepositoryConfigEntry> readPluginRepositories(ConfigFile configFile) throws IOException {
         return new top.sywyar.pixivdownload.gui.config.PluginRepositoryConfigEditor(configFile).read();

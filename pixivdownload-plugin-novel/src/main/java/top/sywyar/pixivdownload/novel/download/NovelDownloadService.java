@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.novel.download;
 
 import top.sywyar.pixivdownload.core.download.DownloadCancellation;
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.TaskScheduler;
@@ -36,11 +37,13 @@ import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
 import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 import top.sywyar.pixivdownload.core.database.DatabaseAvailability;
 import java.nio.file.Path;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -156,7 +159,7 @@ public class NovelDownloadService implements NovelDownloader {
         QueueTaskTracker.Task task = taskTracker.prepareQueued(NovelQueueTaskOwners.download(userUuid));
         try {
             downloadLifecycle.track(attempt, task, userUuid, "novel", request.getTitle(), true, plan.directory());
-            task.bind(() -> downloadTracked(task, request, userUuid, plan, attempt));
+            task.bind(() -> attempt.diagnosticScope().where(WorkStoragePath.CONFIGURED_ROOT, plan.root()).call(() -> downloadTracked(task, request, userUuid, plan, attempt)));
             downloadExecutionLane.execute(task);
         } catch (RuntimeException | Error failure) {
             Throwable combined = failure;
@@ -252,7 +255,7 @@ public class NovelDownloadService implements NovelDownloader {
                 PixivWorkFileNameFormatter.formatAll(PixivWorkFileNameFormatter.DEFAULT_TEMPLATE, request.getNovelId(),
                         request.getTitle(), other.getAuthorId(), other.getAuthorName(), timestamp, 1, other.isAi(), other.getXRestrict()),
                 suffixes, fixed, DownloadPathAction.parse(other.getPathOverflowAction()));
-        return new FilePlan(root, directory, timestamp,
+        return new FilePlan(collection.configuredRoot(), directory, timestamp,
                 names.defaultName() ? PixivWorkFileNameFormatter.DEFAULT_TEMPLATE : template, names);
     }
 
@@ -278,7 +281,7 @@ public class NovelDownloadService implements NovelDownloader {
         Throwable failure = null;
         try {
             downloadLifecycle.track(attempt, task, userUuid, "novel", request.getTitle(), false, plan.directory());
-            return downloadTracked(task, request, userUuid, plan, attempt);
+            return attempt.diagnosticScope().where(WorkStoragePath.CONFIGURED_ROOT, plan.root()).call(() -> downloadTracked(task, request, userUuid, plan, attempt));
         } catch (RuntimeException | Error original) {
             failure = original;
             throw original;
@@ -322,7 +325,7 @@ public class NovelDownloadService implements NovelDownloader {
             ensureNotCancelled(status);
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.STARTED));
 
-            Path downloadRoot = plan.root();
+            Path downloadRoot = plan.root().toAbsolutePath().normalize();
             Path downloadPath = plan.directory();
             downloadPathGuard.requireWithinRoot(downloadRoot, downloadPath);
             downloadPathGuard.prepareDirectory(WorkType.NOVEL, novelId, downloadPath);
@@ -385,23 +388,27 @@ public class NovelDownloadService implements NovelDownloader {
             try (var files = Files.list(outputPath)) {
                 files.forEach(file -> publications.put(downloadPath.resolve(file.getFileName()), file));
             }
-            workAssets.publishFiles(WorkType.NOVEL, novelId, publications, () -> {
-                ensureNotCancelled(status);
-                novelDatabase.insertNovel(novelId, title, downloadPath.toAbsolutePath().toString(), 1, ext, uniqueTime,
-                        other.getXRestrict(), other.isAi(), other.getAuthorId(), description,
-                        templateId, fileAuthorNameId, other.getSeriesId(), other.getSeriesOrder(),
-                        other.getWordCount(), other.getTextLength(), other.getReadingTimeSeconds(),
-                        other.getPageCount(), other.isOriginal(), other.getLanguage(), rawContent, coverExt,
-                        plan.names().maxLength());
+            var uploads = new WorkUploadProgress.Tracker(status::setUploadProgress);
+            ScopedValue.where(WorkUploadProgress.CURRENT, uploads).call(() -> {
+                workAssets.publishFiles(WorkType.NOVEL, novelId, publications, () -> {
+                    ensureNotCancelled(status);
+                    novelDatabase.insertNovel(novelId, title, downloadPath.toAbsolutePath().toString(), 1, ext, uniqueTime,
+                            other.getXRestrict(), other.isAi(), other.getAuthorId(), description,
+                            templateId, fileAuthorNameId, other.getSeriesId(), other.getSeriesOrder(),
+                            other.getWordCount(), other.getTextLength(), other.getReadingTimeSeconds(),
+                            other.getPageCount(), other.isOriginal(), other.getLanguage(), rawContent, coverExt,
+                            plan.names().maxLength());
 
-                novelDatabase.saveFileBaseName(novelId, baseName);
-                if (other.getTags() != null) {
-                    novelDatabase.clearNovelTags(novelId);
-                    novelDatabase.saveNovelTags(novelId, other.getTags());
-                }
-                novelDatabase.clearNovelImages(novelId);
-                embeddedExts.forEach((id, imageExt) -> novelDatabase.saveNovelImage(novelId, id, imageExt));
-                ensureNotCancelled(status);
+                    novelDatabase.saveFileBaseName(novelId, baseName);
+                    if (other.getTags() != null) {
+                        novelDatabase.clearNovelTags(novelId);
+                        novelDatabase.saveNovelTags(novelId, other.getTags());
+                    }
+                    novelDatabase.clearNovelImages(novelId);
+                    embeddedExts.forEach((id, imageExt) -> novelDatabase.saveNovelImage(novelId, id, imageExt));
+                    ensureNotCancelled(status);
+                });
+                return null;
             });
 
             // Author + series
@@ -489,7 +496,8 @@ public class NovelDownloadService implements NovelDownloader {
             log.warn("Novel download paused: id={}, reason=ACQUISITION_CREDENTIALS_UNAVAILABLE", novelId);
             throw unavailable;
         } catch (Exception e) {
-            log.error("Novel download failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
+            log.error("Novel download failed: id={} attempt={} reason={}", novelId, attempt.attemptId(),
+                    e instanceof WorkStorageUnavailableException unavailable ? unavailable.reason().name() : e.getClass().getSimpleName());
             if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
                 status.setErrorCode("directory-template." + directory.reason());
                 status.setErrorMessageKey(status.getErrorCode());
@@ -510,7 +518,8 @@ public class NovelDownloadService implements NovelDownloader {
                     }
                     Files.delete(stagedDirectory);
                 } catch (java.io.IOException failure) {
-                    log.warn("Novel staging cleanup failed: novelId={}, errorType={}", novelId, failure.getClass().getSimpleName());
+                    log.warn("Novel staging cleanup failed: id={} attempt={} reason={}",
+                            novelId, attempt.attemptId(), failure.getClass().getSimpleName());
                 }
             }
             if (statusMap.get(statusKey) == status) {

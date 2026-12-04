@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download.response.status;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
@@ -40,4 +41,7 @@ public class SseStatusData {
     @HttpApiNullable
     @JsonInclude(JsonInclude.Include.ALWAYS)
     private final ImageDownloadProgress imageProgress;
+    @HttpApiNullable
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private final WorkUploadProgress uploadProgress;
 }

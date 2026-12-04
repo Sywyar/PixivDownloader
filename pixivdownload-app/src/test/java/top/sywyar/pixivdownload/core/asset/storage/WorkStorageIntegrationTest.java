@@ -125,6 +125,7 @@ class WorkStorageIntegrationTest {
             other.refresh();
             var publication = publish("test-store", child);
             publish("other-store", other);
+            assertThat(storage.selectors()).containsExactly("memory://other-store", "memory://test-store");
             var assets = mock(WorkAssetService.class);
             when(assets.originalContent(WorkType.ARTWORK, 42, 0)).thenReturn(
                     Optional.of(new WorkAssetService.StoredFile(reference, "jpg")));
@@ -139,6 +140,7 @@ class WorkStorageIntegrationTest {
             var expired = savedRequest.get();
             assertThatThrownBy(() -> expired.fromStream(new ByteArrayInputStream(media))).isInstanceOf(IOException.class);
             registrar.withdraw(publication).orElseThrow();
+            assertThat(storage.selectors()).containsExactly("memory://other-store");
             server.perform(get(url)).andExpect(status().isServiceUnavailable())
                     .andExpect(jsonPath("$.code").value("WORK_STORAGE_UNAVAILABLE"));
         }

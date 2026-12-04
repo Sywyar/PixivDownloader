@@ -143,7 +143,9 @@ public class LocalWorkAssetService implements WorkAssetService {
     }
 
     private boolean completeFile(Path file) throws IOException {
-        if (file == null || Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
+        if (file == null) return false;
+        if (workFiles.registered(file)) return storage.stat(WorkStorageReference.file(file)).filter(m -> m.length() > 0).isPresent();
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
         PlainFilePathGuard.requirePlainRegularFile(file);
         if (!Files.isReadable(file)) throw new IOException("Unreadable work file: " + file);
         try (var input = storage.open(WorkStorageReference.file(file))) {
@@ -372,8 +374,8 @@ public class LocalWorkAssetService implements WorkAssetService {
         try {
             var blocked = downloadDirectories.foreignNovelDirectories(novel.novelId(), dir);
             if (blocked.contains(dir)) return List.of();
-            List<Path> paths = new ArrayList<>();
-            Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<>() {
+            List<Path> paths = new ArrayList<>(workFiles.registeredBelow(dir));
+            if (!Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<>() {
                 @Override public java.nio.file.FileVisitResult preVisitDirectory(Path child, java.nio.file.attribute.BasicFileAttributes attributes) {
                     return blocked.contains(child) ? java.nio.file.FileVisitResult.SKIP_SUBTREE : java.nio.file.FileVisitResult.CONTINUE;
                 }
@@ -382,15 +384,15 @@ public class LocalWorkAssetService implements WorkAssetService {
                     return java.nio.file.FileVisitResult.CONTINUE;
                 }
             });
-            paths.sort(Comparator.comparing(Path::toString));
+            var distinctPaths = paths.stream().distinct().sorted(Comparator.comparing(Path::toString)).toList();
             Set<Path> referenced;
             Set<Path> currentRoots;
             synchronized (downloadDirectories) {
                 currentRoots = downloadDirectories.foreignNovelDirectories(novel.novelId(), dir);
-                referenced = downloadDirectories.referencedFiles(paths);
+                referenced = downloadDirectories.referencedFiles(distinctPaths);
             }
-            List<WorkAssetFile> files = new ArrayList<>(paths.size() - referenced.size());
-            for (Path path : paths) {
+            List<WorkAssetFile> files = new ArrayList<>(distinctPaths.size() - referenced.size());
+            for (Path path : distinctPaths) {
                 if (referenced.contains(path) || insideForeignDirectory(path, currentRoots)) continue;
                 int page = files.size();
                 files.add(new WorkAssetFile(page, path, extensionOf(path.getFileName().toString())));
@@ -423,7 +425,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         } catch (InvalidPathException e) {
             return Optional.empty();
         }
-        if (!Files.isRegularFile(file)) {
+        if (!Files.isRegularFile(file) && !workFiles.registered(file)) {
             return Optional.empty();
         }
         return Optional.of(new WorkAssetFile(0, file, novel.coverExt()));
@@ -498,15 +500,17 @@ public class LocalWorkAssetService implements WorkAssetService {
     }
 
     private List<Path> novelDeletionFiles(Path dir) throws IOException {
+        var remote = workFiles.registeredBelow(dir);
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return remote;
         try (var stream = Files.walk(dir)) {
-            return stream.filter(path -> !path.equals(dir))
-                    .filter(path -> !PlainFilePathGuard.isPlainDirectory(path))
-                    .toList();
+            return java.util.stream.Stream.concat(remote.stream(), stream.filter(path -> !path.equals(dir))
+                    .filter(path -> !PlainFilePathGuard.isPlainDirectory(path))).distinct().toList();
         }
     }
 
     /** 移除已清空的小说独占目录壳（子目录 + 目录本身）；可再生，删失败仅记日志、不影响删除成败。 */
     private void removeEmptyDirectoryTree(Path dir, NovelMetadataRow record) {
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return;
         try (var stream = Files.walk(dir)) {
             stream.filter(PlainFilePathGuard::isPlainDirectory).sorted(Comparator.reverseOrder()).forEach(p -> {
                 try {
@@ -546,10 +550,9 @@ public class LocalWorkAssetService implements WorkAssetService {
             }
             return null;
         }
-        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
-        }
-        if (!PlainFilePathGuard.isPlainDirectory(dir)) {
+        boolean absent = Files.notExists(dir, LinkOption.NOFOLLOW_LINKS);
+        if (absent && workFiles.registeredBelow(dir).isEmpty()) return null;
+        if (!absent && !PlainFilePathGuard.isPlainDirectory(dir)) {
             if (logRefusals) {
                 throw new UnsafeDeletionPathException(dir);
             }

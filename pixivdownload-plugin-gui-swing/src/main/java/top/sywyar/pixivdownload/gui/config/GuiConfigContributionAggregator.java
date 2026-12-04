@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.gui.config;
 
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import top.sywyar.pixivdownload.gui.i18n.GuiMessages;
 import top.sywyar.pixivdownload.guiswing.SwingHost;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCondition;
@@ -84,7 +85,7 @@ public final class GuiConfigContributionAggregator {
                     continue;
                 }
                 valid.add(contribution);
-                registerGroups(registered, textResolver, contribution.groups(), customGroups, diagnostics);
+                registerGroups(registered, textResolver, contribution, customGroups, diagnostics);
             }
             if (!valid.isEmpty()) {
                 contributions.add(new PluginContributions(
@@ -162,10 +163,10 @@ public final class GuiConfigContributionAggregator {
 
     private static void registerGroups(DesktopUiPluginSnapshot registered,
                                        PluginTextResolver textResolver,
-                                       List<GuiConfigGroupContribution> groups,
+                                       GuiConfigContribution contribution,
                                        Map<String, GroupEntry> customGroups,
                                        List<GuiConfigContributionDiagnostic> diagnostics) {
-        for (GuiConfigGroupContribution group : groups) {
+        for (GuiConfigGroupContribution group : contribution.groups()) {
             if (group == null) {
                 diagnostics.add(new GuiConfigContributionDiagnostic(registered.id(), null,
                         "null GUI config group contribution"));
@@ -560,7 +561,8 @@ public final class GuiConfigContributionAggregator {
                         .comparingInt(GuiConfigSectionNoticeSpec::order)
                         .thenComparing(GuiConfigSectionNoticeSpec::noticeId)
                         .thenComparing(GuiConfigSectionNoticeSpec::text))
-                .forEach(notice -> byId.putIfAbsent(notice.noticeId(), notice));
+                .forEach(notice -> byId.merge(notice.noticeId(), notice, (first, next) ->
+                        first.style().compareTo(next.style()) >= 0 ? first : next));
         return List.copyOf(byId.values());
     }
 
@@ -670,7 +672,8 @@ public final class GuiConfigContributionAggregator {
                 .orElseGet(() -> customGroups.get(groupId).spec().label());
         int groupOrder = ConfigFieldRegistry.groupOrder(groupId)
                 .orElseGet(() -> customGroups.get(groupId).spec().order());
-        return new GuiConfigSectionSpec(registered.id(), sectionId, groupId, groupLabel,
+        String scopedId = GuiConfigGroups.WORK_STORAGE.equals(groupId) ? registered.id() + "/" + sectionId : sectionId;
+        return new GuiConfigSectionSpec(registered.id(), scopedId, groupId, groupLabel,
                 groupOrder, title, help, layoutLabel, layoutHelp, presetLabel, presetHelp, notices,
                 section.layout(), section.order(), fieldLayouts, actions, presets,
                 section.mergeable(), section.contributesGroupVisibility());

@@ -85,7 +85,9 @@ class FileOperationCrashRecoveryTest {
             assertThat(new JdbcTemplate(source).queryForObject("SELECT value FROM business", String.class)).isEqualTo("old");
             if (owner.equals("own")) assertThat(target).doesNotExist();
             else assertThat(Files.readString(target)).isEqualTo(external);
-            var notices = output.getAll().lines().filter(line -> line.contains(operation)).toList();
+            var recovered = output.getAll().lines().filter(line -> line.contains(operation) && line.contains("FILE_RECOVERY_COMPLETED")).toList();
+            assertThat(recovered).singleElement().asString().contains("INFO", "action=ROLLBACK", "files=2").doesNotContain(target.toString());
+            var notices = output.getAll().lines().filter(line -> line.contains(operation) && line.contains("WARN")).toList();
             if (owner.equals("own")) assertThat(notices).isEmpty();
             else assertThat(notices).singleElement().asString().contains("WARN", "preserved 1").doesNotContain(target.toString(), external);
             try (var files = Files.list(outside); var backups = Files.list(RuntimeFiles.deleteStagingDirectory())) {

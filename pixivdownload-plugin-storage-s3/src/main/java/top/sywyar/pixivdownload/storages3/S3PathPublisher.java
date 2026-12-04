@@ -1,0 +1,115 @@
+package top.sywyar.pixivdownload.storages3;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Map;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.*;
+import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
+
+/** Moves committed work into its human-readable bucket path without exposing a partial replacement to application readers. */
+final class S3PathPublisher {
+    private static final String OWNER = "pixivdownload-owner";
+    private static final String REVISION = "pixivdownload-revision";
+    private static final int PART_SIZE = 16 * 1024 * 1024;
+    private final PluginMainDatabase database;
+
+    S3PathPublisher(PluginMainDatabase database) { this.database = database; }
+
+    static HeadObjectResponse destination(S3Client client, S3Target target, S3Paths path) throws IOException {
+        try {
+            var head = client.headObject(r -> r.bucket(target.bucket()).key(path.key()));
+            if (!path.token().equals(head.metadata().get(OWNER))) throw new FileAlreadyExistsException(path.key());
+            return head;
+        } catch (S3Exception failure) {
+            if (failure.statusCode() == 404) return null;
+            throw failure;
+        }
+    }
+
+    boolean finish(S3Client client, S3Target target, URI location, S3Paths path) {
+        // Multipart copying can take minutes. Only its final conditional request belongs under the database lock.
+        try (var prepared = S3Paths.DELETE.equals(path.pending()) || alreadyCopied(destination(client, target, path), path)
+                ? null : prepare(client, target.bucket(), path)) {
+            return database.transaction(session -> {
+                if (!path.lock(session)) return false;
+                try {
+                    var existing = destination(client, target, path);
+                    if (S3Paths.DELETE.equals(path.pending())) {
+                        if (existing != null) client.deleteObject(r -> r.bucket(target.bucket()).key(path.key()).ifMatch(existing.eTag()));
+                    } else {
+                        var current = S3Index.find(session, path.work());
+                        if (current == null || !current.generation().equals(path.pending())) throw new IOException("S3 work generation changed");
+                        if (!alreadyCopied(existing, path)) {
+                            if (prepared == null) throw new IOException("S3 work path changed during publication");
+                            prepared.complete(existing);
+                        }
+                        if (!S3Index.replace(session, path.work(), current, new S3Index.Entry(path.key(), current.sha256())))
+                            throw new IOException("S3 work path changed");
+                        S3Index.enqueue(session, location, path.pending(), 0L);
+                    }
+                    path.finish(session);
+                    return true;
+                } catch (IOException failure) { throw new UncheckedIOException(failure); }
+            });
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
+    private static boolean alreadyCopied(HeadObjectResponse head, S3Paths path) {
+        return head != null && path.pending().equals(head.metadata().get(REVISION));
+    }
+
+    private interface PreparedCopy extends AutoCloseable {
+        void complete(HeadObjectResponse existing);
+        default void close() {}
+    }
+
+    private static PreparedCopy prepare(S3Client client, String bucket, S3Paths path) {
+        String source = path.pending();
+        String key = path.key();
+        var metadata = Map.of(OWNER, path.token(), REVISION, source);
+        long size = client.headObject(r -> r.bucket(bucket).key(source)).contentLength();
+        if (size <= PART_SIZE) return existing -> {
+            var copy = CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(source).destinationBucket(bucket)
+                    .destinationKey(key).metadataDirective(MetadataDirective.REPLACE).metadata(metadata);
+            if (existing == null) copy.ifNoneMatch("*"); else copy.ifMatch(existing.eTag());
+            client.copyObject(copy.build());
+        };
+
+        String upload = client.createMultipartUpload(r -> r.bucket(bucket).key(key).metadata(metadata)).uploadId();
+        var parts = new ArrayList<CompletedPart>();
+        try {
+            for (long offset = 0; offset < size; offset += PART_SIZE) {
+                int number = parts.size() + 1;
+                String range = "bytes=" + offset + "-" + (Math.min(size, offset + PART_SIZE) - 1);
+                var response = client.uploadPartCopy(r -> r.sourceBucket(bucket).sourceKey(source).destinationBucket(bucket)
+                        .destinationKey(key).uploadId(upload).partNumber(number).copySourceRange(range));
+                parts.add(CompletedPart.builder().partNumber(number).eTag(response.copyPartResult().eTag()).build());
+            }
+        } catch (RuntimeException failure) {
+            try { client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(upload)); }
+            catch (RuntimeException abort) { failure.addSuppressed(abort); }
+            throw failure;
+        }
+        return new PreparedCopy() {
+            private boolean completed;
+
+            public void complete(HeadObjectResponse existing) {
+                var complete = CompleteMultipartUploadRequest.builder().bucket(bucket).key(key).uploadId(upload)
+                        .multipartUpload(m -> m.parts(parts));
+                if (existing == null) complete.ifNoneMatch("*"); else complete.ifMatch(existing.eTag());
+                client.completeMultipartUpload(complete.build());
+                completed = true;
+            }
+
+            public void close() {
+                if (!completed) client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(upload));
+            }
+        };
+    }
+}

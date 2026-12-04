@@ -7,10 +7,12 @@ import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork.PageRepair;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.FileTransactionService;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.download.media.ImageOutputService.MediaSink;
 import top.sywyar.pixivdownload.download.web.LocalizedException;
+import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 
 import java.io.Closeable;
@@ -24,13 +26,16 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /** Keeps downloads private until a resumed page or a complete replacement and its records can be published together. */
 final class ArtworkRebuild implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(ArtworkRebuild.class);
+    private final UUID attemptId = DownloadAttempt.CURRENT_ID.isBound() ? DownloadAttempt.CURRENT_ID.get() : null;
+    private long artworkId;
     private final Map<Integer, ArtworkMediaManifest> media = new ConcurrentHashMap<>();
     private final Map<Integer, Path> sources = new ConcurrentHashMap<>();
     private Path initialFolder;
@@ -43,6 +48,7 @@ final class ArtworkRebuild implements AutoCloseable {
 
     // The caller holds the artwork file lock through cleanup. A retry can discard interrupted scratch files.
     Path start(RuntimePathProvider paths, long artworkId) throws IOException {
+        this.artworkId = artworkId;
         Path root = paths.dataDirectory().resolve("artwork-rebuild");
         Files.createDirectories(root);
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork staging root");
@@ -230,10 +236,10 @@ final class ArtworkRebuild implements AutoCloseable {
             }
             Files.move(frameArchive, retained, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             discard(previous);
-            LOG.info("Retained animation frame archive and timing at {}", retained);
+            LOG.info("Animation frame archive retained: artwork={} attempt={}", artworkId, attemptId);
         } catch (IOException failure) {
             preserveScratch = true;
-            LOG.warn("Could not move frame archive and timing {}; retaining staging directory", frameArchive, failure);
+            LOG.warn("Animation staging retained: artwork={} attempt={} reason={}", artworkId, attemptId, failure.getClass().getSimpleName());
         }
     }
 
@@ -245,7 +251,8 @@ final class ArtworkRebuild implements AutoCloseable {
         } catch (java.nio.file.DirectoryNotEmptyException otherPages) {
             // 仍有其它页待重试。
         } catch (IOException failure) {
-            LOG.warn("Could not clear retained artwork original for page {}", page, failure);
+            LOG.warn("Retained original cleanup failed: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
         }
     }
 
@@ -256,10 +263,11 @@ final class ArtworkRebuild implements AutoCloseable {
             if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
             Path retained = originals.resolve(Integer.toString(page));
             Files.move(source, retained, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            LOG.info("Retained original for incomplete artwork page {} at {}", page, retained);
+            LOG.info("Incomplete page original retained: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
         } catch (IOException failure) {
             preserveScratch = true;
-            LOG.warn("Could not move downloaded original {}; retaining staging directory", source, failure);
+            LOG.warn("Original staging retained: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
         }
     }
 
@@ -311,19 +319,21 @@ final class ArtworkRebuild implements AutoCloseable {
             try {
                 sourceTransactions.changeFiles(Map.of(target, source), Set.of(), Set.of(target), () -> {});
             } catch (IOException | RuntimeException unavailable) {
-                LOG.warn("Could not return downloaded original to {}", target, unavailable);
+                LOG.warn("Original publication failed: artwork={} attempt={} page={} reason={}", artworkId, attemptId,
+                        page.getKey() + 1, unavailable instanceof WorkStorageUnavailableException storage
+                                ? storage.reason().name() : unavailable.getClass().getSimpleName());
                 retainOriginal(page.getKey(), source);
             }
         }
         if (!preserveScratch) discard(directory);
     }
 
-    static boolean discard(Path stage) {
+    private boolean discard(Path stage) {
         try {
             DownloadTemporaryFiles.deleteTree(stage);
             return true;
         } catch (IOException failure) {
-            LOG.warn("Could not remove artwork staging directory {}", stage, failure);
+            LOG.warn("Artwork staging cleanup failed: artwork={} attempt={} reason={}", artworkId, attemptId, failure.getClass().getSimpleName());
             return false;
         }
     }

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import lombok.Data;
 import lombok.AccessLevel;
 import lombok.Setter;
@@ -26,6 +27,7 @@ public class NovelDownloadStatus {
     private long coverTotalBytes;
     /** 封面图片已下载字节数，用于流式进度条。 */
     private long coverDownloadedBytes;
+    private volatile WorkUploadProgress uploadProgress;
     private WorkActionResult bookmarkResult;
     private WorkActionResult collectionResult;
 

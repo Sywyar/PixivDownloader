@@ -9,6 +9,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.asset.FileOperationJournal;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageLocations;
 import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
 import top.sywyar.pixivdownload.core.db.PostgresTestDatabase;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
@@ -95,6 +96,28 @@ class ArtworkPathPrefixRepairTest {
     @Test void repairsClaimedAndDefaultDirectoriesAndPreservesConfiguredOnes() throws Exception {
         openSqlite();
         verifyRepair();
+    }
+
+    @Test void keepsExactParentPrefixesNeededToFindStoredObjects() {
+        Path root = temp.resolve("downloads");
+        Path storedFolder = root.resolve("41");
+        config.setRootFolder(root + "/{artwork_id}");
+        openSqlite();
+        long rootId = codec.getOrCreatePrefixId(root.toString());
+        long storedId = codec.getOrCreatePrefixId(storedFolder.toString());
+        long legacyId = codec.getOrCreatePrefixId(root.resolve("42").toString());
+        artwork(41, "{" + storedId + "}");
+        artwork(42, "{" + legacyId + "}");
+        jdbc.update("INSERT INTO work_storage_locations(target_path,location_uri,object_key) VALUES(?,?,?)",
+                "{" + storedId + "}/page.jpg", "s3://bucket/page.jpg", "object");
+        var locations = new WorkStorageLocations(DatabaseProviderTestFixtures.main(sqlite), codec);
+
+        assertThat(repair.runOnce()).isOne();
+
+        assertThat(locations.find(storedFolder.resolve("page.jpg"))).hasValueSatisfying(ref ->
+                assertThat(ref.key()).isEqualTo("object"));
+        assertThat(jdbc.queryForList("SELECT folder FROM artworks ORDER BY artwork_id", String.class))
+                .containsExactly("{" + storedId + "}", "{" + rootId + "}/42");
     }
 
     @Test @EnabledIfEnvironmentVariable(named="PIXIV_TEST_POSTGRES_URL", matches=".+")

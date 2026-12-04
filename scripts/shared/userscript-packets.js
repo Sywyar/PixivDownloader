@@ -200,6 +200,7 @@ class UserscriptPacketQueue {
             try {
                 const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
                 if (revision !== this.revision || !status?.success) continue;
+                row.uploadProgress = status.uploadProgress;
                 if (status.title) row.title = status.title;
                 if (row.kind === 'novel') {
                     row.stage = status.stage;
@@ -510,7 +511,20 @@ function packetStatusDescription(row, label) {
     return detail ? label + ' · ' + detail : label;
 }
 
+function formatUserscriptUploadProgress(item) {
+    const progress = item.uploadProgress;
+    if (!progress || !['downloading', 'completed', 'failed'].includes(item.status)) return '';
+    const {uploadedBytes, totalBytes} = progress;
+    if (!Number.isFinite(uploadedBytes) || !Number.isFinite(totalBytes)
+            || uploadedBytes < 0 || uploadedBytes > totalBytes || totalBytes <= 0) return '';
+    return miniProgressHtml(t('queue.upload.label', '对象存储上传'),
+        formatBytes(uploadedBytes) + ' / ' + formatBytes(totalBytes),
+        Math.floor(uploadedBytes * 100 / totalBytes), '#0ea5e9');
+}
+
 function packetWorkProgressHtml(item) {
+    const upload = formatUserscriptUploadProgress(item);
+    if (upload) return upload;
     if (item.kind !== 'novel' || !item.stage) return '';
     const label = novelStageLabel(item.stage);
     if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {

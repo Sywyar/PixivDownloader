@@ -121,6 +121,7 @@ class PluginApiOwnershipGuardTest {
     private static final Map<String, String> APPROVED_GUI_CONFIG_GROUPS = Map.ofEntries(
             Map.entry("SERVER", "server"),
             Map.entry("DATABASE", "database"),
+            Map.entry("WORK_STORAGE", "work-storage"),
             Map.entry("DOWNLOAD", "download"),
             Map.entry("PLUGINS", "plugins"),
             Map.entry("PROXY", "proxy"),

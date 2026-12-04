@@ -133,6 +133,7 @@ class ArchiveControllerTest {
         when(archiveService.triggerAdminArchive(any())).thenReturn("archive-token");
 
         Path movedFolder = Files.createDirectories(tempDir.resolve("12345-moved"));
+        when(archiveService.hasArchiveFolder(movedFolder)).thenReturn(true);
         when(pixivDatabase.getArtwork(12345L)).thenReturn(new ArtworkRecord(
                 12345L, "测试", tempDir.resolve("12345").toString(),
                 2, "jpg", 100L, true, movedFolder.toString(), 200L, 0, null, null, null

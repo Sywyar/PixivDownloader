@@ -317,6 +317,7 @@
                     totalImages: data.totalImages,
                     downloadedCount: data.downloadedCount,
                     imageProgress: data.imageProgress || null,
+                    uploadProgress: data.uploadProgress || null,
                     ugoiraProgress: data.ugoiraProgress || null
                 };
             },

@@ -40,6 +40,7 @@ class WorkStorageUpgradeTest {
         try (var originalDatabase = new SingleConnectionDataSource(url, true)) {
             var sql = new JdbcTemplate(originalDatabase);
             LegacyDdlBaseline.STATEMENTS.forEach(sql::execute);
+            sql.execute("DROP TABLE work_storage_locations");
             sql.update("INSERT INTO path_prefixes(id,path) VALUES(1,?)", root.toString());
             sql.update("""
                     INSERT INTO artworks(artwork_id,title,folder,count,extensions,time,moved,move_folder)
@@ -62,10 +63,11 @@ class WorkStorageUpgradeTest {
             database.init();
             var external = new ExternalWorkFiles(main, codec, null);
             var storage = WorkStorageTestFixture.local();
-            var locator = new ArtworkFileLocator(database, config, messages, null,
+            var operations = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageTransactions(storage, messages);
+            var locator = new ArtworkFileLocator(database, config, messages, operations,
                     new ArtworkMediaStoreImpl(main, initializer), external, null);
             var files = new ArtworkFileService(database, locator, null, storage);
-            var assets = new LocalWorkAssetService(files, locator, database, null, config, messages, null, external, null, storage);
+            var assets = new LocalWorkAssetService(files, locator, database, null, config, messages, operations, external, null, storage);
             var server = MockMvcBuilders.standaloneSetup(new WorkAssetFileController(assets, mock(GuestAccessGuard.class), storage, database)).build();
             server.perform(get("/api/downloaded/rawfile/42/0")).andExpect(status().isOk()).andExpect(content().bytes(original));
             assertThat(sql.queryForObject("SELECT move_folder FROM artworks WHERE artwork_id=42", String.class))

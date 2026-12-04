@@ -30,6 +30,11 @@ final class LegacySchemaBaseline {
                 column("work_id", "INTEGER", true, null, 0),
                 column("directory", "TEXT", true, null, 0)
         ), List.of(uniqueConstraint("directory"))));
+        tables.put("work_storage_locations", new TableSpec("work_storage_locations", List.of(
+                column("target_path", "TEXT", true, null, 0),
+                column("location_uri", "TEXT", true, null, 0),
+                column("object_key", "TEXT", true, null, 1)
+        ), List.of(uniqueConstraint("target_path"))));
         tables.put("file_operation_entries", new TableSpec("file_operation_entries", List.of(
                 column("entry_id", "TEXT", true, null, 1),
                 column("operation_id", "TEXT", true, null, 0),

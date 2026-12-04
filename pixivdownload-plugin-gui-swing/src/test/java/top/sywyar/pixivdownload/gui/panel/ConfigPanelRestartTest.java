@@ -36,6 +36,9 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
+import javax.swing.JTabbedPane;
+import top.sywyar.pixivdownload.gui.config.ConfigGroupSpec;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import java.awt.Component;
 import java.awt.Container;
 import java.lang.reflect.Proxy;
@@ -78,27 +81,205 @@ class ConfigPanelRestartTest {
             }
             var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
                     new ConfigFieldSnapshot(List.of(group), specs, List.of()), null, null, new LinkedHashMap<>());
-            assertThat(fieldRow(panel, "jdbc-url").isVisible()).isTrue();
+            assertThat(fieldRow(panel, "database.jdbc-url").isVisible()).isTrue();
             panel.setFieldValue("database.jdbc-url", "draft-target");
             panel.setFieldValue("database.provider", "file");
             for (String key : List.of("jdbc-url", "username", "password"))
-                assertThat(fieldRow(panel, key).isVisible()).isFalse();
+                assertThat(fieldRow(panel, "database." + key).isVisible()).isFalse();
             panel.setFieldValue("database.provider", "remote");
-            assertThat(fieldRow(panel, "jdbc-url").isVisible()).isTrue();
+            assertThat(fieldRow(panel, "database.jdbc-url").isVisible()).isTrue();
             assertThat(panel.currentFieldValue("database.jdbc-url")).isEqualTo("draft-target");
             config.values.put("database.provider", "file");
             panel.reloadFromDisk();
-            assertThat(fieldRow(panel, "jdbc-url").isVisible()).isFalse();
+            assertThat(fieldRow(panel, "database.jdbc-url").isVisible()).isFalse();
         });
     }
 
-    private static Container fieldRow(Container root, String labelText) {
+    @Test
+    @DisplayName("存储位于界面和下载之间，切页保留目标与插件配置草稿")
+    void storageTabGroupsPluginAndHostFields() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"));
+            String general = GuiConfigGroups.DOWNLOAD;
+            String storage = GuiConfigGroups.WORK_STORAGE;
+            var groups = List.of(new ConfigGroupSpec(general, general, 0, true), new ConfigGroupSpec(storage, storage, 1, true));
+            var fields = List.of(ConfigFieldSpec.builder("fixture.parallel", "Parallel", FieldType.INT, general).build(),
+                    ConfigFieldSpec.builder("download.storage-location", "Storage", FieldType.ENUM, storage)
+                            .enumValues("file:/", "cloud://fixture", "cloud://other").defaultValue("file:/").build(),
+                    ConfigFieldSpec.builder("fixture.region", "Region", FieldType.STRING, storage).groupId(storage).ownerPluginId("fixture").build(),
+                    ConfigFieldSpec.builder("other.bucket", "Bucket", FieldType.STRING, storage).groupId(storage).ownerPluginId("other").build());
+            var section = new GuiConfigSectionSpec("fixture", "fixture.settings", storage, storage, 1,
+                    "Cloud settings", "", "", "", "", "", List.of(), GuiConfigSectionLayout.FIELD_LIST, 1,
+                    List.of(new top.sywyar.pixivdownload.gui.config.GuiConfigFieldLayoutSpec("fixture.region", null, "", 1, "fixture")),
+                    List.of(), List.of(), false, true);
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    ConfigFieldSnapshot.withGroupSpecs(groups, fields, List.of(section), List.of()), null, null, new LinkedHashMap<>());
+            var top = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+            int storageIndex = top.indexOfTab("Work storage");
+            int downloadIndex = top.indexOfTab(GuiMessages.get("gui.config.group.download"));
+            assertThat(storageIndex).isEqualTo(top.indexOfTab(GuiMessages.get("gui.config.category.interface")) + 1);
+            assertThat(downloadIndex).isEqualTo(storageIndex + 1);
+            top.setSelectedIndex(storageIndex);
+            var page = (Container) top.getSelectedComponent();
+            assertThat(fieldRow(page, "download.storage-location")).isNotNull();
+            var region = fieldRow(page, "fixture.region");
+            var other = fieldRow(page, "other.bucket");
+            var sectionBody = findLabel(page, "Cloud settings").getParent();
+            assertThat(sectionBody.isVisible()).isFalse();
+            assertThat(region.isVisible()).isFalse();
+            assertThat(other.isVisible()).isFalse();
+            assertThat(fieldRow(page, "fixture.parallel")).isNull();
+            panel.setFieldValue("download.storage-location", "cloud://fixture");
+            assertThat(sectionBody.isVisible()).isTrue();
+            assertThat(region.isVisible()).isTrue();
+            panel.setFieldValue("fixture.region", "cn-shanghai");
+            panel.setFieldValue("download.storage-location", "cloud://other");
+            assertThat(sectionBody.isVisible()).isFalse();
+            assertThat(region.isVisible()).isFalse();
+            assertThat(other.isVisible()).isTrue();
+            panel.setFieldValue("download.storage-location", "cloud://fixture");
+            top.setSelectedIndex(downloadIndex);
+            var download = (Container) top.getSelectedComponent();
+            assertThat(download).isNotInstanceOf(JTabbedPane.class);
+            assertThat(fieldRow(download, "fixture.parallel")).isNotNull();
+            assertThat(fieldRow(download, "fixture.region")).isNull();
+            top.setSelectedComponent(page);
+            assertThat(panel.currentFieldValue("fixture.region")).isEqualTo("cn-shanghai");
+            assertThat(panel.currentFieldValue("download.storage-location")).isEqualTo("cloud://fixture");
+        });
+    }
+
+    @Test
+    @DisplayName("单一目标只在还有可编辑的子项时显示，恢复可编辑后保留草稿")
+    void singleStorageChoiceFollowsEditableChildren() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"));
+            String storage = GuiConfigGroups.WORK_STORAGE;
+            String download = GuiConfigGroups.DOWNLOAD;
+            var groups = List.of(new ConfigGroupSpec(download, download, 0, true),
+                    new ConfigGroupSpec(storage, storage, 1, true));
+            for (var destination : List.of("file:/", "cloud://fixture")) {
+                var fields = List.of(
+                        ConfigFieldSpec.builder("allow", "Allow edits", FieldType.BOOL, download).defaultValue("true").build(),
+                        ConfigFieldSpec.builder(DesktopUiHost.WORK_STORAGE_SELECTOR, "Storage", FieldType.ENUM, storage)
+                                .enumValues(destination).defaultValue(destination).build(),
+                        ConfigFieldSpec.builder("fixture.region", "Region", FieldType.STRING, storage)
+                                .groupId(storage).ownerPluginId("fixture").enabledWhen(s -> s.equals("allow", "true")).build());
+                var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                        ConfigFieldSnapshot.withGroupSpecs(groups, fields, List.of(), List.of()), null, null, new LinkedHashMap<>());
+                var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+                String title = "Work storage";
+                if (destination.equals("file:/")) {
+                    assertThat(tabs.indexOfTab(title)).isNegative();
+                    continue;
+                }
+                assertThat(tabs.indexOfTab(title)).isNotNegative();
+                panel.setFieldValue("fixture.region", "eu-west-2");
+                panel.setFieldValue("allow", "false");
+                assertThat(tabs.indexOfTab(title)).isNegative();
+                panel.setFieldValue("allow", "true");
+                assertThat(tabs.indexOfTab(title)).isNotNegative();
+                assertThat(panel.currentFieldValue("fixture.region")).isEqualTo("eu-west-2");
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("自定义组选项固定时仍显示区块外的可编辑字段，最后一个字段隐藏后移除空的上级菜单")
+    void singlePluginChoicePrunesEmptyMenuAncestors() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"));
+            String group = "fixture.driver";
+            var groups = List.of(new ConfigGroupSpec(group, group, 1, true),
+                    new ConfigGroupSpec("download", "download", 0, true));
+            var fields = List.of(
+                    ConfigFieldSpec.builder("allow", "Allow edits", FieldType.BOOL, "download").defaultValue("true").build(),
+                    ConfigFieldSpec.builder("fixture.driver", "Driver", FieldType.ENUM, group).ownerPluginId("fixture")
+                            .enumValues("only").defaultValue("only").build(),
+                    ConfigFieldSpec.builder("fixture.path", "Path", FieldType.STRING, group).ownerPluginId("fixture")
+                            .visibleWhen(s -> s.equals("allow", "true")).build());
+            var section = new GuiConfigSectionSpec("fixture", "mode", group, group, 1, "Mode", "", "", "", "", "",
+                    List.of(), GuiConfigSectionLayout.FIELD_LIST, 1,
+                    List.of(new top.sywyar.pixivdownload.gui.config.GuiConfigFieldLayoutSpec("fixture.driver", null, "", 1, "fixture")),
+                    List.of(), List.of(), false, true);
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    ConfigFieldSnapshot.withGroupSpecs(groups, fields, List.of(section), List.of()), null, null, new LinkedHashMap<>());
+            var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+            String plugins = GuiMessages.get("gui.config.group.plugins");
+            assertThat(tabs.indexOfTab(plugins)).isNotNegative();
+            assertThat(fieldRow(tabs, "fixture.path")).isNotNull();
+            panel.setFieldValue("allow", "false");
+            assertThat(tabs.indexOfTab(plugins)).isNegative();
+            panel.setFieldValue("allow", "true");
+            assertThat(tabs.indexOfTab(plugins)).isNotNegative();
+        });
+    }
+
+    @Test
+    void soleChoiceRemainsAvailableToRepairStoredValue() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var config = installHost(Map.of("fixture.mode", "retired"));
+            String group = "Fixture";
+            var field = ConfigFieldSpec.builder("fixture.mode", "Mode", FieldType.ENUM, group)
+                    .enumValues("only").defaultValue("only").effect(GuiConfigEffect.HOT_RELOAD).build();
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()), null, null, new LinkedHashMap<>());
+            assertThat(fieldRow(panel, field.key())).isNotNull();
+            assertThat(panel.currentFieldValue(field.key())).isEqualTo("retired");
+            panel.setFieldValue(field.key(), "only");
+            assertThat(fieldRow(panel, field.key())).isNull();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            assertThat(config.values.get(field.key())).isEqualTo("only");
+        });
+    }
+
+    @Test
+    void warningsAndActionsKeepAReadOnlyGroupVisible() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of());
+            String group = "fixture.driver";
+            var groups = List.of(new ConfigGroupSpec(group, group, 1, true));
+            for (var style : top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeStyle.values()) {
+                for (boolean withAction : List.of(false, true)) {
+                    var notice = new top.sywyar.pixivdownload.gui.config.GuiConfigSectionNoticeSpec("state", "State", style, 1);
+                    var action = new top.sywyar.pixivdownload.gui.config.GuiConfigActionSpec("probe", "Probe", "", null,
+                            "probe", 1000, 1, List.of(), "", List.of(), null, "fixture");
+                    var section = new GuiConfigSectionSpec("fixture", "status", group, group, 1, "Status", "", "", "", "", "",
+                            List.of(notice), GuiConfigSectionLayout.FIELD_LIST, 1, List.of(),
+                            withAction ? List.of(action) : List.of(), List.of(), false, true);
+                    var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                            ConfigFieldSnapshot.withGroupSpecs(groups, List.of(), List.of(section), List.of()), null, null, new LinkedHashMap<>());
+                    boolean expected = withAction || style != top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeStyle.HINT;
+                    assertThat(findLabel(panel, "State") != null).isEqualTo(expected);
+                    if (withAction) assertThat(findButton(panel, "Probe").isEnabled()).isTrue();
+                }
+            }
+        });
+    }
+
+    @Test
+    void disabledFieldWithValidationErrorReappears() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of());
+            String group = "Fixture";
+            var field = ConfigFieldSpec.builder("fixture.value", "Value", FieldType.STRING, group)
+                    .enabledWhen(snapshot -> false).requiredValueMissing((snapshot, stored) -> true).build();
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()), null, null, new LinkedHashMap<>());
+            assertThat(fieldRow(panel, field.key())).isNull();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+            assertThat(fieldRow((Container) tabs.getSelectedComponent(), field.key())).isNotNull();
+        });
+    }
+
+    private static Container fieldRow(Container root, String key) {
         for (Component child : root.getComponents()) {
             if (child instanceof JComponent component
-                    && ("database." + labelText).equals(component.getClientProperty("pixivdownload.guiConfig.fieldRowKey")))
+                    && key.equals(component.getClientProperty("pixivdownload.guiConfig.fieldRowKey")))
                 return component;
             if (child instanceof Container container) {
-                var found = fieldRow(container, labelText);
+                var found = fieldRow(container, key);
                 if (found != null) return found;
             }
         }
@@ -148,7 +329,7 @@ class ConfigPanelRestartTest {
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
             panel.setFieldValue("database.password", "");
             assertThat(save.getText()).isEqualTo(GuiMessages.get("gui.button.save"));
-            findButton(fieldRow(panel, "password"), GuiMessages.get("gui.button.clear-credential")).doClick();
+            findButton(fieldRow(panel, "database.password"), GuiMessages.get("gui.button.clear-credential")).doClick();
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
             panel.reloadFromDisk();
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
@@ -1190,6 +1371,7 @@ class ConfigPanelRestartTest {
                 new Class<?>[]{DesktopUiHost.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "applicationConfig" -> config;
+                    case "workStorageProvider" -> Optional.ofNullable(java.net.URI.create((String) args[0]).getHost());
                     case "databaseSettings" -> Optional.ofNullable(databaseSettings);
                     case "pluginConfig" -> plugin == null ? config : plugin;
                     case "coreConfigGroups", "coreConfigSections", "coreConfigFields" -> List.of();
@@ -1206,7 +1388,7 @@ class ConfigPanelRestartTest {
                         ((DesktopUiHost.IoOperation) args[1]).run();
                         yield null;
                     }
-                    case "message" -> args[0];
+                    case "message" -> "gui.config.group.work-storage".equals(args[0]) ? "Work storage" : args[0];
                     case "guiGet" -> DesktopUiHost.GuiResponse.unreachable();
                     case "guiPostJson" -> {
                         actionPayload.accept((Map<?, ?>) args[1]);

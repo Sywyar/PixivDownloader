@@ -185,6 +185,8 @@ public final class RuntimeFiles {
         ));
     }
 
+    public static Path workReadScratchDirectory() { return dataDirectory().resolve("work-read-scratch"); }
+
     public static Path galleryThumbnailDirectory() {
         return dataDirectory().resolve(GALLERY_THUMBNAILS_DIR).normalize();
     }

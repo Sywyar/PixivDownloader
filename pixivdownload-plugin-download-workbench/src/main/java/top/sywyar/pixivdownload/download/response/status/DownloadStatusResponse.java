@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download.response.status;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
 
 import lombok.Builder;
@@ -28,4 +29,5 @@ public class DownloadStatusResponse {
     @HttpApiNullable private WorkActionResult collectionResult;
     @HttpApiNullable private UgoiraProgress ugoiraProgress;
     @HttpApiNullable private ImageDownloadProgress imageProgress;
+    @HttpApiNullable private WorkUploadProgress uploadProgress;
 }

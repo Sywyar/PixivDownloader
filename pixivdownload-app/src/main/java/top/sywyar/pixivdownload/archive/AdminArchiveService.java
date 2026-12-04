@@ -3,7 +3,7 @@ package top.sywyar.pixivdownload.archive;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorage;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import jakarta.annotation.PostConstruct;
 import lombok.Getter;
@@ -38,7 +38,7 @@ public class AdminArchiveService {
     private static final java.util.regex.Pattern OWNED_ARCHIVE = java.util.regex.Pattern.compile(
             "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.zip(?:\\.part)?");
     private final ArchiveConfig config;
-    private final WorkStorageAccess storage;
+    private final WorkStorage storage;
     private final DownloadConfig downloadConfig;
     private final PixivDatabase pixivDatabase;
     private final AppMessages messages;
@@ -48,7 +48,7 @@ public class AdminArchiveService {
                             DownloadConfig downloadConfig,
                             PixivDatabase pixivDatabase,
                             AppMessages messages,
-                            @Qualifier("archiveTaskExecutor") TaskExecutor archiveTaskExecutor, WorkStorageAccess storage) {
+                            @Qualifier("archiveTaskExecutor") TaskExecutor archiveTaskExecutor, WorkStorage storage) {
         this.config = config;
         this.downloadConfig = downloadConfig;
         this.pixivDatabase = pixivDatabase;
@@ -59,6 +59,10 @@ public class AdminArchiveService {
 
     /** token → 压缩包信息 */
     private final ConcurrentHashMap<String, ArchiveEntry> archiveMap = new ConcurrentHashMap<>();
+
+    public boolean hasArchiveFolder(Path folder) {
+        return PlainFilePathGuard.isPlainDirectory(folder) || !storage.registeredBelow(folder).isEmpty();
+    }
 
     public String triggerAdminArchive(List<Path> folders) {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
@@ -165,21 +169,27 @@ public class AdminArchiveService {
         Path archiveDir = RuntimeFiles.archiveDirectory().toAbsolutePath().normalize();
         for (Path folder : folders) {
             Path source = folder.toAbsolutePath().normalize();
-            if (!PlainFilePathGuard.isPlainDirectory(source)) throw new IOException("Unsafe archive directory: " + source);
             // 输入不能包含输出目录，也不能位于输出目录内。
             if (archiveDir.startsWith(source) || source.startsWith(archiveDir)) {
                 throw new IOException("Archive source overlaps its output directory");
             }
-            try (var stream = Files.walk(source)) {
-                var iterator = stream.iterator();
-                while (iterator.hasNext()) {
-                    Path file = iterator.next();
-                    if (PlainFilePathGuard.isPlainDirectory(file)) continue;
-                    PlainFilePathGuard.requirePlainRegularFile(file);
-                    if (WorkSidecarFiles.isSidecarFile(file)) continue;
-                    String name = source.getFileName() + "/" + source.relativize(file).toString().replace('\\', '/');
-                    items.add(ArchiveExportEntry.file(file, name));
+            Set<Path> files = new LinkedHashSet<>(storage.registeredBelow(source));
+            if (!Files.notExists(source, LinkOption.NOFOLLOW_LINKS) || files.isEmpty()) {
+                if (!PlainFilePathGuard.isPlainDirectory(source)) throw new IOException("Unsafe archive directory: " + source);
+                try (var stream = Files.walk(source)) {
+                    var iterator = stream.iterator();
+                    while (iterator.hasNext()) {
+                        Path file = iterator.next();
+                        if (PlainFilePathGuard.isPlainDirectory(file)) continue;
+                        PlainFilePathGuard.requirePlainRegularFile(file);
+                        files.add(file);
+                    }
                 }
+            }
+            for (Path file : files) {
+                if (WorkSidecarFiles.isSidecarFile(file)) continue;
+                String name = source.getFileName() + "/" + source.relativize(file).toString().replace('\\', '/');
+                items.add(ArchiveExportEntry.file(file, name));
             }
         }
         buildAdminFileArchive(token, items, checkedCompletion(afterReady));
@@ -209,6 +219,7 @@ public class AdminArchiveService {
         }
 
         if (items == null || items.isEmpty()) {
+            log.info("ARCHIVE_EMPTY operation={} files=0", entry.diagnosticId);
             entry.setStatus("empty");
             return;
         }
@@ -247,24 +258,25 @@ public class AdminArchiveService {
                             zos.closeEntry();
                             written++;
                         } else {
-                            PlainFilePathGuard.requirePlainRegularFile(item.sourcePath());
-                            var before = Files.readAttributes(item.sourcePath(), java.nio.file.attribute.BasicFileAttributes.class,
-                                    LinkOption.NOFOLLOW_LINKS);
+                            var remote = storage.registered(item.sourcePath());
+                            var reference = remote.orElseGet(() -> WorkStorageReference.file(item.sourcePath()));
+                            var before = remote.isEmpty() ? localAttributes(item.sourcePath()) : null;
+                            var version = remote.isEmpty() ? null : storage.stat(reference).orElseThrow(() -> new IOException("Missing archive source"));
                             zos.putNextEntry(new ZipEntry(entryName));
                             if (afterReady == null) {
-                                try (var input = storage.open(WorkStorageReference.file(item.sourcePath()))) {
+                                try (var input = storage.open(reference)) {
                                     input.transferTo(zos);
                                 }
                             } else {
                                 Path source = item.sourcePath().toAbsolutePath().normalize();
-                                var fingerprint = new ArchivedSource(before, copyAndDigest(source, zos));
+                                var fingerprint = new ArchivedSource(before, reference, version, copyAndDigest(source, zos));
                                 var prior = sources.putIfAbsent(source, fingerprint);
                                 if (prior != null && !prior.digest().equals(fingerprint.digest())) {
                                     throw new IOException("Archive source contents changed: " + source);
                                 }
                             }
                             zos.closeEntry();
-                            requireUnchangedSource(item.sourcePath(), before);
+                            requireUnchangedSource(item.sourcePath(), before, reference, version);
                             written++;
                         }
                     } catch (IOException e) {
@@ -275,6 +287,7 @@ public class AdminArchiveService {
 
             if (written == 0) {
                 Files.deleteIfExists(archivePath);
+                log.info("ARCHIVE_EMPTY operation={} files=0", entry.diagnosticId);
                 entry.setStatus("empty");
                 return;
             }
@@ -287,6 +300,8 @@ public class AdminArchiveService {
                 if (archiveMap.get(token) != entry || "cancelled".equals(entry.getStatus()) || entry.getExpireTime() <= System.currentTimeMillis()) {
                     deletePartialArchive(entry);
                     archiveMap.remove(token, entry);
+                    log.info("ARCHIVE_DISCARDED operation={} reason={}", entry.diagnosticId,
+                            entry.getExpireTime() <= System.currentTimeMillis() ? "EXPIRED" : "CANCELLED");
                     return;
                 }
                 if (afterReady != null) {
@@ -294,7 +309,7 @@ public class AdminArchiveService {
                     try {
                         var archived = new LinkedHashMap<Path, String>();
                         for (var source : sources.entrySet()) {
-                            requireUnchangedSource(source.getKey(), source.getValue().attributes());
+                            requireUnchangedSource(source.getKey(), source.getValue().attributes(), source.getValue().reference(), source.getValue().version());
                             archived.put(source.getKey(), source.getValue().digest());
                         }
                         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
@@ -342,7 +357,8 @@ public class AdminArchiveService {
         }
     }
 
-    private record ArchivedSource(java.nio.file.attribute.BasicFileAttributes attributes, String digest) {}
+    private record ArchivedSource(java.nio.file.attribute.BasicFileAttributes attributes, WorkStorageReference reference,
+                                  top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata version, String digest) {}
 
     private String copyAndDigest(Path source, OutputStream target) throws IOException, java.security.NoSuchAlgorithmException {
         var digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -355,10 +371,19 @@ public class AdminArchiveService {
         });
     }
 
-    private static void requireUnchangedSource(Path path, java.nio.file.attribute.BasicFileAttributes before)
-            throws IOException {
+    private static java.nio.file.attribute.BasicFileAttributes localAttributes(Path path) throws IOException {
         PlainFilePathGuard.requirePlainRegularFile(path);
-        var after = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private void requireUnchangedSource(Path path, java.nio.file.attribute.BasicFileAttributes before, WorkStorageReference reference,
+                                        top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata version) throws IOException {
+        if (version != null) {
+            if (!storage.registered(path).filter(reference::equals).isPresent()
+                    || storage.stat(reference).filter(version::equals).isEmpty()) throw new IOException("Archive source changed");
+            return;
+        }
+        var after = localAttributes(path);
         if (before.size() != after.size() || !before.lastModifiedTime().equals(after.lastModifiedTime())
                 || !Objects.equals(before.fileKey(), after.fileKey())) {
             throw new IOException("Archive source changed: " + path);

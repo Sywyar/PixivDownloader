@@ -1120,6 +1120,7 @@
     // >>> SHARED:download-options-i18n.js
     PixivUserscriptI18n.register({
         'en-US': {
+            'queue.upload.label': 'Object storage upload',
             'packet.reason.retry-later': "The source is temporarily unavailable.",
             'packet.reason.unknown': "This Packet needs attention before it can continue.",
             'packet.resume': "Resume selected packet",
@@ -1222,6 +1223,7 @@
             'download.options.translate.STOPPED': 'Stopped checking translation status; check the backend'
         },
         'zh-CN': {
+            'queue.upload.label': '对象存储上传',
             'packet.reason.retry-later': "来源暂时不可用。",
             'packet.reason.unknown': "下载包需要处理后才能继续。",
             'packet.resume': "继续所选下载包",
@@ -1324,6 +1326,7 @@
             'download.options.translate.STOPPED': '已停止查询翻译状态，请到后端查看'
         },
         'zh-Hant': {
+            'queue.upload.label': '物件儲存上傳',
             'packet.reason.retry-later': "來源暫時無法使用。",
             'packet.reason.unknown': "下載包需要處理後才能繼續。",
             'packet.resume': "繼續所選下載包",
@@ -1426,6 +1429,7 @@
             'download.options.translate.STOPPED': '已停止查詢翻譯狀態，請到後端查看'
         },
         'ja-JP': {
+            'queue.upload.label': 'オブジェクトストレージへのアップロード',
             'packet.reason.retry-later': "取得元が一時的に利用できません。",
             'packet.reason.unknown': "この Packet は、対応してからでないと続行できません。",
             'packet.resume': "選択したパケットを再開",
@@ -1528,6 +1532,7 @@
             'download.options.translate.STOPPED': '翻訳状態の確認を停止しました。バックエンドで確認してください'
         },
         'ko-KR': {
+            'queue.upload.label': '객체 스토리지 업로드',
             'packet.reason.retry-later': "소스를 일시적으로 사용할 수 없습니다.",
             'packet.reason.unknown': "계속하려면 이 Packet에 조치가 필요합니다.",
             'packet.resume': "선택한 패킷 계속",
@@ -2142,6 +2147,7 @@
                 try {
                     const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
                     if (revision !== this.revision || !status?.success) continue;
+                    row.uploadProgress = status.uploadProgress;
                     if (status.title) row.title = status.title;
                     if (row.kind === 'novel') {
                         row.stage = status.stage;
@@ -2452,7 +2458,20 @@
         return detail ? label + ' · ' + detail : label;
     }
 
+    function formatUserscriptUploadProgress(item) {
+        const progress = item.uploadProgress;
+        if (!progress || !['downloading', 'completed', 'failed'].includes(item.status)) return '';
+        const {uploadedBytes, totalBytes} = progress;
+        if (!Number.isFinite(uploadedBytes) || !Number.isFinite(totalBytes)
+                || uploadedBytes < 0 || uploadedBytes > totalBytes || totalBytes <= 0) return '';
+        return miniProgressHtml(t('queue.upload.label', '对象存储上传'),
+            formatBytes(uploadedBytes) + ' / ' + formatBytes(totalBytes),
+            Math.floor(uploadedBytes * 100 / totalBytes), '#0ea5e9');
+    }
+
     function packetWorkProgressHtml(item) {
+        const upload = formatUserscriptUploadProgress(item);
+        if (upload) return upload;
         if (item.kind !== 'novel' || !item.stage) return '';
         const label = novelStageLabel(item.stage);
         if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {

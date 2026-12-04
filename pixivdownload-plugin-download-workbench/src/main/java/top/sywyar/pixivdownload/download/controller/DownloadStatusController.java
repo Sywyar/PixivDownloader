@@ -75,6 +75,7 @@ public class DownloadStatusController {
                 .bookmarkResult(status.getBookmarkResult())
                 .collectionResult(status.getCollectionResult())
                 .ugoiraProgress(status.getUgoiraProgress())
+                .uploadProgress(status.getUploadProgress())
                 .imageProgress(status.getImageProgress())
                 .build());
     }

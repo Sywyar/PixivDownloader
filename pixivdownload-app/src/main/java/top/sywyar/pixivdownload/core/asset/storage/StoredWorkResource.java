@@ -20,7 +20,8 @@ public final class StoredWorkResource extends AbstractResource {
     }
 
     public <T> T withFile(WorkStorageRead.FileAction<T> processor) throws IOException {
-        return WorkStorageRead.withFile(engine, reference, metadata, processor);
+        return WorkStorageRead.withFile(engine, reference, metadata, processor,
+                top.sywyar.pixivdownload.config.RuntimeFiles.workReadScratchDirectory());
     }
 
     public String version() { return metadata.version(); }
@@ -44,6 +45,15 @@ public final class StoredWorkResource extends AbstractResource {
                 WorkStorageRead.readFully(engine, reference, version(), position, bytes, offset, wanted);
                 position += wanted;
                 return wanted;
+            }
+
+            @Override public byte[] readAllBytes() throws IOException {
+                if (closed) throw new IOException("Stream closed");
+                long remaining = contentLength() - position;
+                if (remaining > Integer.MAX_VALUE - 8) throw new IOException("Work file is too large for a byte array");
+                byte[] bytes = new byte[(int) remaining];
+                if (bytes.length > 0) read(bytes, 0, bytes.length);
+                return bytes;
             }
 
             @Override public long transferTo(OutputStream destination) throws IOException {

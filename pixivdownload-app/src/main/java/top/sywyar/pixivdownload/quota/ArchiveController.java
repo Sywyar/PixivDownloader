@@ -30,7 +30,6 @@ import top.sywyar.pixivdownload.quota.response.ArchiveStatusResponse;
 import top.sywyar.pixivdownload.quota.response.TriggerPackResponse;
 import top.sywyar.pixivdownload.setup.SetupService;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -91,7 +90,7 @@ public class ArchiveController {
             }
 
             Path folder = Path.of(folderString);
-            if (!Files.isDirectory(folder)) {
+            if (!archiveService.hasArchiveFolder(folder)) {
                 log.info("Archive skipped artworkId={} reason=folder-not-found", artworkId);
                 continue;
             }

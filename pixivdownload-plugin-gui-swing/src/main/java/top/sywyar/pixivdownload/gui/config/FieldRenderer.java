@@ -51,6 +51,7 @@ public final class FieldRenderer {
         public void setValidationError(String message) {
             boolean hasError = message != null && !message.isBlank();
             validationError.setText(hasError ? message : "");
+            validationError.putClientProperty(SettingVisibility.KEEP_VISIBLE, hasError);
             validationError.setVisible(hasError);
             panel.revalidate();
             panel.repaint();
@@ -173,7 +174,7 @@ public final class FieldRenderer {
         RenderedPanel p = renderFieldPanel(spec, cb);
         return new RenderedField(p.panel(),
                 () -> (String) cb.getSelectedItem(),
-                cb::setSelectedItem,
+                value -> cb.getModel().setSelectedItem(value),
                 cb,
                 p.validationError());
     }

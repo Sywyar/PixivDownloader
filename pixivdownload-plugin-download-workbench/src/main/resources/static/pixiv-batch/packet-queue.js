@@ -162,7 +162,7 @@ window.PixivBatch.packets = (() => {
                             || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
                             || data.workType !== row.workKey.workType || row.status !== 'downloading') return;
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
-                        imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
+                        uploadProgress: data.uploadProgress || null, imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
                         bookmarkResult: data.bookmarkResult, collectionResult: data.collectionResult});
                     if ((data.title && data.title !== row.rawTitle) || (data.presentationAttributes
                             && Object.entries(data.presentationAttributes).some(([key, value]) => row.presentationAttributes?.[key] !== value))) {
