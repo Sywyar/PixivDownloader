@@ -49,6 +49,15 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
     }
 
     static ArtworksBackFillDatabase open(DataSource dataSource, DatabaseTarget target) throws SQLException {
+        return prepare(borrowConnection(dataSource, target), target);
+    }
+
+    /** 在线启动检查只借用已初始化的库，不重复执行结构迁移。 */
+    static ArtworksBackFillDatabase openForStartupCheck(DataSource dataSource, DatabaseTarget target) throws SQLException {
+        return new ArtworksBackFillDatabase(borrowConnection(dataSource, target), target);
+    }
+
+    private static Connection borrowConnection(DataSource dataSource, DatabaseTarget target) throws SQLException {
         Connection connection = dataSource.getConnection();
         try {
             target.requireConnectionTarget(connection);
@@ -63,7 +72,7 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
             }
             throw e;
         }
-        return prepare(connection, target);
+        return connection;
     }
 
     private static ArtworksBackFillDatabase prepare(Connection connection, DatabaseTarget target) throws SQLException {
@@ -178,7 +187,8 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
         for (String name : List.of("artwork_id", "author_id", "r18", "is_ai", "description", "series_id", "series_order", "source_upload_time", "time_projection_version", "title"))
             fields.put(name, column("a", name.equals("artwork_id") ? key : name));
         fields.put("has_metadata", call(NOT, call(IS_NULL, column("a", "metadata_json"))));
-        fields.put("has_tags", tags);
+        var tagsKnown = call(OR, tags, call(EQUAL, column("a", "tags_known_empty"), value(1)));
+        fields.put("has_tags", tagsKnown);
         fields.put("has_author_name", authorName);
         fields.put("has_series_title", seriesTitle);
         var missing = new ArrayList<Expression>();
@@ -187,7 +197,7 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
         missing.add(call(EQUAL, column("a", "time_projection_version"), value(0)));
         missing.add(call(AND, call(IS_NULL, column("a", "source_upload_time")),
                 call(LESS, column("a", "time_projection_version"), value(2))));
-        missing.add(call(NOT, tags));
+        missing.add(call(NOT, tagsKnown));
         missing.add(missingTitle("a"));
         missing.add(call(IS_NULL, column("a", "metadata_json")));
         missing.add(call(AND, call(GREATER, column("a", "author_id"), value(0)), call(NOT, authorName)));
@@ -265,7 +275,8 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
                 return new UpdateResult(false, false, false, false, false, false, false);
             boolean r18Written = updateR18 && fillColumn(session, table, "r18", result.xRestrict, alive);
             boolean aiWritten = updateAi && fillColumn(session, table, "is_ai", result.isAi ? 1 : 0, alive);
-            boolean descriptionWritten = updateDescription && fillColumn(session, table, "description", result.description, alive);
+            boolean descriptionWritten = updateDescription && fillColumn(session, table, "description",
+                    top.sywyar.pixivdownload.core.pixiv.PixivDescriptionHtml.normalizeLinks(result.description), alive);
             boolean uploadTimeWritten = updateUploadTime && fillColumn(session, table, "source_upload_time", result.uploadTime, alive);
             boolean authorWritten = false;
             if (updateAuthor) {
@@ -277,9 +288,13 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
                     authorWritten = upsertAuthor(session, result.authorId, result.authorName) || authorWritten;
             }
             boolean tagsWritten = false;
-            if (updateTags && result.tags != null && !result.tags.isEmpty()
-                    && session.query(Query.count(tagsTable, identity(tagsTable, key, candidate.artworkId())))
-                    .get(0).get("count").equals(0L)) tagsWritten = saveTags(session, candidate.workType(), candidate.artworkId(), result.tags);
+            if (updateTags && result.tags != null && session.query(Query.count(tagsTable,
+                    identity(tagsTable, key, candidate.artworkId()))).get(0).get("count").equals(0L)) {
+                tagsWritten = result.tags.isEmpty()
+                        ? session.update(table, Map.of("tags_known_empty", value(1)),
+                                call(AND, alive, call(EQUAL, column(table, "tags_known_empty"), value(0)))) > 0
+                        : saveTags(session, candidate.workType(), candidate.artworkId(), result.tags);
+            }
             boolean seriesWritten = false;
             if (updateSeries) {
                 var seriesChanges = new LinkedHashMap<String, Expression>();
@@ -485,7 +500,7 @@ final class ArtworksBackFillDatabase implements AutoCloseable {
                         || (seriesTitleMissing && result.seriesTitle != null));
             return new Candidate(artworkId, author, r18Missing && result.xRestrict != null,
                     aiMissing && result.isAi != null, descriptionMissing && result.description != null,
-                    tagsMissing && result.tags != null && !result.tags.isEmpty(), series,
+                    tagsMissing && result.tags != null, series,
                     uploadTimeMissing && result.uploadTime != null && result.uploadTime > 0).withType(workType)
                     .withDetails(titleMissing && validTitle(artworkId, result.title),
                             metadataMissing && result.metadata != null && result.metadata.hasDocument())

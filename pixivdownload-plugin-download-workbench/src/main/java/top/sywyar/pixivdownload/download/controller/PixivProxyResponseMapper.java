@@ -59,7 +59,7 @@ final class PixivProxyResponseMapper {
                 body.path("pageCount").asInt(0),
                 parsePositiveLong(body.path("userId").asString(null)),
                 body.path("userName").asString(""),
-                PixivDescriptionHtml.normalizeLinks(body.path("description").asString("")),
+                PixivDescriptionHtml.normalizeLinks(body.path("description").stringValue(null)),
                 extractTags(body),
                 seriesId,
                 seriesOrder,

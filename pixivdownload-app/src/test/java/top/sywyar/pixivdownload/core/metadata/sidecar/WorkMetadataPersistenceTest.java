@@ -118,6 +118,29 @@ class WorkMetadataPersistenceTest {
         try (var files = Files.list(directory)) { assertThat(files).isEmpty(); }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(WorkType.class)
+    void capturePersistsKnownEmptyFieldsWithoutGuessing(WorkType type) {
+        String table = type == WorkType.ARTWORK ? "artworks" : "novels";
+        service.captureForwarded(type, 7, "{\"title\":\"test\",\"illustTitle\":\"test\"}");
+        assertThat(jdbc.queryForObject("SELECT description FROM " + table, String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT tags_known_empty FROM " + table, Integer.class)).isZero();
+        service.captureForwarded(type, 7, """
+                {"title":"test","illustTitle":"test","description":"","tags":{"tags":[]},"seriesNavData":null}
+                """);
+        assertThat(jdbc.queryForObject("SELECT description FROM " + table, String.class)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT tags_known_empty FROM " + table, Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT series_id FROM " + table, Long.class)).isZero();
+        service.captureForwarded(type, 7, """
+                {"title":"test","illustTitle":"test","description":"saved"}
+                """);
+        service.captureForwarded(type, 7, """
+                {"title":"test","illustTitle":"test","description":"","tags":["tag"]}
+                """);
+        assertThat(jdbc.queryForObject("SELECT description FROM " + table, String.class)).isEqualTo("saved");
+        assertThat(jdbc.queryForObject("SELECT tags_known_empty FROM " + table, Integer.class)).isZero();
+    }
+
     @Test
     @DisplayName("无效输入与超限快照不覆盖已有内容，合法投影仍可更新")
     void rejectsInvalidAndOversizedSnapshots() {

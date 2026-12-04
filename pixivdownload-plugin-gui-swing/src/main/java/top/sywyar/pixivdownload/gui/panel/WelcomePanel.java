@@ -667,7 +667,8 @@ public class WelcomePanel extends JPanel {
             }
             case STARTING -> {
                 serviceReady = false;
-                statusText.setText(GuiMessages.get("gui.welcome.status.starting"));
+                statusText.setText(GuiMessages.get(SwingBackendLifecycle.inStartupTransactions()
+                        ? "gui.backend.state.startup-transactions" : "gui.welcome.status.starting"));
                 statusText.setForeground(new Color(180, 100, 0));
                 statusDot.setBaseColor(new Color(220, 150, 0));
             }

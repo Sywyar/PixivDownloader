@@ -580,6 +580,10 @@ public class StatusPanel extends JPanel {
 
     private void renderMaintenanceBadge(DesktopUiHost.MaintenanceSnapshot maintenance) {
         statusBadge.setForeground(new Color(180, 100, 0));
+        if ("startup".equals(maintenance.trigger())) {
+            statusBadge.setText(message("gui.backend.state.startup-transactions"));
+            return;
+        }
         if (maintenance.index() <= 0 || maintenance.taskName() == null) {
             statusBadge.setText(message("gui.status.state.maintenance.preparing"));
             return;
@@ -752,6 +756,10 @@ public class StatusPanel extends JPanel {
     }
 
     private void updateStartingBadge() {
+        if (SwingBackendLifecycle.inStartupTransactions()) {
+            statusBadge.setText(message("gui.backend.state.startup-transactions"));
+            return;
+        }
         long elapsedSeconds = Math.max(0L, (System.currentTimeMillis() - startupStartedAtMillis) / 1000L);
         if (elapsedSeconds >= STARTUP_SLOW_THRESHOLD_SECONDS) {
             statusBadge.setText(htmlLines(message("gui.backend.state.starting.slow", elapsedSeconds)));

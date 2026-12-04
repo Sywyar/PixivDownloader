@@ -52,7 +52,7 @@ async function sendDownload(artworkId, imageUrls, title, isUserDownload, usernam
         delayMs,
         bookmark: !!state.settings.bookmark,
         collectionId,
-        description: description || null,
+        description: description ?? null,
         tags: Array.isArray(tags) && tags.length ? tags : null,
         fileNameTemplate,
         ...window.PixivMediaSettings.snapshot(state.settings),

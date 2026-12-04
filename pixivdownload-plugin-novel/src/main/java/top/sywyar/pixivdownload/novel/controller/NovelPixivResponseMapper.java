@@ -45,7 +45,7 @@ final class NovelPixivResponseMapper {
                 body.path("bookmarkCount").asInt(-1),
                 parsePositiveLong(body.path("userId").asString(null)),
                 body.path("userName").asString(""),
-                PixivDescriptionHtml.normalizeLinks(body.path("description").asString("")),
+                PixivDescriptionHtml.normalizeLinks(body.path("description").stringValue(null)),
                 extractTags(body),
                 seriesId,
                 seriesOrder,

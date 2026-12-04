@@ -589,7 +589,7 @@ public class RelationalNovelMapper implements NovelMapper {
                 "series_id", seriesId, "series_order", seriesOrder, "word_count", wordCount, "text_length", textLength,
                 "reading_time_seconds", readingTimeSeconds, "page_count", pageCount, "is_original", isOriginal,
                 "x_language", xLanguage, "raw_content", rawContent, "cover_ext", coverExt,
-                "deleted", 0, "source_upload_time", null, "file_base_name", null, "metadata_json", null,
+                "deleted", 0, "file_base_name", null,
                 "file_name_max_length", top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter.MAX_BASENAME_LENGTH);
         database.transaction(s -> {
             s.delete(N, call(AND, eq(N, "time", time), call(NOT_EQUAL, column(N, "novel_id"), value(novelId))));

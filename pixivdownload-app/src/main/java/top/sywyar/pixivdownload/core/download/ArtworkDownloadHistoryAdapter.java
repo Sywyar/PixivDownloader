@@ -60,7 +60,11 @@ public class ArtworkDownloadHistoryAdapter implements ArtworkDownloadHistory {
                 ? completion.restriction() : null;
         Boolean newAiGenerated = titleIsMeaningful ? completion.aiGenerated() : null;
         Long newAuthorId = positiveOrNull(completion.authorId());
-        String newDescription = textOrNull(completion.description());
+        String newDescription = completion.description();
+        // 不完整的重下请求可能只带空白，不用它清掉已有简介。
+        if (newDescription != null && newDescription.isBlank()) {
+            newDescription = previous != null && previous.description() != null ? null : "";
+        }
         boolean hasNewSeries = completion.seriesId() != null && completion.seriesId() > 0;
         Long newSeriesId = hasNewSeries ? completion.seriesId() : null;
         Long newSeriesOrder = hasNewSeries ? nonNegativeOrNull(completion.seriesOrder()) : null;
@@ -129,9 +133,5 @@ public class ArtworkDownloadHistoryAdapter implements ArtworkDownloadHistory {
 
     private static Long nonNegativeOrNull(Long value) {
         return value != null && value >= 0 ? value : null;
-    }
-
-    private static String textOrNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

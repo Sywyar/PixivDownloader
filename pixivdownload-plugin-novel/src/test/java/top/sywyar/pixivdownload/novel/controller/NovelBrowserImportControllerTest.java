@@ -46,6 +46,7 @@ class NovelBrowserImportControllerTest {
         var fetchToken = ((NovelBrowserImportController.FetchTicketResponse) response.getBody()).fetchToken();
         NovelBrowserFetchTicketStore.ImportedNovel imported = store.consumeFetchTicket(
                 fetchToken, 42L, RequestOwnerIdentity.adminScope(), null, true).orElseThrow();
+        assertThat(imported.metadata().description()).isNull();
         assertThat(imported.rawMetaJson())
                 .doesNotContain("content", "textEmbeddedImages")
                 .contains("\"title\":\"restricted\"");

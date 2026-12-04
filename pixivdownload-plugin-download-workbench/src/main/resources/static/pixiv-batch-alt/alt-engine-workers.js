@@ -191,7 +191,7 @@ async function processIllustItem(item, invocation) {
                         authorName: meta.authorName || meta.userName || '',
                         xRestrict: Number(meta.xRestrict ?? meta.xrestrict ?? 0),
                         isAi: meta?.isAi === true || Number(meta?.aiType ?? 0) >= 2,
-                        description: meta.description || ''
+                        description: meta.description ?? null
                     }, invocation);
                     assertProcessInvocation(invocation);
                     if (recovered && recovered.title) {
@@ -288,7 +288,7 @@ async function processIllustItem(item, invocation) {
             item.authorId ?? fallbackAuthorId,
             item.authorName || fallbackAuthorName,
             xRestrict, isAi, ugoiraData,
-            meta.description || '',
+            meta.description ?? null,
             Array.isArray(meta.tags) ? meta.tags : [],
             seriesInfo,
             meta.illustType ?? null,

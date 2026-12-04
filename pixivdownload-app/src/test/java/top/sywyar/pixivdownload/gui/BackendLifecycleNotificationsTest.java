@@ -29,6 +29,31 @@ class BackendLifecycleNotificationsTest {
     }
 
     @Test
+    void startupTransactionsFinishBeforeRunning() {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        BackendLifecycleManager.configure(new String[0], ignored -> {}, args -> {
+            BackendLifecycleManager.beginStartupTransactions();
+            entered.countDown();
+            await(release);
+            return context();
+        });
+        assertThat(BackendLifecycleManager.startAsync(started::countDown)).isTrue();
+        try {
+            await(entered);
+            assertThat(BackendLifecycleManager.state()).isEqualTo(STARTING);
+            assertThat(BackendLifecycleManager.inStartupTransactions()).isTrue();
+        } finally { release.countDown(); }
+        await(started);
+        assertThat(BackendLifecycleManager.state()).isEqualTo(RUNNING);
+        assertThat(BackendLifecycleManager.inStartupTransactions()).isFalse();
+        assertThat(BackendLifecycleManager.stopAsync(stopped::countDown, ignored -> {})).isTrue();
+        await(stopped);
+    }
+
+    @Test
     @DisplayName("模型持锁读取后端时，启动通知不能持有生命周期锁")
     void modelReadAndStartingNotificationDoNotDeadlock() throws Exception {
         ReentrantLock modelLock = new ReentrantLock();

@@ -139,6 +139,12 @@ public class WorkMetaCurator {
         return uploaded;
     }
 
+    /** Pixiv 详情可直接给出标签数组，也可将其放在 tags.tags。 */
+    public static JsonNode tagArray(JsonNode body) {
+        var tags = body.path("tags");
+        return tags.isArray() ? tags : tags.path("tags");
+    }
+
     private ObjectNode normalizeCommonFields(JsonNode body, Long uploadTime, Boolean isOriginal) {
         ObjectNode normalized = objectMapper.createObjectNode();
         putEpoch(normalized, "uploadTime", uploadTime);

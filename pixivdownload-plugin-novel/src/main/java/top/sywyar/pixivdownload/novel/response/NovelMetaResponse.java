@@ -15,7 +15,7 @@ public record NovelMetaResponse(
         int bookmarkCount,
         Long authorId,
         String authorName,
-        String description,
+        @HttpApiNullable String description,
         List<WorkTag> tags,
         @HttpApiNullable Long seriesId,
         @HttpApiNullable Long seriesOrder,

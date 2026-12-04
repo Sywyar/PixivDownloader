@@ -64,6 +64,35 @@ function fixture(t) {
     return { repo, git, write, json, commit, initial, prepare, activate };
 }
 
+test('历史 hotfix 分支及其标签使用受保护的共同祖先且保留本地锚点', (t) => {
+    const f = fixture(t);
+    const policy = f.json(POLICY_PATH);
+    f.git('commit', '--allow-empty', '-qm', 'advance protected master');
+    const anchor = f.git('rev-parse', 'HEAD');
+    f.git('update-ref', 'refs/remotes/origin/master', anchor);
+    f.git('config', 'pixiv.release.trustedGateRef', anchor);
+    f.git('config', 'pixiv.release.trustedGateEpoch', String(policy.gateEpoch));
+    f.git('switch', '-qc', 'hotfix/test', f.initial);
+    f.git('commit', '--allow-empty', '-qm', 'release fix');
+    f.git('tag', '-a', 'v1.0.1', '-m', 'release fixture');
+    const env = { ...process.env };
+    delete env.CI;
+    const verify = (ref) => execFileSync(process.execPath, [path.join(ROOT, 'scripts/ci/gate-contract.mjs'),
+        '--repo-root', f.repo, '--candidate-ref', 'HEAD', '--push-ref', ref], {
+        cwd: f.repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const ref of ['refs/heads/hotfix/test', 'refs/tags/v1.0.1']) {
+        assert.match(verify(ref), /GATE CONTRACT OK/);
+    }
+    assert.equal(f.git('config', '--get', 'pixiv.release.trustedGateRef'), anchor);
+    assert.throws(() => verify('refs/heads/topic'), /protected predecessor/);
+    f.git('tag', 'v1.0.2');
+    assert.throws(() => verify('refs/tags/v1.0.2'), /protected predecessor/);
+    f.write(policy.protectedCore[0], '// modified candidate core\n');
+    f.commit('change protected core');
+    assert.throws(() => verify('refs/heads/hotfix/test'), /immutable release gate core changed/);
+});
+
 test('升级复用同一协议，旧核心批准准备提交，普通更新继续通过保护', (t) => {
     const f = fixture(t), base = f.prepare(17);
     assert.equal(verifyProtectedCandidate({ repo: f.repo, trusted: f.initial, candidate: base }).gateEpoch, 8);

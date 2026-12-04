@@ -24,6 +24,16 @@ public class DatabaseInitializer {
     private final ManagedDatabaseSchema.DatabaseSchema mergedSchema;
     private final AppMessages messages;
     private final ApplicationEventPublisher eventPublisher;
+    private boolean hasUndeclaredStorage;
+
+    /** Keep IDs still used by data outside this installation's declared schema. */
+    public void retainAdditionalPathReferences(Set<Long> candidates) {
+        if (!hasUndeclaredStorage || candidates.isEmpty()) return;
+        jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+            AdditionalPathReferences.retain(connection, target, mergedSchema, candidates);
+            return null;
+        });
+    }
 
     public static void prepareOffline(java.sql.Connection connection, DatabaseTarget target) throws java.sql.SQLException {
         var registry = top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins();
@@ -84,6 +94,10 @@ public class DatabaseInitializer {
                 throw new IllegalStateException(messages.getForLog("core.db.schema-mismatch",
                         comparison == null ? "" : comparison.requiredStructure().summaryForLog(12)));
             }
+            hasUndeclaredStorage = comparison.details().stream().anyMatch(difference -> switch (difference.kind()) {
+                case UNMANAGED_TABLE, UNMANAGED_COLUMN -> true;
+                default -> false;
+            });
             logAdditions(comparison);
         });
         eventPublisher.publishEvent(new DatabaseReadyEvent());

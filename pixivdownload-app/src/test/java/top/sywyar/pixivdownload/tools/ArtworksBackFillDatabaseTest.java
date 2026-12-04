@@ -204,6 +204,69 @@ class ArtworksBackFillDatabaseTest {
         }
     }
 
+    @Test
+    void startupOnlyRunsForActionableRecords() throws Exception {
+        var file = directory.resolve("startup.db");
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:sqlite:" + file);
+        try (var pool = new HikariDataSource(config)) {
+            verifyStartupWork(DatabaseProviderTestFixtures.sqlite(file), pool);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
+    void postgresStartupOnlyRunsForActionableRecords() throws Exception {
+        try (var database = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {
+            verifyStartupWork(DatabaseProviderTestFixtures.resolve(database.properties(), "unused"), database.pool());
+        }
+    }
+
+    private void verifyStartupWork(DatabaseTarget target, javax.sql.DataSource pool) throws Exception {
+        var options = new ArtworksBackFill.Options(target.displayName(), "", 0, false, 0, 0, false, target)
+                .withSources(directory.toString(), false).forStartup();
+        var mapper = JsonMapper.builderWithJackson2Defaults().build();
+        var unreachable = directory.resolve("unreachable.json");
+        var client = mock(ArtworksBackFillPixivClient.class);
+        try (var files = mockStatic(top.sywyar.pixivdownload.config.RuntimeFiles.class, CALLS_REAL_METHODS);
+             var clients = mockStatic(ArtworksBackFillPixivClient.class, call ->
+                     call.getMethod().getName().equals("open") ? client : call.callRealMethod());
+             var connection = target.openConnection(); var sql = connection.createStatement()) {
+            files.when(top.sywyar.pixivdownload.config.RuntimeFiles::resolveBackfillUnreachablePath).thenReturn(unreachable);
+            top.sywyar.pixivdownload.core.db.schema.DatabaseInitializer.prepareOffline(connection, target);
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isFalse();
+            var cache = ArtworksBackFillUnreachableStore.load(unreachable, mapper);
+            cache.record(1, "HTTP 404");
+            cache.save();
+            sql.executeUpdate("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time,author_id,r18,is_ai,"
+                    + "series_id,time_projection_version) VALUES(1,'one','{0}',1,'jpg',1,0,0,0,0,2)");
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isFalse();
+            var curator = new top.sywyar.pixivdownload.core.metadata.sidecar.WorkMetaCurator(mapper);
+            var body = mapper.readTree("""
+                    {"id":1,"description":"","tags":{"tags":[]},"seriesNavData":null}
+                    """);
+            java.nio.file.Files.writeString(directory.resolve("1.meta.json"),
+                    curator.curateArtwork(1, body, null, "forward").document().toString());
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isTrue();
+            var summary = ArtworksBackFill.run(options, pool);
+            assertThat(summary.filledDescription()).isOne();
+            assertThat(summary.filledTags()).isOne();
+            assertThat(queryString(sql, "SELECT description FROM artworks")).isEmpty();
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isFalse();
+            sql.executeUpdate("INSERT INTO novels(novel_id,title,folder,count,extensions,time,author_id,r18,is_ai,"
+                    + "series_id,time_projection_version) VALUES(1,'one','{0}',1,'txt',1,0,0,0,0,2)");
+            try (var write = connection.prepareStatement("UPDATE novels SET metadata_json=?")) {
+                write.setString(1, curator.curateNovel(1, body, "forward").document().toString());
+                write.executeUpdate();
+            }
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isTrue();
+            assertThat(ArtworksBackFill.run(options, pool).filledTags()).isOne();
+            assertThat(ArtworksBackFill.hasStartupWork(options, pool)).isFalse();
+            verify(client, never()).query(anyLong());
+            verify(client, never()).queryNovel(anyLong());
+        }
+    }
+
     private void exerciseFatalRollback(DatabaseTarget configured, boolean nested) throws Exception {
         var target = spy(configured);
         try (var connection = target.openConnection()) {

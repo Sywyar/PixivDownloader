@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.PayloadApplicationEvent;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
+import top.sywyar.pixivdownload.core.asset.FileOperationJournal;
 import top.sywyar.pixivdownload.plugin.api.storage.relational.*;
 import java.util.LinkedHashMap;
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.*;
@@ -31,7 +32,6 @@ import java.util.List;
 import static top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec.comparisonKey;
 import java.util.Map;
 import java.util.Properties;
-import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
@@ -129,22 +129,21 @@ public class PathPrefixStartupMigration
             registerPrefix(rootAbs.toString());
         }
 
-        Path classifierProperties = RuntimeFiles.resolveImageClassifierPath(rootFolder);
-        if (Files.isRegularFile(classifierProperties)) {
-            Properties props = new Properties();
-            try (InputStream in = Files.newInputStream(classifierProperties)) {
-                props.load(in);
-            } catch (IOException e) {
-                log.warn(logMessage("download.db.log.read-failed", classifierProperties, e.getMessage()));
-                return;
-            }
-            registerPrefix(props.getProperty("default.folder"));
-            for (String key : new TreeMap<>(props).keySet().toArray(new String[0])) {
-                if (key.startsWith("target.folder.")) {
-                    registerPrefix(props.getProperty(key));
-                }
-            }
+        try {
+            for (String path : classifierPrefixes(rootFolder)) registerPrefix(path);
+        } catch (IOException e) {
+            log.warn(logMessage("download.db.log.read-failed", RuntimeFiles.resolveImageClassifierPath(rootFolder), e.getMessage()));
         }
+    }
+
+    public static List<String> classifierPrefixes(String rootFolder) throws IOException {
+        Path file = RuntimeFiles.resolveImageClassifierPath(rootFolder);
+        if (Files.notExists(file)) return List.of();
+        var props = new Properties();
+        try (InputStream in = Files.newInputStream(file)) { props.load(in); }
+        return props.stringPropertyNames().stream()
+                .filter(key -> key.equals("default.folder") || key.startsWith("target.folder."))
+                .sorted().map(props::getProperty).filter(path -> !path.isBlank()).toList();
     }
 
     private void registerPrefix(String value) {
@@ -161,6 +160,8 @@ public class PathPrefixStartupMigration
     // ── 符号根 {0}：marker 比对 + {N} 折叠 ─────────────────────────────────────
 
     private void reconcileSymbolicRoot() {
+        // Recovery still needs the original marker and fixed mappings if an earlier operation was interrupted.
+        if (database.read(FileOperationJournal::hasPendingEntries)) return;
         String current = codec.getSymbolicRootPath();
         boolean hasSymbolicRows = pathPrefixColumns.hasSymbolicRootRows(database);
         if (codec.isSymbolicRootActive()) {

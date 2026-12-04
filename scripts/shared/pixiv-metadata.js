@@ -129,7 +129,7 @@ function buildNovelMetaFromPixivBody(novelId, body) {
         bookmarkCount: body && body.bookmarkCount != null ? Number(body.bookmarkCount) : -1,
         authorId: _pn_parsePositiveLong(body && body.userId),
         authorName: String((body && body.userName) || ''),
-        description: String((body && body.description) || ''),
+        description: typeof body?.description === 'string' ? body.description : null,
         tags: _pn_extractTags(body),
         seriesId: hasSeries ? Number(nav.seriesId) : null,
         seriesOrder: hasSeries ? Number(nav.order || 0) : null,
