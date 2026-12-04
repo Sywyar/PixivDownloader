@@ -13,7 +13,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
 import top.sywyar.pixivdownload.core.db.schema.DatabaseInitializer;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import top.sywyar.pixivdownload.config.RuntimeFiles;
 import java.util.List;
 
 /** 文件备份的耐久意图；业务记录与提交标记使用同一主库事务。 */
@@ -45,10 +50,14 @@ public class FileOperationJournal {
         try (var connection = target.openConnection(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget.OpenMode.READ_ONLY)) {
             if (!target.readSchema(connection).containsKey(TABLE)) return false;
             try (var session = target.storageSession(connection, schema)) {
-                return !session.query(new Query(TABLE, Map.of("entry_id", column(TABLE, "entry_id")), null,
-                        List.of(), List.of(), 1, 0)).isEmpty();
+                return hasPendingEntries(session);
             }
         }
+    }
+
+    public static boolean hasPendingEntries(DatabaseSession session) throws java.sql.SQLException {
+        return !session.query(new Query(TABLE, Map.of("entry_id", column(TABLE, "entry_id")), null,
+                List.of(), List.of(), 1, 0)).isEmpty();
     }
 
     public boolean isUnavailable() {
@@ -56,21 +65,14 @@ public class FileOperationJournal {
     }
 
     public void prepare(String operation, List<Entry> entries) {
-        // 恢复意图引用已提交的固定前缀，不随后续业务事务回滚撤回。
-        var targets = new java.util.ArrayList<String>(entries.size());
-        for (Entry entry : entries) {
-            long prefix = paths.forceCreatePrefixId(entry.target().getParent().toString());
-            targets.add("{" + prefix + "}/" + entry.target().getFileName());
-        }
         transaction.executeWithoutResult(status -> database.transaction(session -> {
-            for (int index = 0; index < entries.size(); index++) {
-                Entry entry = entries.get(index);
+            for (Entry entry : entries) {
                 // 恢复必须指向操作发生时的物理路径，不能跟随后来变更的下载符号根。
                 var row = new LinkedHashMap<String, Object>();
                 row.put("entry_id", operation + ":" + entry.index());
                 row.put("operation_id", operation);
                 row.put("ordinal", entry.index());
-                row.put("target_path", targets.get(index));
+                row.put("target_path", entry.target().toAbsolutePath().normalize().toString());
                 row.put("old_hash", entry.oldHash());
                 row.put("new_hash", entry.newHash());
                 row.put("committed", 0L);
@@ -109,8 +111,27 @@ public class FileOperationJournal {
                 "new_hash", column(TABLE, "new_hash")), operation(operation), List.of(),
                 List.of(new Query.Order(column(TABLE, "ordinal"), false, false)), Integer.MAX_VALUE, 0))).stream()
                 .map(row -> new Entry(Math.toIntExact((Long) row.get("ordinal")),
-                        Path.of(paths.resolve((String) row.get("target_path"))).toAbsolutePath().normalize(),
+                        recoveryTarget((String) row.get("target_path")),
                         (String) row.get("old_hash"), (String) row.get("new_hash"))).toList();
+    }
+
+    private Path recoveryTarget(String stored) {
+        String resolved;
+        if (Long.valueOf(PathPrefixCodec.SYMBOLIC_ROOT_ID).equals(PathPrefixCodec.storedPrefixId(stored))) {
+            // Older startup migrations could fold a journal's fixed prefix into {0}.
+            try {
+                String root = Files.readString(RuntimeFiles.resolveDownloadRootMarkerPath(), StandardCharsets.UTF_8);
+                if (!Path.of(root).isAbsolute()) throw new IllegalStateException("Invalid file recovery root marker");
+                resolved = PathPrefixCodec.archiveSpelling(stored, Map.of(0L, root));
+            } catch (IOException failure) {
+                throw new UncheckedIOException("Cannot read the original file recovery root", failure);
+            }
+        } else {
+            resolved = paths.resolve(stored);
+        }
+        Path target = Path.of(resolved);
+        if (!target.isAbsolute()) throw new IllegalStateException("Unresolved file recovery target");
+        return target.normalize();
     }
 
     public void forget(String operation) {

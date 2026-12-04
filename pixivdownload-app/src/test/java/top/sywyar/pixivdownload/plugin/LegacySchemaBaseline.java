@@ -22,6 +22,8 @@ final class LegacySchemaBaseline {
     static DatabaseSchema spec() {
         LinkedHashMap<String, TableSpec> tables = new LinkedHashMap<>();
 
+        tables.put("startup_repairs", new TableSpec("startup_repairs",
+                List.of(column("repair_id", "TEXT", true, null, 1)), List.of()));
         tables.put("download_directories", new TableSpec("download_directories", List.of(
                 column("claim_id", "TEXT", true, null, 1),
                 column("work_type", "TEXT", true, null, 0),

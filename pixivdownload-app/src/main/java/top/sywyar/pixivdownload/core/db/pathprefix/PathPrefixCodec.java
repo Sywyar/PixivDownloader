@@ -370,6 +370,14 @@ public class PathPrefixCodec implements StoredPathCodec {
         return "{" + id + "}";
     }
 
+    public static Long storedPrefixId(String value) {
+        if (value == null || !value.startsWith("{")) return null;
+        Matcher match = ENCODED_PATTERN.matcher(value);
+        if (!match.matches()) return null;
+        try { return Long.parseLong(match.group(1)); }
+        catch (NumberFormatException invalidId) { return null; }
+    }
+
     /**
      * 是否已是 {@code {N}/...} 形式。供启动迁移判断幂等使用。
      */

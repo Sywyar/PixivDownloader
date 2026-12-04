@@ -1022,6 +1022,7 @@ public final class ComposeDesktopUiModel implements DesktopUiModel, AutoCloseabl
     }
 
     private String maintenanceMessage(DesktopUiHost.MaintenanceSnapshot maintenance) {
+        if ("startup".equals(maintenance.trigger())) return host.message("gui.backend.state.startup-transactions");
         if (maintenance.index() <= 0 || nullToEmpty(maintenance.taskName()).isBlank()) {
             return host.message("gui.status.state.maintenance.preparing");
         }

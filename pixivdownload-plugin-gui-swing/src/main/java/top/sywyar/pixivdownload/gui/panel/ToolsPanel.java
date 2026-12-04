@@ -799,7 +799,8 @@ public class ToolsPanel extends JPanel {
         backendStateLabel.repaint();
         backendStateLabel.setText(message("gui.tools.backend-status", switch (snapshot.state()) {
             case RUNNING -> message("gui.backend.state.running");
-            case STARTING -> message("gui.tools.backend-status.starting");
+            case STARTING -> message(SwingBackendLifecycle.inStartupTransactions()
+                    ? "gui.backend.state.startup-transactions" : "gui.tools.backend-status.starting");
             case STOPPING -> message("gui.tools.backend-status.stopping");
             case STOPPED -> message("gui.backend.state.stopped");
             case FAILED -> message("gui.backend.state.failed");

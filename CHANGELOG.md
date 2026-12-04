@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 
 该格式基于 [Keep a Changelog ZH-cn](https://keepachangelog.com/zh-CN/1.1.0/).
 
+## [v1.15.2] - 2026.12.04
+
+### Bug Fixes
+
+- 修复每下载一件作品就多登记一条目录前缀的问题。升级后程序会在启动时合并可确认的旧记录，保留独立配置的目录。
+
 ## [v1.15.1] - 2026.11.29
 
 ### Bug Fixes
