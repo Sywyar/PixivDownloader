@@ -15,11 +15,17 @@ run_without_local_git_env() (
 
 zero="0000000000000000000000000000000000000000"
 saw_ref=0
+push_ref=""
 tips=()
 
 while read -r local_ref local_sha remote_ref remote_sha extra; do
     [ -n "$local_ref" ] || continue
-    saw_ref=1
+    saw_ref=$((saw_ref + 1))
+    if [ "$saw_ref" = "1" ] && [ "$local_ref" = "$remote_ref" ]; then
+        push_ref="$remote_ref"
+    else
+        push_ref=""
+    fi
     if [ -z "$local_sha" ] || [ -z "$remote_ref" ] || [ -z "$remote_sha" ] || [ -n "${extra:-}" ]; then
         echo "pre-push: malformed ref line (expected 4 fields)." >&2
         exit 1
@@ -66,7 +72,7 @@ for sha in "${tips[@]}"; do
         | grep -Eq "$gate_re"; then
         echo "pre-push: protected release surface changed, checking the tip contract..."
         run_without_local_git_env node scripts/ci/gate-contract.mjs \
-            --repo-root "$root" --report-root "$root" --candidate-ref "$sha"
+            --repo-root "$root" --report-root "$root" --candidate-ref "$sha" --push-ref "$push_ref"
     fi
 done
 
