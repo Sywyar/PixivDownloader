@@ -54,6 +54,9 @@ for (const file of sources) {
     test(`${file}：缺失元数据、替代封面字段与无效输入保持回退`, () => {
         const empty = plain(context.buildNovelMetaFromPixivBody('123', null));
         assert.equal(empty.title, '');
+        assert.equal(empty.description, null);
+        assert.equal(context.buildNovelMetaFromPixivBody('123', {description: ''}).description, '');
+        assert.equal(context.buildNovelMetaFromPixivBody('123', {description: 0}).description, null);
         assert.equal(empty.authorId, null);
         assert.equal(empty.bookmarkCount, -1);
         assert.equal(empty.pageCount, 1);

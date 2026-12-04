@@ -240,10 +240,14 @@ class StartupSchemaBackfillTest {
         }
     }
 
-    private static void verifyHandoff(org.mockito.MockedStatic<BackendLifecycleManager> backend,
-                                      DesktopUiHost host) throws Exception {
+    private static void verifyHandoff(org.mockito.MockedStatic<BackendLifecycleManager> backend, DesktopUiHost host) throws Exception {
         var callback = org.mockito.ArgumentCaptor.forClass(Runnable.class);
         backend.verify(() -> BackendLifecycleManager.startAsync(callback.capture()));
+        var runner = mock(top.sywyar.pixivdownload.gui.backfill.DesktopBackfillRunner.class);
+        backend.when(() -> BackendLifecycleManager.requiredBean(top.sywyar.pixivdownload.gui.backfill.DesktopBackfillRunner.class))
+                .thenReturn(runner);
+        when(runner.hasStartupWork(any())).thenReturn(false, true);
+        callback.getValue().run();
         verify(host, never()).startBackfill(any(), org.mockito.ArgumentMatchers.anyBoolean());
         callback.getValue().run();
         verify(host).startBackfill(any(), org.mockito.ArgumentMatchers.eq(true));

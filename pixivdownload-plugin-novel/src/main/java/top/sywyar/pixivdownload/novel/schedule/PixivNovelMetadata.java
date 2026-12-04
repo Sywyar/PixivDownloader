@@ -63,7 +63,7 @@ public record PixivNovelMetadata(
                 body.path("bookmarkCount").asInt(-1),
                 positiveLong(body.path("userId").asString(null)),
                 body.path("userName").asString(""),
-                body.path("description").asString(""),
+                body.path("description").stringValue(null),
                 tags(body),
                 seriesId,
                 seriesOrder,

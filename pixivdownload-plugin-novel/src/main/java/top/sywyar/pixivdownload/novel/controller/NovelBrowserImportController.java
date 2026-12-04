@@ -176,7 +176,7 @@ public class NovelBrowserImportController {
                 && value.bookmarkCount() >= -1
                 && value.authorId() != null && value.authorId() > 0L
                 && text(value.authorName(), 0, MAX_TITLE_LENGTH)
-                && text(value.description(), 0, MAX_DESCRIPTION_LENGTH)
+                && nullableText(value.description(), MAX_DESCRIPTION_LENGTH)
                 && text(value.language(), 0, 64)
                 && (value.seriesId() == null || value.seriesId() > 0L)
                 && (value.seriesOrder() == null

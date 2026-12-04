@@ -155,7 +155,7 @@ public class PixivFetchService {
                 b.path("bookmarkCount").asInt(-1),
                 b.path("pageCount").asInt(0),
                 extractTags(b),
-                b.path("description").asString(""),
+                b.path("description").stringValue(null),
                 seriesTitle
         );
         return new ArtworkMetaCapture(meta, b);

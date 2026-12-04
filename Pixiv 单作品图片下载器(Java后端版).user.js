@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pixiv作品图片下载器（Java后端版）
 // @namespace    http://tampermonkey.net/
-// @version      2.2.2
+// @version      2.2.3
 // @updateURL    https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E5%8D%95%E4%BD%9C%E5%93%81%E5%9B%BE%E7%89%87%E4%B8%8B%E8%BD%BD%E5%99%A8(Java%E5%90%8E%E7%AB%AF%E7%89%88).user.js
 // @downloadURL  https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E5%8D%95%E4%BD%9C%E5%93%81%E5%9B%BE%E7%89%87%E4%B8%8B%E8%BD%BD%E5%99%A8(Java%E5%90%8E%E7%AB%AF%E7%89%88).user.js
 // @description  通过Java后端服务下载 Pixiv 单个作品图片
@@ -1594,7 +1594,7 @@
             bookmarkCount: body && body.bookmarkCount != null ? Number(body.bookmarkCount) : -1,
             authorId: _pn_parsePositiveLong(body && body.userId),
             authorName: String((body && body.userName) || ''),
-            description: String((body && body.description) || ''),
+            description: typeof body?.description === 'string' ? body.description : null,
             tags: _pn_extractTags(body),
             seriesId: hasSeries ? Number(nav.seriesId) : null,
             seriesOrder: hasSeries ? Number(nav.order || 0) : null,
@@ -2259,7 +2259,7 @@
             const authorName = meta?.userName || null;
             const xRestrict = Number(meta?.xRestrict ?? 0);
             const isAi = Number(meta?.aiType ?? 0) >= 2;
-            const description = meta?.description || '';
+            const description = meta?.description ?? null;
             const tags = extractTagsFromMeta(meta);
 
             let imageUrls;

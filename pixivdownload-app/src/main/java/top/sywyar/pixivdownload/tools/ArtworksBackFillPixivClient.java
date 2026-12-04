@@ -164,8 +164,8 @@ final class ArtworksBackFillPixivClient implements AutoCloseable {
                 ? payload.path("xRestrict").intValue() : null;
         Boolean isAi = payload.path("aiType").canConvertToInt()
                 ? payload.path("aiType").intValue() >= 2 : null;
-        String description = payload.path("description").isString() ? payload.path("description").stringValue() : null;
-        List<TagEntry> tags = payload.path("tags").path("tags").isArray() ? extractTags(payload) : null;
+        String description = payload.path("description").stringValue(null);
+        List<TagEntry> tags = extractTags(WorkMetaCurator.tagArray(payload));
         long seriesId = 0;
         Long seriesOrder = null;
         String seriesTitle = null;
@@ -201,16 +201,15 @@ final class ArtworksBackFillPixivClient implements AutoCloseable {
         );
     }
 
-    private static List<TagEntry> extractTags(JsonNode payload) {
-        JsonNode tags = payload.path("tags").path("tags");
-        if (!tags.isArray() || tags.isEmpty()) {
-            return List.of();
-        }
+    private static List<TagEntry> extractTags(JsonNode tags) {
+        if (!tags.isArray()) return null;
+        if (tags.isEmpty()) return List.of();
 
         List<TagEntry> result = new ArrayList<>();
         for (JsonNode value : tags) {
-            String name = value.path("tag").asString("");
-            if (name.isEmpty()) {
+            String name = value.isString() ? value.stringValue()
+                    : value.path("tag").stringValue(value.path("name").stringValue(""));
+            if (name.isBlank()) {
                 continue;
             }
             String translatedName = null;
@@ -223,7 +222,7 @@ final class ArtworksBackFillPixivClient implements AutoCloseable {
             }
             result.add(new TagEntry(name, translatedName));
         }
-        return result;
+        return result.isEmpty() ? null : result;
     }
 
     @Override

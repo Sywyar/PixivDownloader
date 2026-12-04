@@ -49,7 +49,7 @@ final class LegacyDdlBaseline {
                     + "move_folder TEXT,"
                     + "move_time INTEGER,"
                     + "deleted INTEGER NOT NULL DEFAULT 0,"
-                    + "upload_time INTEGER,source_upload_time INTEGER,time_projection_version INTEGER NOT NULL DEFAULT 0,create_time INTEGER,update_time INTEGER,reupload_time INTEGER,"
+                    + "upload_time INTEGER,source_upload_time INTEGER,time_projection_version INTEGER NOT NULL DEFAULT 0,tags_known_empty INTEGER NOT NULL DEFAULT 0,create_time INTEGER,update_time INTEGER,reupload_time INTEGER,"
                     + "is_original INTEGER,"
                     + "file_name_max_length INTEGER NOT NULL DEFAULT 180,metadata_json TEXT)",
             "CREATE TABLE IF NOT EXISTS statistics ("
@@ -207,7 +207,7 @@ final class LegacyDdlBaseline {
                     + "cover_ext TEXT DEFAULT NULL,"
                     + "file_base_name TEXT,"
                     + "deleted INTEGER NOT NULL DEFAULT 0,"
-                    + "upload_time INTEGER,source_upload_time INTEGER,time_projection_version INTEGER NOT NULL DEFAULT 0,create_time INTEGER,update_time INTEGER,reupload_time INTEGER,"
+                    + "upload_time INTEGER,source_upload_time INTEGER,time_projection_version INTEGER NOT NULL DEFAULT 0,tags_known_empty INTEGER NOT NULL DEFAULT 0,create_time INTEGER,update_time INTEGER,reupload_time INTEGER,"
                     + "file_name_max_length INTEGER NOT NULL DEFAULT 180,metadata_json TEXT)",
             "CREATE INDEX IF NOT EXISTS idx_novels_author_id ON novels(author_id)",
             "CREATE INDEX IF NOT EXISTS idx_novels_series_order ON novels(series_id, series_order)",

@@ -89,22 +89,29 @@ public class ArtworksBackFill {
 
     public static int countCandidates(Options options) throws Exception {
         try (ArtworksBackFillDatabase database = ArtworksBackFillDatabase.open(options.target())) {
-            return countCandidates(options, database);
+            return countCandidates(options, database, options.limit());
         }
     }
 
     public static int countCandidates(Options options, DataSource dataSource) throws Exception {
         try (ArtworksBackFillDatabase database = ArtworksBackFillDatabase.open(dataSource, options.target())) {
-            return countCandidates(options, database);
+            return countCandidates(options, database, options.limit());
         }
     }
 
-    private static int countCandidates(Options options, ArtworksBackFillDatabase database) throws Exception {
+    /** 同一候选规则也包含可导入的旧快照；只查到首个可处理的作品。 */
+    public static boolean hasStartupWork(Options options, DataSource dataSource) throws Exception {
+        try (var database = ArtworksBackFillDatabase.openForStartupCheck(dataSource, options.target())) {
+            return countCandidates(options, database, 1) != 0;
+        }
+    }
+
+    private static int countCandidates(Options options, ArtworksBackFillDatabase database, int limit) throws Exception {
         ArtworksBackFillUnreachableStore store = ArtworksBackFillUnreachableStore.load(
                 RuntimeFiles.resolveBackfillUnreachablePath(),
                 JsonMapper.builderWithJackson2Defaults().build()
         );
-        return database.findCandidates(options.limit(), store, options.alwaysNetwork() ? null : options.rootFolder(),
+        return database.findCandidates(limit, store, options.alwaysNetwork() ? null : options.rootFolder(),
                 options.automatic(), options.artworkIds()).candidates().size();
     }
 

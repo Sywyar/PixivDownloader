@@ -109,6 +109,18 @@ class ArtworkDownloadPortsAdapterTest {
         verify(pixivDatabase).recordDownloadedArtwork(any(InsertArtworkArgument.class));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullAndEmptySource
+    void firstDownloadPreservesUnknownAndEmptyDescription(String description) {
+        PixivDatabase db = mock(PixivDatabase.class);
+        new ArtworkDownloadHistoryAdapter(db).record(new ArtworkDownloadCompletion(
+                42L, "title", tempDir.resolve("42"), 1, java.util.Set.of("jpg"), 123L,
+                0, false, 84L, description, "{artwork_id}_p{page}", null, null, null, List.of()));
+        var insert = org.mockito.ArgumentCaptor.forClass(InsertArtworkArgument.class);
+        verify(db).recordDownloadedArtwork(insert.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(description, insert.getValue().description());
+    }
+
     @Test
     @DisplayName("重下得到空值或作品 ID 占位标题时应保留旧元数据")
     void historyAdapterKeepsExistingMetadataForBadReplacement() {

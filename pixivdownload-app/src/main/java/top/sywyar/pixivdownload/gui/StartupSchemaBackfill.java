@@ -6,6 +6,7 @@ import top.sywyar.pixivdownload.core.db.DatabaseTarget;
 import top.sywyar.pixivdownload.core.db.schema.DatabaseSchemaInspector;
 import top.sywyar.pixivdownload.core.db.schema.ManagedDatabaseSchema;
 import top.sywyar.pixivdownload.i18n.MessageBundles;
+import top.sywyar.pixivdownload.gui.backfill.DesktopBackfillRunner;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiSession;
 import top.sywyar.pixivdownload.tools.ArtworksBackFill;
@@ -58,6 +59,8 @@ final class StartupSchemaBackfill {
                 new ArtworksBackFill.DatabaseColumn("novels", "upload_time"),
                 new ArtworksBackFill.DatabaseColumn("artworks", "metadata_json"),
                 new ArtworksBackFill.DatabaseColumn("novels", "metadata_json"),
+                new ArtworksBackFill.DatabaseColumn("artworks", "tags_known_empty"),
+                new ArtworksBackFill.DatabaseColumn("novels", "tags_known_empty"),
                 new ArtworksBackFill.DatabaseColumn("artworks", "time_projection_version"),
                 new ArtworksBackFill.DatabaseColumn("novels", "time_projection_version"),
                 new ArtworksBackFill.DatabaseColumn("statistics", "daily_date"),
@@ -117,9 +120,12 @@ final class StartupSchemaBackfill {
 
         BackendLifecycleManager.startAsync(() -> {
             try {
-                host.startBackfill(new DesktopUiHost.BackfillOptions(options.dbPath(), options.proxyHost(),
-                        options.proxyPort(), options.useProxy(), options.delayMs(), options.limit(), false,
-                        options.alwaysNetwork()), true);
+                var runner = BackendLifecycleManager.requiredBean(DesktopBackfillRunner.class);
+                if (runner.hasStartupWork(options)) {
+                    host.startBackfill(new DesktopUiHost.BackfillOptions(options.dbPath(), options.proxyHost(),
+                            options.proxyPort(), options.useProxy(), options.delayMs(), options.limit(), false,
+                            options.alwaysNetwork()), true);
+                }
             } catch (Exception failure) {
                 log.warn(MessageBundles.getForLog("gui.launcher.log.startup.backfill.failed"), failure);
             }

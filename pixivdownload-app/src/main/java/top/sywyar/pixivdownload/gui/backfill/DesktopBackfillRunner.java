@@ -36,6 +36,7 @@ public final class DesktopBackfillRunner implements SmartLifecycle, DisposableBe
     private Execution execution;
     private volatile BackfillTask latest;
     private DataSource dataSource;
+    private Thread startupCheck;
     private boolean migrationActive;
     private java.util.function.Consumer<BackfillTask> completion = ignored -> {};
 
@@ -48,8 +49,12 @@ public final class DesktopBackfillRunner implements SmartLifecycle, DisposableBe
     }
 
     public DesktopBackfillRunner(DataSource dataSource) {
-        this((options, progress) -> ArtworksBackFill.runObserved(options, dataSource, progress),
+        this(dataSource, (options, progress) -> ArtworksBackFill.runObserved(options, dataSource, progress),
                 () -> top.sywyar.pixivdownload.gui.ToolHtmlLogSession.openStatic("artworks-backfill", ArtworksBackFill.class));
+    }
+
+    DesktopBackfillRunner(DataSource dataSource, Operation operation, java.util.concurrent.Callable<ToolLogSession> logFactory) {
+        this(operation, logFactory);
         this.dataSource = dataSource;
     }
 
@@ -75,13 +80,44 @@ public final class DesktopBackfillRunner implements SmartLifecycle, DisposableBe
     public BackfillTask start(ArtworksBackFill.Options options, Consumer<BackfillTask> observer) {
         Execution next;
         synchronized (this) {
-            if (!running || execution != null || migrationActive) throw new IllegalStateException(BACKFILL_BUSY);
+            requireIdle();
             next = new Execution(options, observer);
             execution = next;
             latest = next.snapshot;
             next.thread.start();
         }
         return next.snapshot;
+    }
+
+    public boolean hasStartupWork(ArtworksBackFill.Options options) throws Exception {
+        return ArtworksBackFill.hasStartupWork(options, dataSource);
+    }
+
+    /** 启动检查与手动任务共用准入。只有发现候选才创建任务、通知观察者和打开日志。 */
+    public synchronized void checkAtStartup(ArtworksBackFill.Options options) {
+        requireIdle();
+        startupCheck = Thread.ofPlatform().daemon().name("metadata-backfill-check").unstarted(() -> {
+            try {
+                boolean pending = hasStartupWork(options);
+                synchronized (this) {
+                    startupCheck = null;
+                    if (pending && running) start(options, ignored -> {});
+                }
+            } catch (Exception failure) {
+                if (!Thread.currentThread().isInterrupted())
+                    LOG.warn(MessageBundles.getForLog("gui.launcher.log.startup.backfill.failed"), failure);
+            } finally {
+                synchronized (this) {
+                    if (startupCheck == Thread.currentThread()) startupCheck = null;
+                }
+            }
+        });
+        startupCheck.start();
+    }
+
+    private void requireIdle() {
+        if (!running || execution != null || migrationActive || startupCheck != null)
+            throw new IllegalStateException(BACKFILL_BUSY);
     }
 
     public boolean cancel(UUID id) {
@@ -113,7 +149,7 @@ public final class DesktopBackfillRunner implements SmartLifecycle, DisposableBe
     /** 在线旧记录迁移与所有回填入口共用准入；执行过程中不持有执行器锁。 */
     public <T> T whileIdle(java.util.concurrent.Callable<T> operation) throws Exception {
         synchronized (this) {
-            if (!running || execution != null || migrationActive) throw new IllegalStateException(BACKFILL_BUSY);
+            requireIdle();
             migrationActive = true;
         }
         try { return operation.call(); }
@@ -122,16 +158,19 @@ public final class DesktopBackfillRunner implements SmartLifecycle, DisposableBe
 
     @Override public void stop() {
         Execution current;
+        Thread worker;
         synchronized (this) {
             running = false;
             current = execution;
+            worker = current == null ? startupCheck : current.thread;
+            if (worker == null) return;
         }
-        if (current == null) return;
-        current.cancel();
+        if (current == null) worker.interrupt();
+        else current.cancel();
         boolean interrupted = false;
         // 物理退出后才允许销毁依赖的连接池；进程关闭的外层预算仍由后端协调器拥有。
-        while (current.thread.isAlive()) {
-            try { current.thread.join(); }
+        while (worker.isAlive()) {
+            try { worker.join(); }
             catch (InterruptedException ignored) { interrupted = true; }
         }
         if (interrupted) Thread.currentThread().interrupt();

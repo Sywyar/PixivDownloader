@@ -19,6 +19,16 @@ class DownloadHttpProjectionContractTest {
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void detailResponsePreservesMissingAndEmptyDescription() throws Exception {
+        var body = objectMapper.createObjectNode();
+        assertThat(PixivProxyResponseMapper.artworkMeta(objectMapper, body).description()).isNull();
+        body.put("description", 42);
+        assertThat(PixivProxyResponseMapper.artworkMeta(objectMapper, body).description()).isNull();
+        body.put("description", "");
+        assertThat(PixivProxyResponseMapper.artworkMeta(objectMapper, body).description()).isEmpty();
+    }
+
+    @Test
     @DisplayName("插画下载请求应绑定 camelCase 分级与布尔字段，且不暴露全小写别名")
     void downloadRequestBindsCamelCaseFields() throws Exception {
         DownloadRequest request = objectMapper.readValue("""

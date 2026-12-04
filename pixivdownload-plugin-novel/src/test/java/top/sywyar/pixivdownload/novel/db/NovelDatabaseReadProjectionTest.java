@@ -3,10 +3,13 @@ package top.sywyar.pixivdownload.novel.db;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import top.sywyar.pixivdownload.core.db.pathprefix.StoredPathCodec;
 import top.sywyar.pixivdownload.core.work.service.WorkTagCatalog;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -82,6 +85,40 @@ class NovelDatabaseReadProjectionTest {
         assertThat(database.hasActiveNovel(42L)).isTrue();
         when(mapper.countActiveById(42L)).thenReturn(0);
         assertThat(database.hasActiveNovel(42L)).isFalse();
+    }
+
+    @Test
+    @DisplayName("缺少新资料的小说重下载保留已有快照、简介、上传时间和系列")
+    void redownloadPreservesKnownMetadata() {
+        var source = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
+        try {
+            var jdbc = new JdbcTemplate(source);
+            jdbc.execute("""
+                    CREATE TABLE novels (novel_id INTEGER PRIMARY KEY, title TEXT, folder TEXT, count INTEGER,
+                      extensions TEXT, time INTEGER UNIQUE, r18 INTEGER, is_ai INTEGER, author_id INTEGER,
+                      description TEXT, file_name INTEGER, file_author_name_id INTEGER, series_id INTEGER,
+                      series_order INTEGER, word_count INTEGER, text_length INTEGER, reading_time_seconds INTEGER,
+                      page_count INTEGER, is_original INTEGER, x_language TEXT, raw_content TEXT, cover_ext TEXT,
+                      deleted INTEGER, file_base_name TEXT, file_name_max_length INTEGER, metadata_json TEXT,
+                      source_upload_time INTEGER, create_time INTEGER, update_time INTEGER, reupload_time INTEGER)
+                    """);
+            var realMapper = NovelMapperTestFixture.mapper(source);
+            realMapper.initializeContentSearch();
+            var db = new NovelDatabase(realMapper, mock(WorkTagCatalog.class), pathCodec, () -> true);
+            when(pathCodec.encode("folder")).thenReturn("folder");
+            db.insertNovel(42, "title", "folder", 1, "txt", 100, 0, false, 1L, "saved",
+                    1, null, 9L, 2L, null, null, null, 1, false, null, "content", null);
+            jdbc.update("UPDATE novels SET metadata_json='{}', source_upload_time=1234 WHERE novel_id=42");
+            for (String description : new String[]{null, ""}) {
+                db.insertNovel(42, "title", "folder", 1, "txt", 100, 0, false, 1L, description,
+                        1, null, null, null, null, null, null, 1, false, null, "content", null);
+                assertThat(jdbc.queryForMap("SELECT description, series_id, series_order, metadata_json, source_upload_time FROM novels"))
+                        .containsAllEntriesOf(Map.of("description", "saved", "series_id", 9, "series_order", 2,
+                                "metadata_json", "{}", "source_upload_time", 1234));
+            }
+        } finally {
+            source.destroy();
+        }
     }
 
     private static NovelRecord novel(

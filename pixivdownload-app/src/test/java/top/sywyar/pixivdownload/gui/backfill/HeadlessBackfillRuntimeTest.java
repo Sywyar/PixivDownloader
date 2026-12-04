@@ -57,7 +57,7 @@ class HeadlessBackfillRuntimeTest {
             var release = new CountDownLatch(1);
             var completed = new CountDownLatch(1);
             var result = new AtomicReference<ArtworksBackFill.Summary>();
-            var runner = new DesktopBackfillRunner((options, progress) -> {
+            var runner = new DesktopBackfillRunner(pool, (options, progress) -> {
                 entered.countDown();
                 release.await();
                 try (var files = mockStatic(RuntimeFiles.class, CALLS_REAL_METHODS)) {
