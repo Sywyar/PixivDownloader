@@ -418,10 +418,10 @@
     height: 100%;
     border-radius: 4px;
     background: var(--brand);
-    transition: width var(--motion-med) var(--motion-ease-standard);
+    transition: transform var(--motion-med) var(--motion-ease-standard);
 }
 
-.ab-mini-prog-bar[aria-busy="false"]:not([aria-valuenow]) .ab-mini-prog-fill {
+.ab-mini-prog-fill.is-inactive {
     transition: none;
 }
 
@@ -454,6 +454,7 @@
 }
 
 .ab-mini-prog-fill.is-indeterminate {
+    width: 35%;
     animation: ab-progress-active 1.5s ease-in-out infinite;
 }
 
@@ -463,6 +464,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .ab-mini-prog-fill { transition: none; }
     .ab-mini-prog-fill.is-indeterminate { animation: none !important; }
 }
 

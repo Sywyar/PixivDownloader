@@ -392,12 +392,14 @@ test('登记视图后客户端按所选下载包与页码读取作品并通知�
     assert.ok(f.requests.some(req => req.url === endpoint + '?offset=0&limit=20&finishedLast=true'));
     assert.deepEqual({...views.at(-1).itemPage}, {offset: 0, limit: 50, total: 60});
     f.api.page('item', 1);
+    assert.ok([...f.timers.values()].some(task => task.delay === 0));
     await f.flush();
     assert.ok(f.requests.some(req => req.url === endpoint + '/a/items?offset=50&limit=50&finishedLast=true'));
     assert.equal(views.at(-1).itemPage.offset, 50);
     assert.equal(f.api.select('a'), false);
     assert.equal(f.api.select('missing'), false);
     assert.equal(f.api.select('b'), true);
+    assert.ok([...f.timers.values()].some(task => task.delay === 0));
     assert.equal(views.at(-1).selected.id, 'b');
     assert.equal(views.at(-1).itemPage.offset, 0);
     await f.flush();

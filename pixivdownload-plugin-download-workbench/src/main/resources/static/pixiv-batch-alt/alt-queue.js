@@ -380,8 +380,9 @@ function miniProgress(label, valueText, progress, cls, active = true) {
     bar.setAttribute('aria-busy', String(pctValue == null && active));
     if (pctValue != null) bar.setAttribute('aria-valuenow', String(pctValue));
     const fill = el('div', 'ab-mini-prog-fill' + (cls ? ' ' + cls : ''));
-    fill.style.width = (pctValue == null ? (active ? 35 : 0) : pctValue) + '%';
+    if (pctValue != null || !active) fill.style.transform = 'translateX(' + ((pctValue || 0) - 100) + '%)';
     if (pctValue == null && active) fill.classList.add('is-indeterminate');
+    if (pctValue == null && !active) fill.classList.add('is-inactive');
     bar.appendChild(fill);
     wrap.appendChild(bar);
     return wrap;
@@ -635,18 +636,21 @@ function novelTranslateMessage(q) {
 const altQueueProgressRows = new Set();
 let altQueueProgressScheduled = false;
 
-function renderQueue(changedItem, statusChanged = false) {
+function renderQueue(changedItem, statusChanged = false, orderChanged = false) {
     if (changedItem && changedItem === window.PixivBatch?.packets?.offPageCurrent?.()) {
         refreshCurrentCard(changedItem);
         return;
     }
-    const orderChanged = queueOrderChanged;
-    queueOrderChanged = false;
     // 完成项沉底只改变顺序：Vue 列表按复合键保留未变化的行，只需结构同步；
     // 命令式列表按位置替换行，顺序变化后仍须整列表重建。
     if (orderChanged) {
-        if (altQueueVueActive('list')) altQueueVue().syncOrder();
-        else changedItem = null;
+        if (altQueueVueActive('list')) {
+            altQueueVue().syncOrder();
+            altQueueVue().syncPaused(state.isPaused);
+            if (!altQueueVue().isCurrentActive()) refreshCurrentCard();
+            return;
+        }
+        changedItem = null;
     }
     if (changedItem && !altQueueVueActive('list')) {
         altQueueProgressRows.add(changedItem);
@@ -674,11 +678,13 @@ function renderQueue(changedItem, statusChanged = false) {
     }
     altQueueProgressRows.clear();
     // 当前下载卡由 state.queue 派生：随队列每次变化一并刷新（Vue 接管后只合批同步 store，命令式回退时重建单卡）。
-    refreshCurrentCard(changedItem);
     if (altQueueVueActive('list')) {
         altQueueVue().syncList(changedItem);
+        if (altQueueVue().isCurrentActive()) altQueueVue().syncPaused(state.isPaused);
+        else refreshCurrentCard(changedItem);
         return;
     }
+    refreshCurrentCard(changedItem);
     const list = document.getElementById('abQueueList');
     if (!list) return;
     list.innerHTML = '';

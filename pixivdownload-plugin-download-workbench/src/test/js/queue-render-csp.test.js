@@ -330,7 +330,7 @@ test(('侧栏')+'当前卡跳过无关进度，保留状态切换、嵌套更新
     const fill=progressFills().at(-1);
     front.imageProgress.progress=75;f.sync(front);await f.flush();
     assert.equal(progressFills().at(-1),fill);
-    assert.equal(fill.props.style.width,'75%');
+    assert.equal(fill.props.style.transform,'translateX(-25%)');
     other.status='completed';f.sync(other);await f.flush();
     assert.notEqual(textOf(f.current),before);
     assert.match(textOf(f.current),/498/);
@@ -487,7 +487,7 @@ test('侧栏按服务端新顺序移动行节点，不重建其它行',async()=>
     done.status='completed';
     f.state.queue = [...f.state.queue.slice(1), done];
     assert.equal(f.state.queue[1999],done);
-    vm.runInContext('queueOrderChanged = true', f.sandbox);
+    f.real.renderQueue(undefined, true, true);
     f.real.renderQueue(done, true);
     await f.flush();
     assert.equal(rows().length,2000);
@@ -544,7 +544,7 @@ test('新版真实展示函数保留进度节点，覆盖图片、小说、动�
     assert.equal(byClass(f.current,'ab-ring-fill')[0],ring);
     assert.equal(byClass(f.current,'ab-progress-extras')[0],extras);
     assert.equal(byClass(extras,'ab-mini-prog-fill')[1],fill);
-    assert.equal(fill.props.style.width,'100%');
+    assert.equal(fill.props.style.transform,'translateX(0%)');
     assert.ok(Number(ring.props.style.strokeDashoffset) > 0, '整项完成回执前环形进度不到 100%');
     q.kind='novel';delete q.imageProgress;
     q.novelText={done:3,total:0};q.novelCover={done:4,total:8};q.novelEmbedded={done:2,total:4};
@@ -559,7 +559,7 @@ test('新版真实展示函数保留进度节点，覆盖图片、小说、动�
     assert.match(textOf(f.current),/4 \/ 10/);
     q.ugoiraProgress={phase:'ffmpeg',ffmpegProgress:50,ffmpegOutTimeMs:1000,ffmpegDurationMs:2000};
     f.sync(q);await f.flush();
-    assert.equal(byClass(f.current,'is-ffmpeg')[0].props.style.width,'50%');
+    assert.equal(byClass(f.current,'is-ffmpeg')[0].props.style.transform,'translateX(-50%)');
     q.ugoiraProgress.status='failed';f.sync(q);await f.flush();
     assert.equal(byClass(f.current,'ab-progress-note--error').length,1);
     f.api.syncPaused(true);await f.flush();

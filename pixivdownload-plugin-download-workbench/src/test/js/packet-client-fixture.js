@@ -82,7 +82,7 @@ function fixture() {
     const api = window.PixivBatch.packets;
     const tick = async () => {
         for (const [id, task] of [...timers]) {
-            if (task.delay !== 80 || !timers.delete(id)) continue;
+            if (![0, 80].includes(task.delay) || !timers.delete(id)) continue;
             await task.fn();
         }
     };

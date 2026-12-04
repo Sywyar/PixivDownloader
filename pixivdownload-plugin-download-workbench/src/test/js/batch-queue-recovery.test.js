@@ -131,3 +131,116 @@ test('翻页仍显示正在收尾的作品，跨页进度不会挤占列表位�
     assert.equal(f.media.size, 0);
     f.api.close();
 });
+
+test('连续翻页取消未返回的旧请求，迟到结果不覆盖当前页', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('p', {total: 120}));
+    f.queue.items.set('p', Array.from({length: 120}, (_, i) => work(i)));
+    await f.mount();
+    const stale = Promise.withResolvers();
+    let pending;
+    f.respond((req, read) => {
+        if (req.url.includes('/items?offset=50&')) {
+            pending = req;
+            return stale.promise;
+        }
+        return read(req);
+    });
+    f.api.page('item', 1);
+    const old = f.flush();
+    await new Promise(resolve => setImmediate(resolve));
+    f.api.page('item', 1);
+    assert.equal(pending.signal.aborted, true);
+    await f.flush();
+    assert.equal(f.state.queue[0].id, '100');
+    stale.resolve({total: 120, items: [work('50')]});
+    await old;
+    assert.equal(f.state.queue[0].id, '100');
+    assert.deepEqual(f.messages, []);
+    f.api.close();
+});
+
+test('并行作品交接时保留仍在下载的监听并释放旧运行', async () => {
+    const f = fixture();
+    f.owners.set('illust', {scheduledSse: true});
+    const p = header('p', {state: 'RUNNING', runIdentity: 'first'});
+    f.queue.packets.push(p);
+    f.queue.items.set('p', [work('1', 'running'), work('2', 'running'), work('3')]);
+    await f.mount();
+    const listener = id => [...f.media].find(([, workId]) => workId === id)?.[0];
+    const retained = listener('2');
+    assert.ok(retained);
+    f.emit('p', work('1').key, 'downloaded');
+    f.emit('p', work('3').key, 'running');
+    assert.equal(listener('1'), undefined);
+    assert.equal(listener('2'), retained);
+    assert.ok(listener('3'));
+    p.runIdentity = 'second';
+    f.queue.items.set('p', [work('2', 'running')]);
+    f.streams[0].dispatchEvent({type: 'reset'});
+    await f.flush();
+    assert.notEqual(listener('2'), retained);
+    assert.equal(f.media.size, 1);
+    const renders = f.renders.length;
+    retained({workType: 'illust', scheduleRunIdentity: 'first', downloadedCount: 9});
+    assert.equal(f.renders.length, renders);
+    assert.equal(f.state.queue[0].downloadedCount, undefined);
+    f.api.close();
+    assert.equal(f.media.size, 0);
+});
+
+test('相同元数据的进度事件只更新进度，新标题和属性仍交给类型插件', async () => {
+    const f = fixture();
+    f.owners.set('illust', {scheduledSse: true});
+    f.queue.packets.push(header('p', {state: 'RUNNING', runIdentity: 'run'}));
+    f.queue.items.set('p', [work('1', 'running')]);
+    let projections = 0;
+    f.window.PixivBatch.queueTypes.scheduledQueueItem = (kind, item, {previous}) => {
+        projections++;
+        return {kind, rawTitle: item.title || item.presentation?.title || previous?.rawTitle,
+            presentationAttributes: {...previous?.presentationAttributes, ...item.presentationAttributes}};
+    };
+    await f.mount();
+    const [listener] = f.media.keys();
+    const emit = patch => listener({scheduleRunIdentity: 'run', workType: 'illust', title: 'Work 1', ...patch});
+    const initial = projections;
+    emit({downloadedCount: 1});
+    assert.equal(projections, initial);
+    emit({presentationAttributes: {rating: '2'}});
+    emit({presentationAttributes: {rating: '2'}, downloadedCount: 2});
+    assert.equal(projections, initial + 1);
+    assert.equal(f.state.queue[0].downloadedCount, 2);
+    emit({title: 'New title'});
+    assert.equal(f.state.queue[0].title, 'New title');
+    assert.equal(f.state.queue[0].presentationAttributes.rating, '2');
+    f.api.close();
+});
+
+test('同包两批作品交接复用一条连接，队列真正空闲后关闭', async () => {
+    const f = fixture();
+    f.owners.set('illust', {scheduledSse: true});
+    Object.assign(f.state, {sseRefs: {}, sseListeners: {}});
+    let opened = 0, closed = 0;
+    f.c.ensureSharedSSE = () => { if (!f.state.sharedSse) f.state.sharedSse = ++opened; };
+    f.c.closeAllSSE = () => { closed++; f.state.sharedSse = null; };
+    f.c.addSSEListener = (id, fn) => { f.state.sseListeners[id] = [fn]; };
+    f.c.removeSSEListener = id => { delete f.state.sseListeners[id]; };
+    const p = header('p', {state: 'RUNNING', pending: 1});
+    f.queue.packets.push(p);
+    const items = [work('1', 'running'), work('2')];
+    f.queue.items.set('p', items);
+    await f.mount();
+    items[0].status = 'downloaded';
+    f.emit('p', items[0].key, items[0].status);
+    assert.deepEqual(Object.keys(f.state.sseListeners), []);
+    items[1].status = 'running';
+    f.emit('p', items[1].key, items[1].status);
+    await f.flush();
+    assert.equal(opened, 1);
+    assert.equal(closed, 0);
+    items[1].status = 'downloaded';
+    f.emit('p', items[1].key, items[1].status);
+    await f.flush();
+    assert.equal(closed, 1);
+    f.api.close();
+});

@@ -4,14 +4,15 @@ window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.packets = (() => {
     const endpoint = '/api/download/batches';
     const packetLimit = 20, itemLimit = 50;
+    const refreshDelayMs = 80;
     const mediaListeners = new Map();
     const finishedResults = new WeakMap();
-    let mediaTimer, mediaGeneration = 0, mediaController, mediaSignature = '';
-    let lifetime, events, timer;
+    let mediaTimer, mediaCloseTimer, mediaGeneration = 0, mediaController, mediaPolls = [];
+    let lifetime, pageReads, events, timer;
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
     let packets = [], queueRevision = 0, itemRevision = 0;
-    let refreshQueue = false, refreshItems = false, reading, refreshFailed = false;
+    let refreshQueue = false, refreshItems = false, urgentRefresh = false, reading, refreshFailed = false;
     let offPageActive = null;
 
     function report(error) {
@@ -25,13 +26,14 @@ window.PixivBatch.packets = (() => {
     function current(owner) {
         if (owner !== lifetime || owner.signal.aborted) throw Object.assign(new Error('Page closed'), {name: 'AbortError'});
     }
-    async function request(path, method = 'GET', body, credentials) {
+    async function request(path, method = 'GET', body, credentials, signal) {
         const owner = session();
         const headers = {Accept: 'application/json', ...credentials};
         if (body !== undefined) headers['Content-Type'] = 'application/json';
         const response = await fetch(BASE + endpoint + path, {method, headers, credentials: 'same-origin',
-            signal: owner.signal, body: body === undefined ? undefined : JSON.stringify(body)});
+            signal: signal || owner.signal, body: body === undefined ? undefined : JSON.stringify(body)});
         current(owner);
+        signal?.throwIfAborted();
         if (!response.ok) {
             const error = await response.json().catch(() => ({}));
             throw Object.assign(new Error(error.error || error.message || 'HTTP ' + response.status), {code: error.code});
@@ -39,36 +41,57 @@ window.PixivBatch.packets = (() => {
         const data = response.status === 204 || response.headers.get('content-length') === '0'
             ? null : (await response.text().then(text => text ? JSON.parse(text) : null));
         current(owner);
+        signal?.throwIfAborted();
         return data;
     }
-    function changed(queue, items) {
+    function changed(queue, items, immediate = false) {
         if (!events || !lifetime || lifetime.signal.aborted) return;
         refreshQueue ||= queue;
         refreshItems ||= items;
+        if (immediate && reading) {
+            refreshQueue ||= reading.queue;
+            refreshItems ||= reading.items;
+            pageReads.abort();
+            pageReads = null;
+            reading = null;
+        }
+        if (immediate && !urgentRefresh) {
+            urgentRefresh = true;
+            clearTimeout(timer);
+            timer = null;
+        }
         if (timer != null || reading) return;
         timer = setTimeout(async () => {
             timer = null;
-            const owner = reading = lifetime;
+            urgentRefresh = false;
+            const owner = lifetime;
             const readQueue = refreshQueue, readItems = refreshItems;
+            const job = reading = {queue: readQueue, items: readItems};
+            const signal = (pageReads ||= new AbortController()).signal;
             refreshQueue = false;
             refreshItems = false;
             try {
-                if (readQueue) await list();
+                if (readQueue) {
+                    await list(signal);
+                    signal.throwIfAborted();
+                    job.queue = false;
+                }
                 if (readItems || refreshItems) {
                     refreshItems = false;
+                    job.items = true;
                     current(owner);
-                    await works();
+                    await works(signal);
                 }
-                if (owner === lifetime && readQueue && readItems) refreshFailed = false;
+                if (reading === job && readQueue && readItems) refreshFailed = false;
             } catch (error) {
-                if (owner === lifetime) { refreshFailed = true; report(error); }
+                if (reading === job) { refreshFailed = true; report(error); }
             } finally {
-                if (reading === owner) {
+                if (reading === job) {
                     reading = null;
                     if (refreshQueue || refreshItems) changed(false, false);
                 }
             }
-        }, 80);
+        }, urgentRefresh ? 0 : refreshDelayMs);
     }
     function selectedPacket() { return packets.find(p => p.id === selected); }
     function status(raw) {
@@ -116,25 +139,27 @@ window.PixivBatch.packets = (() => {
         const results = lifetime && packet ? state.queue.filter(row => row.packetId === packet.id && row.status === 'completed'
             && row.liveStatusAvailable && finishedResults.get(row) !== row.packetStamp
             && typeof window.PixivBatch.queueTypes.get(row.workKey.workType)?.packetResultProgress === 'function') : [];
-        const signature = JSON.stringify([packet?.id, packet?.runIdentity, active.map(row => row.workKey),
-            results.map(row => [row.workKey, row.packetStamp])]);
-        if (signature === mediaSignature) return;
-        releaseMedia();
-        mediaSignature = signature;
-        if (!active.length && !results.length) return;
-        const polls = results.map(row => ({row, type: window.PixivBatch.queueTypes.get(row.workKey.workType), terminal: true}));
+        for (const [row, entry] of mediaListeners) {
+            if (active.includes(row) && window.PixivBatch.queueTypes.get(row.workKey.workType) === entry.type) continue;
+            removeSSEListener(row.workKey.id, entry.listener);
+            mediaListeners.delete(row);
+        }
+        const polls = results.map(row => ({row, type: window.PixivBatch.queueTypes.get(row.workKey.workType),
+            terminal: true, stamp: row.packetStamp}));
         for (const row of active) {
             const type = window.PixivBatch.queueTypes.get(row.workKey.workType);
             if (!type) continue;
-            if (type.scheduledSse) {
+            if (type.scheduledSse && !mediaListeners.has(row)) {
                 const workId = String(row.workKey.id);
                 const listener = data => {
-                    if (window.PixivBatch.queueTypes.get(row.workKey.workType) !== type || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
+                    if (mediaListeners.get(row)?.listener !== listener || window.PixivBatch.queueTypes.get(row.workKey.workType) !== type
+                            || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
                             || data.workType !== row.workKey.workType || row.status !== 'downloading') return;
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
                         imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
                         bookmarkResult: data.bookmarkResult, collectionResult: data.collectionResult});
-                    if (data.title || data.presentationAttributes) {
+                    if ((data.title && data.title !== row.rawTitle) || (data.presentationAttributes
+                            && Object.entries(data.presentationAttributes).some(([key, value]) => row.presentationAttributes?.[key] !== value))) {
                         const presentation = window.PixivBatch.queueTypes.scheduledQueueItem(row.kind,
                             {workId, title: data.title, presentationAttributes: data.presentationAttributes},
                             {sourceType: packet.sourceType, previous: row});
@@ -145,12 +170,25 @@ window.PixivBatch.packets = (() => {
                     }
                     renderQueue(row);
                 };
-                ensureSharedSSE();
                 addSSEListener(workId, listener);
-                mediaListeners.set(listener, workId);
+                mediaListeners.set(row, {type, listener});
             }
             if (typeof type.packetWorkProgress === 'function') polls.push({row, type});
         }
+        if (mediaListeners.size) {
+            clearTimeout(mediaCloseTimer);
+            mediaCloseTimer = null;
+            ensureSharedSSE();
+        } else if (packet?.state === 'RUNNING' && packet.pending > 0 && state.sharedSse) {
+            // 最后一项完成与下一项开始可能分两条事件到达，给同一包留一个合并窗口。
+            mediaCloseTimer ??= setTimeout(closeUnusedMedia, refreshDelayMs);
+        } else closeUnusedMedia();
+        if (polls.length === mediaPolls.length && polls.every(({row, type, terminal, stamp}, index) => {
+            const old = mediaPolls[index];
+            return row === old.row && type === old.type && terminal === old.terminal && stamp === old.stamp;
+        })) return;
+        stopMediaPolls();
+        mediaPolls = polls;
         if (!polls.length) return;
         const generation = mediaGeneration;
         mediaController = new AbortController();
@@ -186,23 +224,32 @@ window.PixivBatch.packets = (() => {
         };
         poll();
     }
-    function releaseMedia() {
-        mediaSignature = '';
+    function stopMediaPolls() {
+        mediaPolls = [];
         mediaGeneration++;
         clearTimeout(mediaTimer);
         mediaController?.abort();
-        mediaListeners.forEach((id, listener) => removeSSEListener(id, listener));
-        mediaListeners.clear();
+        mediaController = null;
+    }
+    function closeUnusedMedia() {
+        clearTimeout(mediaCloseTimer);
+        mediaCloseTimer = null;
         if (state.sharedSse && !Object.keys(state.sseListeners).length && !Object.keys(state.sseRefs).length) closeAllSSE();
     }
-    async function list() {
+    function releaseMedia() {
+        stopMediaPolls();
+        mediaListeners.forEach(({listener}, row) => removeSSEListener(row.workKey.id, listener));
+        mediaListeners.clear();
+        closeUnusedMedia();
+    }
+    async function list(signal) {
         const revision = ++queueRevision;
-        const queue = await request('?offset=' + packetOffset + '&limit=' + packetLimit + '&finishedLast=true');
+        const queue = await request('?offset=' + packetOffset + '&limit=' + packetLimit + '&finishedLast=true', 'GET', undefined, undefined, signal);
         if (revision !== queueRevision) return;
         packetTotal = queue.total;
         if (packetOffset > 0 && packetOffset >= packetTotal) {
             packetOffset = Math.floor(Math.max(0, packetTotal - 1) / packetLimit) * packetLimit;
-            return list();
+            return list(signal);
         }
         const candidates = window.PixivBatch.candidates;
         if (candidates) candidates.update(queue);
@@ -220,12 +267,12 @@ window.PixivBatch.packets = (() => {
         updateStats();
         updateButtonsState();
     }
-    async function works() {
+    async function works(signal) {
         const revision = ++itemRevision;
         const id = selected;
         let page = {items: [], total: 0};
         if (id) {
-            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true'); }
+            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true', 'GET', undefined, undefined, signal); }
             catch (error) {
                 if (id !== selected || revision !== itemRevision) return;
                 if (error.code !== 'batch.not-found') throw error;
@@ -237,7 +284,7 @@ window.PixivBatch.packets = (() => {
         itemTotal = page.total;
         if (itemOffset > 0 && itemOffset >= itemTotal) {
             itemOffset = Math.floor(Math.max(0, itemTotal - 1) / itemLimit) * itemLimit;
-            return works();
+            return works(signal);
         }
         const packet = selectedPacket();
         const identity = key => JSON.stringify([key.workType, key.id]);
@@ -260,19 +307,16 @@ window.PixivBatch.packets = (() => {
         const next = pageItems(page, true).map(readRow);
         offPageActive = page.offPageActiveWork ? readRow(page.offPageActiveWork) : null;
         const reordered = next.length !== state.queue.length || next.some((row, i) => row !== state.queue[i]);
-        state.queue = next;
+        if (reordered) state.queue = next;
         syncMedia();
         if (reordered) {
-            if (dirty.length && next.length === previous.size && next.every(row => previous.get(identity(row.workKey)) === row)
-                    && typeof queueOrderChanged === 'boolean') {
-                queueOrderChanged = true;
-                dirty.forEach(row => renderQueue(row, true));
-            } else renderQueue();
+            renderQueue(undefined, true, true);
             syncAllResultsQueueState();
-        } else dirty.forEach(row => renderQueue(row, true));
+        }
+        dirty.forEach(row => renderQueue(row, true));
         if (reordered || dirty.length || previousFront !== offPageActive) {
             updateStats();
-            refreshCurrentCard();
+            if (!reordered && previousFront !== offPageActive) refreshCurrentCard(offPageActive);
         }
         renderPanel();
     }
@@ -321,7 +365,6 @@ window.PixivBatch.packets = (() => {
         syncMedia();
         renderQueue(row, true);
         updateStats();
-        refreshCurrentCard(row);
     }
     function applySettings(settings) {
         serverSettings = settings;
@@ -391,7 +434,7 @@ window.PixivBatch.packets = (() => {
         itemRevision++;
         itemOffset = 0;
         releaseMedia();
-        changed(false, true);
+        changed(false, true, true);
         renderPanel();
         return true;
     }
@@ -403,7 +446,7 @@ window.PixivBatch.packets = (() => {
             itemRevision++;
             itemOffset = Math.max(0, itemOffset + amount * itemLimit);
         }
-        changed(scope === 'packet', true);
+        changed(scope === 'packet', true, true);
     }
     function renderPanel() {
         view?.({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
@@ -436,9 +479,11 @@ window.PixivBatch.packets = (() => {
         lifetime = null;
         events?.close();
         events = null;
+        pageReads?.abort();
+        pageReads = null;
         clearTimeout(timer);
         timer = reading = null;
-        refreshQueue = refreshItems = refreshFailed = false;
+        refreshQueue = refreshItems = urgentRefresh = refreshFailed = false;
         queueRevision++; itemRevision++;
     }
     async function clearCandidates() {
@@ -461,7 +506,7 @@ window.PixivBatch.packets = (() => {
                 sourceType: snapshot.sourceType, activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
             if (!receipt?.packet?.id || !Number.isInteger(receipt.added)) throw new Error(bt('packet.missing-receipt'));
             window.PixivBatch.candidates.invalidate();
-            changed(true, true);
+            changed(true, true, true);
             return receipt;
         }
         const previous = replace ? await listPacketIds() : [];

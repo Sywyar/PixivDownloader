@@ -121,8 +121,8 @@ function aqvMiniProgress(label, value, progress, cls, key, active = true) {
             'aria-valuemin': '0', 'aria-valuemax': '100',
             'aria-valuenow': percent == null ? undefined : String(percent),
             'aria-busy': String(percent == null && active)}, [h('div', {
-            class: ['ab-mini-prog-fill', cls, {'is-indeterminate': percent == null && active}],
-            style: {width: (percent == null ? (active ? 35 : 0) : percent) + '%'}
+            class: ['ab-mini-prog-fill', cls, {'is-indeterminate': percent == null && active, 'is-inactive': percent == null && !active}],
+            style: {transform: percent == null && active ? undefined : 'translateX(' + ((percent || 0) - 100) + '%)'}
         })])
     ]);
 }
@@ -425,7 +425,7 @@ function aqvSyncListJob() {
     aqvRows.sync(typeof state === 'undefined' ? null : state.queue || [], aqvStore);
 }
 
-function aqvSyncList(changedItem) {
+function aqvSyncList(changedItem, structureOnly = false) {
     const front = window.PixivBatch?.packets?.offPageCurrent?.();
     if (!changedItem || changedItem === front || (aqvStore?.offPageCurrent && !front)) {
         aqvSchedule('offPageCurrent', () => {
@@ -434,14 +434,14 @@ function aqvSyncList(changedItem) {
         });
     }
     if (changedItem && changedItem === front) return;
-    aqvRows.mark(changedItem);
+    if (structureOnly) aqvRows.markStructure();
+    else aqvRows.mark(changedItem);
     aqvSchedule('list', aqvSyncListJob);
 }
 
 // 队列只改变顺序（完成项沉底）时调用：重算结构键，内容未变化的行保留原快照与节点。
 function aqvSyncOrder() {
-    aqvRows.markStructure();
-    aqvSchedule('list', aqvSyncListJob);
+    aqvSyncList(null, true);
 }
 
 /* ============================================================

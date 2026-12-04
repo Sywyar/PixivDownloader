@@ -98,6 +98,8 @@ test('输入、键盘焦点和展开的控件保留顶部栏，宽屏与旋转�
     assert.equal(f.hidden(), true);
     f.media.matches = false;
     f.media.emit('change');
+    f.target.emit('scroll');
+    assert.equal(f.frames.size, 0);
     f.scroll(600);
     assert.equal(f.hidden(), false);
     f.media.matches = true;

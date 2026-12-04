@@ -89,6 +89,3 @@ async function handleExportFailed() {
     downloadTxt(lines.join('\n'), `pixiv_undownloaded_list_${Date.now()}.txt`);
     setDockStatus({key: 'status.exported-undownloaded', fallback: '已导出 {count} 个未下载作品', args: {count: lines.length}}, 'success');
 }
-
-
-let queueOrderChanged = false;
