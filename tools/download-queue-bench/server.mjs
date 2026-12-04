@@ -44,7 +44,7 @@ function packetChange(item) {
     for (const client of packetClients) client.write('event: change\ndata: ' + JSON.stringify(data) + '\n\n');
 }
 function pump() {
-    while (packet && !paused && cursor < works.length && packet.active + cooling < settings.concurrency) {
+    while (packet && packet.state !== 'CANDIDATE' && !paused && cursor < works.length && packet.active + cooling < settings.concurrency) {
         const item = works[cursor++], owner = packet;
         item.status = 'running';
         packet.state = 'RUNNING';
@@ -58,6 +58,7 @@ function pump() {
             cooling++;
             packet.completed++;
             if (packet.completed === works.length) packet.state = 'COMPLETED';
+            else if (paused && !packet.active) packet.state = 'PAUSED';
             packetChange(item);
             setTimeout(() => {
                 if (packet !== owner) return;
@@ -228,28 +229,65 @@ async function api(req, res, url) {
             req.on('close', () => packetClients.delete(res));
             return;
         }
-        if (!route && req.method === 'POST') {
+        const enqueue = route === '/queue/enqueue';
+        const candidate = packet?.state === 'CANDIDATE';
+        const display = url.searchParams.get('finishedLast') === 'true';
+        if ((!route || enqueue) && req.method === 'POST') {
+            if (packet) return send(res, 409, {error: 'Benchmark already has a packet; reset before importing'});
             const {name, sourceType, definition} = JSON.parse(await readBody(req));
             works = definition.source.works.map(({kind, id}) => ({key: {workType: kind, id}, status: 'pending',
                 presentation: {title: '测试作品 ' + id}}));
             cursor = cooling = 0;
-            packet = {id: crypto.randomUUID(), name, sourceType, state: 'QUEUED', run: 1, runIdentity: String(epoch),
-                total: works.length, pending: works.length, completed: 0, active: 0, skipped: 0, failed: 0, createdTime: new Date().toISOString()};
+            packet = {id: crypto.randomUUID(), name, sourceType, state: enqueue ? 'CANDIDATE' : 'QUEUED',
+                candidateRevision: 1, run: enqueue ? 0 : 1, runIdentity: enqueue ? null : String(epoch),
+                total: works.length, pending: works.length, completed: 0, active: 0, skipped: 0, failed: 0, createdTime: Date.now()};
             packetChange();
             pump();
-            return send(res, 201, packet);
+            return send(res, 201, enqueue ? {packet, added: works.length} : packet);
         }
-        if (!route) return send(res, 200, {packets: packet ? [packet] : [], total: packet ? 1 : 0, paused, settings});
+        if (!route) {
+            const offset = Number(url.searchParams.get('offset') || 0);
+            const list = packet && (!candidate || display) ? [packet] : [];
+            return send(res, 200, {offset: Math.min(offset, list.length), total: list.length, packets: list.slice(offset),
+                candidates: candidate ? [packet] : [], downloading: !!packet?.active, paused, settings});
+        }
+        if (route === '/queue/membership' && req.method === 'POST') {
+            const {keys} = JSON.parse(await readBody(req));
+            const wanted = new Set(keys.map(key => JSON.stringify([key.workType, key.id])));
+            const matches = works.filter(item => item.status !== 'downloaded' && wanted.has(JSON.stringify([item.key.workType, item.key.id])))
+                .map(item => ({key: item.key, packet: packet.id, candidate}));
+            return send(res, 200, {matches});
+        }
         if (packet && route === '/' + packet.id + '/items') {
-            const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'));
-            return send(res, 200, {items: works.slice(offset, offset + limit), total: works.length});
+            const offset = Number(url.searchParams.get('offset') || 0);
+            const limit = Number(url.searchParams.get('limit') || 100);
+            if (candidate) return send(res, 200, {items: [], candidateWorks: works.slice(offset, offset + limit).map(item => item.key),
+                total: works.length});
+            const ordered = display ? [...works.filter(item => item.status !== 'downloaded'), ...works.filter(item => item.status === 'downloaded')] : works;
+            const items = ordered.slice(offset, offset + limit);
+            const front = display && !items.some(item => item.status === 'running') ? works.find(item => item.status === 'running') : null;
+            return send(res, 200, {items, total: works.length, offPageActiveWork: front ?? null});
         }
         if (route === '/queue/settings') {
             settings = JSON.parse(await readBody(req));
             return send(res, 200, settings);
         }
+        if (route === '/queue/submit' && req.method === 'POST') {
+            const {candidates} = JSON.parse(await readBody(req));
+            if (!candidate || candidates?.length !== 1 || candidates[0].id !== packet.id || candidates[0].revision !== packet.candidateRevision)
+                return send(res, 409, {error: 'Candidate revision changed'});
+            packet.run = 1;
+            packet.runIdentity = String(epoch);
+            packet.state = 'QUEUED';
+            paused = false;
+            pump();
+            packetChange();
+            res.writeHead(204);
+            return res.end();
+        }
         if (route === '/queue/start' || route === '/queue/pause') {
             paused = route.endsWith('/pause');
+            if (paused && packet?.state === 'RUNNING') packet.state = packet.active ? 'PAUSING' : 'PAUSED';
             if (packet) { pump(); packetChange(); }
             return send(res, 200, {paused});
         }
@@ -340,4 +378,4 @@ http.createServer((req, res) => {
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__')) {
         api(req, res, url).catch(e => send(res, 500, {error: String(e && e.stack || e)}));
     } else serveStatic(req, res, url);
-}).listen(PORT, '127.0.0.1', () => console.log(`download-queue-bench server ${treeRoot} on ${PORT}`));
+}).listen(PORT, '127.0.0.1', function () { console.log(`download-queue-bench server ${treeRoot} on ${this.address().port}`); });

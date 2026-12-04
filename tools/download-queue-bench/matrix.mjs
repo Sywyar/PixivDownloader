@@ -21,7 +21,7 @@
 //
 // 注意：运行期间不要遮挡、最小化或切走测试窗口，浏览器会降低后台窗口的渲染频率；关闭睡眠，
 // 尽量关闭其它占用 CPU 的程序。数字适合比较版本之间的差异，不代表真实下载的绝对值。
-// 模拟后端按 5ce999e2 的页面接口编写，版本差距较大时可能需要补充 server.mjs 中的接口。
+// 模拟后端支持单包压测，覆盖浏览器直提、旧 Packet 接口和候选包提交。
 //
 // 参数：node matrix.mjs [--quick] [--repeats 2] [--duration 60] [--items 3000]
 //       [--settings default,fast] [--ports 17208,17209] [--trace 8 [--invalidation]] [--out <目录>]
@@ -43,6 +43,8 @@ const quick = args.quick === true;
 const repeats = Number(args.repeats ?? (quick ? 1 : 2));
 const duration = Number(args.duration ?? (quick ? 30 : 60));
 const items = Number(args.items ?? 3000);
+if (!Number.isInteger(repeats) || repeats < 1 || !Number.isFinite(duration) || duration <= 0)
+    throw new Error('--repeats 必须为正整数，--duration 必须为正秒数');
 if (!Number.isInteger(items) || items < 20) { console.error('--items 需要不小于 20 的整数'); process.exit(1); }
 if (args.pages && args.pages !== 'alt') throw new Error('--pages 仅支持 alt');
 const settings = list(args.settings ?? 'default,fast');
@@ -90,5 +92,8 @@ cleanup();
 const summary = aggregate(out, manifest.versions);
 fs.writeFileSync(path.join(out, 'summary.md'), summary + '\n', 'utf8');
 console.log('\n' + summary);
-if (failures.length) console.log('\n失败的运行：\n- ' + failures.join('\n- '));
+if (failures.length) {
+    console.log('\n失败的运行：\n- ' + failures.join('\n- '));
+    process.exitCode = 1;
+}
 console.log(`\n汇总已写入 ${path.join(out, 'summary.md')}`);

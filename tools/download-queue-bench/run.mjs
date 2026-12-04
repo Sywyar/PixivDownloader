@@ -157,12 +157,13 @@ result.processes = procs;
 const listBox = await page.locator('#abQueueList').boundingBox();
 result.listBox = listBox;
 
+const metricStart = performance.now();
 const m0 = await metrics();
 const cpu0 = cpuSnapshot(procs);
 const srv0 = await (await fetch(BASE + '/__counters')).json();
 await page.evaluate(() => { window.__dqb.measuring = true; window.__dqb.t0 = performance.now(); });
 const t0 = Date.now();
-await page.evaluate(() => handleStart());
+if (await page.evaluate(() => handleStart()) === false) throw new Error('Workbench rejected the queue start');
 
 // 可选的 trace：开始后 traceAt（默认 5）秒采集，持续 opt.trace 秒。
 let traceState = opt.trace ? 'pending' : 'off';
@@ -204,7 +205,10 @@ const elapsed = (Date.now() - t0) / 1000;
 await page.evaluate(() => { window.__dqb.measuring = false; });
 const cpu1 = cpuSnapshot(procs);
 const m1 = await metrics();
+const metricSeconds = (performance.now() - metricStart) / 1000;
 const srv1 = await (await fetch(BASE + '/__counters')).json();
+if (srv1.downloads <= srv0.downloads || srv1.sseEvents <= srv0.sseEvents)
+    throw new Error('No download or media progress event during measurement');
 
 const page1 = await page.evaluate(sel => {
     const m = window.__dqb;
@@ -240,7 +244,8 @@ const page1 = await page.evaluate(sel => {
 
 // 结束：暂停后等待在途作品收尾，确认下载循环停止。
 await page.evaluate(() => handlePause());
-await page.waitForFunction(() => !state.queue.some(q => q.status === 'downloading'), null, {timeout: 60000}).catch(() => {});
+await page.waitForFunction(() => !state.queue.some(q => q.status === 'downloading')
+    && !(window.PixivBatch.packets?.selectedPacket()?.active > 0), null, {timeout: 60000});
 await sleep(3000);
 const settled = await page.evaluate(() => {
     const c = {}; state.queue.forEach(q => { c[q.status] = (c[q.status] || 0) + 1; });
@@ -251,7 +256,8 @@ const cpuIdle0 = cpuSnapshot(procs); await sleep(10000); const cpuIdle1 = cpuSna
 
 const d = (k) => +(m1[k] - m0[k]).toFixed(3);
 Object.assign(result, {
-    elapsed,
+    elapsed, rendererMainThreadPct: Number.isFinite(m1.ThreadTime - m0.ThreadTime)
+        ? +((m1.ThreadTime - m0.ThreadTime) * 100 / metricSeconds).toFixed(1) : null,
     cdp: {TaskDuration: d('TaskDuration'), ScriptDuration: d('ScriptDuration'), LayoutDuration: d('LayoutDuration'),
         RecalcStyleDuration: d('RecalcStyleDuration'), LayoutCount: d('LayoutCount'), RecalcStyleCount: d('RecalcStyleCount'),
         JSHeapUsedMB: +(m1.JSHeapUsedSize / 1048576).toFixed(1), Nodes: m1.Nodes, JSEventListeners: m1.JSEventListeners},
@@ -277,5 +283,6 @@ const r = result;
 const renderer = r.cpu.filter(p => p.type === 'renderer').sort((a, b) => b.cpuPct - a.cpuPct)[0];
 const browser = r.cpu.find(p => p.type === 'browser');
 console.log(`${opt.label} ${opt.page} 并发${opt.concurrent} 间隔${opt.interval}s：完成 ${r.server.completed} 个；`
-    + `渲染进程 ${renderer?.cpuPct ?? '?'}%（主线程 ${renderer?.topThread?.cpuPct ?? '?'}%），浏览器进程 ${browser?.cpuPct ?? '?'}%；`
+    + `渲染进程 ${renderer?.cpuPct ?? '?'}%（主线程 ${r.rendererMainThreadPct ?? '?'}%），浏览器进程 ${browser?.cpuPct ?? '?'}%；`
     + `长任务 ${r.page.longtasks.count} 个共 ${r.page.longtasks.totalMs} ms；最大交互 ${r.page.events.maxMs} ms；进程数 ${r.processes.length}`);
+if (r.log.pageerror.length || r.log.csp) process.exitCode = 1;
