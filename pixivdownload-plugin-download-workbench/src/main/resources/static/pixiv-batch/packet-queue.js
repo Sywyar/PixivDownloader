@@ -14,6 +14,10 @@ window.PixivBatch.packets = (() => {
     let packets = [], queueRevision = 0, itemRevision = 0;
     let refreshQueue = false, refreshItems = false, urgentRefresh = false, reading, refreshFailed = false;
     let offPageActive = null;
+    // 作品列表的计数类别筛选（与视图七项计数同名），以及队列响应里的全局汇总。
+    let itemCategory = null, queueInfo = {pauseReason: null, attention: null, downloading: false, waiting: 0, candidateWorks: 0};
+    // 指针或焦点停在作品列表内时推迟重排，避免正要点击的行移走；用户翻页、筛选或切换下载包时立即应用。
+    let holdOrder = null, orderDeferred = false, forceOrder = false;
 
     function report(error) {
         if (error?.name === 'AbortError') return;
@@ -254,6 +258,9 @@ window.PixivBatch.packets = (() => {
         const candidates = window.PixivBatch.candidates;
         if (candidates) candidates.update(queue);
         packets = queue.packets;
+        queueInfo = {pauseReason: queue.pauseReason || null, attention: queue.attention || null,
+            downloading: !!queue.downloading, waiting: Number(queue.waiting) || 0,
+            candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0)};
         loaded = true;
         state.isPaused = queue.paused;
         state.isRunning = candidates ? !!queue.downloading : !queue.paused;
@@ -272,7 +279,8 @@ window.PixivBatch.packets = (() => {
         const id = selected;
         let page = {items: [], total: 0};
         if (id) {
-            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true', 'GET', undefined, undefined, signal); }
+            const filter = itemCategory ? '&category=' + encodeURIComponent(itemCategory) : '';
+            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true' + filter, 'GET', undefined, undefined, signal); }
             catch (error) {
                 if (id !== selected || revision !== itemRevision) return;
                 if (error.code !== 'batch.not-found') throw error;
@@ -306,7 +314,15 @@ window.PixivBatch.packets = (() => {
         }
         const next = pageItems(page, true).map(readRow);
         offPageActive = page.offPageActiveWork ? readRow(page.offPageActiveWork) : null;
-        const reordered = next.length !== state.queue.length || next.some((row, i) => row !== state.queue[i]);
+        let reordered = next.length !== state.queue.length || next.some((row, i) => row !== state.queue[i]);
+        if (reordered && !forceOrder && state.queue.length && holdOrder?.()) {
+            // 已显示的行继续原位更新；新顺序等用户离开列表后重新读取。
+            orderDeferred = true;
+            reordered = false;
+        } else {
+            forceOrder = false;
+            orderDeferred = false;
+        }
         if (reordered) state.queue = next;
         syncMedia();
         if (reordered) {
@@ -314,10 +330,8 @@ window.PixivBatch.packets = (() => {
             syncAllResultsQueueState();
         }
         dirty.forEach(row => renderQueue(row, true));
-        if (reordered || dirty.length || previousFront !== offPageActive) {
-            updateStats();
-            if (!reordered && previousFront !== offPageActive) refreshCurrentCard(offPageActive);
-        }
+        // 计数与状态行（含页外的队首标题）随状态、顺序或队首变化刷新。
+        if (reordered || dirty.length || previousFront !== offPageActive) updateStats();
         renderPanel();
     }
     function pageItems(page, finishedLast = false) {
@@ -408,10 +422,6 @@ window.PixivBatch.packets = (() => {
             else if (action === 'queue/submit') {
                 const {candidates} = await request('?offset=0&limit=1');
                 await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
-            } else if (action === 'queue/clear-submitted') {
-                const {cleared} = await request('/' + action, 'POST');
-                setDockStatus({key: cleared ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: cleared}},
-                    cleared ? 'success' : 'info');
             } else if (action === 'queue/clear-candidates') {
                 await clearCandidates();
             } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
@@ -419,6 +429,8 @@ window.PixivBatch.packets = (() => {
             else if (action === 'credentials') await request('/' + id + '/credentials', 'PUT',
                 {expectedRun: selectedPacket().run}, pixivHeader());
             else await request('/' + id + '/' + action, 'POST');
+            // 用户对作品行的操作（移除、重试等）要立即反映到列表顺序上。
+            if (row) forceOrder = true;
             changed(true, true);
             return true;
         } catch (error) { report(error); return false; }
@@ -431,6 +443,8 @@ window.PixivBatch.packets = (() => {
         if (id === selected || !packets.some(packet => packet.id === id)) return false;
         selected = id;
         offPageActive = null;
+        itemCategory = null;
+        forceOrder = true;
         itemRevision++;
         itemOffset = 0;
         releaseMedia();
@@ -446,10 +460,25 @@ window.PixivBatch.packets = (() => {
             itemRevision++;
             itemOffset = Math.max(0, itemOffset + amount * itemLimit);
         }
+        forceOrder = true;
         changed(scope === 'packet', true, true);
+    }
+    // 再次选择同一类别即取消筛选；类别名与视图计数字段一致。
+    function filter(category) {
+        itemCategory = category && category !== itemCategory ? category : null;
+        itemRevision++;
+        itemOffset = 0;
+        forceOrder = true;
+        changed(false, true, true);
+        renderPanel();
+    }
+    function setOrderHold(hold) { holdOrder = hold; }
+    function releaseOrder() {
+        if (orderDeferred) changed(false, true, true);
     }
     function renderPanel() {
         view?.({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
+            filter: itemCategory, queue: queueInfo,
             packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal},
             itemPage: {offset: itemOffset, limit: itemLimit, total: itemTotal}});
     }
@@ -483,7 +512,7 @@ window.PixivBatch.packets = (() => {
         pageReads = null;
         clearTimeout(timer);
         timer = reading = null;
-        refreshQueue = refreshItems = urgentRefresh = refreshFailed = false;
+        refreshQueue = refreshItems = urgentRefresh = refreshFailed = orderDeferred = false;
         queueRevision++; itemRevision++;
     }
     async function clearCandidates() {
@@ -509,7 +538,7 @@ window.PixivBatch.packets = (() => {
             changed(true, true, true);
             return receipt;
         }
-        const previous = replace ? await listPacketIds() : [];
+        const previous = replace ? await listPackets() : [];
         const receipt = await request('', 'POST', {name: Array.from(String(name)).slice(0, 100).join(''), sourceType: snapshot.sourceType,
             activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id.trim()) throw new Error(bt('packet.missing-receipt'));
@@ -564,40 +593,53 @@ window.PixivBatch.packets = (() => {
     }
     window.addEventListener('pagehide', close);
     window.addEventListener('pageshow', event => { if (event.persisted) open(); });
-    async function listPacketIds() {
-        const ids = [];
+    async function listPackets() {
+        const listed = [];
         for (let offset = 0; ; offset += 200) {
             const page = await request('?offset=' + offset + '&limit=200');
-            ids.push(...page.packets.map(p => p.id));
-            if (offset + 200 >= page.total) return ids;
+            listed.push(...page.packets);
+            if (offset + 200 >= page.total) return listed;
         }
     }
-    async function removePackets(ids, owner) {
-        for (const id of ids) {
+    const RUNNABLE = ['QUEUED', 'RUNNING', 'PAUSING', 'RETRY_LATER'];
+    const STOPPING = ['RUNNING', 'CANCELLING', 'PAUSING'];
+    // 先取消所有可能开始或正在下载的包，避免逐个删除期间队列派发下一个包；等它们停止后逐个删除记录。
+    async function removePackets(listed, owner) {
+        const stopping = [];
+        for (const packet of listed) {
             current(owner);
-            let p = await request('/' + id);
-            if (['QUEUED', 'RUNNING', 'PAUSING'].includes(p.state)) p = await request('/' + id + '/cancel', 'POST');
-            while (['RUNNING','CANCELLING','PAUSING'].includes(p.state)) {
+            stopping.push({id: packet.id, view: RUNNABLE.includes(packet.state)
+                ? await request('/' + packet.id + '/cancel', 'POST') || await request('/' + packet.id) : packet});
+        }
+        let removed = 0;
+        for (const {id, view} of stopping) {
+            let p = view;
+            while (p && STOPPING.includes(p.state)) {
                 await new Promise(resolve => setTimeout(resolve, 250));
                 current(owner);
                 p = await request('/' + id);
             }
+            current(owner);
             await request('/' + id, 'DELETE');
+            removed++;
         }
         changed(true, true);
+        return removed;
     }
     async function clear() {
         try {
             const owner = session();
-            await removePackets(await listPacketIds(), owner);
+            const removed = await removePackets(await listPackets(), owner);
+            (typeof setDockStatus === 'function' ? setDockStatus : setStatus)(
+                {key: removed ? 'packet.cleared-all' : 'packet.none-to-clear', args: {count: removed}}, removed ? 'success' : 'info');
             return true;
-        } catch (error) { report(error); return false; }
+        } catch (error) { report(error); changed(true, true); return false; }
     }
     function settingsChanged(concurrency, intervalMs) {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
     return {open, close, request, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
-        selectedPacket, offPageCurrent, setView, select, page};
+        selectedPacket, offPageCurrent, setView, select, page, filter, setOrderHold, releaseOrder};
 })();
 
 function addItemsToQueue(ids, metadata, source, username, authorId, authorName, onAccepted) {

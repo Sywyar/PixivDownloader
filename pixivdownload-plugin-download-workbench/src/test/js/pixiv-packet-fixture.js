@@ -25,7 +25,7 @@ async function packetPage(page = 'pixiv-batch-alt.html') {
         renderQuickIllustGrid() {}, pixivQuickInnerCard() {}, renderPixivSearchResults() {}, parseUserIdInput() {}, getUserMeta() {}, getCookie: () => '',
         pixivHeader: () => ({}), syncSettings() {}, getImageDelayMs: () => 12, getIntervalMs: () => 97,
         getSearchFiltersFromUI: () => ({}), bt: key => key, setStatus: msg => messages.push(msg),
-        renderQueue() {}, updateStats() {}, updateButtonsState() {}, refreshCurrentCard() {}, syncAllResultsQueueState() {},
+        renderQueue() {}, updateStats() {}, updateButtonsState() {}, syncAllResultsQueueState() {},
         startSpeedMeter() {}, stopSpeedMeter() {}, accumulateDownloadSpeed() {},
         EventSource: class {
             constructor(url) { this.url = url; this.listeners = {}; streams.push(this); }

@@ -132,6 +132,8 @@ class MiniElement extends MiniEventTarget {
     set rows(value) { this.setAttribute('rows', value); }
     get textContent() { return this._textContent; }
     set textContent(value) { this._textContent = value == null ? '' : String(value); }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children.at(-1) || null; }
     get nextSibling() {
         if (!this.parentNode) return null;
         const index = this.parentNode.children.indexOf(this);

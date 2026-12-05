@@ -176,8 +176,9 @@ test('普通队列保留操作，计划行禁止触发普通队列的取消和�
     const item = {id: '42', kind: 'image', status: 'pending', rawStatus: 'pending', title: 'Work', packetId: 'p'};
     assert.equal(actions(h.c.queueItemRow(item)), 'pause,cancel');
     assert.equal(h.c.queueItemRow(item, {readOnly: true}).querySelectorAll('button').length, 0);
+    // 已开始的作品只能取消；暂停只对尚未开始的作品提供。
     Object.assign(item, {status: 'downloading', rawStatus: 'running'});
-    assert.equal(actions(h.c.queueItemRow(item)), 'pause,cancel');
+    assert.equal(actions(h.c.queueItemRow(item)), 'cancel');
     assert.equal(h.c.queueItemRow(item, {readOnly: true}).querySelectorAll('button').length, 0);
 });
 

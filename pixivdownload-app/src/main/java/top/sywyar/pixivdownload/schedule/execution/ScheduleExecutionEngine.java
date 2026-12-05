@@ -325,6 +325,9 @@ public final class ScheduleExecutionEngine {
             ScheduledCancellation leaseCancellation = execution.cancellation();
             ScheduledCancellation cancellation = () -> !database.available() || leaseCancellation.isCancellationRequested()
                     || runState.isCancelRequested(task.id());
+            // 排空只停止发现与派发新作品；已开始的作品仍按 cancellation 判断是否中断。
+            ScheduledCancellation intake = () -> cancellation.isCancellationRequested()
+                    || runState.isStopRequested(task.id());
             cancellation.throwIfCancellationRequested();
             int runParallelism = workConcurrencyLimiter.parallelism(plan.maxInFlight());
             Map<String, Integer> workConcurrencyLimits = resolveWorkConcurrencyLimits(
@@ -360,7 +363,7 @@ public final class ScheduleExecutionEngine {
                     AtomicReference<ScheduleWorkCoordinator> coordinatorRef = new AtomicReference<>();
                     ScheduleRunQueue.Run queue = runQueue.begin(task.id());
                     ScheduleWorkCoordinator coordinator = new ScheduleWorkCoordinator(
-                            task.id(), definition, route, cancellation, credential,
+                            task.id(), definition, route, cancellation, intake, credential,
                             store, persistenceCodec, objectMapper,
                             execution.workExecutors(),
                             execution.workExecutorOwners(),
@@ -423,11 +426,11 @@ public final class ScheduleExecutionEngine {
 
                                 @Override
                                 public ScheduledCancellation cancellation() {
-                                    return cancellation;
+                                    return intake;
                                 }
                             };
                             try {
-                                discovery = credential.call(cancellation::isCancellationRequested, () -> sourceExecutor.discover(context));
+                                discovery = credential.call(intake::isCancellationRequested, () -> sourceExecutor.discover(context));
                             } catch (ScheduledExecutionException failure) {
                                 throw safePluginException(
                                         failure, "schedule.execution.invalid-failure-code",

@@ -1,10 +1,10 @@
 'use strict';
 /* ============================================================
-   alt-queue-vue — 下载坞「统计 / 当前下载 / 队列列表」与计划任务「本轮队列详情」
+   alt-queue-vue — 下载坞「统计 / 作品列表」与计划任务「本轮队列详情」
    的 Vue reactive 岛。
 
    主路径：PixivVue.ensure() 懒加载核心 Vue 运行时。下载坞一个共享 reactive
-   store + 三个挂载点（.ab-dock-stats / #abCurrentCard / #abQueueList）；
+   store + 两个挂载点（.ab-dock-stats / #abQueueList；当前作品改由详情状态行说明）；
    计划任务本轮队列详情每个展开任务一个 store + 一个挂载点（#abScheduleQueue-<id>）。
    进度扇出只改 store，Vue 按 :key 与绑定仅 patch 变化的行 / 字段，替代每个
    进度事件整块 innerHTML 重建造成的卡顿。命令式渲染（alt-queue.js /
@@ -15,8 +15,8 @@
    约定（同「Vue 运行时与槽位挂载约定」）：
    - 组件直接使用 Vue.h 渲染，遵守 script-src self，不在浏览器编译字符串模板。
    - 模型只存 raw 字段，文案渲染期经 bt() 派生；语言切换刷新原有实例。
-   - 结构逐字镜像命令式 renderDock / renderCurrent / queueItemRow /
-     renderScheduleQueue 的 id / class / data-* 契约，两条路径视觉与行为一致。
+   - 结构逐字镜像命令式 renderDock / queueItemRow / renderScheduleQueue 的
+     id / class / data-* 契约，两条路径视觉与行为一致。
    ============================================================ */
 
 /* —— 高频更新合批：同一帧内多次 store 同步合并为一次（同 key 去重，与 batch-queue-vue 同语义） —— */
@@ -98,13 +98,11 @@ function aqvRowKey(item) {
 
 function aqvBuildStore() {
     return aqvVue.reactive({
-        stats: {pending: 0, success: 0, failed: 0, active: 0, skipped: 0},
+        stats: {pending: 0, success: 0, failed: 0, active: 0, skipped: 0, cancelled: 0, paused: 0},
+        filter: null,       // 作品列表当前的计数类别筛选；统计项按此标记选中。
         speed: {value: '0', unit: 'B/s'},
-        paused: false,      // 暂停标志镜像（当前卡响应式派生用；暂停 / 恢复时由渲染门面同步）
-        offPageCurrent: null,
         rows: new Map(),    // 复合键 → 行快照；行组件按键订阅，进度变化与完成项沉底都不重建其它行。
-        rowKeys: [],        // 队列顺序；仅结构变化或完整同步时替换，不保留另一份作品内容。
-        statusRevision: 0   // 结构或任一行状态变化时递增；当前卡据此重新寻找队首。
+        rowKeys: []         // 队列顺序；仅结构变化或完整同步时替换，不保留另一份作品内容。
     });
 }
 
@@ -140,7 +138,6 @@ function aqvExtras(q) {
 }
 
 function aqvRowModel(q, interactive) {
-    const percent = q.totalImages > 0 ? pct(q) : 0;
     return {
         key: aqvRowKey(q),
         queueId: String(q.id),
@@ -148,62 +145,54 @@ function aqvRowModel(q, interactive) {
         state: queueRowState(q),
         title: queueItemDisplayTitle(q),
         url: queueItemCanonicalUrl(q),
-        // 可用操作随所属下载包空闲状态变化；视图在该状态变化时完整同步各行。
+        // 可用操作随所属下载包状态变化；视图在该状态变化时完整同步各行。
         actions: interactive ? queueRowActions(q).map(entry => ({...entry, label: aqvT(entry.key, entry.fallback)})) : [],
         idText: queueItemIdText(q),
-        message: queueItemMessage(q),
-        progress: !progressSlotsFor(q).length && q.totalImages > 0 ? {
-            label: q.totalImages > 0 ? aqvT('status.image-progress', '{downloaded} / {total} 张',
-                {downloaded: q.downloadedCount || 0, total: q.totalImages}) : aqvT('queue.progress.inactive', null),
-            text: q.totalImages > 0 ? percent + '%' : '',
-            value: q.totalImages > 0 ? percent : undefined,
-            cls: 'is-' + q.status,
-            width: percent + '%'
-        } : null,
+        view: queueRowView(q)
     };
 }
 
-/* —— 三个挂载点的组件：结构逐字镜像命令式 renderDock 统计卡 / renderCurrent / queueItemRow —— */
+// 与命令式 queueRowTrack 同口径：无数值时运行中显示忙碌态，其余显示空轨道。
+function aqvTrack(track) {
+    const h = aqvVue.h;
+    const percent = queueTrackPercent(track.value);
+    return h('div', {key: track.key, class: 'ab-queue-track ab-queue-track--' + track.key, role: 'progressbar',
+        'aria-label': [track.label, track.text].filter(Boolean).join(' · '), 'aria-valuemin': '0', 'aria-valuemax': '100',
+        'aria-valuenow': percent == null ? undefined : String(percent), 'aria-busy': String(percent == null && track.active)}, [
+        h('div', {class: ['ab-mini-prog-fill', track.cls, {'is-indeterminate': percent == null && track.active,
+            'is-inactive': percent == null && !track.active}],
+        style: {transform: percent == null && track.active ? undefined : 'translateX(' + ((percent || 0) - 100) + '%)'}})
+    ]);
+}
+
+/* —— 两个挂载点的组件：结构逐字镜像命令式 renderDock 统计卡 / queueItemRow —— */
 function aqvStatsComponent() {
     return {
         render() {
             const h = aqvVue.h;
             // 完整列表同步也用于语言刷新，即使统计数字未变也要重译标签。
             void aqvStore.rowKeys;
-            const card = (id, cls, icon, value, label, labelId) => h('div', {key: id, class: 'ab-stat stat-card ' + cls}, [
+            const content = (id, icon, value, label, labelId) => [
                 h('span', {class: 'ab-icon ab-stat-icon', 'aria-hidden': 'true', innerHTML: aqvIcon(icon)}),
                 h('strong', {class: 'ab-stat-value', id}, value),
                 h('span', {class: 'ab-stat-label', id: labelId}, label)
-            ]);
-            return DOCK_STAT_CARDS.map(([id, tone, icon, label, fallback]) =>
-                card(id, 'ab-stat--' + tone, icon, aqvStore.stats[tone], aqvT(label, fallback)))
-                .concat(card('abStatSpeed', 'ab-stat--speed', 'gauge', aqvStore.speed.value, aqvStore.speed.unit, 'abStatSpeedUnit'));
+            ];
+            const filter = aqvStore.filter;
+            // 统计项即筛选按钮：与命令式 statCard 同口径，零计数且未选中时禁用。
+            return DOCK_STAT_CARDS.map(([id, key, category, icon, label, fallback]) => {
+                const count = aqvStore.stats[key];
+                const pressed = filter === category;
+                return h('button', {key: id, type: 'button', class: 'ab-stat stat-card ab-stat--' + key,
+                    'data-category': category, 'aria-pressed': String(pressed), disabled: !pressed && !(count > 0),
+                    onClick: () => window.PixivBatch.packets.filter(category)},
+                content(id, icon, count, aqvT(label, fallback)));
+            }).concat(h('div', {key: 'abStatSpeed', class: 'ab-stat stat-card ab-stat--speed'},
+                content('abStatSpeed', 'gauge', aqvStore.speed.value, aqvStore.speed.unit, 'abStatSpeedUnit')));
         }
     };
 }
 
-// 队首与剩余计数只依赖状态修订号与暂停标志，遍历原始快照不建立逐行依赖，纯数值进度不触发重算；
-// 渲染时再按队首复合键订阅该行，队首自身的嵌套进度仍立即呈现。
-function aqvCurrentComponent() {
-    return {
-        setup() {
-            const summary = aqvVue.computed(() => {
-                void aqvStore.statusRevision;
-                return currentCardSummary(aqvVue.toRaw(aqvStore.rowKeys), aqvVue.toRaw(aqvStore.rows), aqvStore.paused);
-            });
-            return {summary};
-        },
-        render() {
-            const summary = this.summary;
-            // 完整同步也承接语言刷新，空队列仍需更新当前卡文案。
-            const front = aqvStore.offPageCurrent || aqvStore.rows.get(summary.key) || null;
-            const remaining = front && window.PixivBatch?.packets?.selectedPacket?.()
-                ? packetRemainingLine(front, aqvStore.stats.active, aqvStore.stats.pending) : summary.remaining;
-            return aqvRenderCurrent(front, remaining);
-        }
-    };
-}
-
+// 计划任务详情的当前作品卡（下载坞已改为固定状态行，不再挂载当前卡）。
 function aqvRenderCurrent(front, remaining) {
     const h = aqvVue.h;
     const model = currentCardModel(front);
@@ -250,7 +239,7 @@ function aqvRenderRow(item, vm) {
         h('div', {class: 'ab-queue-title'}, [
             h('span', {class: 'ab-icon ab-queue-state', 'aria-hidden': 'true', 'data-tone': r.state.tone,
                 innerHTML: aqvIcon(r.state.icon)}),
-            h('span', {class: 'ab-queue-name'}, r.title),
+            h('span', {class: 'ab-queue-name', title: r.title}, r.title),
             h('span', {class: 'ab-queue-actions'}, r.actions.map(entry => h('button', {
                 key: entry.action, type: 'button', class: 'ab-iconbtn ab-iconbtn--xs button', 'data-action': entry.action,
                 title: entry.label, 'aria-label': entry.label,
@@ -260,18 +249,18 @@ function aqvRenderRow(item, vm) {
                 onClick: event => event.stopPropagation()}, [icon('external')])))
         ]),
         h('div', {class: 'ab-queue-meta'}, [
-            h('span', {class: 'ab-queue-status', 'data-status': r.status}, r.message),
-            h('span', {class: 'ab-queue-id'}, r.idText),
-            aqvTags(item)
+            h('span', {key: 'status', class: 'ab-queue-status', 'data-status': r.status}, r.view.message),
+            ...r.view.notes.map(note => h('span', {key: 'note-' + note.key,
+                class: ['ab-queue-note', note.tone ? 'ab-queue-note--' + note.tone : '']}, [
+                note.badge ? h('span', {class: ['ab-mini-badge', {'ab-mini-badge--ai': note.ai}]}, note.badge) : null,
+                (note.badge ? ' ' : '') + note.text
+            ])),
+            r.idText ? h('span', {key: 'id', class: 'ab-queue-id'}, r.idText) : null,
+            h('div', {key: 'tags', class: 'ab-queue-tags'}, queueItemTags(item).map(tag =>
+                h('span', {key: tag.key, class: ['ab-queue-tag', tag.cls]}, tag.text))),
+            h('span', {key: 'percent', class: 'ab-queue-percent'}, r.view.percent)
         ]),
-        r.progress ? h('div', {class: 'ab-mini-prog'}, [
-            h('div', {class: 'ab-mini-prog-label'}, [h('span', r.progress.label), h('span', r.progress.text)]),
-            h('div', {class: 'ab-mini-prog-bar progressbar', role: 'progressbar', 'aria-label': r.title,
-                'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': r.progress.value}, [
-                h('span', {class: ['ab-mini-prog-fill', r.progress.cls], style: {transform: 'translate3d(' + (Number.parseFloat(r.progress.width) - 100) + '%, 0, 0)'}})
-            ])
-        ]) : null,
-        aqvExtras(item)
+        h('div', {class: 'ab-queue-tracks'}, r.view.tracks.map(aqvTrack))
     ]);
 }
 
@@ -310,14 +299,11 @@ function aqvListComponent() {
 }
 
 /* —— 挂载 / 卸载 / 重挂（renderDock 重建挂载点后旧宿主失效，探测并重挂） —— */
-let aqvCurrentApp = null;   // 当前卡专属挂载（供 isCurrentActive 判定；与统计 / 列表的岛级激活相互独立）
-
 function aqvMountOne(el, comp, kind) {
     return aqvHelper().mountOn(el, comp).then(h => {
         if (h && h.app) {
             const entry = {el, app: h.app, kind};
             aqvApps.push(entry);
-            if (kind === 'current') aqvCurrentApp = entry;
         }
         return h;
     });
@@ -328,21 +314,14 @@ function aqvTeardown() {
     aqvApps.splice(0).forEach(entry => {
         try { entry.app.unmount(); } catch (e) { /* 卸载失败忽略 */ }
     });
-    aqvCurrentApp = null;
     aqvActive = false;
 }
 
-// 经既有门面（updateStats / renderQueue / renderCurrent）回灌当前 state——与命令式同一口径填充。
+// 经既有门面（updateStats / renderQueue）回灌当前 state——与命令式同一口径填充。
 function aqvRefreshFromState() {
     try {
         if (typeof updateStats === 'function') updateStats();
         if (typeof renderQueue === 'function') renderQueue();
-        if (typeof renderCurrent === 'function') {
-            const cur = (typeof state !== 'undefined' && state.currentItemId != null)
-                ? (state.queue || []).find(q => String(q.id) === String(state.currentItemId)) || null
-                : null;
-            renderCurrent(cur);
-        }
         if (typeof dockState !== 'undefined' && dockState && dockState.speed) {
             aqvSyncSpeed(dockState.speed.value, dockState.speed.unit);
         }
@@ -371,10 +350,8 @@ function aqvEnsure() {
         if (!aqvStore) aqvStore = aqvBuildStore();
         const pending = [];
         const statsEl = body.querySelector('.ab-dock-stats');
-        const currentEl = body.querySelector('#abCurrentCard');
         const listEl = body.querySelector('#abQueueList');
         if (statsEl) pending.push(aqvMountOne(statsEl, aqvStatsComponent(), 'stats'));
-        if (currentEl) pending.push(aqvMountOne(currentEl, aqvCurrentComponent(), 'current'));
         if (listEl) pending.push(aqvMountOne(listEl, aqvListComponent(), 'list'));
         return Promise.all(pending).then(() => {
             aqvActive = aqvApps.length > 0;
@@ -394,18 +371,14 @@ function aqvIsActive(kind) {
         && (!kind || aqvApps.some(entry => entry.kind === kind));
 }
 
-// 当前卡是否仍由 Vue 接管（专属判定）：当前卡挂载失败时即使统计 / 列表岛激活，渲染门面也走命令式当前卡。
-function aqvIsCurrentActive() {
-    return !!(aqvCurrentApp && document.contains(aqvCurrentApp.el));
-}
-
 /* —— 同步入口（由 alt-queue.js 既有门面在 Vue 激活时调用） —— */
 function aqvSyncStats(counts) {
     aqvSchedule('stats', () => {
         if (!aqvStore || !counts) return;
-        ['pending', 'success', 'failed', 'active', 'skipped'].forEach(key => {
+        DOCK_STAT_KEYS.forEach(key => {
             aqvStore.stats[key] = Number(counts[key]) || 0;
         });
+        aqvStore.filter = counts.filter || null;
     });
 }
 
@@ -415,25 +388,11 @@ function aqvSyncSpeed(value, unit) {
     });
 }
 
-function aqvSyncPaused(paused) {
-    aqvSchedule('paused', () => {
-        if (aqvStore) aqvStore.paused = !!paused;
-    });
-}
-
 function aqvSyncListJob() {
     aqvRows.sync(typeof state === 'undefined' ? null : state.queue || [], aqvStore);
 }
 
 function aqvSyncList(changedItem, structureOnly = false) {
-    const front = window.PixivBatch?.packets?.offPageCurrent?.();
-    if (!changedItem || changedItem === front || (aqvStore?.offPageCurrent && !front)) {
-        aqvSchedule('offPageCurrent', () => {
-            const row = window.PixivBatch?.packets?.offPageCurrent?.();
-            if (aqvStore) aqvStore.offPageCurrent = row ? queueProgressSnapshot(row) : null;
-        });
-    }
-    if (changedItem && changedItem === front) return;
     if (structureOnly) aqvRows.markStructure();
     else aqvRows.mark(changedItem);
     aqvSchedule('list', aqvSyncListJob);
@@ -578,10 +537,8 @@ function aqvUnmountScheduleQueue(id) {
 window.PixivBatchAlt.queueVue = Object.assign(window.PixivBatchAlt.queueVue || {}, {
     ensure: aqvEnsure,
     isActive: aqvIsActive,
-    isCurrentActive: aqvIsCurrentActive,
     syncStats: aqvSyncStats,
     syncSpeed: aqvSyncSpeed,
-    syncPaused: aqvSyncPaused,
     syncList: aqvSyncList,
     syncOrder: aqvSyncOrder,
     // 计划任务本轮队列详情
@@ -595,7 +552,6 @@ window.PixivBatchAlt.queueVue = Object.assign(window.PixivBatchAlt.queueVue || {
     __test: {
         dockStore: function () { return aqvStore; },
         statsComponent: aqvStatsComponent,
-        currentComponent: aqvCurrentComponent,
         listComponent: aqvListComponent,
         schedEntry: function (id) { return aqvSchedEntries.get(Number(id)); },
         schedComponent: aqvSchedComponent,
@@ -606,7 +562,6 @@ window.PixivBatchAlt.queueVue = Object.assign(window.PixivBatchAlt.queueVue || {
             aqvApps.splice(0).forEach(entry => {
                 try { entry.app.unmount(); } catch (e) { /* 忽略 */ }
             });
-            aqvCurrentApp = null;
             aqvStore = null;
             aqvActive = false;
             aqvMounting = false;

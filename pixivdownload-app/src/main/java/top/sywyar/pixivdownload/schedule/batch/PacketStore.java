@@ -184,40 +184,60 @@ public class PacketStore {
                         eq(SELECTION, "work_id", key.id())))) > 0;
     }
 
-    private static Query undiscovered(UUID packet, Map<String, Expression> columns, List<Expression> group,
+    private static Query undiscovered(UUID packet, Expression filter, Map<String, Expression> columns, List<Expression> group,
                                       List<Query.Order> order, int limit, int offset) {
         var identity = List.of("packet_id", "work_type", "work_id").stream()
                 .map(field -> call(EQUAL, column(SELECTION, field), column(ITEMS, field))).toArray(Expression[]::new);
         var status = column(SELECTION, "initial_status");
         var where = call(AND, eq(SELECTION, "packet_id", packet.toString()), call(IS_NULL, column(ITEMS, "work_id")),
                 call(OR, call(IS_NULL, status), call(NOT_EQUAL, status, value("removed"))));
+        if (filter != null) where = call(AND, where, filter);
         return new Query(new Query.Table(SELECTION), List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS),
                 call(AND, identity))), columns, where, group, null, order, false, limit, offset);
     }
 
-    record UndiscoveredCounts(int total, long pending, long cancelled) {
-        static final UndiscoveredCounts EMPTY = new UndiscoveredCounts(0, 0, 0);
+    record UndiscoveredCounts(int total, long pending, long held, long cancelled) {
+        static final UndiscoveredCounts EMPTY = new UndiscoveredCounts(0, 0, 0, 0);
+
+        long count(ManualBatchService.WorkCategory category) {
+            return switch (category) {
+                case PENDING -> pending;
+                case PAUSED -> held;
+                case CANCELLED -> cancelled;
+                default -> 0;
+            };
+        }
     }
 
     UndiscoveredCounts undiscoveredCounts(UUID packet) {
         var status = column(SELECTION, "initial_status");
-        var rows = database.read(s -> s.query(undiscovered(packet, Map.of("status", status, "count", call(COUNT)),
+        var rows = database.read(s -> s.query(undiscovered(packet, null, Map.of("status", status, "count", call(COUNT)),
                 List.of(status), List.of(), 4, 0)));
         int total = 0;
-        long pending = 0, cancelled = 0;
+        long pending = 0, held = 0, cancelled = 0;
         for (var row : rows) {
             int count = Math.toIntExact((Long) row.get("count"));
             total += count;
             if (row.get("status") == null) pending = count;
+            if ("held".equals(row.get("status"))) held = count;
             if ("cancelled".equals(row.get("status"))) cancelled = count;
         }
-        return new UndiscoveredCounts(total, pending, cancelled);
+        return new UndiscoveredCounts(total, pending, held, cancelled);
     }
 
     List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit) {
+        return undiscoveredWorks(packet, offset, limit, null);
+    }
+
+    List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit,
+                                                                ManualBatchService.WorkCategory category) {
+        if (category != null && category.selectionStatus == null) return List.of();
         var type = column(SELECTION, "work_type");
         var id = column(SELECTION, "work_id");
-        var query = undiscovered(packet, Map.of("type", type, "id", id, "status", column(SELECTION, "initial_status")),
+        var initial = column(SELECTION, "initial_status");
+        Expression filter = category == null ? null : ScheduleRunQueue.STATUS_PENDING.equals(category.selectionStatus)
+                ? call(IS_NULL, initial) : call(EQUAL, initial, value(category.selectionStatus));
+        var query = undiscovered(packet, filter, Map.of("type", type, "id", id, "status", initial),
                 List.of(), List.of(new Query.Order(type, false, false), new Query.Order(id, false, false)), limit, offset);
         return database.read(s -> s.query(query).stream().map(row -> new ManualBatchService.UndiscoveredWork(
                 new ScheduledWorkKey((String) row.get("type"), (String) row.get("id")),
@@ -242,8 +262,12 @@ public class PacketStore {
     }
 
     void save(Header header) {
-        database.transaction(s -> s.update(PACKETS, Map.of("state_json", value(json.writeValueAsString(header))),
-                eq(PACKETS, "packet_id", header.id().toString())));
+        database.transaction(s -> {
+            s.update(PACKETS, Map.of("state_json", value(json.writeValueAsString(header))),
+                    eq(PACKETS, "packet_id", header.id().toString()));
+            if (header.state() == ManualBatchService.State.CANCELLED) cancelRemaining(s, header.id());
+            return null;
+        });
     }
 
     List<Entry> headers() {
@@ -369,11 +393,17 @@ public class PacketStore {
                 .findFirst().map(this::item).orElse(null));
     }
 
-    List<ScheduleRunQueue.Item> items(UUID id, int offset, int limit, boolean finishedLast) {
+    List<ScheduleRunQueue.Item> items(UUID id, int offset, int limit, boolean finishedLast, ManualBatchService.WorkCategory category) {
         var ordinal = new Query.Order(column(ITEMS, "ordinal"), false, false);
         var status = column(ITEMS, "status");
-        var page = new Query(ITEMS, Map.of("item_json", column(ITEMS, "item_json"), "status", status),
-                call(AND, eq(ITEMS, "packet_id", id.toString()), call(NOT_EQUAL, status, value("removed"))), List.of(),
+        var where = call(AND, eq(ITEMS, "packet_id", id.toString()), call(NOT_EQUAL, status, value("removed")));
+        if (category != null) {
+            var statuses = new java.util.ArrayList<Expression>();
+            statuses.add(status);
+            category.statuses.stream().sorted().forEach(name -> statuses.add(value(name)));
+            where = call(AND, where, call(IN, statuses.toArray(Expression[]::new)));
+        }
+        var page = new Query(ITEMS, Map.of("item_json", column(ITEMS, "item_json"), "status", status), where, List.of(),
                 finishedLast ? List.of(new Query.Order(finished(), false, false), ordinal) : List.of(ordinal), limit, offset);
         return database.read(s -> s.query(page).stream().map(this::item).toList());
     }
@@ -391,6 +421,19 @@ public class PacketStore {
             s.update(ITEMS, Map.of("status", value("held")), eq(ITEMS, "status", "pausing"));
             return s.update(ITEMS, Map.of("status", value("cancelled")), eq(ITEMS, "status", "cancelling"));
         });
+    }
+
+    /** 取消下载包：未得到结果的作品和尚未发现的选择都记为已取消。 */
+    private static void cancelRemaining(DatabaseSession session, UUID id) throws java.sql.SQLException {
+        var remaining = BatchWorkLedger.REMAINING.stream().sorted().map(status -> (Expression) value(status)).toList();
+        var statuses = new java.util.ArrayList<Expression>();
+        statuses.add(column(ITEMS, "status"));
+        statuses.addAll(remaining);
+        var initial = column(SELECTION, "initial_status");
+        session.update(ITEMS, Map.of("status", value(ScheduleRunQueue.STATUS_CANCELLED)),
+                call(AND, eq(ITEMS, "packet_id", id.toString()), call(IN, statuses.toArray(Expression[]::new))));
+        session.update(SELECTION, Map.of("initial_status", value(ScheduleRunQueue.STATUS_CANCELLED)),
+                call(AND, eq(SELECTION, "packet_id", id.toString()), call(OR, call(IS_NULL, initial), call(EQUAL, initial, value("held")))));
     }
 
     Map<String, Long> counts(UUID id) {

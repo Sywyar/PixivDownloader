@@ -129,6 +129,10 @@ test('引导跟踪示例包的回执和服务端状态，独立于当前选中�
     };
     const signal = new AbortController().signal;
     assert.equal((await guide.readExampleProgress(signal)).status, 'downloading');
+    packet = {id: 'sample', state: 'COMPLETED', completed: 0, skipped: 0, cancelled: 1};
+    assert.equal((await guide.readExampleProgress(signal)).status, 'cancelled');
+    packet = {id: 'sample', state: 'RUNNING'};
+    assert.equal((await guide.readExampleProgress(signal)).status, 'downloading');
     assert.equal(guide.retryExample(), false);
     packet = {id: 'sample', state: 'SUSPENDED', code: 'credential-required'};
     assert.equal((await guide.readExampleProgress(signal)).message, 'credential-required');

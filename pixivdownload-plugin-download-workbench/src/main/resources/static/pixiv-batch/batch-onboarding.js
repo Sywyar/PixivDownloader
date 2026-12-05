@@ -27,7 +27,7 @@ window.PixivBatch.onboarding = {
         const terminal = {FAILED: 'failed', SUSPENDED: 'failed', RETRY_LATER: 'failed',
             CANCELLED: 'cancelled', CANCELLING: 'cancelled', PAUSED: 'paused', PAUSING: 'paused'};
         const status = packet.completed > 0 ? 'completed' : packet.skipped > 0 ? 'skipped'
-            : terminal[packet.state] || (packet.state === 'RUNNING' ? 'downloading'
+            : packet.cancelled > 0 ? 'cancelled' : terminal[packet.state] || (packet.state === 'RUNNING' ? 'downloading'
                 : packet.state === 'COMPLETED' ? 'skipped' : 'idle');
         return {status, running: state.isRunning, paused: state.isPaused, message: packetReason(packet).text};
     },

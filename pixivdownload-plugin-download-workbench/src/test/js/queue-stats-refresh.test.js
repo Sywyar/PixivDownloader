@@ -18,7 +18,7 @@ class Element extends MiniElement {
 function harness(vue) {
     const nodes = new Map();
     const add = id => { const node = new Element('span'); nodes.set(id, node); return node; };
-    const ids = ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped'];
+    const ids = ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped', 'abStatCancelled', 'abStatPaused'];
     ids.forEach(add);
     const syncs = [];
     const context = vm.createContext({console,
@@ -55,25 +55,28 @@ for (const vue of [false, true]) {
             h.context.updateStats();
             assert.equal(state.stats, originalStats);
             assert.equal(state.stats.extra, 'retained');
-            for (const key of ['success', 'failed', 'active', 'skipped']) assert.equal(state.stats[key], expected[key]);
-            if (vue) assert.deepEqual({...h.syncs.at(-1)}, expected);
+            for (const key of ['success', 'failed', 'active', 'skipped', 'cancelled', 'paused', 'pending'])
+                assert.equal(state.stats[key], expected[key]);
+            // 同步给 Vue 的只有七项计数与当前筛选，state.stats 上的其它字段不外泄。
+            if (vue) assert.deepEqual({...h.syncs.at(-1)}, {...expected, filter: null});
             else {
-                const keys = ['pending', 'success', 'failed', 'active', 'skipped'];
-                const ids = ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped'];
+                const keys = ['pending', 'success', 'failed', 'active', 'skipped', 'cancelled', 'paused'];
+                const ids = ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped', 'abStatCancelled', 'abStatPaused'];
                 ids.forEach((id, i) => assert.equal(String(h.nodes.get(id).textContent), String(expected[keys[i]])));
             }
             // 新版的角标、打包与重试随所选下载包刷新，见 alt-packets.test.js。
 
         };
-        check({pending: 3, success: 2, failed: 1, active: 2, skipped: 1});
+        const zero = {pending: 0, success: 0, failed: 0, active: 0, skipped: 0, cancelled: 0, paused: 0};
+        check({...zero, pending: 2, success: 2, failed: 1, active: 2, skipped: 1, paused: 1});
         state.queue = [{status: 'failed'}, {status: 'paused'}];
-        check({pending: 1, success: 0, failed: 1, active: 0, skipped: 0});
+        check({...zero, failed: 1, paused: 1});
         state.queue = [{status: 'cancelled', taskPhase: 'CANCELLED'}];
-        check({pending: 0, success: 0, failed: 0, active: 0, skipped: 0});
+        check({...zero, cancelled: 1});
         assert.equal(h.context.currentFrontItem(state.queue, false), null);
         assert.deepEqual({...h.context.currentRemainingCounts(state.queue, null)}, {downloading: 0, queued: 0});
         state.queue = [];
-        check({pending: 0, success: 0, failed: 0, active: 0, skipped: 0});
+        check(zero);
     });
 }
 test(`新版的 500 项统计刷新只读取一轮队列状态`, () => {
@@ -89,11 +92,12 @@ test(`新版的 500 项统计刷新只读取一轮队列状态`, () => {
 test(('alternate') + ' uses packet-wide counts for hidden pages and artwork exports', () => {
     const h = harness(true);
     h.context.state.queue = Array.from({length: 50}, () => ({status: 'pending', kind: 'illust'}));
-    const packet = {completed: 1, pending: 49, active: 1, failed: 0, skipped: 0, completedByType: {novel: 1}};
+    const packet = {completed: 1, pending: 47, active: 1, failed: 0, skipped: 0, cancelled: 1, paused: 1, completedByType: {novel: 1}};
     h.context.PixivBatch.packets = {selectedPacket: () => packet};
     h.context.updateStats();
     h.context.updateButtonsState();
-    assert.deepEqual({...h.syncs.at(-1)}, {success: 1, pending: 49, active: 1, failed: 0, skipped: 0});
+    assert.deepEqual({...h.syncs.at(-1)}, {success: 1, pending: 47, active: 1, failed: 0, skipped: 0, cancelled: 1, paused: 1,
+        filter: null});
     return;
     const pack = h.nodes.get('admin-pack-btn');
     assert.equal(pack.disabled, true);

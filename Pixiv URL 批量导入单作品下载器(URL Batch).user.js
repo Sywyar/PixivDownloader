@@ -531,7 +531,7 @@
             'common.action.collapse': 'Collapse',
             'common.action.remove': 'Remove from queue',
             'common.action.open-artwork': 'Open artwork page',
-            'common.stats.summary': 'Queue: {pending} | Success: {success} | Failed: {failed} | Active: {active} | Skipped: {skipped}',
+            'common.stats.summary': 'Queue: {pending} | Success: {success} | Failed: {failed} | Active: {active} | Skipped: {skipped} | Paused: {paused} | Cancelled: {cancelled}',
             'common.progress.downloaded': 'Downloaded: {count}/{total}',
             'common.progress.current': 'Downloaded {count} / {total}',
             'common.status.idle': 'Pending',
@@ -649,7 +649,7 @@
             'common.action.collapse': '收起',
             'common.action.remove': '从队列移除',
             'common.action.open-artwork': '打开作品页面',
-            'common.stats.summary': '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}',
+            'common.stats.summary': '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}',
             'common.progress.downloaded': '已下载: {count}/{total}',
             'common.progress.current': '已下载 {count} 张 / 共 {total} 张',
             'common.status.idle': '等待中',
@@ -767,7 +767,7 @@
             'common.action.collapse': '收起',
             'common.action.remove': '從佇列移除',
             'common.action.open-artwork': '開啟作品頁面',
-            'common.stats.summary': '佇列：{pending} | 成功：{success} | 失敗：{failed} | 進行中：{active} | 略過：{skipped}',
+            'common.stats.summary': '佇列：{pending} | 成功：{success} | 失敗：{failed} | 進行中：{active} | 略過：{skipped} | 暫停：{paused} | 取消：{cancelled}',
             'common.progress.downloaded': '已下載：{count}/{total}',
             'common.progress.current': '已下載 {count} 張／共 {total} 張',
             'common.status.idle': '等待中',
@@ -889,7 +889,7 @@
             'common.action.collapse': '折りたたむ',
             'common.action.remove': 'キューから削除',
             'common.action.open-artwork': '作品ページを開く',
-            'common.stats.summary': 'キュー：{pending} | 成功：{success} | 失敗：{failed} | 実行中：{active} | スキップ：{skipped}',
+            'common.stats.summary': 'キュー：{pending} | 成功：{success} | 失敗：{failed} | 実行中：{active} | スキップ：{skipped} | 一時停止：{paused} | キャンセル：{cancelled}',
             'common.progress.downloaded': 'ダウンロード済み：{count}/{total}',
             'common.progress.current': 'ダウンロード済み {count} / {total}',
             'common.status.idle': '待機中',
@@ -1012,7 +1012,7 @@
             'common.action.collapse': '접기',
             'common.action.remove': '대기열에서 제거',
             'common.action.open-artwork': '작품 페이지 열기',
-            'common.stats.summary': '대기열: {pending} | 성공: {success} | 실패: {failed} | 진행 중: {active} | 건너뜀: {skipped}',
+            'common.stats.summary': '대기열: {pending} | 성공: {success} | 실패: {failed} | 진행 중: {active} | 건너뜀: {skipped} | 일시 정지: {paused} | 취소: {cancelled}',
             'common.progress.downloaded': '다운로드됨: {count}/{total}',
             'common.progress.current': '다운로드됨 {count}/{total}',
             'common.status.idle': '대기 중',
@@ -1910,7 +1910,7 @@
             this.pageOffset = 0;
             this.isRunning = false;
             this.isPaused = true;
-            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0};
+            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
             this.timer = null;
             this.revision = 0;
             this.suspended = false;
@@ -1933,7 +1933,7 @@
             this.packetOffset = this.pageOffset = 0;
             this.fingerprint = this.currentDigest = this.summary = null;
             this.queue = [];
-            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0};
+            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
             this.isPaused = true;
             this.isRunning = false;
             if (this.ui.elements?.startBtn) {
@@ -2190,7 +2190,8 @@
                 this.renderedPacketId = selected;
                 if (this.fingerprint !== fingerprint) { this.fingerprint = fingerprint; this.queue = rows; this.ui.renderQueue(rows); }
                 this.stats = {success: packet?.completed || 0, failed: packet?.failed || 0, skipped: packet?.skipped || 0,
-                    pending: packet?.pending || 0, active: packet?.active || 0};
+                    pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
+                    cancelled: packet?.cancelled || 0};
                 this.syncThumbnailMembership?.(packet, total, rows);
                 const current = rows.find(item => item.status === 'downloading') || null;
                 const currentDigest = JSON.stringify(current);
@@ -2715,12 +2716,14 @@
             });
             const stats = $el('div', {
                 id: 'batch-stats',
-                innerText: t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}', {
+                innerText: t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}', {
                     pending: 0,
                     success: 0,
                     failed: 0,
                     active: 0,
-                    skipped: 0
+                    skipped: 0,
+                    paused: 0,
+                    cancelled: 0
                 }),
                 style: {
                     marginBottom: '10px',
@@ -3147,12 +3150,14 @@
         }
 
         updateStats(stats) {
-            this.elements.stats.textContent = t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}', {
+            this.elements.stats.textContent = t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}', {
                 pending: stats.pending,
                 success: stats.success,
                 failed: stats.failed,
                 active: stats.active,
-                skipped: stats.skipped
+                skipped: stats.skipped,
+                paused: stats.paused,
+                cancelled: stats.cancelled
             });
         }
 

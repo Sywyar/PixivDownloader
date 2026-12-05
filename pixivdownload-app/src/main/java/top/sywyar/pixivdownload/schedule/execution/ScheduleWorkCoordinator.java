@@ -59,6 +59,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
     private final ScheduledTaskDefinition task;
     private final ScheduledNetworkRoute route;
     private final ScheduledCancellation cancellation;
+    private final ScheduledCancellation intake;
     private final ScheduleCredentialMaterial credential;
     private final ScheduledWorkStore store;
     private final ScheduleWorkPersistenceCodec persistenceCodec;
@@ -98,6 +99,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             ScheduledTaskDefinition task,
             ScheduledNetworkRoute route,
             ScheduledCancellation cancellation,
+            ScheduledCancellation intake,
             ScheduleCredentialMaterial credential,
             ScheduledWorkStore store,
             ScheduleWorkPersistenceCodec persistenceCodec,
@@ -119,6 +121,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         this.task = task;
         this.route = route;
         this.cancellation = cancellation;
+        this.intake = intake;
         this.credential = credential;
         this.store = store;
         this.persistenceCodec = persistenceCodec;
@@ -316,7 +319,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduleWorkAdmission.Permit concurrencyPermit;
         try {
             concurrencyPermit = concurrencyLimiter.acquire(taskId, workType, maxInFlightByType.get(workType),
-                    () -> cancellation.isCancellationRequested() || runQueue.workCancelled(work.key()));
+                    () -> intake.isCancellationRequested() || runQueue.workCancelled(work.key()));
         } catch (ScheduledExecutionException failure) {
             if (failure.category() == ScheduledFailure.Category.CANCELLED && runQueue.workCancelled(work.key())
                     && !cancellation.isCancellationRequested()) return;
@@ -750,7 +753,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
     private void sleepPolitely() throws ScheduledExecutionException {
         long remaining = politeDelayMillis;
         while (remaining > 0L) {
-            cancellation.throwIfCancellationRequested();
+            intake.throwIfCancellationRequested();
             long slice = Math.min(remaining, 100L);
             try {
                 Thread.sleep(slice);
@@ -766,7 +769,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         if (!accepting) {
             throw ScheduledExecutionException.cancelled();
         }
-        cancellation.throwIfCancellationRequested();
+        intake.throwIfCancellationRequested();
     }
 
     private void validateSubmittedWork(ScheduledWork work) throws ScheduledExecutionException {

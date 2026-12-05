@@ -17,6 +17,10 @@ import java.util.function.Consumer;
 /** 单个手动批次的完整作品账本，在派发前检查容量，跨轮保留发现顺序和已完成作品的归属。 */
 final class BatchWorkLedger extends ScheduleRunQueue {
     static final int MAX_ITEMS = 5000;
+    static final String STATUS_HELD = "held";
+    /** 尚未得到结果的作品状态；取消下载包时统一记为已取消。 */
+    static final java.util.Set<String> REMAINING = java.util.Set.of(STATUS_PENDING, "running", "pausing", "cancelling",
+            STATUS_HELD, STATUS_PAUSED);
     static final long MAX_BYTES = 64L * 1024 * 1024;
     private final LedgerRun run;
 
@@ -44,22 +48,38 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     boolean capacityExceeded() { return run.capacityExceeded; }
     void resetCapacityFailure() { run.capacityExceeded = false; }
     static final String DISCOVERY_INCOMPLETE = "batch.discovery-incomplete";
-    void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending,
-                           boolean stopped) {
-        run.pauseUndispatched(taskId, codec, pending, stopped);
+    /** 运行结束时把未派发和被中断的作品保存为等待，供下一轮继续。 */
+    void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
+        run.pauseUndispatched(taskId, codec, pending);
     }
-    record Counts(int total, long completed, long skippedWorks, long cancelled, long failed, long undispatched, long active,
+    /** 取消下载包时，把尚未得到结果的作品记为已取消。 */
+    void cancelRemaining() { run.cancelRemaining(); }
+
+    /** 作品统计口径：每个状态只属于一类，七类之和等于总数。 */
+    record Counts(int total, long completed, long skipped, long failed, long cancelled, long paused, long active,
                   long pending, Map<String, Long> completedByType) {
-        long skipped() { return skippedWorks + cancelled; }
-        int unfinished() { return Math.toIntExact(total - completed - skippedWorks); }
+        int unfinished() { return Math.toIntExact(total - completed - skipped); }
+        boolean remaining() { return paused + active + pending > 0; }
+        long count(ManualBatchService.WorkCategory category) {
+            return switch (category) {
+                case COMPLETED -> completed;
+                case SKIPPED -> skipped;
+                case FAILED -> failed;
+                case CANCELLED -> cancelled;
+                case PAUSED -> paused;
+                case ACTIVE -> active;
+                case PENDING -> pending;
+            };
+        }
     }
     static Counts storedCounts(Map<String, Long> counts, Map<String, Long> completedByType) {
+        java.util.function.ToLongFunction<ManualBatchService.WorkCategory> sum = category ->
+                category.statuses.stream().mapToLong(status -> counts.getOrDefault(status, 0L)).sum();
         return new Counts(Math.toIntExact(counts.values().stream().mapToLong(Long::longValue).sum() - counts.getOrDefault("removed", 0L)),
-                counts.getOrDefault(STATUS_DOWNLOADED, 0L), counts.getOrDefault(STATUS_SKIPPED_DOWNLOADED, 0L)
-                + counts.getOrDefault(STATUS_SKIPPED_FILTER, 0L), counts.getOrDefault(STATUS_CANCELLED, 0L),
-                counts.getOrDefault(STATUS_FAILED, 0L) + counts.getOrDefault(STATUS_PAUSED, 0L), 0,
-                counts.getOrDefault("running", 0L) + counts.getOrDefault("pausing", 0L) + counts.getOrDefault("cancelling", 0L),
-                counts.getOrDefault(STATUS_PENDING, 0L), Map.copyOf(completedByType));
+                sum.applyAsLong(ManualBatchService.WorkCategory.COMPLETED), sum.applyAsLong(ManualBatchService.WorkCategory.SKIPPED),
+                sum.applyAsLong(ManualBatchService.WorkCategory.FAILED), sum.applyAsLong(ManualBatchService.WorkCategory.CANCELLED),
+                sum.applyAsLong(ManualBatchService.WorkCategory.PAUSED), sum.applyAsLong(ManualBatchService.WorkCategory.ACTIVE),
+                sum.applyAsLong(ManualBatchService.WorkCategory.PENDING), Map.copyOf(completedByType));
     }
     Counts counts() { return run.counts(); }
     ManualBatchService.Items page(int offset, int limit) { return run.page(offset, limit); }
@@ -73,7 +93,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         private final Map<ScheduledWorkKey, String> initialStatuses;
         private final Consumer<Item> changed;
         private final Map<String, Long> completedByType = new LinkedHashMap<>();
-        private int completed, skipped, cancelled, failed, undispatched, removed, active, waiting;
+        private int completed, skipped, cancelled, failed, paused, removed, active, waiting;
         private long bytes;
         private volatile boolean capacityExceeded;
 
@@ -104,10 +124,8 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                 case "running", "pausing", "cancelling" -> active += delta;
                 case STATUS_SKIPPED_DOWNLOADED, STATUS_SKIPPED_FILTER -> skipped += delta;
                 case STATUS_CANCELLED -> cancelled += delta;
-                case STATUS_FAILED, STATUS_PAUSED -> {
-                    failed += delta;
-                    if (DISCOVERY_INCOMPLETE.equals(item.message())) undispatched += delta;
-                }
+                case STATUS_FAILED -> failed += delta;
+                case STATUS_PAUSED, STATUS_HELD -> paused += delta;
                 case "removed" -> removed += delta;
                 default -> { }
             }
@@ -193,7 +211,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             if (item == null) return false;
             if ("removed".equals(item.status())) return false;
             boolean stopping = "running".equals(item.status()) || "pausing".equals(item.status());
-            if (pause && ("held".equals(item.status()) || "pausing".equals(item.status()))) return true;
+            // 暂停只让作品不再开始；已开始的作品只能取消。
+            if (pause && stopping) throw new IllegalStateException("batch.work-started");
+            if (pause && "held".equals(item.status())) return true;
             if (!pause && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status()))) return true;
             if (alreadyResolved(key) && !"held".equals(item.status()) && !"pausing".equals(item.status())) return false;
             String next = pause ? (stopping ? "pausing" : "held") : (stopping ? "cancelling" : STATUS_CANCELLED);
@@ -221,11 +241,17 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         @Override public boolean truncated() { return false; }
 
         synchronized Counts counts() {
-            return new Counts(items.size() - removed, completed, skipped, cancelled, failed, undispatched, active, waiting, Map.copyOf(completedByType));
+            return new Counts(items.size() - removed, completed, skipped, failed, cancelled, paused, active, waiting, Map.copyOf(completedByType));
         }
 
-        synchronized void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending,
-                                             boolean stopped) {
+        synchronized void cancelRemaining() {
+            for (var item : List.copyOf(items.values())) {
+                if (!REMAINING.contains(item.status())) continue;
+                update(replace(item, null, STATUS_CANCELLED, "batch.work.cancelled"));
+            }
+        }
+
+        synchronized void pauseUndispatched(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
             for (var entry : items.entrySet()) {
                 var item = entry.getValue();
                 if (!STATUS_PENDING.equals(item.status()) && !"running".equals(item.status())) continue;
@@ -234,7 +260,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                     store.pending(id, key, row);
                     return row;
                 });
-                update(replace(item, null, stopped ? STATUS_PENDING : STATUS_PAUSED, DISCOVERY_INCOMPLETE));
+                update(replace(item, null, STATUS_PENDING, DISCOVERY_INCOMPLETE));
             }
         }
 
@@ -246,7 +272,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         synchronized List<ScheduledPendingWork> retryRows(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
             var retry = new ArrayList<ScheduledPendingWork>();
             for (var item : items.values()) {
-                if (!STATUS_FAILED.equals(item.status()) && !STATUS_PAUSED.equals(item.status())) continue;
+                if (!STATUS_FAILED.equals(item.status())) continue;
                 var row = pending.get(item.key());
                 if (row == null) {
                     retry.add(codec.toPendingWork(taskId, works.get(item.key()), item.message() == null ? "schedule.work.retry" : item.message(),

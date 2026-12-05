@@ -47,6 +47,54 @@ class BatchWorkLedgerTest {
     }
 
     @Test
+    @DisplayName("每个作品状态只计入一类，内存账本与落库统计口径一致，取消只改未得到结果的作品")
+    void countsEveryStatusOnceAndCancelKeepsResults() {
+        var ledger = new BatchWorkLedger(json, java.util.UUID.randomUUID(), org.mockito.Mockito.mock(PacketStore.class), item -> {});
+        var run = ledger.begin(1);
+        var statuses = List.of(ScheduleRunQueue.STATUS_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED,
+                ScheduleRunQueue.STATUS_SKIPPED_FILTER, ScheduleRunQueue.STATUS_FAILED, ScheduleRunQueue.STATUS_CANCELLED,
+                ScheduleRunQueue.STATUS_PAUSED, "held", "running", "cancelling", ScheduleRunQueue.STATUS_PENDING);
+        var stored = new java.util.HashMap<String, Long>();
+        for (String status : statuses) {
+            var work = work(status, "{}");
+            run.discovered(work, owner, 1);
+            if (!status.equals(ScheduleRunQueue.STATUS_PENDING)) run.mark(work.key(), status, null);
+            stored.merge(status, 1L, Long::sum);
+        }
+        var expected = new BatchWorkLedger.Counts(statuses.size(), 1, 2, 1, 1, 2, 2, 1, java.util.Map.of("fixture", 1L));
+        assertThat(ledger.counts()).isEqualTo(expected);
+        assertThat(BatchWorkLedger.storedCounts(stored, java.util.Map.of("fixture", 1L))).isEqualTo(expected);
+        assertThat(ledger.retryRows(1, new ScheduleWorkPersistenceCodec(json), java.util.Map.of()))
+                .extracting(row -> row.workId()).containsExactly(ScheduleRunQueue.STATUS_FAILED);
+
+        ledger.cancelRemaining();
+        var cancelled = ledger.counts();
+        assertThat(cancelled.completed()).isOne();
+        assertThat(cancelled.skipped()).isEqualTo(2);
+        assertThat(cancelled.failed()).isOne();
+        assertThat(cancelled.cancelled()).isEqualTo(6);
+        assertThat(cancelled.remaining()).isFalse();
+    }
+
+    @Test
+    @DisplayName("已开始的作品不能暂停，只能取消")
+    void startedWorkCanOnlyBeCancelled() {
+        var ledger = new BatchWorkLedger(json, java.util.UUID.randomUUID(), org.mockito.Mockito.mock(PacketStore.class), item -> {});
+        var run = ledger.begin(1);
+        var started = work("started", "{}");
+        var waiting = work("waiting", "{}");
+        run.discovered(started, owner, 1);
+        run.discovered(waiting, owner, 1);
+        run.dispatched(started.key(), owner, 1);
+        assertThatThrownBy(() -> ledger.pauseWork(started.key())).hasMessage("batch.work-started");
+        assertThat(ledger.pauseWork(waiting.key())).isTrue();
+        assertThat(ledger.item(waiting.key()).status()).isEqualTo("held");
+        assertThat(ledger.cancelWork(started.key())).isTrue();
+        assertThat(ledger.item(started.key()).status()).isEqualTo("cancelling");
+        assertThat(run.workCancelled(started.key())).isTrue();
+    }
+
+    @Test
     @DisplayName("累计超限拒绝新作品且不截断已接纳条目，已接纳作品仍可结算")
     void capacityRejectsBeforeAdmissionAndPreservesResults() {
         var ledger = new BatchWorkLedger(json, java.util.UUID.randomUUID(), org.mockito.Mockito.mock(PacketStore.class), item -> {});

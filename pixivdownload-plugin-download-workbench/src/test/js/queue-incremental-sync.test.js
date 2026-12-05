@@ -14,7 +14,7 @@ function loadRowSync() {
 }
 
 function emptyStore() {
-    return {rows: new Map(), rowKeys: [], statusRevision: 0};
+    return {rows: new Map(), rowKeys: []};
 }
 
 test('队列同步实例独立保留快照策略，卸载后以同一业务队列重建显示', () => {
@@ -74,30 +74,6 @@ test('结构同步只重建变动行，并识别未标记的顶层字段变化',
     rowSync.mark(null);
     rowSync.sync(queue, store);
     assert.equal(built, 3);
-});
-
-test('状态修订号只在结构或行状态变化时递增，纯数值进度不触发', () => {
-    const createQueueRowSync = loadRowSync();
-    const queue = [{id: 'a', status: 'downloading', progress: 0}, {id: 'b', status: 'pending'}];
-    const rowSync = createQueueRowSync(q => q.id, q => ({...q}));
-    const store = emptyStore();
-    rowSync.sync(queue, store);
-    const initial = store.statusRevision;
-    for (let progress = 1; progress <= 50; progress++) {
-        queue[0].progress = progress;
-        rowSync.mark(queue[0]);
-        rowSync.sync(queue, store);
-    }
-    assert.equal(store.statusRevision, initial);
-    assert.equal(store.rows.get('a').progress, 50);
-    queue[0].status = 'completed';
-    rowSync.mark(queue[0]);
-    rowSync.sync(queue, store);
-    assert.equal(store.statusRevision, initial + 1);
-    queue.reverse();
-    rowSync.markStructure();
-    rowSync.sync(queue, store);
-    assert.equal(store.statusRevision, initial + 2);
 });
 
 test('500 项队列按脏行同步，结构变动重建索引且不复活旧对象', async () => {

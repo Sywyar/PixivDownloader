@@ -139,7 +139,7 @@ test(('新版') + '后端队列终态按当前语言重绘并保留原始机器�
     const firstRender = new Promise(resolve => { rendered = resolve; });
     Object.assign(c, {EventSource: class {addEventListener() {} close() {}}, addEventListener() {},
         state: {queue: [], settings: {}}, renderQueue: rendered, updateStats() {},
-        updateButtonsState() {}, syncAllResultsQueueState() {}, refreshCurrentCard() {},
+        updateButtonsState() {}, syncAllResultsQueueState() {},
         setDockStatus: message => assert.fail(message), queueStatusText: status => c.bt('queue.status.' + status),
         fetch: async url => {
             const response = url.includes('/P/items?') ? {total: items.length, items}
@@ -163,7 +163,7 @@ test(('新版') + '后端队列终态按当前语言重绘并保留原始机器�
     c.load('alt-schedule.js');
     c.load('alt-schedule-actions.js');
     c.altQueueTypes = () => c.PixivBatch.queueTypes;
-    Object.assign(c, {renderQueue: rendered, updateButtonsState() {}, updateStats() {}, refreshCurrentCard() {}});
+    Object.assign(c, {renderQueue: rendered, updateButtonsState() {}, updateStats() {}});
     c.client = client('zh-CN'); c.run('pageI18n=client');
     c.PixivBatch.packets.open();
     try {

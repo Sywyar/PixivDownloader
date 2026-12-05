@@ -239,25 +239,30 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
     h.context.runPacketAction = (button, action) => calls.push('packet:' + action);
     Object.assign(h.context.PixivBatch.packets, {
         renderPanel: () => calls.push('renderPanel'),
-        page: (scope, amount) => calls.push('page:' + scope + ':' + amount)
+        page: (scope, amount) => calls.push('page:' + scope + ':' + amount),
+        filter: category => calls.push('filter:' + category),
+        clear: () => calls.push('clear')
     });
     h.context.renderDock();
-    assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderCurrent', 'renderQueue',
+    assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderQueue',
         'updateStats', 'updateButtonsState', 'ensureDockVue', 'renderPanel']);
-    for (const id of ['abBtnStart', 'abBtnPause', 'abDockStatus', 'abPackets', 'abPacketList', 'abPacketDetail',
-        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abCurrentCard', 'abQueueList']) {
+    for (const id of ['abBtnStart', 'abBtnResume', 'abBtnPause', 'abDockStatus', 'abPackets', 'abPacketList', 'abPacketDetail',
+        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abPacketLine', 'abAttentionRetry', 'abQueueList']) {
         assert.ok(h.document.getElementById(id), id);
     }
-    // 当前卡与作品列表位于所选下载包详情内，统计作为该下载包进度条的图例。
+    // 状态行与作品列表位于所选下载包详情内，七项计数作为该下载包进度条的图例，同时是作品筛选。
     const detail = h.document.getElementById('abPacketDetail');
     assert.ok(h.document.getElementById('abQueueList').parentNode === detail);
     assert.equal(body.querySelector('.ab-dock-stats').parentNode.className, 'ab-packet-progress');
     calls.length = 0;
     body.querySelectorAll('button').forEach(button => button.click());
-    assert.deepEqual(calls, ['handleStart', 'handlePause', 'queue/retry', 'page:packet:-1', 'page:packet:1',
+    // 清空全部先异步确认，确认后才转交。
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['queue/submit', 'queue/start', 'queue/pause', 'queue/retry', 'page:packet:-1', 'page:packet:1',
         'packet:pause', 'packet:resume', 'packet:retry', 'packet:credentials', 'packet:cancel',
         'packet:credentials', 'handleExport', 'handleExportFailed', 'triggerAdminPack', 'packet:delete',
-        'page:item:-1', 'page:item:1']);
+        'filter:completed', 'filter:skipped', 'filter:failed', 'filter:cancelled', 'filter:paused', 'filter:active',
+        'filter:pending', 'page:item:-1', 'page:item:1', 'queue/clear-candidates', 'clear']);
     assert.equal(typeof h.context.PixivBatchAlt.queue.queueItemCard, 'function');
 });
 

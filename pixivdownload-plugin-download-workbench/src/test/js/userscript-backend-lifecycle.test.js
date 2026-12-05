@@ -592,7 +592,7 @@ for (const file of batchFiles) {
         const r = packetHarness(file, req => {
             const url = new URL(req.url);
             if (url.pathname.endsWith('/batches')) return {body: {total: 1, paused: false,
-                settings: {concurrency: 3, intervalMs: 300}, packets: [{...entry(), completed: 76, pending: 305, active: 8}]}};
+                settings: {concurrency: 3, intervalMs: 300}, packets: [{...entry(), completed: 76, pending: 305, active: 8, paused: 2, cancelled: 1}]}};
             if (url.pathname.endsWith('/items')) {
                 const row = (workType, id, jobId) => ({key: {workType, id}, status: 'downloaded',
                     result: {attributes: {translationJobId: jobId}}});
@@ -613,6 +613,8 @@ for (const file of batchFiles) {
         assert.equal(polls,1);
         assert.equal(r.ui.stats.active,8);
         assert.equal(r.ui.stats.pending,305);
+        assert.equal(r.ui.stats.paused,2);
+        assert.equal(r.ui.stats.cancelled,1);
         assert.equal(r.manager.queue[0].translation.phase,'TRANSLATING');
         assert.equal(r.manager.queue[0].translation.seconds,16);
         assert.equal(r.manager.queue[0].translation.pending,3);

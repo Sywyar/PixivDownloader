@@ -985,6 +985,7 @@ class ScheduleWorkCoordinatorTest {
                 task,
                 ScheduledNetworkRoute.direct(),
                 () -> false,
+                () -> false,
                 new ScheduleCredentialMaterial(
                         credentialSecret, "fixture-reference", "account-1"),
                 store,

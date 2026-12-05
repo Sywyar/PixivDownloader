@@ -40,7 +40,7 @@ function runtime(loadCore = false) {
     }
     const context = vm.createContext({console, AbortController,
         Date: class extends Date { static now() { return now; } },
-        document: {getElementById: get},
+        document: {getElementById: get, createElement: tag => node(tag)},
         setTimeout: (callback, delay) => timer(callback, delay, false),
         setInterval: (callback, delay) => timer(callback, delay, true),
         clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
@@ -52,7 +52,7 @@ function runtime(loadCore = false) {
             return new Promise((resolve, reject) => requests.push({url, options, resolve, reject}));
         },
         bt: (key, fallback, args) => args?.time ?? key, formatSeconds: String,
-        el: node, abIconEl: () => node('i'), novelTranslateMessage() {},
+        el: node, abIconEl: () => node('i'), bindAltText() {}, novelTranslateMessage() {},
         handleStart() {}, handlePause() {}, handleRetry() {}, handleClear() {},
         applyCookieHint() {}, syncCookieToggleLabel() {},
         setStatus() {}, updateAdminPackButton() {}, isAdmin: true, updateAuthButtons() {}, renderAuthButton() {},

@@ -68,16 +68,16 @@ test('reloads only the server page and coalesces incremental row updates', async
     assert.equal(h.timers.size, 0);
 });
 
-test('命令式单行更新保留其它节点并更新恢复与当前下载控件', () => {
+test('命令式单行更新只替换变动行，保留其它节点与恢复控件', () => {
     const h = harness();
     const writes = [];
     const nodes = Array.from({length: 500}, (_, i) => ({set outerHTML(value) { writes.push(i); }}));
     const list = {children: nodes, replaceChild(row, old) { writes.push(nodes.indexOf(old)); }};
-    let recovery = 0, current = 0, pack = 0;
+    let recovery = 0, pack = 0;
     Object.assign(h.context, {document: {getElementById: () => list},
         requestAnimationFrame: fn => h.timers.set('frame', fn),
         downloadQueueVueActive: () => false, altQueueVueActive: () => false,
-        renderQueueRecovery: () => recovery++, refreshCurrentCard: () => current++,
+        renderQueueRecovery: () => recovery++,
         updateAdminPackButton: () => pack++, buildQueueItemHtml: () => 'updated', queueItemRow: () => ({})});
     const item = h.run('state.queue[42]');
     item.status = 'completed';
@@ -85,7 +85,6 @@ test('命令式单行更新保留其它节点并更新恢复与当前下载控�
     h.timers.get('frame')();
     assert.deepEqual(writes, [42]);
     assert.equal(recovery, 0);
-    assert.equal(current, 1);
 
     assert.equal(list.children[41], nodes[41]);
 });

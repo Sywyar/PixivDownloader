@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@link #QUEUED}：本轮 tick 已选中、出于「同一时刻只跑一个」的串行约束在排队等待前序任务结束；</li>
  *   <li>{@link #RUNNING}：当前正在执行。</li>
  *   <li>{@link #CANCEL_REQUESTED}：当前 claim 已收到协作式取消请求，等待执行方收尾。</li>
+ *   <li>{@link #DRAIN_REQUESTED}：当前 claim 不再接收新作品，已开始的作品继续完成后收尾。</li>
  * </ul>
  *
  * <p>每轮运行都必须先拿到一个 {@link Claim}。后续从 QUEUED 转 RUNNING、结束清理时都校验 claim，
@@ -28,6 +29,7 @@ public class ScheduleRunState {
     public static final String QUEUED = "QUEUED";
     public static final String RUNNING = "RUNNING";
     public static final String CANCEL_REQUESTED = "CANCEL_REQUESTED";
+    public static final String DRAIN_REQUESTED = "DRAIN_REQUESTED";
 
     private final AtomicLong nextClaim = new AtomicLong();
     private final ConcurrentMap<Long, Entry> states = new ConcurrentHashMap<>();
@@ -45,7 +47,7 @@ public class ScheduleRunState {
             return false;
         }
         Entry entry = states.computeIfPresent(claim.taskId(), (id, current) -> {
-            if (current.claimId() != claim.claimId() || CANCEL_REQUESTED.equals(current.state())) {
+            if (current.claimId() != claim.claimId() || isStopping(current.state())) {
                 return current;
             }
             return new Entry(RUNNING, claim.claimId());
@@ -85,9 +87,26 @@ public class ScheduleRunState {
         states.replaceAll((id, current) -> new Entry(CANCEL_REQUESTED, current.claimId()));
     }
 
+    /**
+     * 请求排空：当前运行停止接收新作品，已开始的作品继续完成。已请求取消时保持取消；任务空闲时返回 {@code false}。
+     */
+    public boolean requestDrain(long taskId) {
+        return states.computeIfPresent(taskId, (id, current) -> CANCEL_REQUESTED.equals(current.state())
+                ? current : new Entry(DRAIN_REQUESTED, current.claimId())) != null;
+    }
+
     /** 当前任务的运行是否被请求取消（手动暂停）；executor 在派发前轮询。 */
     public boolean isCancelRequested(long taskId) {
         return CANCEL_REQUESTED.equals(get(taskId));
+    }
+
+    /** 当前运行是否应停止接收新作品：已请求排空或取消。 */
+    public boolean isStopRequested(long taskId) {
+        return isStopping(get(taskId));
+    }
+
+    private static boolean isStopping(String state) {
+        return CANCEL_REQUESTED.equals(state) || DRAIN_REQUESTED.equals(state);
     }
 
     private Claim tryClaim(long id, String state) {

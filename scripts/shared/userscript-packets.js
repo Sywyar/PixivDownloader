@@ -13,7 +13,7 @@ class UserscriptPacketQueue {
         this.pageOffset = 0;
         this.isRunning = false;
         this.isPaused = true;
-        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0};
+        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
         this.timer = null;
         this.revision = 0;
         this.suspended = false;
@@ -36,7 +36,7 @@ class UserscriptPacketQueue {
         this.packetOffset = this.pageOffset = 0;
         this.fingerprint = this.currentDigest = this.summary = null;
         this.queue = [];
-        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0};
+        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
         this.isPaused = true;
         this.isRunning = false;
         if (this.ui.elements?.startBtn) {
@@ -293,7 +293,8 @@ class UserscriptPacketQueue {
             this.renderedPacketId = selected;
             if (this.fingerprint !== fingerprint) { this.fingerprint = fingerprint; this.queue = rows; this.ui.renderQueue(rows); }
             this.stats = {success: packet?.completed || 0, failed: packet?.failed || 0, skipped: packet?.skipped || 0,
-                pending: packet?.pending || 0, active: packet?.active || 0};
+                pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
+                cancelled: packet?.cancelled || 0};
             this.syncThumbnailMembership?.(packet, total, rows);
             const current = rows.find(item => item.status === 'downloading') || null;
             const currentDigest = JSON.stringify(current);

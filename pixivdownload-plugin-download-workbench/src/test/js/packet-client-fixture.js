@@ -46,7 +46,8 @@ function fixture() {
         const parts = url.pathname.slice(endpoint.length).split('/').filter(Boolean);
         const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 20);
         if (req.method === 'GET' && parts.length === 0) return {paused: queue.paused, settings: queue.settings,
-            packets: queue.packets.slice(offset, offset + limit), total: queue.packets.length};
+            packets: queue.packets.slice(offset, offset + limit), total: queue.packets.length,
+            waiting: queue.packets.filter(packet => packet.state === 'QUEUED').length};
         if (req.method === 'GET' && parts[1] === 'items') {
             const items = queue.items.get(parts[0]) || [];
             return {items: items.slice(offset, offset + limit), total: items.length};
@@ -69,7 +70,7 @@ function fixture() {
                 : Response.json(value);
         },
         bt: key => key, pixivHeader: () => ({'X-Acquisition-Credentials': 'library-id'}),
-        syncSettings() {}, updateButtonsState() {}, updateStats() {}, refreshCurrentCard() {},
+        syncSettings() {}, updateButtonsState() {}, updateStats() {},
         renderQueue: (row, changed) => renders.push({row, changed}), syncAllResultsQueueState() {},
         setStatus: (message, tone) => messages.push({message, tone}),
         chooseQueuePathAction: async () => ({value: 'DEFAULT_NAME', remember: false}),

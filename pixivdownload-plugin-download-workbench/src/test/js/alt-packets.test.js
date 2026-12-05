@@ -1,6 +1,6 @@
 'use strict';
 
-// 新版下载页的下载包工作区：逐状态的可用操作、原因说明、列表节点复用、分页、角标与焦点。
+// 新版下载页的下载包工作区：逐状态的可用操作、状态行、需要处理、列表节点复用、分页、角标与焦点。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -39,7 +39,10 @@ function harness({admin = true} = {}) {
         selectedPacket: () => selected,
         select: id => calls.push(['select', id]),
         page: (scope, amount) => calls.push(['page', scope, amount]),
-        command: async action => { calls.push(['command', action]); return true; }
+        command: async action => { calls.push(['command', action]); return true; },
+        clear: async () => { calls.push(['clear']); return true; },
+        filter: category => calls.push(['filter', category]),
+        offPageCurrent: () => null
     };
     const context = vm.createContext({console, document, Intl, Date, AbortController,
         state: {queue: [], stats: {}, isPaused: false, isRunning: true}, dockState: {}, isAdmin: admin,
@@ -65,23 +68,25 @@ function harness({admin = true} = {}) {
     badge.id = 'abDockBadge';
     root.appendChild(badge);
     const stats = context.el('div', 'ab-dock-stats');
-    const current = context.el('div', 'ab-current');
-    current.id = 'abCurrentCard';
     const list = context.el('div', 'ab-queue-list');
     list.id = 'abQueueList';
-    root.append(context.buildQueueBar(), context.buildPacketWorkspace(stats, current, list));
+    root.append(context.buildQueueBar(), context.buildPacketWorkspace(stats, list));
     const get = id => document.getElementById(id);
     function view(packetsList, selectedId, extra = {}) {
         selected = packetsList.find(p => p.id === selectedId) || null;
         context.renderPacketView({loaded: true, packets: packetsList, selected, paused: false,
-            settings: {concurrency: 2, intervalMs: 1500},
+            settings: {concurrency: 2, intervalMs: 1500}, queue: {pauseReason: null, attention: null, candidateWorks: 0},
             packetPage: {offset: 0, limit: 20, total: packetsList.length},
             itemPage: {offset: 0, limit: 50, total: selected ? selected.total : 0}, ...extra});
     }
     const visible = () => ['abPacketPause', 'abPacketResume', 'abBtnRetry', 'abPacketBind', 'abPacketCancel']
         .filter(id => !get(id).hidden);
     const primary = () => visible().filter(id => get(id).classList.contains('ab-btn--primary'));
-    return {context, document, root, get, view, calls, confirms, toasts, visible, primary, renders: () => renders};
+    const line = () => {
+        const node = get('abPacketLine');
+        return [node.dataset.tone, node.children[0].dataset.icon, node.children[1].textContent, node.children[2].textContent];
+    };
+    return {context, document, root, get, view, line, calls, confirms, toasts, visible, primary, renders: () => renders};
 }
 
 test('导出全部与导出未下载沿用列表分组，各组内保留原顺序', async () => {
@@ -102,17 +107,22 @@ test('导出全部与导出未下载沿用列表分组，各组内保留原顺�
 
 test('每种下载包状态只给出后端会接受的操作，最可能的下一步是主按钮', () => {
     const h = harness();
+    // 暂停让在途作品下完，取消立即中断且不可继续；没有效果的按钮不显示。
     const cases = [
         [{state: 'RUNNING', active: 1}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], true],
         [{state: 'QUEUED'}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], false],
-        [{state: 'PAUSING', active: 1}, ['abPacketPause', 'abPacketCancel'], ['abPacketPause'], true],
+        [{state: 'PAUSING', active: 1}, ['abPacketCancel'], [], true],
+        [{state: 'CANCELLING', active: 1}, [], [], true],
         [{state: 'PAUSED'}, ['abPacketResume', 'abPacketCancel'], ['abPacketResume'], false],
         [{state: 'PAUSED', failed: 2}, ['abPacketResume', 'abBtnRetry', 'abPacketCancel'], ['abPacketResume'], false],
-        [{state: 'FAILED', failed: 2, code: 'batch.work-failed'}, ['abPacketResume', 'abBtnRetry'], ['abBtnRetry'], false],
-        [{state: 'SUSPENDED', code: 'batch.credentials-required'}, ['abPacketBind'], ['abPacketBind'], false],
-        [{state: 'SUSPENDED', code: 'schedule.error.source-publication-changed'}, [], [], false],
-        [{state: 'RETRY_LATER', retryAfterMillis: 90000}, ['abPacketResume'], ['abPacketResume'], false],
-        [{state: 'COMPLETED', completed: 10, pending: 0}, [], [], false]
+        [{state: 'FAILED', failed: 2, code: 'batch.work-failed'}, ['abPacketResume', 'abBtnRetry', 'abPacketCancel'],
+            ['abBtnRetry'], false],
+        [{state: 'FAILED', failed: 2, pending: 0, code: 'batch.work-failed'}, ['abBtnRetry', 'abPacketCancel'], ['abBtnRetry'], false],
+        [{state: 'SUSPENDED', code: 'batch.credentials-required'}, ['abPacketBind', 'abPacketCancel'], ['abPacketBind'], false],
+        [{state: 'SUSPENDED', code: 'schedule.error.source-publication-changed'}, ['abPacketCancel'], [], false],
+        [{state: 'RETRY_LATER', retryAfterMillis: 90000}, ['abPacketResume', 'abPacketCancel'], ['abPacketResume'], false],
+        [{state: 'COMPLETED', completed: 10, pending: 0}, [], [], false],
+        [{state: 'CANCELLED', cancelled: 10, pending: 0}, [], [], false]
     ];
     for (const [overrides, shown, main, active] of cases) {
         h.view([packet('a', overrides)], 'a');
@@ -121,35 +131,44 @@ test('每种下载包状态只给出后端会接受的操作，最可能的下�
         assert.deepEqual(h.primary(), main, label);
         assert.equal(h.get('abPacketDelete').disabled, active, label);
         assert.equal(h.get('abPacketDelete').getAttribute('title'), active ? 'packet.delete-busy' : null, label);
-        assert.equal(h.get('abCurrentCard').hidden, !active, label);
     }
-    h.view([packet('a', {state: 'PAUSING'})], 'a');
-    assert.equal(h.get('abPacketPause').disabled, true, '暂停中的下载包不重复提交暂停');
+    h.view([packet('a', {state: 'FAILED', failed: 3})], 'a');
+    assert.equal(h.get('abBtnRetry').lastChild.textContent, 'packet.retry-count {"count":3}', '重试按钮带失败数量');
     h.view([packet('a', {state: 'PAUSED', code: 'batch.credentials-required'})], 'a');
     assert.equal(h.get('abPacketBindMenu').hidden, true, '主按钮已是绑定凭据时菜单不重复');
     h.view([packet('a', {state: 'PAUSED'})], 'a');
     assert.equal(h.get('abPacketBindMenu').hidden, false);
 });
-
-test('原因说明只显示本地化文案，来源插件原因交给来源词典，未知原因不回显机器码', () => {
+test('状态行一行说明下载包在做什么或为什么停下，原因只显示本地化文案，未知原因不回显机器码', () => {
     const h = harness();
-    const banner = () => [h.get('abPacketBanner').hidden, h.get('abPacketBanner').dataset.tone,
-        h.get('abPacketBanner').children[1].textContent, h.get('abPacketBanner').children[2].textContent];
-    h.view([packet('a', {state: 'FAILED', failed: 1, code: 'batch.work-failed'})], 'a');
-    assert.deepEqual(banner(), [false, 'danger', 'packet.reason.batch.work-failed', '']);
+    h.view([packet('a', {state: 'FAILED', failed: 1, pending: 9, code: 'batch.work-failed'})], 'a');
+    assert.deepEqual(h.line(), ['danger', 'x', 'packet.state.failed · packet.reason.batch.work-failed', '1 / 10']);
     h.view([packet('a', {state: 'SUSPENDED', code: 'plugin.reason.rate'})], 'a');
-    assert.deepEqual(banner(), [false, 'warn', 'Plugin says slow down', '']);
+    assert.deepEqual(h.line(), ['warn', 'alert', 'packet.state.suspended · Plugin says slow down', '0 / 10']);
     h.view([packet('a', {state: 'SUSPENDED', code: 'vendor.internal.x9'})], 'a');
-    assert.deepEqual(banner(), [false, 'warn', 'packet.reason.unknown', '']);
-    assert.ok(!h.root.querySelectorAll('p').some(node => node.textContent.includes('vendor.internal.x9')));
+    assert.equal(h.line()[2], 'packet.state.suspended · packet.reason.unknown');
+    assert.ok(!h.root.querySelectorAll('span').some(node => node.textContent.includes('vendor.internal.x9')));
     h.view([packet('a', {state: 'RETRY_LATER', retryAfterMillis: 90000})], 'a');
-    const [hidden, tone, text, hint] = banner();
-    assert.deepEqual([hidden, tone, text], [false, 'warn', 'packet.reason.retry-later']);
-    assert.match(hint, /^packet\.retry-after \{"duration":"2 minutes"\}$/);
-    h.view([packet('a', {state: 'PAUSED'})], 'a');
-    assert.equal(h.get('abPacketBanner').hidden, true);
+    assert.equal(h.line()[2], 'packet.state.retry_later · packet.reason.retry-later · packet.retry-after {"duration":"2 minutes"}');
+    h.view([packet('a', {state: 'PAUSED', cancelled: 2, pending: 8})], 'a');
+    assert.deepEqual(h.line(), ['idle', 'pause', 'packet.state.paused', '2 / 10'], '已取消计入已处理');
+    // 队列暂停时排队的下载包不会开始，状态行直接说明原因。
+    h.context.state.isPaused = true;
+    h.view([packet('a', {state: 'QUEUED'})], 'a');
+    assert.deepEqual(h.line().slice(0, 3), ['info', 'pause', 'packet.state.queued · packet.line.queue-paused']);
+    // 执行中显示队首作品，其余进行中的作品以 +N 表示；同一节点原地更新。
+    h.context.state.isPaused = false;
+    const text = h.get('abPacketLine').children[1];
+    h.context.state.queue = [{id: '7', kind: 'illust', packetId: 'a', status: 'downloading', title: 'Front'}];
+    h.view([packet('a', {state: 'RUNNING', active: 3, pending: 7})], 'a');
+    assert.deepEqual(h.line().slice(0, 3), ['run', 'download', 'packet.state.running · Front +2']);
+    assert.equal(h.get('abPacketLine').children[1], text);
+    assert.equal(text.title, 'packet.state.running · Front +2', '截断时可以悬停看全文');
+    const remote = {id: '9', kind: 'illust', packetId: 'a', status: 'downloading', title: 'Other page'};
+    h.context.PixivBatch.packets.offPageCurrent = () => remote;
+    h.context.syncPacketLine();
+    assert.equal(h.line()[2], 'packet.state.running · Other page +2', '队首在别的页时仍显示');
 });
-
 test('下载包列表按身份复用节点并只标记所选项，详情显示状态、来源与处理进度', () => {
     const h = harness();
     const first = [packet('a', {state: 'COMPLETED', completed: 9, skipped: 1, pending: 0}),
@@ -164,11 +183,13 @@ test('下载包列表按身份复用节点并只标记所选项，详情显示�
     assert.equal(rowB.querySelector('.ab-lamp').className, 'ab-lamp ab-lamp--blue');
     assert.equal(rowB.querySelector('.ab-lamp-text').textContent, 'packet.state.running');
     const segments = rowB.querySelector('.ab-packet-bar').children.map(node => node.style.width);
-    assert.deepEqual(segments, ['40.00%', '0.00%', '10.00%', '10.00%']);
+    assert.deepEqual(segments, ['40.00%', '0.00%', '10.00%', '0.00%', '10.00%']);
+    assert.equal(rowB.querySelector('.ab-packet-count').textContent, '5 / 10');
     assert.equal(h.get('abPacketName').textContent, 'Packet b');
     assert.equal(h.get('abPacketSource').textContent, 'Link import');
-    assert.equal(h.get('abPacketProgressText').textContent, 'packets.processed {"done":5,"total":10}');
+    assert.equal(h.get('abPacketProcessed').textContent, '5 / 10');
     assert.equal(h.get('abPacketBar').getAttribute('aria-valuenow'), '50');
+    assert.equal(h.get('abPacketBar').getAttribute('aria-labelledby'), 'abPacketProcessed');
 
     h.view([packet('c'), first[1], first[0]], 'a');
     assert.deepEqual(list.children.map(node => node.dataset.packetId), ['c', 'b', 'a']);
@@ -234,42 +255,152 @@ test('空列表显示引导，加载前只显示读取提示；队列条与角�
 
     h.context.state.isRunning = true;
     h.view([packet('a', {state: 'RUNNING', active: 1, pending: 3}), packet('b', {state: 'QUEUED', pending: 5})], 'a',
-        {packetPage: {offset: 0, limit: 20, total: 3}});
+        {packetPage: {offset: 0, limit: 20, total: 3}, queue: {pauseReason: null, attention: null, candidateWorks: 0, waiting: 1}});
     assert.equal(h.get('abDockBadge').textContent, '9+');
     assert.equal(h.get('abDockBadge').hidden, false);
     assert.equal(h.get('abQueueLamp').className, 'ab-lamp ab-lamp--blue');
     assert.equal(h.get('abQueueLamp').lastChild.textContent, 'dock.queue-running');
+    // 暂停后在途作品下完前显示正在暂停与剩余数量，全部停下后才是已暂停。
     h.context.state.isPaused = true;
+    h.context.syncQueueBar();
+    assert.equal(h.get('abQueueLamp').className, 'ab-lamp ab-lamp--yellow');
+    assert.equal(h.get('abQueueLamp').lastChild.textContent, 'dock.queue-pausing-count {"count":1}');
+    h.context.state.isRunning = false;
     h.context.syncQueueBar();
     assert.equal(h.get('abQueueLamp').className, 'ab-lamp ab-lamp--gray');
     assert.equal(h.get('abQueueLamp').lastChild.textContent, 'dock.queue-paused');
 });
 
-test('队列开关只显示当前可执行的一项，语言切换复用按钮节点', () => {
+test('自动暂停的原因用短标签说明，用户暂停不加标签', () => {
     const h = harness();
-    const start = h.get('abBtnStart'), pause = h.get('abBtnPause');
-    const label = pause.lastChild;
-    h.context.state.isRunning = true;
-    h.context.updateButtonsState();
-    assert.deepEqual([start.hidden, start.disabled, pause.hidden, pause.disabled], [true, true, false, false]);
-    assert.equal(label.textContent, 'dock.pause');
-    h.context.state.isPaused = true;
-    h.context.updateButtonsState();
-    assert.deepEqual([start.hidden, pause.hidden], [false, true], '暂停后正在收尾的作品不会隐藏继续入口');
-    h.context.state.isPaused = false;
-    h.context.window.PixivBatch.candidates = {count: 1};
-    h.context.updateButtonsState();
-    assert.deepEqual([start.hidden, pause.hidden], [false, false], '已有运行任务仍可提交候选');
     h.context.state.isRunning = false;
     h.context.state.isPaused = true;
+    const reason = h.get('abQueueReason');
+    for (const [pauseReason, text] of [['STARTUP', 'dock.pause-reason.startup'], ['FAILURE', 'dock.pause-reason.failure'],
+        ['USER', null], [null, null]]) {
+        h.view([packet('a')], 'a', {queue: {pauseReason, attention: null, candidateWorks: 0, waiting: 1}});
+        assert.equal(reason.hidden, text === null, String(pauseReason));
+        if (text) {
+            assert.equal(reason.textContent, text);
+            assert.equal(reason.getAttribute('title'), text + '.title');
+        }
+    }
+    h.view([packet('a')], 'a', {queue: {pauseReason: 'STARTUP', attention: null, candidateWorks: 0, waiting: 0}});
+    assert.equal(reason.hidden, true, '没有等待执行的下载包时暂停不拦住任何下载，不显示原因');
+    h.context.state.isPaused = false;
+    h.view([packet('a')], 'a', {queue: {pauseReason: 'FAILURE', attention: null, candidateWorks: 0, waiting: 1}});
+    assert.equal(reason.hidden, true, '队列已开始时不显示过期原因');
+});
+
+test('需要处理汇总全部下载包：失败作品一键重试，队列暂停时同时开始，暂停与受阻只计数', async () => {
+    const h = harness();
+    const retry = h.get('abAttentionRetry'), paused = h.get('abAttentionPaused'), blocked = h.get('abAttentionBlocked');
+    h.view([packet('a')], 'a');
+    assert.deepEqual([retry.hidden, paused.hidden, blocked.hidden], [true, true, true], '没有需要处理的内容时不占文字');
+    const attention = {failedWorks: 7, failedPackets: 2, pausedWorks: 4, pausedPackets: 1, blockedPackets: 3};
+    h.view([packet('a')], 'a', {queue: {pauseReason: null, attention, candidateWorks: 0}});
+    assert.deepEqual([retry.hidden, paused.hidden, blocked.hidden], [false, false, false]);
+    assert.equal(retry.lastChild.textContent, 'attention.retry {"count":7}');
+    assert.equal(retry.getAttribute('title'), 'attention.retry.title {"packets":2,"count":7}');
+    assert.equal(paused.lastChild.textContent, '1');
+    assert.equal(paused.getAttribute('aria-label'), 'attention.paused {"packets":1,"works":4}');
+    assert.equal(blocked.lastChild.textContent, '3');
+    assert.equal(blocked.getAttribute('title'), 'attention.blocked {"count":3}');
+    retry.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), [['command', 'queue/retry']]);
+    h.context.state.isPaused = true;
+    retry.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command').slice(1),
+        [['command', 'queue/retry'], ['command', 'queue/start']]);
+});
+
+test('队列条只显示能改变队列的按钮：有候选时开始，下载中暂停，暂停拦住下载包时继续', () => {
+    const h = harness();
+    const start = h.get('abBtnStart'), resume = h.get('abBtnResume'), pause = h.get('abBtnPause');
+    const shown = () => [start, resume, pause].filter(button => !button.hidden).map(button => button.id);
+    const label = pause.lastChild;
+    h.context.state.isRunning = false;
     h.context.updateButtonsState();
-    assert.deepEqual([start.hidden, pause.hidden], [false, true]);
+    assert.deepEqual(shown(), [], '空闲且没有候选时不显示点了没有效果的按钮');
+    h.context.state.isRunning = true;
+    h.context.updateButtonsState();
+    assert.deepEqual(shown(), ['abBtnPause']);
+    assert.equal(label.textContent, 'button.pause');
+    assert.equal(pause.getAttribute('title'), 'dock.pause.title');
+    h.context.state.isPaused = true;
+    h.view([packet('a', {state: 'PAUSING', active: 1})], 'a', {queue: {pauseReason: null, attention: null, candidateWorks: 0, waiting: 1}});
+    assert.deepEqual(shown(), ['abBtnResume'], '暂停收尾期间也可以继续');
+    assert.ok(resume.classList.contains('ab-btn--primary'));
+    h.view([packet('a', {state: 'CANCELLING', active: 1})], 'a', {queue: {pauseReason: null, attention: null, candidateWorks: 0, waiting: 0}});
+    assert.deepEqual(shown(), [], '收尾后不会回到队列时继续没有作用');
+    h.context.window.PixivBatch.candidates = {count: 1};
+    h.view([packet('a')], 'a', {queue: {pauseReason: null, attention: null, candidateWorks: 12, waiting: 0}});
+    assert.deepEqual(shown(), ['abBtnStart'], '暂停只剩候选包时只给开始');
+    h.view([packet('a')], 'a', {queue: {pauseReason: null, attention: null, candidateWorks: 12, waiting: 1}});
+    assert.deepEqual(shown(), ['abBtnStart', 'abBtnResume']);
+    assert.equal(start.lastChild.textContent, 'dock.start-count {"count":12}');
+    assert.ok(start.classList.contains('ab-btn--primary') && !resume.classList.contains('ab-btn--primary'),
+        '有候选时开始是主按钮');
+    h.context.state.isPaused = false;
+    h.context.updateButtonsState();
+    assert.deepEqual(shown(), ['abBtnStart', 'abBtnPause'], '已有运行任务仍可提交候选');
     vm.runInContext("pageI18n = {lang: 'en-US', t: key => 'Translated ' + key};", h.context);
     h.context.refreshAltText();
     assert.equal(h.get('abBtnPause').lastChild, label);
-    assert.equal(label.textContent, 'Translated batch-alt:dock.pause');
+    assert.equal(label.textContent, 'Translated batch-alt:button.pause');
 });
 
+test('清空后队列仍暂停但没有等待执行的下载包：不给继续，状态灯回到空闲', () => {
+    const h = harness();
+    const resume = h.get('abBtnResume'), lamp = h.get('abQueueLamp'), reason = h.get('abQueueReason');
+    h.context.state.isRunning = false;
+    h.context.state.isPaused = true;
+    h.view([packet('a', {state: 'QUEUED'}), packet('b', {state: 'QUEUED'})], 'a',
+        {queue: {pauseReason: 'STARTUP', attention: null, candidateWorks: 0, waiting: 2}});
+    assert.deepEqual([resume.hidden, lamp.lastChild.textContent, reason.hidden], [false, 'dock.queue-paused', false]);
+    assert.ok(resume.classList.contains('ab-btn--primary'));
+    h.view([], null, {queue: {pauseReason: 'STARTUP', attention: null, candidateWorks: 0, waiting: 0}});
+    assert.equal(resume.hidden, true, '没有可继续的下载包时不显示继续');
+    assert.equal(lamp.className, 'ab-lamp ab-lamp--green');
+    assert.equal(lamp.lastChild.textContent, 'dock.queue-idle');
+    assert.equal(reason.hidden, true);
+    h.context.window.PixivBatch.candidates = {count: 1};
+    h.view([], null, {queue: {pauseReason: 'STARTUP', attention: null, candidateWorks: 4, waiting: 0}});
+    assert.deepEqual(['abBtnStart', 'abBtnResume', 'abBtnPause'].filter(id => !h.get(id).hidden), ['abBtnStart'],
+        '只剩候选包时开始会提交并开始队列，不另给继续');
+});
+
+test('队列条按钮各自提交对应命令，执行中忽略重复点击', async () => {
+    const h = harness();
+    h.context.window.PixivBatch.candidates = {count: 1};
+    h.context.state.isPaused = true;
+    h.view([packet('a')], 'a', {queue: {pauseReason: null, attention: null, candidateWorks: 3, waiting: 1}});
+    let release;
+    h.context.PixivBatch.packets.command = action => new Promise(resolve => {
+        h.calls.push(['command', action]);
+        release = resolve;
+    });
+    h.get('abBtnStart').click();
+    h.get('abBtnStart').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), [['command', 'queue/submit']]);
+    release(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.get('abBtnStart').disabled, false);
+    h.get('abBtnResume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    release(true);
+    h.context.state.isPaused = false;
+    h.context.state.isRunning = true;
+    h.context.updateButtonsState();
+    h.get('abBtnPause').click();
+    await new Promise(resolve => setImmediate(resolve));
+    release(true);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command').map(call => call[1]),
+        ['queue/submit', 'queue/start', 'queue/pause']);
+});
 test('打包随身份显示，只在下载包含已完成插画时启用', () => {
     for (const admin of [true, false]) {
         const h = harness({admin});
@@ -292,7 +423,7 @@ test('状态变化隐藏聚焦按钮时把焦点交给下一步的主按钮', ()
     assert.equal(h.document.activeElement, h.get('abPacketDetail').querySelector('summary'));
 });
 
-test('清空所有下载包紧跟候选包操作，只在确认后提交一次', async () => {
+test('清空所有下载包紧跟候选包操作，只在确认后执行一次', async () => {
     const h = harness();
     const menu = h.root.querySelectorAll('details').find(node => node.name === 'queue-actions');
     const buttons = menu.querySelectorAll('button');
@@ -304,16 +435,17 @@ test('清空所有下载包紧跟候选包操作，只在确认后提交一次',
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(h.confirms[0].key, 'packet.confirm-clear-all');
     assert.equal(h.confirms[0].options.danger, true);
-    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'clear'), []);
     h.context.confirmResult = true;
     clear.click();
     clear.click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(h.confirms.length, 2);
-    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), [['command', 'queue/clear-submitted']]);
+    // 执行中的下载包由客户端先取消、等停止后再删除，见 queue-clear.test.js。
+    assert.deepEqual(h.calls.filter(call => call[0] === 'clear'), [['clear']]);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
     assert.equal(clear.disabled, false);
 });
-
 test('危险操作先确认并带下载包名称，取消确认不提交，执行中忽略重复点击', async () => {
     const h = harness();
     h.view([packet('a', {state: 'FAILED', failed: 1})], 'a');
@@ -347,6 +479,49 @@ test('危险操作先确认并带下载包名称，取消确认不提交，执�
     assert.deepEqual(h.toasts, ['packet.deleted {"name":"Packet a"}']);
 });
 
+test('取消先确认且说明不能继续；队列暂停时继续和重试会同时开始队列', async () => {
+    const h = harness();
+    h.view([packet('a', {state: 'PAUSED', failed: 1})], 'a');
+    h.context.confirmResult = false;
+    h.get('abPacketCancel').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.confirms[0].key, 'packet.confirm-cancel');
+    assert.equal(h.confirms[0].vars.name, 'Packet a');
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+    assert.equal(h.get('abPacketResume').getAttribute('title'), null, '队列运行时继续只让下载包排队');
+    h.context.state.isPaused = true;
+    h.view([packet('a', {state: 'PAUSED', failed: 1})], 'a');
+    assert.equal(h.get('abPacketResume').getAttribute('title'), 'packet.resume-start');
+    h.get('abPacketResume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    h.get('abBtnRetry').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command').map(call => call[1]),
+        ['resume', 'queue/start', 'retry', 'queue/start']);
+    h.context.PixivBatch.packets.command = async action => { h.calls.push(['command', action]); return false; };
+    h.get('abPacketResume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command').map(call => call[1]).slice(4), ['resume'],
+        '下载包未恢复时不开始队列');
+});
+
+test('统计七项是作品筛选：选中项标记按下，零计数项禁用，点击转交筛选', () => {
+    const h = harness();
+    const stats = h.root.querySelector('.ab-dock-stats');
+    vm.runInContext('DOCK_STAT_CARDS', h.context).forEach(card => stats.appendChild(h.context.statCard(...card)));
+    h.view([packet('a', {state: 'FAILED', completed: 6, failed: 2, cancelled: 0, paused: 0, pending: 2})], 'a');
+    const chip = category => stats.querySelectorAll('button').find(node => node.dataset.category === category);
+    assert.deepEqual(stats.querySelectorAll('button').map(node => node.dataset.category),
+        ['completed', 'skipped', 'failed', 'cancelled', 'paused', 'active', 'pending']);
+    assert.deepEqual([chip('failed').disabled, chip('cancelled').disabled], [false, true]);
+    chip('failed').click();
+    assert.deepEqual(h.calls.at(-1), ['filter', 'failed']);
+    h.view([packet('a', {state: 'FAILED', completed: 6, failed: 0, pending: 4})], 'a', {filter: 'failed'});
+    assert.equal(chip('failed').getAttribute('aria-pressed'), 'true');
+    assert.equal(chip('failed').disabled, false, '已选中的类别归零后仍可取消筛选');
+    assert.equal(chip('completed').getAttribute('aria-pressed'), 'false');
+});
+
 test('刷新详情时包已被清空，重新加载列表并保留实际清空数量', async () => {
     const f = fixture('alt');
     f.c.setDockStatus = f.c.setStatus;
@@ -360,22 +535,40 @@ test('刷新详情时包已被清空，重新加载列表并保留实际清空�
             return new Promise(resolve => { rejectRead = () => resolve(Response.json(
                 {code: 'batch.not-found', error: 'gone'}, {status: 404})); });
         }
-        if (req.url.endsWith('/queue/clear-submitted')) {
+        if (req.method === 'DELETE' && req.url.endsWith('/old')) {
             f.queue.packets.length = 0;
-            return {cleared: 1};
+            return {};
         }
         return fallback(req);
     });
     f.emit('old', null, 'changed');
     const refresh = f.flush();
     await started;
-    assert.equal(await f.api.command('queue/clear-submitted'), true);
+    assert.equal(await f.api.clear(), true);
     rejectRead();
     await refresh;
     await f.flush();
     assert.equal(f.api.selectedPacket(), undefined);
     assert.deepEqual(f.messages.map(entry => [entry.message.key, entry.message.args.count, entry.tone]),
         [['packet.cleared-all', 1, 'success']]);
+});
+test('队列响应的等待执行数交给视图，清空后队列仍暂停，等待数随列表归零', async () => {
+    const f = fixture();
+    f.c.setDockStatus = f.c.setStatus;
+    f.queue.packets.push(header('a', {state: 'QUEUED'}), header('b', {state: 'QUEUED'}), header('c'));
+    const views = [];
+    f.api.setView(model => views.push(model));
+    await f.mount();
+    assert.deepEqual([views.at(-1).paused, views.at(-1).queue.waiting], [true, 2]);
+    f.respond((req, fallback) => {
+        if (req.method !== 'DELETE') return fallback(req);
+        f.queue.packets.splice(f.queue.packets.findIndex(packet => req.url.endsWith('/' + packet.id)), 1);
+        return {};
+    });
+    assert.equal(await f.api.clear(), true);
+    await f.flush();
+    assert.deepEqual([views.at(-1).paused, views.at(-1).queue.waiting, views.at(-1).packets.length], [true, 0, 0]);
+    f.api.close();
 });
 
 test('登记视图后客户端按所选下载包与页码读取作品并通知视图', async () => {
@@ -405,5 +598,62 @@ test('登记视图后客户端按所选下载包与页码读取作品并通知�
     await f.flush();
     assert.ok(f.requests.some(req => req.url === endpoint + '/b/items?offset=0&limit=50&finishedLast=true'));
     assert.equal(f.state.queue.map(row => row.packetId).join(), 'b,b');
+    f.api.close();
+});
+
+test('作品筛选按计数类别读取，再点同一类别取消，切换下载包清除筛选', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('a', {total: 3}), header('b', {total: 1}));
+    f.queue.items.set('a', [work(1, 'failed'), work(2), work(3)]);
+    f.queue.items.set('b', [work(4)]);
+    const views = [];
+    f.api.setView(model => views.push(model));
+    await f.mount();
+    const lastItems = id => f.requests.filter(req => req.url.includes('/' + id + '/items')).at(-1).url;
+    f.api.filter('failed');
+    assert.equal(views.at(-1).filter, 'failed');
+    await f.flush();
+    assert.equal(lastItems('a'), endpoint + '/a/items?offset=0&limit=50&finishedLast=true&category=failed');
+    f.api.filter('failed');
+    assert.equal(views.at(-1).filter, null);
+    await f.flush();
+    assert.equal(lastItems('a'), endpoint + '/a/items?offset=0&limit=50&finishedLast=true');
+    f.api.filter('pending');
+    assert.equal(f.api.select('b'), true);
+    assert.equal(views.at(-1).filter, null);
+    await f.flush();
+    assert.equal(lastItems('b'), endpoint + '/b/items?offset=0&limit=50&finishedLast=true');
+    f.api.close();
+});
+
+test('指针或焦点在作品列表内时推迟完成项沉底，离开后应用；用户操作与翻页立即应用', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('a', {total: 3}));
+    f.queue.items.set('a', [work(1, 'running'), work(2), work(3)]);
+    let hold = false;
+    f.api.setOrderHold(() => hold);
+    await f.mount();
+    const order = () => f.state.queue.map(row => row.workKey.id).join();
+    assert.equal(order(), '1,2,3');
+    const first = f.state.queue[0];
+    hold = true;
+    f.queue.items.set('a', [work(2), work(3), work(1, 'downloaded')]);
+    f.emit('a', {workType: 'illust', id: '1'}, 'downloaded');
+    await f.flush();
+    assert.equal(order(), '1,2,3', '正要点击的行不移走');
+    assert.equal(f.state.queue[0], first);
+    assert.equal(first.status, 'completed', '已显示的行仍原位更新状态');
+    f.api.releaseOrder();
+    assert.equal(order(), '1,2,3', '仍在列表内时不应用');
+    hold = false;
+    f.api.releaseOrder();
+    await f.flush();
+    assert.equal(order(), '2,3,1');
+    // 用户自己的操作要立即看到结果，即使指针还在列表内。
+    hold = true;
+    f.queue.items.set('a', [work(3), work(2), work(1, 'downloaded')]);
+    assert.equal(await f.api.command('retry', f.state.queue[0]), true);
+    await f.flush();
+    assert.equal(order(), '3,2,1');
     f.api.close();
 });

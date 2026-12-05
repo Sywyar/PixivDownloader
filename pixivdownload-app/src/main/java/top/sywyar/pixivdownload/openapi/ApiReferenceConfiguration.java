@@ -106,10 +106,14 @@ class ApiReferenceConfiguration {
         var schemas = components.getSchemas();
         var states = List.of(ScheduleRunQueue.STATUS_PENDING, ScheduleRunQueue.STATUS_PAUSED, ScheduleRunQueue.STATUS_DOWNLOADED,
                 ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_FILTER, ScheduleRunQueue.STATUS_FAILED);
-        for (var type : List.of(ScheduleRunQueue.Item.class, ScheduleQueueView.Item.class)) {
-            Schema<?> item = schemas.get(type.getCanonicalName());
-            if (item != null) item.getProperties().get("status").setEnum(states);
-        }
+        Schema<?> queued = schemas.get(ScheduleQueueView.Item.class.getCanonicalName());
+        if (queued != null) queued.getProperties().get("status").setEnum(states);
+        // 下载包作品还会处于执行、单独暂停、取消中和已取消。
+        Schema<?> packetWork = schemas.get(ScheduleRunQueue.Item.class.getCanonicalName());
+        if (packetWork != null) packetWork.getProperties().get("status").setEnum(List.of(ScheduleRunQueue.STATUS_PENDING,
+                "running", "held", ScheduleRunQueue.STATUS_PAUSED, "cancelling", ScheduleRunQueue.STATUS_CANCELLED,
+                ScheduleRunQueue.STATUS_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_FILTER,
+                ScheduleRunQueue.STATUS_FAILED));
         Schema<?> action = schemas.get(WorkActionResult.class.getCanonicalName());
         if (action != null) action.getProperties().get("status").setEnum(List.of(
                 WorkActionResult.SUCCESS, WorkActionResult.FAILED, WorkActionResult.SKIPPED, WorkActionResult.EXISTS));

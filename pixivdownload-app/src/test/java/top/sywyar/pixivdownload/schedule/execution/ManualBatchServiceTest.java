@@ -158,7 +158,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             service.item(id, first, ManualBatchService.ItemAction.PAUSE, null);
             service.item(id, first, ManualBatchService.ItemAction.RESUME, null);
             service.item(id, first, ManualBatchService.ItemAction.CANCEL, null);
-            assertThat(service.get(id).skipped()).isOne();
+            assertThat(service.get(id).cancelled()).isOne();
+            assertThat(service.get(id).skipped()).isZero();
             assertThat(service.items(id, 0, 50).undiscoveredWorks()).containsExactly(new ManualBatchService.UndiscoveredWork(first, "cancelled"));
             assertThat(service.membership(List.of(first), null)).isEmpty();
             var replacement = service.enqueue(submitted, "fixture-secret", null, policy);
@@ -213,6 +214,66 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.items(id, 0, 2, true).items()).extracting(row -> row.key().id()).containsExactly("b", "a");
             assertThat(service.items(id, 2, 2, true).items()).extracting(row -> row.key().id()).containsExactly("c");
         } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    @DisplayName("作品列表按计数类别筛选，包含同类未发现作品，非法类别返回 400")
+    void itemsFilterByCountCategory() throws Exception {
+        var executed = new CopyOnWriteArrayList<String>();
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var next = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(work("a"));
+            try { assertThat(next.await(10, TimeUnit.SECONDS)).isTrue(); }
+            catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            context.workSink().submit(work("c"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), blockingFirstWork(executed, running, release));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            var id = service.create(new ManualBatchService.Request("Categories", SOURCE, fixture.token(), """
+                    {"works":[{"id":"a"},{"id":"b"},{"id":"c"}]}
+                    """, null), "fixture-secret", null).id();
+            assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+            service.item(id, work("c").key(), ManualBatchService.ItemAction.PAUSE, null);
+            var expected = java.util.Map.of(ManualBatchService.WorkCategory.ACTIVE, List.of("a"),
+                    ManualBatchService.WorkCategory.PENDING, List.of("b"), ManualBatchService.WorkCategory.PAUSED, List.of("c"));
+            for (var category : ManualBatchService.WorkCategory.values()) {
+                var page = service.items(id, 0, 10, true, category);
+                var ids = java.util.stream.Stream.concat(page.items().stream().map(row -> row.key().id()),
+                        page.undiscoveredWorks().stream().map(row -> row.key().id())).toList();
+                assertThat(ids).as(category.name()).isEqualTo(expected.getOrDefault(category, List.of()));
+                assertThat(page.total()).as(category.name()).isEqualTo(ids.size());
+            }
+            var view = service.get(id);
+            assertThat(List.of(view.active(), view.pending(), view.paused())).containsExactly(1L, 1L, 1L);
+            var waiting = service.items(id, 0, 10, false, ManualBatchService.WorkCategory.PENDING);
+            assertThat(waiting.undiscoveredWorks()).containsExactly(new ManualBatchService.UndiscoveredWork(work("b").key(), "pending"));
+            assertThat(waiting.offPageActiveWork().key().id()).isEqualTo("a");
+            assertThat(service.items(id, 0, 10, false, ManualBatchService.WorkCategory.PAUSED).undiscoveredWorks())
+                    .containsExactly(new ManualBatchService.UndiscoveredWork(work("c").key(), "held"));
+            service.item(id, work("b").key(), ManualBatchService.ItemAction.CANCEL, null);
+            assertThat(service.items(id, 0, 10, false, ManualBatchService.WorkCategory.CANCELLED).undiscoveredWorks())
+                    .containsExactly(new ManualBatchService.UndiscoveredWork(work("b").key(), "cancelled"));
+            assertThat(service.items(id, 0, 10, false, ManualBatchService.WorkCategory.PENDING).total()).isZero();
+            mvc.perform(get("/api/download/batches/{id}/items", id).param("category", "cancelled"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                    .andExpect(jsonPath("$.undiscoveredWorks[0].key.id").value("b"));
+            for (var invalid : List.of("Cancelled", "unknown", ""))
+                mvc.perform(get("/api/download/batches/{id}/items", id).param("category", invalid))
+                        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST"));
+            next.countDown();
+            release.countDown();
+            assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.PAUSED);
+            assertThat(executed).containsExactly("a");
+            assertThat(service.items(id, 0, 10, true, ManualBatchService.WorkCategory.COMPLETED).items())
+                    .extracting(row -> row.key().id()).containsExactly("a");
+            var held = service.items(id, 0, 10, false, ManualBatchService.WorkCategory.PAUSED);
+            assertThat(held.items()).extracting(ScheduleRunQueue.Item::status).containsExactly("held");
+            assertThat(held.undiscoveredWorks()).isEmpty();
+        } finally { next.countDown(); release.countDown(); service.stop(); }
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -381,6 +442,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("跨页清空已提交下载包并遵守程序密钥归属，清空后队列暂停也没有等待执行的下载包")
     void clearsSubmittedPacketsAtomicallyAcrossPagesAndRespectsProgramOwnership() {
         var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
                 workExecutor(context -> ScheduledWorkResult.completed()));
@@ -394,6 +456,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID())).packet().id();
             service.create(command, null, key);
             for (int i = 0; i < 21; i++) service.create(command, null);
+            // 等待数覆盖调用者可见的全部已提交下载包，不受分页影响，也不含候选包。
+            assertThat(service.queue(0, 20, null).waiting()).isEqualTo(22);
+            assertThat(service.queue(0, 20, key).waiting()).isOne();
             assertThat(service.clearSubmitted(key)).isOne();
             assertThat(service.clearSubmitted(key)).isZero();
             var last = service.queue(20, 20, null).packets().getFirst().id();
@@ -404,6 +469,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
             service.create(command, null, key);
             assertThat(service.clearSubmitted(null)).isEqualTo(22);
+            var cleared = service.queue(0, 20, null);
+            assertThat(cleared.paused()).isTrue();
+            assertThat(cleared.waiting()).isZero();
             assertThat(service.clearSubmitted(null)).isZero();
             service.stop();
             service.start();
@@ -414,6 +482,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("队列按并发数跨下载包派发，各下载包使用自己的定义与凭据，等待槽位的下载包计入等待数")
     void queueFillsAcrossPacketsAndUsesTheirOwnDefinitionAndCredential() throws Exception {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
@@ -455,11 +524,13 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.get(ids.getFirst()).active()).isOne();
             assertThat(service.get(ids.getFirst()).pending()).isZero();
             assertThat(service.get(ids.getLast()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThat(service.queue(0, 20, null).waiting()).isOne();
             assertThatThrownBy(() -> service.clearSubmitted(null)).hasMessage("batch.clear-active");
             assertThat(service.queue(0, 20, null).total()).isEqualTo(3);
             release.countDown();
             awaitCompleted(service, ids.getLast());
             for (var id : ids) awaitCompleted(service, id);
+            assertThat(service.queue(0, 20, null).waiting()).isZero();
             assertThat(peak).hasValue(2);
             var completed = service.get(ids.getLast());
             assertThat(completed.completedByType()).containsEntry(work("charlie").key().workType(), 1L);
@@ -597,6 +668,14 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     private ManualBatchService.Request request(String token) {
         return new ManualBatchService.Request("Fixture", SOURCE, token, "{}", null);
+    }
+
+    /** 带作品清单的请求：未发现的作品从提交起就计入总数，可在执行前单独控制。 */
+    private ManualBatchService.Request request(String token, String... works) {
+        var array = JsonMapper.shared().createArrayNode();
+        for (String id : works) array.addObject().put("id", id);
+        return new ManualBatchService.Request("Fixture", SOURCE, token,
+                JsonMapper.shared().createObjectNode().set("works", array).toString(), null);
     }
 
     @Test
@@ -843,7 +922,10 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var first = awaitIdle(service);
             assertThat(calls).containsExactly("A");
             mvc.perform(get(path + "/items")).andExpect(jsonPath("$.items[0].message").value(reason))
-                    .andExpect(jsonPath("$.items[1].status").value("paused"));
+                    .andExpect(jsonPath("$.items[1].status").value("pending"));
+            assertThat(first.paused()).isOne();
+            assertThat(first.pending()).isOne();
+            assertThat(first.failed()).isZero();
             var decision = new ManualBatchService.Resolve(first.run(), WORK, "A", reason, "TRUNCATE", false);
             mvc.perform(post(path + "/resolve").contentType("application/json").content(JsonMapper.shared().writeValueAsBytes(decision)))
                     .andExpect(status().isOk());
@@ -853,7 +935,12 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 assertThat(resumed.state()).isEqualTo(ManualBatchService.State.PAUSED);
                 assertThat(resumed.completed()).isOne();
                 assertThat(calls).containsExactly("A", "A");
-                mvc.perform(post(path + "/" + followup)).andExpect(status().isOk());
+                if (followup.equals("retry")) {
+                    // 未派发的作品记为等待，不属于失败；只能继续，不能重试。
+                    mvc.perform(post(path + "/retry")).andExpect(status().isConflict())
+                            .andExpect(jsonPath("$.code").value("batch.no-failed-work"));
+                }
+                mvc.perform(post(path + "/resume")).andExpect(status().isOk());
                 awaitIdle(service);
             }
             mvc.perform(get(path)).andExpect(jsonPath("$.state").value("COMPLETED")).andExpect(jsonPath("$.total").value(2))
@@ -862,7 +949,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .andExpect(jsonPath("$.items[0].status").value("downloaded")).andExpect(jsonPath("$.items[1].key.id").value("B"))
                     .andExpect(jsonPath("$.items[1].status").value("downloaded"));
             assertThat(calls).containsExactly("A", "A", "B");
-            assertThat(scans.get()).isEqualTo(policy == ScheduledPendingReplayPolicy.REDISCOVERED_ONLY && !returnsB && followup.equals("resume") ? 3 : 2);
+            assertThat(scans.get()).isEqualTo(policy == ScheduledPendingReplayPolicy.REDISCOVERED_ONLY && !returnsB ? 3 : 2);
             mvc.perform(post(path + "/retry")).andExpect(status().isConflict());
         } finally { service.stop(); }
     }
@@ -962,9 +1049,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"retry,false,DEFAULT_NAME", "retry,true,TRUNCATE",
-            "resume,false,TRUNCATE", "resume,true,DEFAULT_NAME"})
-    void onlyFirstPendingDecisionIsConsumed(String operation, boolean remember, String choice) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"false,DEFAULT_NAME", "true,TRUNCATE", "false,TRUNCATE", "true,DEFAULT_NAME"})
+    void onlyFirstPendingDecisionIsConsumed(boolean remember, String choice) throws Exception {
         String reason = "DOWNLOAD_PATH_ACTION_REQUIRED";
         var discoveries = new AtomicInteger();
         var actions = new CopyOnWriteArrayList<String>();
@@ -1016,12 +1102,14 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(resolved.message()).isNull();
             mvc.perform(post(path + "/resolve").contentType("application/json").content(json.writeValueAsBytes(decision)))
                     .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
-            mvc.perform(post(path + "/" + operation)).andExpect(status().isOk());
+            // 待确认的作品不属于失败：重试被拒绝，继续才会带着已作出的选择执行。
+            mvc.perform(post(path + "/retry")).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("batch.no-failed-work"));
+            mvc.perform(post(path + "/resume")).andExpect(status().isOk());
             awaitIdle(service);
             mvc.perform(get(path + "/items")).andExpect(jsonPath("$.items[0].key.id").value("42"))
                     .andExpect(jsonPath("$.items[0].status").value("downloaded"));
-            if (operation.equals("retry")) assertThat(actions).containsExactly("ASK", choice);
-            else assertThat(actions).containsExactly("ASK", choice, remember ? choice : "ASK");
+            assertThat(actions).containsExactly("ASK", choice, remember ? choice : "ASK");
         } finally { service.stop(); }
     }
 
@@ -1167,52 +1255,179 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(value = ManualBatchService.ItemAction.class, names = {"PAUSE", "CANCEL"})
+    @DisplayName("队列暂停让已开始的作品下完后回到队列等待，未开始作品的暂停或取消在重启后保留")
     void queuePausePreservesExplicitWorkStopAcrossRestart(ManualBatchService.ItemAction action) throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var attempts = new AtomicInteger();
-        var item = work("selected");
+        var executed = new CopyOnWriteArrayList<String>();
+        var started = work("started");
+        var waiting = work("waiting");
         var fixture = service(sourceExecutor(1, context -> {
-            context.workSink().submit(item);
+            context.workSink().submit(started);
+            context.workSink().submit(waiting);
             return ScheduledDiscoveryResult.withoutCheckpoint();
-        }), workExecutor(context -> {
-            if (attempts.incrementAndGet() == 1) {
-                entered.countDown();
-                try {
-                    if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("release timeout");
-                } catch (InterruptedException interrupted) {
-                    throw ScheduledExecutionException.cancelled();
-                }
-                context.cancellation().throwIfCancellationRequested();
-            }
-            return ScheduledWorkResult.completed();
-        }));
+        }), blockingFirstWork(executed, entered, release));
         var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
         when(fixture.library().enabledSelections()).thenReturn(List.of(
                 new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
         when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
         var service = fixture.service();
         try {
-            var packet = service.create(request(fixture.token()), "saved-fixture").id();
+            var packet = service.create(request(fixture.token(), "started", "waiting"), "saved-fixture").id();
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
-            service.item(packet, item.key(), action, null);
+            assertThatThrownBy(() -> service.item(packet, started.key(), ManualBatchService.ItemAction.PAUSE, null))
+                    .hasMessage("batch.work-started");
+            service.item(packet, waiting.key(), action, null);
             service.queuePaused(true);
+            assertThat(service.queue(0, 10, null).pauseReason()).isEqualTo(ManualBatchService.PauseReason.USER);
+            // 收尾中的下载包会回到队列，继续队列会再次执行它。
+            assertThat(service.queue(0, 10, null).waiting()).isOne();
             release.countDown();
+            boolean held = action == ManualBatchService.ItemAction.PAUSE;
             assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.QUEUED);
             service.stop();
             service.start();
+            assertThat(service.queue(0, 10, null).pauseReason()).isEqualTo(ManualBatchService.PauseReason.STARTUP);
+            assertThat(service.queue(0, 10, null).waiting()).isOne();
             service.queuePaused(false);
+            assertThat(service.queue(0, 10, null).pauseReason()).isNull();
             var afterRestart = awaitIdle(service);
-            boolean held = action == ManualBatchService.ItemAction.PAUSE;
             assertThat(afterRestart.state()).isEqualTo(held ? ManualBatchService.State.PAUSED : ManualBatchService.State.COMPLETED);
-            assertThat(service.items(packet, 0, 1).items()).extracting(ScheduleRunQueue.Item::status)
-                    .containsExactly(held ? "held" : ScheduleRunQueue.STATUS_CANCELLED);
-            assertThat(attempts).hasValue(1);
+            assertThat(service.queue(0, 10, null).waiting()).isZero();
+            assertThat(service.items(packet, 0, 2).items()).extracting(ScheduleRunQueue.Item::status)
+                    .containsExactly(ScheduleRunQueue.STATUS_DOWNLOADED, held ? "held" : ScheduleRunQueue.STATUS_CANCELLED);
+            assertThat(afterRestart.paused()).isEqualTo(held ? 1 : 0);
+            assertThat(afterRestart.cancelled()).isEqualTo(held ? 0 : 1);
+            assertThat(executed).containsExactly("started");
             if (held) {
-                service.item(packet, item.key(), ManualBatchService.ItemAction.RESUME, null);
+                service.item(packet, waiting.key(), ManualBatchService.ItemAction.RESUME, null);
                 awaitCompleted(service, packet);
-                assertThat(attempts).hasValue(2);
+                assertThat(executed).containsExactly("started", "waiting");
             }
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    /** 第一件作品在 release 前保持执行，并在等待期间响应协作式取消；其余作品立即完成。 */
+    private static ScheduledWorkExecutor blockingFirstWork(List<String> executed, CountDownLatch entered, CountDownLatch release) {
+        return new ScheduledWorkExecutor() {
+            @Override public String workType() { return WORK; }
+            @Override public ScheduledWorkResult execute(ScheduledWork work, ScheduledWorkContext context) throws ScheduledExecutionException {
+                executed.add(work.key().id());
+                if (executed.size() == 1) {
+                    entered.countDown();
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (release.getCount() > 0) {
+                        context.cancellation().throwIfCancellationRequested();
+                        if (System.nanoTime() > deadline) throw new AssertionError("release timeout");
+                        try { Thread.sleep(2); } catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+                    }
+                    context.cancellation().throwIfCancellationRequested();
+                }
+                return ScheduledWorkResult.completed();
+            }
+        };
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @DisplayName("暂停让已开始的作品下完且不再开始新作品；取消立即中断并成为终态")
+    void pauseDrainsStartedWorkWhileCancelInterruptsAndEndsThePacket(boolean cancel) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var executed = new CopyOnWriteArrayList<String>();
+        var fixture = service(sourceExecutor(1, context -> {
+            for (String id : List.of("first", "second", "third")) context.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), blockingFirstWork(executed, entered, release));
+        var service = fixture.service();
+        try {
+            var id = service.create(request(fixture.token(), "first", "second", "third"), "fixture-secret").id();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(service.stop(id, !cancel).state())
+                    .isEqualTo(cancel ? ManualBatchService.State.CANCELLING : ManualBatchService.State.PAUSING);
+            if (!cancel) release.countDown();
+            var stopped = awaitIdle(service);
+            assertThat(executed).containsExactly("first");
+            assertThat(stopped.total()).isEqualTo(3);
+            if (cancel) {
+                assertThat(stopped.state()).isEqualTo(ManualBatchService.State.CANCELLED);
+                assertThat(stopped.completed()).isZero();
+                assertThat(stopped.pending()).isZero();
+                assertThat(stopped.cancelled()).isEqualTo(3);
+                var page = service.items(id, 0, 10);
+                assertThat(page.items()).extracting(ScheduleRunQueue.Item::status).containsOnly(ScheduleRunQueue.STATUS_CANCELLED);
+                assertThat(page.undiscoveredWorks()).extracting(ManualBatchService.UndiscoveredWork::status).containsOnly("cancelled");
+                assertThatThrownBy(() -> service.resume(id, false)).hasMessage("batch.cancelled");
+                assertThatThrownBy(() -> service.resume(id, true)).hasMessage("batch.cancelled");
+                assertThatThrownBy(() -> service.item(id, work("first").key(), ManualBatchService.ItemAction.RESUME, null))
+                        .hasMessage("batch.cancelled");
+                assertThat(service.membership(List.of(work("first").key()), null)).isEmpty();
+                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0));
+            } else {
+                assertThat(stopped.state()).isEqualTo(ManualBatchService.State.PAUSED);
+                assertThat(stopped.completed()).isOne();
+                assertThat(stopped.pending()).isEqualTo(2);
+                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 1, 0));
+                service.resume(id, false);
+                awaitCompleted(service, id);
+                assertThat(service.get(id).completed()).isEqualTo(3);
+                assertThat(executed).containsExactly("first", "second", "third");
+            }
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    @DisplayName("空闲下载包的取消随作品状态原子保存，重启补齐未发现作品")
+    void idlePacketCancelMarksRemainingWorksCancelled() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var executed = new CopyOnWriteArrayList<String>();
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(work("done"));
+            context.workSink().submit(work("later"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), blockingFirstWork(executed, entered, release));
+        var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+        when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
+        var service = fixture.service();
+        try {
+            var id = service.create(request(fixture.token(), "done", "later"), "saved-fixture").id();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            service.stop(id, true);
+            release.countDown();
+            var paused = awaitIdle(service);
+            assertThat(paused.state()).isEqualTo(ManualBatchService.State.PAUSED);
+            assertThat(paused.pending()).isOne();
+            fixture.jdbc().execute("ALTER TABLE download_packet_selection RENAME COLUMN initial_status TO fixture_unavailable_status");
+            try {
+                assertThatThrownBy(() -> service.stop(id, false)).isInstanceOf(RuntimeException.class);
+            } finally {
+                fixture.jdbc().execute("ALTER TABLE download_packet_selection RENAME COLUMN fixture_unavailable_status TO initial_status");
+            }
+            assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.PAUSED);
+            service.stop();
+            service.start();
+            assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.PAUSED);
+            assertThat(service.get(id).pending()).isOne();
+            var cancelled = service.stop(id, false);
+            assertThat(cancelled.state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            assertThat(cancelled.completed()).isOne();
+            assertThat(cancelled.cancelled()).isOne();
+            assertThat(cancelled.pending()).isZero();
+            assertThat(service.items(id, 0, 2).undiscoveredWorks())
+                    .containsExactly(new ManualBatchService.UndiscoveredWork(work("later").key(), "cancelled"));
+            assertThat(service.membership(List.of(work("later").key()), null)).isEmpty();
+            service.stop();
+            // 模拟下载包状态已落盘、未发现作品的状态尚未更新时中断。
+            assertThat(fixture.jdbc().update("UPDATE download_packet_selection SET initial_status = NULL WHERE packet_id = ? AND work_id = ?",
+                    id.toString(), "later")).isOne();
+            service.start();
+            assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            assertThat(service.get(id).cancelled()).isOne();
+            assertThat(service.get(id).pending()).isZero();
+            assertThat(executed).containsExactly("done");
         } finally { release.countDown(); service.stop(); }
     }
 
@@ -1223,7 +1438,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
-    void packetStopsPreserveInterruptedWorkWithoutSpendingItsRetryBudget() throws Exception {
+    @DisplayName("停机中断在途作品时保留为等待，重启后继续且不消耗重试次数")
+    void shutdownPreservesInterruptedWorkWithoutSpendingItsRetryBudget() throws Exception {
         var entered = new Semaphore(0);
         var release = new Semaphore(0);
         var attempts = new AtomicInteger();
@@ -1243,25 +1459,33 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             }
             return ScheduledWorkResult.completed();
         }));
+        var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+        when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
         var service = fixture.service();
         try {
-            var id = service.create(request(fixture.token()), "fixture-secret").id();
+            var id = service.create(request(fixture.token()), "saved-fixture").id();
             for (int i = 0; i < 5; i++) {
                 assertThat(entered.tryAcquire(10, TimeUnit.SECONDS)).isTrue();
-                boolean pause = i < 4;
                 if (i == 0) {
                     withUnavailablePacketState(fixture,
                             () -> assertThatThrownBy(() -> service.stop(id, true)).isInstanceOf(RuntimeException.class));
                     assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.RUNNING);
                 }
-                service.stop(id, pause);
-                if (!pause) service.stop(id, true);
+                var stopping = Thread.ofPlatform().start(service::stop);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                // 停机线程等待在途作品时才释放锁；此时下载包已标为暂停中并发出取消。
+                while (service.get(id).state() != ManualBatchService.State.PAUSING && System.nanoTime() < deadline) Thread.sleep(2);
                 release.release();
-                var stopped = awaitIdle(service);
-                assertThat(stopped.state()).isEqualTo(pause ? ManualBatchService.State.PAUSED : ManualBatchService.State.CANCELLED);
+                stopping.join(TimeUnit.SECONDS.toMillis(10));
+                assertThat(stopping.isAlive()).isFalse();
+                service.start();
+                var stopped = service.get(id);
+                assertThat(stopped.state()).isEqualTo(ManualBatchService.State.QUEUED);
                 assertThat(stopped.failed()).isZero();
                 assertThat(stopped.pending()).isOne();
-                service.resume(id, false);
+                service.queuePaused(false);
             }
             awaitCompleted(service, id);
             assertThat(service.get(id).completed()).isOne();
@@ -1412,11 +1636,15 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         logger.addAppender(events);
         try {
             var accepted = service.create(request(fixture.token()), "fixture-secret");
-            assertThat(awaitIdle(service).state()).isEqualTo(ManualBatchService.State.FAILED);
+            var failed = awaitIdle(service);
+            assertThat(failed.state()).isEqualTo(ManualBatchService.State.FAILED);
+            assertThat(failed.failed()).isEqualTo(1);
+            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(1, 1, 0, 0, 0));
             service.resume(accepted.id(), true);
             var done = awaitIdle(service);
             assertThat(done.state()).isEqualTo(ManualBatchService.State.COMPLETED);
             assertThat(done.completed()).isEqualTo(2);
+            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0));
             assertThat(executions).hasValue(3);
             assertThat(discoveries).hasValue(1);
             var results = events.list.stream().filter(event -> event.getFormattedMessage().startsWith("Manual batch finished packetId=" + accepted.id())).toList();

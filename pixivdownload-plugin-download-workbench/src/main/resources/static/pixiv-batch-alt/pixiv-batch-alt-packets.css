@@ -11,12 +11,17 @@
     border-block: 1px solid var(--line);
 }
 
+/* 状态灯与暂停原因完整显示，设置摘要在空间不足时截断；这一行不随暂停原因出现而换行。 */
 .ab-queue-info {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 4px 16px;
+    gap: 16px;
     min-width: 0;
+}
+
+.ab-queue-info > .ab-lamp,
+.ab-queue-info > .ab-queue-reason {
+    flex: none;
 }
 
 .ab-queue-info .ab-lamp {
@@ -29,15 +34,51 @@
 }
 
 .ab-queue-settings {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.75rem;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
 
-.ab-queue-actions {
+/* 非用户操作造成的队列暂停（重启、出错）用短标签说明，详细原因在提示里。 */
+.ab-queue-reason {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 0.6875rem;
+    font-weight: 600;
+}
+
+.ab-queue-bar-actions {
     display: flex;
     align-items: center;
     gap: 6px;
+}
+
+/* 下载坞较窄时状态与按钮分两行，宽时同一行；分界按最长语言的整组内容确定，
+   队列状态变化（按钮增减、暂停原因出现）不会让这一栏换行或改变高度。 */
+@container ab-dock (max-width: 44rem) {
+    .ab-queue-bar {
+        display: grid;
+    }
+}
+
+/* 很窄时"更多"只保留图标（无障碍名称与提示不变），让一组操作仍排在一行；
+   文字收为零宽但保留行高，只剩"更多"时这一行也不变矮。 */
+@container ab-dock (max-width: 25rem) {
+    .ab-queue-bar-actions .ab-packet-more > summary {
+        gap: 0;
+    }
+
+    .ab-queue-bar-actions .ab-packet-more > summary > span:not(.ab-icon) {
+        width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+    }
 }
 
 .ab-queue-bar .ab-dock-status {
@@ -57,10 +98,13 @@
     50% { opacity: .35; }
 }
 
+/* 与同一行的按钮同高（行高、最小高度一致），按钮随状态增减时这一行高度不变。 */
 .ab-app .ab-packet-more > summary,
-.ab-app .ab-queue-actions .ab-packet-more > summary {
+.ab-app .ab-queue-bar-actions .ab-packet-more > summary {
+    min-height: var(--f7-button-height, 36px);
     background: transparent;
     padding-inline: 10px;
+    line-height: 1.4;
 }
 
 .ab-app .ab-packet-more > summary:hover {
@@ -93,9 +137,48 @@
 
 .ab-packet-pane-head {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-height: 2rem;
     padding: 0 4px 8px;
+}
+
+/* 需要处理：覆盖全部下载包的汇总，位于列表标题右侧，出现或消失都不移动列表。 */
+.ab-attention {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-inline-start: auto;
+}
+
+.ab-app .ab-attention-retry {
+    color: var(--danger);
+    background: transparent;
+    padding-inline: 8px;
+}
+
+.ab-app .ab-attention-retry:hover:not(:disabled) {
+    background: var(--danger-soft);
+}
+
+.ab-attention-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
+.ab-attention-badge .ab-icon {
+    width: 13px;
+    height: 13px;
+}
+
+.ab-attention-badge--warn {
+    color: var(--warn);
 }
 
 .ab-packet-pane-title {
@@ -268,6 +351,10 @@
     background: var(--danger);
 }
 
+.ab-packet-seg--cancel {
+    background: var(--muted);
+}
+
 .ab-packet-seg--run {
     background: var(--brand);
 }
@@ -279,16 +366,25 @@
     gap: 14px;
 }
 
+/* 标题与来源在上，操作固定在下一行：按钮随状态增减时，标题区与下方内容都不移动。 */
 .ab-packet-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px 16px;
+    display: grid;
+    gap: 12px;
+}
+
+@container (max-width: 25rem) {
+    .ab-packet-actions .ab-packet-more > summary {
+        gap: 0;
+    }
+
+    .ab-packet-actions .ab-packet-more > summary > span:not(.ab-icon) {
+        width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+    }
 }
 
 .ab-packet-heading {
-    flex: 1 1 16rem;
     min-width: 0;
 }
 
@@ -325,56 +421,50 @@
     gap: 8px;
 }
 
-.ab-packet-progress-text {
-    font-size: 0.8125rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-}
-
-.ab-packet-banner {
+/* 固定状态行：图标与一行说明（省略号截断，完整文字在提示里），右侧为已处理数量；任何状态都是同一高度。 */
+.ab-packet-line {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 2px 10px;
-    padding: 10px 12px;
-    border-radius: var(--r-md);
-    background: var(--surface-2);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 1.5rem;
     font-size: 0.8125rem;
 }
 
-.ab-packet-banner > .ab-icon {
-    grid-row: span 2;
+.ab-packet-line-icon {
     width: 16px;
     height: 16px;
-    margin-top: 2px;
+    color: var(--muted);
+}
+
+.ab-packet-line[data-tone="run"] .ab-packet-line-icon,
+.ab-packet-line[data-tone="info"] .ab-packet-line-icon {
     color: var(--brand);
 }
 
-.ab-packet-banner-text,
-.ab-packet-banner-hint {
-    grid-column: 2;
-    margin: 0;
-    overflow-wrap: anywhere;
+.ab-packet-line[data-tone="ok"] .ab-packet-line-icon {
+    color: var(--ok);
 }
 
-.ab-packet-banner-hint {
-    color: var(--muted);
-    font-size: 0.75rem;
-}
-
-.ab-packet-banner[data-tone="warn"] {
-    background: var(--warn-soft);
-}
-
-.ab-packet-banner[data-tone="warn"] > .ab-icon {
+.ab-packet-line[data-tone="warn"] .ab-packet-line-icon {
     color: var(--warn);
 }
 
-.ab-packet-banner[data-tone="danger"] {
-    background: var(--danger-soft);
+.ab-packet-line[data-tone="danger"] .ab-packet-line-icon {
+    color: var(--danger);
 }
 
-.ab-packet-banner[data-tone="danger"] > .ab-icon {
-    color: var(--danger);
+.ab-packet-line-text {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ab-packet-line-count {
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
 }
 
 .ab-works-head {
@@ -424,5 +514,7 @@
     .ab-packet-bar { border: 1px solid CanvasText; }
     .ab-packet-seg { forced-color-adjust: none; background: Highlight; }
     .ab-packet-seg--fail { background: LinkText; }
+    .ab-packet-seg--cancel { background: GrayText; }
+    button.ab-stat[aria-pressed="true"] { outline: 2px solid Highlight; }
     .ab-packet-row[aria-current="true"] { outline: 2px solid Highlight; }
 }
