@@ -214,8 +214,13 @@ public class ArtworkFileLocator {
 
     /** 归档须覆盖实际待删除文件，并包含每一项必需的登记媒体。 */
     public Set<Path> archiveSources(ArtworkRecord artwork) throws IOException {
+        return archiveSources(artwork, false);
+    }
+
+    /** A previously verified remote-only archive can recheck recorded outputs after its locations are removed. */
+    public Set<Path> archiveSources(ArtworkRecord artwork, boolean remoteSourcesRemoved) throws IOException {
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || !hasRemoteFiles(directory))
+        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || (!remoteSourcesRemoved && !hasRemoteFiles(directory)))
             PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
         return recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
     }

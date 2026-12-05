@@ -93,6 +93,49 @@ class MediaMaintenanceServiceTest {
     }
 
     @Test
+    void storedImageUsesPinnedInputAndPublishesAgainstTheLogicalSource() throws Exception {
+        var assets = mock(WorkAssetService.class);
+        var metadata = mock(WorkMetadataRepository.class);
+        var images = mock(ImageOutputService.class);
+        var storage = mock(WorkStorageAccess.class);
+        Path logical = directory.resolve("remote/42_p0.png");
+        Path scratch = Files.writeString(directory.resolve("read-123.png"), "fixture");
+        var file = new WorkAssetFile(0, logical, "png");
+        var reference = new WorkStorageReference(java.net.URI.create("fixture:/"), "stored-42");
+        var version = new WorkStorageMetadata(Files.size(scratch), "version-one");
+        when(assets.findAsset(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(
+                new LocalWorkAsset(WorkType.ARTWORK, 42, logical.getParent(), 1, List.of(file))));
+        when(assets.rawFile(WorkType.ARTWORK, 42L, 0)).thenReturn(Optional.of(file));
+        when(metadata.find(WorkType.ARTWORK, 42L)).thenReturn(Optional.of(mock(WorkMetadata.class)));
+        when(storage.registered(logical)).thenReturn(Optional.of(reference));
+        when(storage.stat(reference)).thenReturn(Optional.of(version));
+        when(storage.withFile(eq(reference), eq(version), any())).thenAnswer(call ->
+                call.<WorkStorageRead.FileAction<?>>getArgument(2).apply(scratch));
+        doAnswer(call -> {
+            assertEquals(logical, top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.EXISTING_OUTPUT.get());
+            return null;
+        }).when(images).addStoredFormats(eq(42L), eq(file), eq(scratch), eq("jpg"), any(), eq(paths), anyBoolean());
+
+        try (var service = new MediaMaintenanceService(assets, metadata, query(), images,
+                mock(top.sywyar.pixivdownload.download.UgoiraService.class), new MemoryMediaStore(), () -> true,
+                mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), runtimeTasks.registrarForPlugin("sample"), paths, storage)) {
+            var request = new MediaMaintenanceService.Request("jpg", null, false);
+            var preview = service.preview(request).get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("jpg"), preview.files().getFirst().missingFormats());
+            service.start(preview.token());
+            awaitFinished(service);
+            assertEquals(0, service.status().failed());
+            verify(images).addStoredFormats(eq(42L), eq(file), eq(scratch), eq("jpg"), any(), eq(paths), anyBoolean());
+
+            var jpeg = new WorkStorageReference(java.net.URI.create("fixture:/"), "stored-jpeg-42");
+            when(storage.registered(logical.resolveSibling("42_p0.jpg"))).thenReturn(Optional.of(jpeg));
+            when(storage.stat(jpeg)).thenReturn(Optional.of(version));
+            assertTrue(service.preview(request).get(5, TimeUnit.SECONDS).files().isEmpty());
+            assertFalse(Files.exists(logical.getParent()));
+        }
+    }
+
+    @Test
     @DisplayName("外部只读作品不参与媒体写入，预览后所有权变化也拒绝处理")
     void externalFilesRemainReadOnly() throws Exception {
         Path source = directory.resolve("42_p0.jpg");

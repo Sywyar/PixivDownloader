@@ -16,8 +16,12 @@ final class S3PathPublisher {
     private static final String REVISION = "pixivdownload-revision";
     private static final int PART_SIZE = 16 * 1024 * 1024;
     private final PluginMainDatabase database;
+    private final S3MultipartUploads multipart;
 
-    S3PathPublisher(PluginMainDatabase database) { this.database = database; }
+    S3PathPublisher(PluginMainDatabase database, S3MultipartUploads multipart) {
+        this.database = database;
+        this.multipart = multipart;
+    }
 
     static HeadObjectResponse destination(S3Client client, S3Target target, S3Paths path) throws IOException {
         try {
@@ -33,7 +37,7 @@ final class S3PathPublisher {
     boolean finish(S3Client client, S3Target target, URI location, S3Paths path) {
         // Multipart copying can take minutes. Only its final conditional request belongs under the database lock.
         try (var prepared = S3Paths.DELETE.equals(path.pending()) || alreadyCopied(destination(client, target, path), path)
-                ? null : prepare(client, target.bucket(), path)) {
+                ? null : prepare(client, target.bucket(), location, path)) {
             return database.transaction(session -> {
                 if (!path.lock(session)) return false;
                 try {
@@ -65,11 +69,11 @@ final class S3PathPublisher {
     }
 
     private interface PreparedCopy extends AutoCloseable {
-        void complete(HeadObjectResponse existing);
+        void complete(HeadObjectResponse existing) throws IOException;
         default void close() {}
     }
 
-    private static PreparedCopy prepare(S3Client client, String bucket, S3Paths path) {
+    private PreparedCopy prepare(S3Client client, String bucket, URI location, S3Paths path) throws IOException {
         String source = path.pending();
         String key = path.key();
         var metadata = Map.of(OWNER, path.token(), REVISION, source);
@@ -81,35 +85,33 @@ final class S3PathPublisher {
             client.copyObject(copy.build());
         };
 
-        String upload = client.createMultipartUpload(r -> r.bucket(bucket).key(key).metadata(metadata)).uploadId();
+        var upload = multipart.begin(location, client, bucket, key,
+                () -> client.createMultipartUpload(r -> r.bucket(bucket).key(key).metadata(metadata)).uploadId());
         var parts = new ArrayList<CompletedPart>();
         try {
             for (long offset = 0; offset < size; offset += PART_SIZE) {
                 int number = parts.size() + 1;
                 String range = "bytes=" + offset + "-" + (Math.min(size, offset + PART_SIZE) - 1);
+                upload.renew();
                 var response = client.uploadPartCopy(r -> r.sourceBucket(bucket).sourceKey(source).destinationBucket(bucket)
-                        .destinationKey(key).uploadId(upload).partNumber(number).copySourceRange(range));
+                        .destinationKey(key).uploadId(upload.id()).partNumber(number).copySourceRange(range));
                 parts.add(CompletedPart.builder().partNumber(number).eTag(response.copyPartResult().eTag()).build());
             }
-        } catch (RuntimeException failure) {
-            try { client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(upload)); }
-            catch (RuntimeException abort) { failure.addSuppressed(abort); }
+        } catch (IOException | RuntimeException | Error failure) {
+            upload.close();
             throw failure;
         }
         return new PreparedCopy() {
-            private boolean completed;
-
-            public void complete(HeadObjectResponse existing) {
-                var complete = CompleteMultipartUploadRequest.builder().bucket(bucket).key(key).uploadId(upload)
+            public void complete(HeadObjectResponse existing) throws IOException {
+                upload.renew();
+                var complete = CompleteMultipartUploadRequest.builder().bucket(bucket).key(key).uploadId(upload.id())
                         .multipartUpload(m -> m.parts(parts));
                 if (existing == null) complete.ifNoneMatch("*"); else complete.ifMatch(existing.eTag());
                 client.completeMultipartUpload(complete.build());
-                completed = true;
+                upload.completed();
             }
 
-            public void close() {
-                if (!completed) client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(upload));
-            }
+            public void close() { upload.close(); }
         };
     }
 }

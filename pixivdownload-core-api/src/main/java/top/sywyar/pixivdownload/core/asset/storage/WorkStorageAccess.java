@@ -40,6 +40,23 @@ public interface WorkStorageAccess {
     <T> T withFile(WorkStorageReference reference, WorkStorageRead.FileAction<T> processor) throws IOException;
 
     /**
+     * Supply the previously selected version to a synchronous, read-only file processor.
+     * @param <T> processor result type
+     * @param reference registered work file
+     * @param expected metadata selected by the caller
+     * @param processor synchronous consumer of the read-only file
+     * @return the processor result
+     * @throws IOException the selected version is unavailable
+     */
+    default <T> T withFile(WorkStorageReference reference, WorkStorageMetadata expected,
+                           WorkStorageRead.FileAction<T> processor) throws IOException {
+        return withFile(reference, file -> {
+            if (stat(reference).filter(expected::equals).isEmpty()) throw new IOException("Work storage object changed");
+            return processor.apply(file);
+        });
+    }
+
+    /**
      * Publish or delete objects together with their owning database records.
      * @param location 不含凭据的存储位置
      * @param changes 本次待发布的完整文件变更

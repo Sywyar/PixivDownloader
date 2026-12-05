@@ -2,6 +2,8 @@ package top.sywyar.pixivdownload.download.media;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath;
+import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaStore;
@@ -80,8 +82,11 @@ public final class MediaMaintenanceService implements AutoCloseable {
     public record Preview(String token, List<Item> files, int scanned, int skipped, boolean limited) {}
     public record Failure(long artworkId, int page) {}
     public record Status(String state, int total, int completed, int failed, List<Failure> failures) {}
-    private record Candidate(long artworkId, WorkAssetFile file, WorkStorageMetadata source,
-                             List<String> formats, boolean thumbnail, boolean animation, boolean unavailable) {}
+    private record StoredInput(WorkStorageReference reference, WorkStorageMetadata metadata) {}
+    private record StoredFrames(StoredInput zip, StoredInput timing) {}
+    private record Candidate(long artworkId, WorkAssetFile file, WorkStorageMetadata source, WorkStorageReference remote,
+                             StoredFrames frames, List<String> formats, boolean thumbnail, boolean animation,
+                             boolean unavailable) {}
     private record Plan(String token, List<Candidate> files) {}
 
     public synchronized java.util.concurrent.CompletableFuture<Preview> preview(Request request) {
@@ -183,7 +188,8 @@ public final class MediaMaintenanceService implements AutoCloseable {
     }
 
     private Candidate inspect(long id, WorkAssetFile file, Request request) throws IOException {
-        requirePlain(file.path());
+        var remote = storage.registered(file.path()).orElse(null);
+        if (remote == null) requirePlain(file.path());
         String name = file.path().getFileName().toString();
         int dot = name.lastIndexOf('.');
         if (dot < 1) throw new IOException("Invalid media filename");
@@ -199,27 +205,105 @@ public final class MediaMaintenanceService implements AutoCloseable {
                         && (header[20] & 2) != 0;
             }
         }
-        // 页资产的完整基名来自作品登记；真正的缩略图经独立的 thumbnail 接口读取。
-        String base = name.substring(0, dot);
-        Path stem = file.path().resolveSibling(base);
+        Path stem = file.path().resolveSibling(name.substring(0, dot));
         List<String> missing = new ArrayList<>();
         String formats = animation ? request.ugoiraFormats() : request.imageFormats();
         if (formats != null) {
             for (String format : MediaOutputSettings.parseFormats(formats,
                     animation ? MediaOutputSettings.UGOIRA_FORMATS : MediaOutputSettings.IMAGE_FORMATS)) {
-                // 已移除的原图不可从有损副本恢复；原始格式选项只要求保留已有原图。
-                if (format.equals("original")) continue;
-                if (!Files.exists(stem.resolveSibling(base + "." + format))
-                        && !(format.equals("jpg") && Files.exists(stem.resolveSibling(base + ".jpeg")))) missing.add(format);
+                // 已移除的原图不可从有损副本恢复。
+                if (!format.equals("original") && !outputExists(stem, format)) missing.add(format);
             }
         }
-        boolean unavailable = !missing.isEmpty() && animation && !UgoiraService.hasRetainedFrames(manifest, stem);
-        if (unavailable) missing.clear();
+        StoredFrames frames = null;
+        boolean unavailable = false;
+        if (animation && !missing.isEmpty()) {
+            if (remote == null) unavailable = !UgoiraService.hasRetainedFrames(manifest, stem);
+            else {
+                if (manifest.filter(value -> value.originalRetained() && value.originalExtension().equals("zip")).isPresent())
+                    frames = storedFrames(stem);
+                unavailable = frames == null;
+            }
+            if (unavailable) missing.clear();
+        }
         boolean thumbnail = request.repairThumbnails() && assets.existingThumbnail(WorkType.ARTWORK, id, file.page()).isEmpty();
         if (missing.isEmpty() && !thumbnail && !unavailable) return null;
-        var source = storage.stat(WorkStorageReference.file(file.path())).orElseThrow(() -> new IOException("Missing work file"));
-        return new Candidate(id, file, source,
-                List.copyOf(missing), thumbnail, animation, unavailable);
+        var source = storage.stat(remote == null ? WorkStorageReference.file(file.path()) : remote)
+                .orElseThrow(() -> new IOException("Missing work file"));
+        return new Candidate(id, file, source, remote, frames, List.copyOf(missing), thumbnail, animation, unavailable);
+    }
+
+    private static Path append(Path stem, String suffix) {
+        return stem.resolveSibling(stem.getFileName() + suffix);
+    }
+
+    private boolean exists(Path path) throws IOException {
+        var reference = storage.registered(path);
+        return reference.isPresent() ? storage.stat(reference.get()).isPresent() : Files.exists(path);
+    }
+
+    private boolean outputExists(Path stem, String format) throws IOException {
+        return exists(append(stem, "." + format)) || format.equals("jpg") && exists(append(stem, ".jpeg"));
+    }
+
+    private StoredInput storedInput(Path path) throws IOException {
+        var registered = storage.registered(path);
+        if (registered.isEmpty() && Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return null;
+        if (registered.isEmpty()) requirePlain(path);
+        var reference = registered.orElseGet(() -> WorkStorageReference.file(path));
+        return storage.stat(reference).map(value -> new StoredInput(reference, value)).orElse(null);
+    }
+
+    private StoredFrames storedFrames(Path stem) throws IOException {
+        var zip = storedInput(append(stem, ".zip"));
+        var timing = storedInput(append(stem, ".frames.properties"));
+        return zip != null && timing != null && UgoiraService.validRetainedFrameSizes(zip.metadata().length(), timing.metadata().length())
+                ? new StoredFrames(zip, timing) : null;
+    }
+
+    private void convertStored(Candidate candidate) throws IOException {
+        WorkAssetFile file = candidate.file();
+        String name = file.path().getFileName().toString();
+        Path stem = file.path().resolveSibling(name.substring(0, name.lastIndexOf('.')));
+        List<String> missing = new ArrayList<>();
+        for (String format : candidate.formats()) {
+            if (!outputExists(stem, format)) missing.add(format);
+        }
+        if (missing.isEmpty()) return;
+        String formats = String.join(",", missing);
+        boolean thumbnailExists = !(candidate.animation() || missing.contains("webp")) || exists(append(stem, "_thumb.jpg"));
+        if (candidate.animation()) {
+            var frames = candidate.frames();
+            if (!frames.equals(storedFrames(stem))) throw new IOException("Animation frames changed after preview");
+            storage.withFile(frames.zip().reference(), frames.zip().metadata(), zip ->
+                    storage.withFile(frames.timing().reference(), frames.timing().metadata(), timing -> {
+                        if (!animations.addStoredFormats(candidate.artworkId(), file, zip, timing, formats,
+                                this::shouldStop, paths, thumbnailExists)) throw new IOException("Animation source unavailable");
+                        return null;
+                    }));
+        } else {
+            if (candidate.source().length() <= 0 || candidate.source().length() > PixivImageTransferObserver.MAX_IMAGE_BYTES)
+                throw new IOException("Invalid image byte size");
+            storage.withFile(candidate.remote(), candidate.source(), source -> {
+                images.addStoredFormats(candidate.artworkId(), file, source, formats, this::shouldStop, paths, thumbnailExists);
+                return null;
+            });
+        }
+    }
+
+    private void convertLocal(Candidate candidate) throws IOException {
+        WorkAssetFile file = candidate.file();
+        String formats = String.join(",", candidate.formats());
+        storage.withFile(WorkStorageReference.file(file.path()), source -> {
+            if (candidate.animation()) {
+                var input = new WorkAssetFile(file.page(), source, file.extension());
+                if (!animations.addMissingFormats(candidate.artworkId(), input, formats, this::shouldStop, paths))
+                    throw new IOException("Animation source unavailable");
+            } else {
+                images.addMissingFormats(candidate.artworkId(), file.page(), source, formats, this::shouldStop, paths);
+            }
+            return null;
+        });
     }
 
     private boolean shouldStop() { return cancelled || !database.available(); }
@@ -314,25 +398,21 @@ public final class MediaMaintenanceService implements AutoCloseable {
                 WorkAssetFile file = candidate.file();
                 try (var workFileLease = top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquire(WorkType.ARTWORK, candidate.artworkId())) {
                     checkCancelled();
-                    requirePlain(file.path());
+                    var registered = storage.registered(file.path()).orElse(null);
+                    if (!java.util.Objects.equals(registered, candidate.remote())) throw new IOException("Source changed after preview");
+                    if (registered == null) requirePlain(file.path());
                     var current = assets.rawFile(WorkType.ARTWORK, candidate.artworkId(), file.page());
                     if (assets.isReadOnly(WorkType.ARTWORK, candidate.artworkId())
                             || metadata.find(WorkType.ARTWORK, candidate.artworkId()).isEmpty() || current.isEmpty()
                             || !current.get().equals(file)
-                            || storage.stat(WorkStorageReference.file(file.path())).filter(candidate.source()::equals).isEmpty()) {
+                            || storage.stat(registered == null ? WorkStorageReference.file(file.path()) : registered)
+                                    .filter(candidate.source()::equals).isEmpty()) {
                         throw new IOException("Source changed after preview");
                     }
                     checkCancelled();
                     if (!candidate.formats().isEmpty()) {
-                        String formats = String.join(",", candidate.formats());
-                        storage.withFile(WorkStorageReference.file(file.path()), source -> {
-                            if (candidate.animation()) {
-                                var input = new WorkAssetFile(file.page(), source, file.extension());
-                                if (!animations.addMissingFormats(candidate.artworkId(), input, formats, this::shouldStop, paths))
-                                    throw new IOException("Animation source unavailable");
-                            } else {
-                                images.addMissingFormats(candidate.artworkId(), file.page(), source, formats, this::shouldStop, paths);
-                            }
+                        ScopedValue.where(WorkStoragePath.EXISTING_OUTPUT, file.path()).call(() -> {
+                            if (registered == null) convertLocal(candidate); else convertStored(candidate);
                             return null;
                         });
                     }

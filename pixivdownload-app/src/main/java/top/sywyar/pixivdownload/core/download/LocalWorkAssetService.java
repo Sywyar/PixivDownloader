@@ -169,6 +169,10 @@ public class LocalWorkAssetService implements WorkAssetService {
 
     @Override
     public List<Path> archiveSources(WorkType type, long workId) {
+        return archiveSources(type, workId, false);
+    }
+
+    private List<Path> archiveSources(WorkType type, long workId, boolean remoteSourcesRemoved) {
         requireDatabase();
         try (var ignored = WorkFileLock.acquire(type, workId)) {
             if (isReadOnly(type, workId)) {
@@ -176,7 +180,8 @@ public class LocalWorkAssetService implements WorkAssetService {
             }
             if (type == WorkType.ARTWORK) {
                 var record = pixivDatabase.getArtwork(workId);
-                return record == null ? List.of() : artworkFileLocator.archiveSources(record).stream().sorted().toList();
+                return record == null ? List.of()
+                        : artworkFileLocator.archiveSources(record, remoteSourcesRemoved).stream().sorted().toList();
             }
             var novel = novelMetadataRepository.getNovel(workId);
             Path dir = novel == null ? null : exclusiveNovelDirectory(novel, true);
@@ -287,9 +292,10 @@ public class LocalWorkAssetService implements WorkAssetService {
                 commitRecord.run();
                 return true;
             }
+            boolean remoteArtwork = type == WorkType.ARTWORK && required.stream().allMatch(workFiles::registered);
             Runnable checkedCommit = () -> {
-                // 登记中的必需文件仍可能出现在清单中，但本次操作已将其移出作品目录。
-                var currentSources = archiveSources(type, id);
+                // The storage transaction has removed the remote locations before checking the work record.
+                var currentSources = archiveSources(type, id, remoteArtwork);
                 if ((type == WorkType.ARTWORK && currentSources.isEmpty()) || currentSources.stream().anyMatch(file -> !archived.containsKey(file)
                         || !Files.notExists(file, LinkOption.NOFOLLOW_LINKS))) {
                     throw new IllegalStateException("Archive deletion sources changed: " + id);

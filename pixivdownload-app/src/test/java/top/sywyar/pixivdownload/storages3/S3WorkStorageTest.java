@@ -10,10 +10,24 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import java.util.function.Consumer;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsResponse;
+import software.amazon.awssdk.services.s3.model.MultipartUpload;
+import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
@@ -37,10 +51,85 @@ import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
 import top.sywyar.pixivdownload.core.db.pathprefix.*;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
 import top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry;
+import top.sywyar.pixivdownload.plugin.api.database.DatabasePrivateStorageSettings;
+import top.sywyar.pixivdownload.plugin.storage.AppPluginDatabase;
 import static org.assertj.core.api.Assertions.*;
 
 @ResourceLock("runtime-paths")
 class S3WorkStorageTest {
+    private static final String LEGACY_OBJECT_PREFIX = "pixivdownloader/objects/";
+
+    private static void runStartupTasks(S3MultipartUploads uploads, S3Storage.Clients clients) {
+        var tasks = Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar.class);
+        var actions = new ArrayList<Runnable>();
+        Mockito.when(tasks.registerPeriodic(ArgumentMatchers.any())).thenAnswer(call -> {
+            actions.add(call.getArgument(0, Runnable.class));
+            return Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTask.class);
+        });
+        try (uploads) {
+            uploads.start(tasks, clients);
+            actions.forEach(Runnable::run);
+        }
+    }
+
+    @Test
+    void multipartRecoveryUsesOnlyPersistedOwnedUploadIds(@TempDir Path dir) throws Exception {
+        var plugin = new S3StoragePlugin();
+        var location = new S3Target("oss", "cn-hangzhou", "fixture-bucket").location();
+        var client = Mockito.mock(S3Client.class);
+        var oldClock = Clock.fixed(java.time.Instant.now(), java.time.ZoneOffset.UTC);
+        var newClock = Clock.offset(oldClock, Duration.ofMinutes(2));
+        try (var main = DatabaseProviderTestFixtures.openPool(dir.resolve("library.db"), 1);
+             var db = new AppPluginDatabase(plugin.id(), DatabaseProviderTestFixtures.sqlite(dir.resolve("library.db")),
+                     main, () -> new DatabasePrivateStorageSettings(plugin.id(), dir.resolve("private"), "fixture", "fixture"))) {
+            db.initialize(plugin.privateSchema());
+            var beforeCrash = new S3MultipartUploads(db, oldClock);
+            var afterRestart = new S3MultipartUploads(db, newClock);
+            String orphan = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
+            String ambiguous = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
+            beforeCrash.begin(location, client, "fixture-bucket", orphan, () -> "stored-id");
+            assertThatThrownBy(() -> beforeCrash.begin(location, client, "fixture-bucket", ambiguous,
+                    () -> { throw new IllegalStateException("Lost create response"); })).isInstanceOf(IllegalStateException.class);
+            var active = afterRestart.begin(location, client, "fixture-bucket", "active.bin", () -> "active-id");
+            var item = MultipartUpload.builder();
+            Mockito.when(client.listMultipartUploads(ArgumentMatchers
+                    .<Consumer<ListMultipartUploadsRequest.Builder>>any()))
+                    .thenReturn(ListMultipartUploadsResponse.builder()
+                            .uploads(item.key(ambiguous).uploadId("found-id").build(),
+                                    item.key(ambiguous + "-other").uploadId("other-id").build()).build());
+
+            Mockito.when(client.abortMultipartUpload(ArgumentMatchers
+                    .<Consumer<AbortMultipartUploadRequest.Builder>>any()))
+                    .thenAnswer(call -> {
+                        var setup = call.<Consumer<AbortMultipartUploadRequest.Builder>>getArgument(0);
+                        var request = AbortMultipartUploadRequest.builder();
+                        setup.accept(request);
+                        if ("stored-id".equals(request.build().uploadId())) {
+                            throw NoSuchUploadException.builder()
+                                    .statusCode(404).awsErrorDetails(AwsErrorDetails.builder()
+                                            .errorCode("NoSuchUpload").build()).build();
+                        }
+                        return AbortMultipartUploadResponse.builder().build();
+                    });
+
+            runStartupTasks(afterRestart, target -> client);
+
+            ArgumentCaptor<Consumer<AbortMultipartUploadRequest.Builder>>
+                    aborts = ArgumentCaptor.captor();
+            Mockito.verify(client, Mockito.times(2)).abortMultipartUpload(aborts.capture());
+            var ids = aborts.getAllValues().stream().map(setup -> {
+                var builder = AbortMultipartUploadRequest.builder();
+                setup.accept(builder);
+                return builder.build().uploadId();
+            }).toList();
+            assertThat(ids).containsExactlyInAnyOrder("stored-id", "found-id");
+            assertThat(new JdbcTemplate(db).queryForList("SELECT upload_id FROM multipart_uploads", String.class))
+                    .containsExactly("active-id");
+            active.completed();
+            active.close();
+        }
+    }
+
     @Test
     void concurrentPublicationsKeepTheActiveTransferVisible() {
         var snapshots = new ArrayList<WorkUploadProgress>();
@@ -245,11 +334,19 @@ class S3WorkStorageTest {
             var codec = new PathPrefixCodec(new PathPrefixMapper(main), download, messages);
             codec.init();
             var locations = new WorkStorageLocations(main, codec);
-            try (var ownerDb = main.forOwner(plugin.id(), List.of()); var child = new AnnotationConfigApplicationContext()) {
+            try (var ownerDb = main.forOwner(plugin.id(), List.of()); var child = new AnnotationConfigApplicationContext();
+                 var privateDb = new AppPluginDatabase(plugin.id(), DatabaseProviderTestFixtures.sqlite(dir.resolve("library.db")),
+                         ds, () -> new DatabasePrivateStorageSettings(plugin.id(), dir.resolve("private"), "fixture", "fixture"))) {
+                privateDb.initialize(plugin.privateSchema());
+                var privateSql = new JdbcTemplate(privateDb);
+                var clock = Clock.fixed(java.time.Instant.now(), java.time.ZoneOffset.UTC);
+                var multipart = new S3MultipartUploads(privateDb, clock);
                 var locales = new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog());
                 var storageMessages = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3");
-                var engine = new S3Storage(selected::get, target -> S3StorageConfiguration.client(target,
-                        new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true), "fixture", "fixture", Proxy.NO_PROXY), ownerDb, storageMessages);
+                S3Storage.Clients clients = target -> S3StorageConfiguration.client(target,
+                        new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true),
+                        "fixture", "fixture", Proxy.NO_PROXY);
+                var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart);
                 child.registerBean(WorkStorageProvider.class, () -> engine);
                 child.refresh();
                 var original = open(locations, child);
@@ -299,7 +396,7 @@ class S3WorkStorageTest {
                 deniedMethod.set(null);
 
                 // A pre-path installation has an index entry and a UUID object, with no named-path row.
-                String legacy = S3Paths.STAGING + UUID.randomUUID();
+                String legacy = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
                 var referenceId = locations.find(relative).orElseThrow();
                 String id = S3Index.id(referenceId.location(), referenceId.key());
                 objects.put("/first-bucket/" + legacy, objects.remove(relativeObject));
@@ -348,7 +445,7 @@ class S3WorkStorageTest {
                     status.setRollbackOnly();
                 });
                 org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
-                    while (objects.keySet().stream().anyMatch(key -> key.contains("/" + S3Paths.STAGING))) Thread.sleep(10);
+                    while (objects.keySet().stream().anyMatch(key -> key.contains("/" + LEGACY_OBJECT_PREFIX))) Thread.sleep(10);
                 });
                 assertThat(objects.get(relativeObject)).isEqualTo("replacement".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 selected.set(second);
@@ -375,13 +472,14 @@ class S3WorkStorageTest {
                         new top.sywyar.pixivdownload.core.db.PixivMapper(main), messages, codec, initializer);
                 db.init();
                 var external = new top.sywyar.pixivdownload.core.asset.ExternalWorkFiles(main, codec, null);
+                var directories = new top.sywyar.pixivdownload.core.asset.DownloadDirectories(main, codec, initializer);
                 var locator = new top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator(db, download, messages, reopened,
-                        new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaStoreImpl(main, initializer), external, null);
+                        new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaStoreImpl(main, initializer), external, directories);
                 var decoder = new ArtworkMediaDecoder(org.mockito.Mockito.mock(FfmpegRunner.class),
                         tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
                 var media = new top.sywyar.pixivdownload.core.download.ArtworkFileService(db, locator, decoder, storage);
                 var assets = new top.sywyar.pixivdownload.core.download.LocalWorkAssetService(
-                        media, locator, db, null, download, messages, reopened, external, null, storage);
+                        media, locator, db, null, download, messages, reopened, external, directories, storage);
                 var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                         new top.sywyar.pixivdownload.core.asset.WorkAssetFileController(assets,
                                 org.mockito.Mockito.mock(top.sywyar.pixivdownload.setup.guest.GuestAccessGuard.class), storage, db)).setControllerAdvice(new top.sywyar.pixivdownload.GlobalExceptionHandler(messages)).build();
@@ -448,8 +546,16 @@ class S3WorkStorageTest {
                         .isInstanceOf(WorkStorageUnavailableException.class);
                 assertThat(logs.getAll().lines().filter(line -> line.contains("S3_UPLOAD_FAILED"))).anyMatch(line ->
                         line.contains("ERROR") && line.contains("reason=ACCESS_DENIED"));
-                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_UPLOAD_ABORT_FAILED"))).anyMatch(line ->
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_MULTIPART_CLEANUP_DEFERRED"))).anyMatch(line ->
                         line.contains("WARN") && line.contains("reason=ACCESS_DENIED"));
+                assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads WHERE upload_id <> ''", Integer.class)).isOne();
+                var recovery = new S3MultipartUploads(privateDb, Clock.offset(clock, Duration.ofMinutes(2)));
+                runStartupTasks(recovery, clients);
+                assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads", Integer.class)).isOne();
+                deniedMethod.set(null);
+                runStartupTasks(new S3MultipartUploads(privateDb, Clock.offset(clock, Duration.ofMinutes(4))), clients);
+                assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads", Integer.class)).isZero();
+                assertThat(objects.get("/second-bucket/" + WorkStoragePath.of(movie, dir))).isEqualTo(large);
                 selected.set(new S3Target("aws", "us-east-1", "first-bucket"));
                 deniedMethod.set("DELETE");
                 assertThat(reopened.deleteAtomically(List.of(first), () -> {})).isTrue();
@@ -467,7 +573,31 @@ class S3WorkStorageTest {
                 assertThat(logs.getAll()).contains("S3_CLEANUP_COMPLETED");
                 assertThat(locations.find(first)).isEmpty();
                 assertThat(storage.stat(WorkStorageReference.file(next))).isPresent();
-                var noCredentials = new S3StorageConfiguration().s3Storage(new MockEnvironment(), ownerDb, new top.sywyar.pixivdownload.config.ProxyConfig(), messages, locales);
+
+                Path archivedFile = dir.resolve("45/45_p0.jpg");
+                byte[] archivedBytes = {42, 17};
+                Files.write(staged, archivedBytes);
+                reopened.publishFiles(Map.of(archivedFile, staged), () -> {
+                    db.recordDownloadedArtwork(top.sywyar.pixivdownload.core.db.InsertArtworkArgument.builder()
+                            .artworkId(45L).title("Archived remote artwork").folder(archivedFile.getParent().toString())
+                            .count(1).extensions("jpg").time(200L).xRestrict(0).isAi(false).build());
+                    db.replaceArtworkFileNames(45L, List.of("45_p0"));
+                });
+                assertThat(archivedFile.getParent()).doesNotExist();
+                var artwork = top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK;
+                assertThat(assets.deleteArchivedFiles(artwork, 45L, Map.of(archivedFile, "0".repeat(64)),
+                        () -> fail("Archived hash mismatch must preserve the artwork"))).isFalse();
+                assertThat(locations.find(archivedFile)).isPresent();
+                String archivedHash = java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(archivedBytes));
+                assertThat(assets.deleteArchivedFiles(artwork, 45L,
+                        Map.of(archivedFile, archivedHash), () -> db.markArtworkDeleted(45L))).isTrue();
+                assertThat(db.getArtwork(45L).deleted()).isTrue();
+                assertThat(locations.find(archivedFile)).isEmpty();
+                assertThat(objects).doesNotContainKey("/first-bucket/" + WorkStoragePath.of(archivedFile, dir));
+
+                var noCredentials = new S3Storage(selected::get, S3StorageConfiguration.clients(new MockEnvironment(),
+                        new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart);
                 var reference = locations.find(next).orElseThrow();
                 assertThatThrownBy(() -> noCredentials.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
                         failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS));
@@ -588,8 +718,18 @@ class S3WorkStorageTest {
                         x.getResponseHeaders().set("Content-Length",Integer.toString(bytes.length));
                         x.sendResponseHeaders(200,-1);
                     } else {
-                        if (!tag.equals(x.getRequestHeaders().getFirst("If-Match"))) { x.sendResponseHeaders(412,-1); return; }
-                        String[] range=x.getRequestHeaders().getFirst("Range").substring(6).split("-");
+                        String requestedRange = x.getRequestHeaders().getFirst("Range");
+                        String ifMatch = x.getRequestHeaders().getFirst("If-Match");
+                        if ((ifMatch != null || requestedRange != null) && !tag.equals(ifMatch)) {
+                            x.sendResponseHeaders(412, -1);
+                            return;
+                        }
+                        if (requestedRange == null) {
+                            x.sendResponseHeaders(200, bytes.length);
+                            x.getResponseBody().write(bytes);
+                            return;
+                        }
+                        String[] range = requestedRange.substring(6).split("-");
                         int start=Integer.parseInt(range[0]), end=Integer.parseInt(range[1]);
                         x.getResponseHeaders().set("Content-Range","bytes " + start + "-" + end + "/" + bytes.length);
                         x.sendResponseHeaders(206,end-start+1);

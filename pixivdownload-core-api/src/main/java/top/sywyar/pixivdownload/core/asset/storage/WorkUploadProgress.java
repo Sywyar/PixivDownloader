@@ -13,13 +13,24 @@ import java.util.function.Consumer;
  */
 public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentBytes, Phase phase) {
     /** 存储提供方报告的阶段。{@code SETTLED} 表示本次存储操作结束。 */
-    public enum Phase { PREPARING, UPLOADING, PUBLISHING, SETTLED, FAILED }
+    public enum Phase {
+        /** 正在准备文件。 */ PREPARING,
+        /** 正在传输文件内容。 */ UPLOADING,
+        /** 正在发布目标文件。 */ PUBLISHING,
+        /** 本次发布已完成。 */ SETTLED,
+        /** 本次发布失败。 */ FAILED
+    }
 
-    /** 为只报告已确认字节数的存储提供方创建进度快照。 */
+    /**
+     * 为只报告已确认字节数的存储提供方创建进度快照。
+     * @param uploadedBytes 存储端已确认的字节数
+     * @param totalBytes 计划上传的字节总数
+     */
     public WorkUploadProgress(long uploadedBytes, long totalBytes) {
         this(uploadedBytes, totalBytes, uploadedBytes, Phase.UPLOADING);
     }
     /**
+     * 校验已确认、已发送和计划上传的字节数。
      * @param sentBytes 已发送的字节数，包含等待存储端确认的部分
      * @param phase 存储提供方报告的发布阶段
      * @param uploadedBytes 存储端已确认的非负字节数
@@ -41,7 +52,7 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
         private long sent;
         private final EnumMap<Phase, Integer> active = new EnumMap<>(Phase.class);
 
-        /** 跟踪单次发布，保留并发页面各自的阶段。 */
+        /** {@return 本次发布的进度句柄，并发页面各自更新阶段} */
         public synchronized Publication beginPublication() {
             var publication = new Publication();
             active.merge(Phase.PREPARING, 1, Integer::sum);
@@ -54,7 +65,10 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             private Phase phase = Phase.PREPARING;
             private Publication() {}
 
-            /** @param next 本次发布到达的阶段 */
+            /**
+             * 更新单次发布的阶段。
+             * @param next 本次发布到达的阶段
+             */
             public void stage(Phase next) {
                 synchronized (Tracker.this) {
                     if (phase == next) return;
@@ -74,7 +88,10 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             listener.accept(new WorkUploadProgress(uploaded, total, sent, current));
         }
 
-        /** @param bytes 新增的已发送字节数，排除 SDK 重试中重复发送的部分 */
+        /**
+         * 记录传输的字节数。
+         * @param bytes 新增的已发送字节数，排除 SDK 重试中重复发送的部分
+         */
         public synchronized void transmitted(long bytes) {
             if (bytes < 0 || bytes > total - sent) throw new IllegalArgumentException("Invalid transmitted size");
             if (bytes == 0) return;
@@ -85,19 +102,28 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
                 emit(Phase.UPLOADING);
         }
 
-        /** @param listener 按顺序接收最新的上传进度快照 */
+        /**
+         * 创建本次执行的上传进度跟踪器。
+         * @param listener 按顺序接收最新的上传进度快照
+         */
         public Tracker(Consumer<WorkUploadProgress> listener) {
             this.listener = Objects.requireNonNull(listener);
         }
 
-        /** @param bytes 新增的待上传字节数，SDK 重试时不重复计数 */
+        /**
+         * 登记待上传的字节数。
+         * @param bytes 新增的待上传字节数，SDK 重试时不重复计数
+         */
         public synchronized void schedule(long bytes) {
             if (bytes < 0) throw new IllegalArgumentException("Negative upload size");
             total = Math.addExact(total, bytes);
             if (bytes > 0) emit(Phase.UPLOADING);
         }
 
-        /** @param bytes 存储端新确认的已登记字节数 */
+        /**
+         * 记录存储端已确认的字节数。
+         * @param bytes 存储端新确认的已登记字节数
+         */
         public synchronized void acknowledge(long bytes) {
             if (bytes < 0 || bytes > total - uploaded) throw new IllegalArgumentException("Invalid acknowledged bytes");
             uploaded += bytes;

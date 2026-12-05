@@ -24,7 +24,7 @@ import top.sywyar.pixivdownload.core.asset.storage.*;
 import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
 
 /** Immutable blobs become visible together when their index rows and the work records commit. */
-public final class S3Storage implements WorkStorageProvider {
+public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(S3Storage.class);
     private final FailureWarnings cleanupWarnings = new FailureWarnings();
     private final FailureWarnings recoveryWarnings = new FailureWarnings();
@@ -34,6 +34,7 @@ public final class S3Storage implements WorkStorageProvider {
     private final Clients clients;
     private final PluginMainDatabase database;
     private final S3PathPublisher paths;
+    private final S3MultipartUploads multipart;
     private final MessageResolver messages;
 
     private static final class Publication {
@@ -43,13 +44,21 @@ public final class S3Storage implements WorkStorageProvider {
         boolean prepared;
     }
 
-    S3Storage(Supplier<S3Target> selected, Clients clients, PluginMainDatabase database, MessageResolver messages) {
+    S3Storage(Supplier<S3Target> selected, Clients clients, PluginMainDatabase database, MessageResolver messages,
+              S3MultipartUploads multipart) {
         this.selected = selected;
         this.clients = clients;
         this.messages = messages;
         this.database = database;
-        this.paths = new S3PathPublisher(database);
+        this.multipart = multipart;
+        this.paths = new S3PathPublisher(database, multipart);
     }
+
+    void startRecovery(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar tasks) {
+        multipart.start(tasks, clients);
+    }
+
+    @Override public void close() { multipart.close(); }
 
     @Override public String scheme() { return S3Target.SCHEME; }
     @Override public URI writeLocation(URI selector) throws IOException {
@@ -262,18 +271,19 @@ public final class S3Storage implements WorkStorageProvider {
         UUID operation = UUID.randomUUID();
         long started = System.nanoTime();
         info("log.upload.start", target.service(), operation, publication.attempt, size, publication.id);
-        String upload = null;
         long transferred = 0;
         int reportedQuarter = 0;
         var parts = new ArrayList<CompletedPart>();
-        try (var input = Files.newInputStream(source)) {
-            String uploadId = client.createMultipartUpload(r -> r.bucket(bucket).key(key)).uploadId();
-            upload = uploadId;
+        try (var input = Files.newInputStream(source);
+             var upload = multipart.begin(target.location(), client, bucket, key,
+                     () -> client.createMultipartUpload(r -> r.bucket(bucket).key(key)).uploadId())) {
+            String uploadId = upload.id();
             byte[] buffer = new byte[partSize];
             int count;
             while ((count = input.readNBytes(buffer, 0, partSize)) > 0) {
                 int part = parts.size() + 1;
                 var body = RequestBody.fromInputStream(new ByteArrayInputStream(buffer, 0, count), count);
+                upload.renew();
                 var response = S3UploadTransport.track(tracker, count, () ->
                         client.uploadPart(r -> r.bucket(bucket).key(key).uploadId(uploadId).partNumber(part), body));
                 parts.add(CompletedPart.builder().partNumber(part).eTag(response.eTag()).build());
@@ -284,16 +294,10 @@ public final class S3Storage implements WorkStorageProvider {
                     reportedQuarter = quarter;
                 }
             }
+            upload.renew();
             client.completeMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(uploadId).multipartUpload(m -> m.parts(parts)));
+            upload.completed();
         } catch (IOException | RuntimeException failure) {
-            if (upload != null) {
-                String uploadId = upload;
-                try { client.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(uploadId)); }
-                catch (SdkException abort) {
-                    LOG.warn(messages.getForLog("log.upload.abort", operation, reason(abort)));
-                    failure.addSuppressed(abort);
-                }
-            }
             LOG.error(messages.getForLog("log.upload.failed", operation, transferred,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), diagnosticReason(failure)));
             throw failure;
@@ -371,7 +375,7 @@ public final class S3Storage implements WorkStorageProvider {
         if (LOG.isInfoEnabled()) LOG.info(messages.getForLog(key, args));
     }
 
-    private static String diagnosticReason(Exception failure) {
+    static String diagnosticReason(Exception failure) {
         if (failure instanceof UncheckedIOException io) return diagnosticReason(io.getCause());
         if (failure instanceof WorkStorageUnavailableException unavailable) return unavailable.reason().name();
         if (failure instanceof FileAlreadyExistsException) return "PATH_IN_USE";

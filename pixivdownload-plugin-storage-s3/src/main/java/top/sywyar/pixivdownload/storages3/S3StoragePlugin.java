@@ -32,6 +32,10 @@ public final class S3StoragePlugin implements PixivFeaturePlugin {
                         new ColumnSpec("collecting", "INTEGER", true, null, 0)), List.of())), List.of(), List.of()));
     }
 
+    @Override public List<SchemaContribution> privateSchema() {
+        return List.of(new SchemaContribution(List.of(S3MultipartUploads.schema()), List.of(), List.of()));
+    }
+
     @Override public List<GuiConfigContribution> guiConfigContributions() {
         var fields = new ArrayList<GuiConfigFieldContribution>();
         fields.add(field("service", GuiConfigFieldType.ENUM, "aws", 10, null));

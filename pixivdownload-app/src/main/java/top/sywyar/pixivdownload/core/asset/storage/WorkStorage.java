@@ -114,6 +114,12 @@ public final class WorkStorage implements WorkStorageAccess {
         return resource(reference).orElseThrow(() -> new java.nio.file.NoSuchFileException("Missing work file")).withFile(processor);
     }
 
+    @Override public <T> T withFile(WorkStorageReference reference, WorkStorageMetadata expected,
+                                     WorkStorageRead.FileAction<T> processor) throws IOException {
+        var resolved = resolve(reference);
+        return new StoredWorkResource(resolved, engine(resolved.location()), expected).withFile(processor);
+    }
+
     public Optional<StoredWorkResource> resource(WorkStorageReference reference) throws IOException {
         var resolved = resolve(reference);
         WorkStorageProvider engine = engine(resolved.location());

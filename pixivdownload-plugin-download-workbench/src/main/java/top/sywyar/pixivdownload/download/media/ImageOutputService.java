@@ -64,6 +64,13 @@ public final class ImageOutputService {
     private List<String> process(int page, Path stem, String sourceExtension, MediaOutputSettings settings,
                                  BooleanSupplier cancelled, ArtworkMediaManifest previous,
                                  Consumer<Progress> progress, MediaSink sink) throws IOException {
+        return process(page, stem, withExtension(stem, sourceExtension), sourceExtension, settings, cancelled,
+                previous, progress, sink, () -> Files.notExists(thumbnailPath(stem), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
+
+    private List<String> process(int page, Path stem, Path source, String sourceExtension, MediaOutputSettings settings,
+                                 BooleanSupplier cancelled, ArtworkMediaManifest previous,
+                                 Consumer<Progress> progress, MediaSink sink, BooleanSupplier missingThumbnail) throws IOException {
         List<String> selected = MediaOutputSettings.parseFormats(
                 settings.getImageFormats(), MediaOutputSettings.IMAGE_FORMATS);
         if (selected.stream().allMatch(format -> format.equals("original") || format.equals(sourceExtension)
@@ -73,7 +80,6 @@ public final class ImageOutputService {
                     ? new ArtworkMediaManifest(sourceExtension, List.of(sourceExtension)) : previous);
             return List.of(sourceExtension);
         }
-        Path source = withExtension(stem, sourceExtension);
         int outputCount = (int) selected.stream().filter(format -> !format.equals("original")
                 && !format.equals(sourceExtension) && !(format.equals("jpg") && sourceExtension.equals("jpeg"))).count();
         checkInput(source, cancelled, progress(progress, "verifying", null, null, outputCount));
@@ -94,7 +100,7 @@ public final class ImageOutputService {
                 }
                 Path destination = withExtension(stem, format);
                 int index = ++outputIndex;
-                Path temporary = Files.createTempFile(stem.toAbsolutePath().getParent(), ".media-", "." + format);
+                Path temporary = Files.createTempFile(source.toAbsolutePath().getParent(), ".media-", "." + format);
                 pending.add(temporary);
                 destinations.add(destination);
                 List<String> args = new ArrayList<>(List.of("-y", "-nostdin", "-v", "error",
@@ -124,10 +130,10 @@ public final class ImageOutputService {
                 outputs.add(format);
             }
             boolean thumbnailOwned = previous != null && previous.thumbnailOwned();
-            Path thumbnail = stem.resolveSibling(stem.getFileName() + "_thumb.jpg");
+            Path thumbnail = thumbnailPath(stem);
             Map<Path, Path> newFiles = new LinkedHashMap<>();
-            if (outputs.contains("webp") && Files.notExists(thumbnail, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                stagedThumbnail = Files.createTempFile(thumbnail.toAbsolutePath().getParent(), ".media-thumb-", ".jpg");
+            if (outputs.contains("webp") && missingThumbnail.getAsBoolean()) {
+                stagedThumbnail = Files.createTempFile(source.toAbsolutePath().getParent(), ".media-thumb-", ".jpg");
                 writeThumbnail(source, stagedThumbnail, cancelled, progress(progress, "thumbnail", null, null, outputCount));
                 newFiles.put(thumbnail, stagedThumbnail);
                 thumbnailOwned = true;
@@ -156,14 +162,26 @@ public final class ImageOutputService {
     /** 根据调用方核实的页资产补缺失副本，沿用完整基名和既有媒体的原始格式身份。 */
     public void addMissingFormats(long artworkId, int page, Path source, String selectedFormats, BooleanSupplier cancelled,
                                   DownloadPathGuard paths) throws IOException {
-        String name = source.getFileName().toString();
+        addMissingFormats(artworkId, page, source, source, selectedFormats, cancelled, paths, false, false);
+    }
+
+    void addStoredFormats(long artworkId, top.sywyar.pixivdownload.core.work.model.WorkAssetFile file, Path source,
+                          String selectedFormats, BooleanSupplier cancelled, DownloadPathGuard paths,
+                          boolean thumbnailExists) throws IOException {
+        addMissingFormats(artworkId, file.page(), file.path(), source, selectedFormats, cancelled, paths, true, thumbnailExists);
+    }
+
+    private void addMissingFormats(long artworkId, int page, Path logicalSource, Path source, String selectedFormats,
+                                   BooleanSupplier cancelled, DownloadPathGuard paths, boolean stored,
+                                   boolean thumbnailExists) throws IOException {
+        String name = logicalSource.getFileName().toString();
         int dot = name.lastIndexOf('.');
         if (dot < 1) throw new IOException("Invalid image filename");
         String extension = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
         if (!List.of("jpg", "jpeg", "png", "webp").contains(extension)) {
             throw new IOException("Animation requires its original frame archive");
         }
-        Path stem = source.resolveSibling(name.substring(0, dot));
+        Path stem = logicalSource.resolveSibling(name.substring(0, dot));
         var previous = mediaStore.find(artworkId, page);
         if (previous.isPresent() && previous.get().originalExtension().equals("zip")) {
             throw new IOException("Animation requires its original frame archive");
@@ -176,13 +194,19 @@ public final class ImageOutputService {
         }
         List<String> missing = new ArrayList<>(List.of("original"));
         for (String format : MediaOutputSettings.parseFormats(selectedFormats, MediaOutputSettings.IMAGE_FORMATS)) {
-            if (!format.equals("original") && !Files.exists(withExtension(stem, format))) missing.add(format);
+            if (!format.equals("original") && (stored || !Files.exists(withExtension(stem, format)))) missing.add(format);
         }
         if (missing.size() == 1) return;
         var settings = new MediaOutputSettings();
         settings.setImageFormats(String.join(",", missing));
-        process(page, stem, extension, settings, cancelled,
-                previous.orElse(new ArtworkMediaManifest(extension, List.of(extension))), null, MediaSink.forMaintenance(artworkId, mediaStore, paths));
+        process(page, stem, source, extension, settings, cancelled,
+                previous.orElse(new ArtworkMediaManifest(extension, List.of(extension))), null,
+                MediaSink.forMaintenance(artworkId, mediaStore, paths),
+                () -> stored ? !thumbnailExists : Files.notExists(thumbnailPath(stem), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
+
+    private static Path thumbnailPath(Path stem) {
+        return stem.resolveSibling(stem.getFileName() + "_thumb.jpg");
     }
 
     @FunctionalInterface

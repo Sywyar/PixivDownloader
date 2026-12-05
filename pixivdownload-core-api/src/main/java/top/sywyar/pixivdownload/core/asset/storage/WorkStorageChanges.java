@@ -14,6 +14,13 @@ import java.util.Set;
  */
 public record WorkStorageChanges(Map<String, Path> writes, Set<String> deletes,
                                  Set<String> createOnly, Map<String, String> expectedHashes, Map<String, String> paths) {
+    /**
+     * 使用存储键表示目标，不另行指定作品路径。
+     * @param writes 目标键与暂存源
+     * @param deletes 需要删除的键
+     * @param createOnly 仅限新建的目标
+     * @param expectedHashes 覆盖或删除前校验的 SHA-256
+     */
     public WorkStorageChanges(Map<String, Path> writes, Set<String> deletes, Set<String> createOnly,
                               Map<String, String> expectedHashes) {
         this(writes, deletes, createOnly, expectedHashes, Map.of());

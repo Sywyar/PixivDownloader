@@ -23,19 +23,32 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.*;
 import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
+import top.sywyar.pixivdownload.plugin.api.storage.PluginDatabase;
+import top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar;
+import java.time.Clock;
 
 @PluginManagedBean
 @Configuration(proxyBeanMethods = false)
 public class S3StorageConfiguration {
-    @Bean public S3Storage s3Storage(Environment env, PluginMainDatabase database, OutboundProxySettings proxySettings,
-                                   MessageResolver messages, LocaleBundlePolicy locales) {
-        return new S3Storage(() -> S3Target.configured(env), target -> {
+    @Bean(destroyMethod = "close")
+    public S3Storage s3Storage(Environment env, PluginMainDatabase database, OutboundProxySettings proxySettings,
+                               MessageResolver messages, LocaleBundlePolicy locales, PluginDatabase privateDatabase,
+                               PluginRuntimeTaskRegistrar tasks) {
+        var storage = new S3Storage(() -> S3Target.configured(env), clients(env, proxySettings), database,
+                ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3"),
+                new S3MultipartUploads(privateDatabase, Clock.systemUTC()));
+        storage.startRecovery(tasks);
+        return storage;
+    }
+
+    static S3Storage.Clients clients(Environment env, OutboundProxySettings proxySettings) {
+        return target -> {
             String prefix = "storage-s3." + target.service();
             String access = env.getProperty(prefix + "-access-key", "");
             String secret = env.getProperty(prefix + "-secret-key", "");
             if (access.isBlank() || secret.isBlank()) throw new WorkStorageUnavailableException("s3", WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS, null);
             return client(target, target.endpoint(env), access, secret, route(env, target, proxySettings));
-        }, database, ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3"));
+        };
     }
 
     static Proxy route(Environment env, S3Target target, OutboundProxySettings settings) throws WorkStorageUnavailableException {
