@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
+import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder;
 import top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner;
 import java.awt.image.BufferedImage;
@@ -254,13 +256,20 @@ class S3WorkStorageTest {
                 var storage = original.storage();
                 var publisher = new WorkStorageTransactions(storage, messages);
                 Path first = dir.resolve("42/42_p0.jpg"), next = dir.resolve("43/43_p0.jpg");
-                Path staged = Files.writeString(dir.resolve("source"), "first");
+                Path staged = Files.writeString(dir.resolve("source.jpg"), "first");
                 publisher.publishFiles(Map.of(first, staged), () -> {
                     sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
                             codec.encode(first.getParent().toString()));
                     sql.update("INSERT INTO artwork_file_names(artwork_id,page,base_name) VALUES(42,0,'42_p0')");
                 });
-                assertThat(first).doesNotExist();
+                assertThat(first.getParent()).doesNotExist();
+                var manifest = new ArtworkMediaManifest("jpg", List.of("jpg"));
+                var partial = new PartialArtwork(42, first.getParent().toString(), 2, "{original}", 100, "", "",
+                        List.of("42_p0", "42_p1"), Map.of(0, manifest),
+                        Map.of(0, PartialArtwork.fingerprint(dir.resolve("source"), manifest)));
+                assertThat(partial.verifiedFiles(Set.of(0, 1), storage)).containsExactlyEntriesOf(Map.of(0, List.of("42_p0.jpg")));
+                assertThat(partial.availableFiles(storage)).containsKey(0);
+                assertThat(partial.observeRepair(0, storage).verifiedFiles()).contains(first);
                 String firstObject = "/first-bucket/" + WorkStoragePath.of(first, dir);
                 assertThat(objects.get(firstObject)).isEqualTo("first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 assertThat(objects.keySet()).containsExactly(firstObject);
@@ -349,6 +358,13 @@ class S3WorkStorageTest {
                 var reopened = new WorkStorageTransactions(storage, messages);
                 Files.writeString(staged, "second");
                 reopened.publishFiles(Map.of(next, staged), () -> {});
+                Path continued = first.resolveSibling("42_p1.jpg");
+                ScopedValue.where(WorkStoragePath.EXISTING_OUTPUT, partial.existingOutput(storage).orElseThrow()).call(() -> {
+                    reopened.publishFiles(Map.of(continued, staged), () -> {});
+                    return null;
+                });
+                assertThat(locations.find(continued).orElseThrow().location()).isEqualTo(locations.find(first).orElseThrow().location());
+                assertThat(first.getParent()).doesNotExist();
                 assertThat(locations.find(first).orElseThrow().location().getPath()).contains("first-bucket");
                 assertThat(locations.find(next).orElseThrow().location()).isEqualTo(second.location());
                 assertThat(objects).containsKey("/second-bucket/" + WorkStoragePath.of(next, dir));

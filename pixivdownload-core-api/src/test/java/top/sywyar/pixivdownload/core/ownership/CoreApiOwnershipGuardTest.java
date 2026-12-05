@@ -264,6 +264,8 @@ class CoreApiOwnershipGuardTest {
     private static final Map<String, Object> APPROVED_PUBLIC_CONSTANTS = Map.ofEntries(
             Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath#CONFIGURED_ROOT:java.lang.ScopedValue",
                     top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.CONFIGURED_ROOT),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath#EXISTING_OUTPUT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.EXISTING_OUTPUT),
             Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress#CURRENT:java.lang.ScopedValue",
                     top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress.CURRENT),
             Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations#MANAGED:java.lang.String", "workStorageTransactions"),
@@ -719,6 +721,7 @@ class CoreApiOwnershipGuardTest {
                 .containsExactlyInAnyOrder(
                         "public limits(java.nio.file.Path):top.sywyar.pixivdownload.core.work.service.DownloadPathLimits",
                         "public pathSupport(java.nio.file.Path):java.util.function.Predicate",
+                        "public abstract claimDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path,java.util.function.BooleanSupplier):boolean",
                         "public abstract prepareDirectory(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path):void",
                         "public abstract prepareDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path,java.util.function.BooleanSupplier):boolean",
                         "public abstract reserveOutputs(long,java.util.Collection):java.io.Closeable",

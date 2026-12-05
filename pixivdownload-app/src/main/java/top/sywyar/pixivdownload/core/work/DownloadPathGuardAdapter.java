@@ -44,6 +44,12 @@ public class DownloadPathGuardAdapter implements DownloadPathGuard {
     }
 
     @Override
+    public boolean claimDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType type, long id, Path directory,
+                                    java.util.function.BooleanSupplier registerLayout) throws IOException {
+        return directories.claimIf(type, id, directory, registerLayout);
+    }
+
+    @Override
     public DownloadPathLimits limits(Path directory) {
         return FileSystemPathLimits.read(directory);
     }

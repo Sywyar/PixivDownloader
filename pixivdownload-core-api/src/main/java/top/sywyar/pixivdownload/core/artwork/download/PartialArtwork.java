@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.core.artwork.download;
 
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
 
 import java.io.IOException;
@@ -83,27 +86,33 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 文件无法读取或为空
      */
     public static String fingerprint(Path stem, ArtworkMediaManifest manifest) throws IOException {
-        return fingerprint(stem, manifest, manifest.thumbnailOwned());
+        return fingerprint(stem, manifest, manifest.thumbnailOwned(), null);
     }
 
-    private static String fingerprint(Path stem, ArtworkMediaManifest manifest, boolean thumbnail) throws IOException {
+    private static String fingerprint(Path stem, ArtworkMediaManifest manifest, boolean thumbnail, WorkStorageAccess storage) throws IOException {
         var result = new StringJoiner(",");
         for (String ext : manifest.extensions()) {
-            result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "." + ext)));
+            result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "." + ext), storage));
         }
-        if (thumbnail) result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "_thumb.jpg")));
+        if (thumbnail) result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "_thumb.jpg"), storage));
         return result.toString();
     }
 
-    private static String fingerprintFile(Path file) throws IOException {
-        String stamp = observeFile(file);
+    private static String fingerprintFile(Path file, WorkStorageAccess storage) throws IOException {
+        String stamp = observeFile(file, storage);
         if (stamp.startsWith("0:")) throw new IOException("Empty artwork output");
         return stamp;
     }
 
-    private static String observeFile(Path file) throws IOException {
+    private static WorkStorageReference registered(Path file, WorkStorageAccess storage) {
+        return storage == null ? null : storage.registered(file).orElse(null);
+    }
+
+    private static String observeFile(Path file, WorkStorageAccess storage) throws IOException {
         var digest = sha256();
-        try (var input = new DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest)) {
+        var reference = registered(file, storage);
+        var source = reference == null ? Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS) : storage.open(reference);
+        try (var input = new DigestInputStream(source, digest)) {
             long size = input.transferTo(OutputStream.nullOutputStream());
             return size + ":" + HexFormat.of().formatHex(digest.digest());
         }
@@ -136,24 +145,38 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 无法读取现有文件
      */
     public PageRepair observeRepair(int page) throws IOException {
+        return observeRepair(page, null);
+    }
+
+    /**
+     * 通过已登记的存储位置核对待修复页面，保留既有路径和摘要约束。
+     * @param page 待修复页
+     * @param storage 作品存储读取端口，可为空
+     * @return 修复时应复核的文件和摘要
+     * @throws IOException 无法读取已登记文件
+     */
+    public PageRepair observeRepair(int page, WorkStorageAccess storage) throws IOException {
         var observed = new java.util.HashMap<Path, String>();
         var verified = new java.util.HashSet<Path>();
         var previous = media.get(page);
         Path stem = Path.of(folder).resolve(baseNames.get(page));
         Path thumbnail = stem.resolveSibling(stem.getFileName() + "_thumb.jpg");
-        boolean preserveThumbnail = !Files.notExists(thumbnail, LinkOption.NOFOLLOW_LINKS);
+        boolean preserveThumbnail = registered(thumbnail, storage) != null || !Files.notExists(thumbnail, LinkOption.NOFOLLOW_LINKS);
         if (previous != null) {
             String[] stamps = fingerprints.getOrDefault(page, "").split(",", -1);
             int formats = previous.extensions().size();
             for (int index = 0; index < formats; index++) {
                 Path file = stem.resolveSibling(stem.getFileName() + "." + previous.extensions().get(index));
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
-                String stamp = observeFile(file);
+                var reference = registered(file, storage);
+                boolean readable = reference == null ? Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                        : storage.stat(reference).isPresent();
+                if (!readable) continue;
+                String stamp = observeFile(file, storage);
                 observed.put(file, stamp.substring(stamp.indexOf(':') + 1));
                 if (index < stamps.length && stamp.equals(stamps[index])) verified.add(file);
             }
-            if (previous.thumbnailOwned() && stamps.length == formats + 1 && matchesSize(thumbnail, stamps[formats])
-                    && stamps[formats].equals(fingerprintFile(thumbnail))) {
+            if (previous.thumbnailOwned() && stamps.length == formats + 1 && matchesSize(thumbnail, stamps[formats], storage)
+                    && stamps[formats].equals(fingerprintFile(thumbnail, storage))) {
                 observed.put(thumbnail, stamps[formats].substring(stamps[formats].indexOf(':') + 1));
                 verified.add(thumbnail);
                 preserveThumbnail = false;
@@ -168,6 +191,16 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 无法读取文件信息或内容
      */
     public Map<Path, String> verifiedOutputs() throws IOException {
+        return verifiedOutputs(null);
+    }
+
+    /**
+     * 核对本地或对象存储中已登记的输出，供整部重建时复核。
+     * @param storage 作品存储读取端口，可为空
+     * @return 可替换的路径及 SHA-256
+     * @throws IOException 无法读取文件或对象
+     */
+    public Map<Path, String> verifiedOutputs(WorkStorageAccess storage) throws IOException {
         var files = new java.util.HashMap<Path, String>();
         for (var page : media.entrySet()) {
             var manifest = page.getValue();
@@ -180,14 +213,17 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
             for (int index = 0; index < stamps.length; index++) {
                 String suffix = index == formats ? "_thumb.jpg" : "." + manifest.extensions().get(index);
                 Path file = Path.of(folder).resolve(base + suffix);
-                if (matchesSize(file, stamps[index]) && stamps[index].equals(fingerprintFile(file)))
+                if (matchesSize(file, stamps[index], storage) && stamps[index].equals(fingerprintFile(file, storage)))
                     files.put(file, stamps[index].substring(stamps[index].indexOf(':') + 1));
             }
             // 旧指纹只涵盖媒体格式；已明确记录的缩略图沿用原归属。
             if (manifest.thumbnailOwned() && stamps.length == formats) {
                 Path thumb = Path.of(folder).resolve(base + "_thumb.jpg");
-                if (Files.isRegularFile(thumb, LinkOption.NOFOLLOW_LINKS)) {
-                    String stamp = fingerprintFile(thumb);
+                var reference = registered(thumb, storage);
+                boolean readable = reference == null ? Files.isRegularFile(thumb, LinkOption.NOFOLLOW_LINKS)
+                        : storage.stat(reference).isPresent();
+                if (readable) {
+                    String stamp = fingerprintFile(thumb, storage);
                     files.put(thumb, stamp.substring(stamp.indexOf(':') + 1));
                 }
             }
@@ -195,10 +231,29 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
         return files;
     }
 
-    private static boolean matchesSize(Path file, String stamp) throws IOException {
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return false;
-        long size = Files.size(file);
+    private static boolean matchesSize(Path file, String stamp, WorkStorageAccess storage) throws IOException {
+        var reference = registered(file, storage);
+        long size = reference != null ? storage.stat(reference).map(WorkStorageMetadata::length).orElse(0L)
+                : Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ? Files.size(file) : 0;
         return size > 0 && (stamp == null || stamp.startsWith(size + ":"));
+    }
+
+    /**
+     * 找到一个已登记且仍可定位的产物，以便补页沿用原存储位置。
+     * @param storage 作品存储读取端口
+     * @return 已登记的文件路径
+     */
+    public java.util.Optional<Path> existingOutput(WorkStorageAccess storage) {
+        Path directory = Path.of(folder);
+        for (var page : media.entrySet()) {
+            String base = baseNames.get(page.getKey());
+            for (String ext : page.getValue().extensions()) {
+                Path file = directory.resolve(base + "." + ext);
+                if (registered(file, storage) != null || Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                    return java.util.Optional.of(file);
+            }
+        }
+        return java.util.Optional.empty();
     }
 
     private static MessageDigest sha256() {
@@ -212,7 +267,17 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 读取文件信息失败
      */
     public Map<Integer, List<String>> availableFiles() throws IOException {
-        return availableFiles(media.keySet(), false);
+        return availableFiles(null);
+    }
+
+    /**
+     * 按记录的存储位置列出可读的已保存页。
+     * @param storage 作品存储读取端口，可为空
+     * @return 按原始页索引排列的文件名
+     * @throws IOException 无法读取文件或对象
+     */
+    public Map<Integer, List<String>> availableFiles(WorkStorageAccess storage) throws IOException {
+        return availableFiles(media.keySet(), false, storage);
     }
 
     /**
@@ -230,10 +295,21 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 无法读取文件信息或内容
      */
     public Map<Integer, List<String>> verifiedFiles(Set<Integer> pages) throws IOException {
-        return availableFiles(pages, true);
+        return verifiedFiles(pages, null);
     }
 
-    private Map<Integer, List<String>> availableFiles(Set<Integer> pages, boolean verify) throws IOException {
+    /**
+     * 校验实际存储中的指定页，重用本地或对象存储中的合格产物。
+     * @param pages 原始页索引
+     * @param storage 作品存储读取端口，可为空
+     * @return 摘要匹配的页面及其文件名
+     * @throws IOException 无法读取已有产物
+     */
+    public Map<Integer, List<String>> verifiedFiles(Set<Integer> pages, WorkStorageAccess storage) throws IOException {
+        return availableFiles(pages, true, storage);
+    }
+
+    private Map<Integer, List<String>> availableFiles(Set<Integer> pages, boolean verify, WorkStorageAccess storage) throws IOException {
         var files = new TreeMap<Integer, List<String>>();
         for (int page : pages) {
             var manifest = media.get(page);
@@ -248,13 +324,13 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
             boolean valid = true;
             for (int i = 0; i < outputs.size(); i++) {
                 Path file = Path.of(folder).resolve(outputs.get(i));
-                if (!matchesSize(file, stamps == null ? null : stamps[i])) { valid = false; break; }
+                if (!matchesSize(file, stamps == null ? null : stamps[i], storage)) { valid = false; break; }
             }
-            if (hasThumbnailStamp && !matchesSize(Path.of(folder).resolve(name + "_thumb.jpg"), stamps[outputs.size()])) continue;
+            if (hasThumbnailStamp && !matchesSize(Path.of(folder).resolve(name + "_thumb.jpg"), stamps[outputs.size()], storage)) continue;
             if (!valid) continue;
             if (verify) {
                 Path stem = Path.of(folder).resolve(name);
-                String actual = manifest.thumbnailOwned() && !hasThumbnailStamp ? fingerprint(stem, manifest, false) : fingerprint(stem, manifest);
+                String actual = fingerprint(stem, manifest, hasThumbnailStamp, storage);
                 if (!expected.equals(actual)) continue;
             }
             files.put(page, outputs);

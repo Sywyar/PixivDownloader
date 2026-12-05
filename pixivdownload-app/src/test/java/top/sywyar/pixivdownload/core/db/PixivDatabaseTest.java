@@ -1065,7 +1065,7 @@ class PixivDatabaseTest {
         var second = pixivDatabase.getArtwork(42);
         var controller = new top.sywyar.pixivdownload.gui.ImageClassifierController();
         var library = new top.sywyar.pixivdownload.core.download.controller.DownloadedWorkController(
-                null, null, null, pixivDatabase, null, null, null, null, TestI18nBeans.appMessages());
+                null, null, null, pixivDatabase, null, null, null, null, TestI18nBeans.appMessages(), null);
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller, library).build();
         long moved = pixivDatabase.getStats()[2];
         for (long id : List.of(41L, 42L)) {

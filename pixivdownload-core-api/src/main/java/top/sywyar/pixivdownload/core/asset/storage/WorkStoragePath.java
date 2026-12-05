@@ -7,6 +7,9 @@ import java.nio.file.Path;
 public final class WorkStoragePath {
     public static final ScopedValue<Path> CONFIGURED_ROOT = ScopedValue.newInstance();
 
+    /** 同一作品已经登记的文件，供后续发布沿用原存储位置。 */
+    public static final ScopedValue<Path> EXISTING_OUTPUT = ScopedValue.newInstance();
+
     private WorkStoragePath() {}
 
     public static String of(Path file, Path configuredRoot) {

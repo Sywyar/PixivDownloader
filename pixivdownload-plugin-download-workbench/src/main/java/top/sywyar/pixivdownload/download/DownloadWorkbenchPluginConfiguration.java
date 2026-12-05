@@ -219,7 +219,8 @@ public class DownloadWorkbenchPluginConfiguration {
                                                            @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
                                                            top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle downloadLifecycle,
             top.sywyar.pixivdownload.core.database.DatabaseAvailability database, RuntimePathProvider paths,
-            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations fileTransactions) {
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations fileTransactions,
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
                 artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
                 pixivImageDownloader, taskScheduler, interactiveDownloadExecutionLane,
@@ -227,7 +228,7 @@ public class DownloadWorkbenchPluginConfiguration {
                 artworkAuthorLookup, downloadPathGuard,
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance, workMetadataCapture,
-                messages, downloadLifecycle, database, paths, fileTransactions);
+                messages, downloadLifecycle, database, paths, fileTransactions, storage);
     }
 
     @Bean

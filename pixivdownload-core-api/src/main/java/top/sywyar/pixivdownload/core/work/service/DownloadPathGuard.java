@@ -44,6 +44,19 @@ public interface DownloadPathGuard {
                                java.util.function.BooleanSupplier registerLayout) throws java.io.IOException;
 
     /**
+     * 在同一事务内登记布局和作品的独占目录归属。格式处理使用暂存文件，发布者按存储契约写入产物。
+     * @param type 作品类型
+     * @param id 作品身份
+     * @param directory 已展开的最终作品目录
+     * @param registerLayout 返回是否可以登记归属。普通下载可以返回 true，选页下载在这里登记布局
+     * @return 本次是否完成登记
+     * @throws java.io.IOException 无法安全校验目录
+     * @throws top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException 目录与其它资产冲突
+     */
+    boolean claimDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType type, long id, Path directory,
+                             java.util.function.BooleanSupplier registerLayout) throws java.io.IOException;
+
+    /**
      * 校验候选目录段是否符合宿主路径安全规则。
      *
      * @throws DownloadPathRejectedException 候选目录段不符合宿主安全策略

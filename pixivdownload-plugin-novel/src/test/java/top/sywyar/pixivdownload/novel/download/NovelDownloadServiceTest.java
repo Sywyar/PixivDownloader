@@ -122,15 +122,18 @@ class NovelDownloadServiceTest {
         lenient().when(runtimePaths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
         lenient().doAnswer(call -> {
             java.util.Map<Path, Path> files = call.getArgument(2);
-            for (var file : files.entrySet()) Files.copy(file.getValue(), file.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for (var file : files.entrySet()) {
+                Files.createDirectories(file.getKey().getParent());
+                Files.copy(file.getValue(), file.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             call.<Runnable>getArgument(3).run();
             return null;
         }).when(workAssets).publishFiles(any(), anyLong(), any(), any());
         LocaleContextHolder.setLocale(Locale.SIMPLIFIED_CHINESE);
         lenient().when(downloadConfig.directoryTemplate(org.mockito.ArgumentMatchers.nullable(String.class))).thenAnswer(call ->
                 tempDir + ("user".equals(call.getArgument(0)) ? "/{username}/{R18}/novel-{artwork_id}" : "/novel-{artwork_id}"));
-        lenient().doAnswer(call -> { Files.createDirectories(call.getArgument(2)); return null; })
-                .when(downloadPathGuard).prepareDirectory(any(), anyLong(), any());
+        lenient().when(downloadPathGuard.claimDirectoryIf(any(), anyLong(), any(), any()))
+                .thenAnswer(call -> call.<java.util.function.BooleanSupplier>getArgument(3).getAsBoolean());
         lenient().when(taskScheduler.schedule(any(Runnable.class), any(Instant.class)))
                 .thenReturn(org.mockito.Mockito.mock(ScheduledFuture.class));
         service = newService(downloadTaskExecutor);
@@ -393,7 +396,7 @@ class NovelDownloadServiceTest {
         var folder = tempDir.resolve(seriesId == null ? "novel-104" : "42/novel-104");
         assertThat(folder.resolve("104_标题.txt")).exists();
         verify(downloadConfig).directoryTemplate(null);
-        verify(downloadPathGuard).prepareDirectory(WorkType.NOVEL, 104L, folder);
+        verify(downloadPathGuard).claimDirectoryIf(eq(WorkType.NOVEL), eq(104L), eq(folder), any());
         verifyNoInteractions(collectionDownloadRootResolver);
     }
 

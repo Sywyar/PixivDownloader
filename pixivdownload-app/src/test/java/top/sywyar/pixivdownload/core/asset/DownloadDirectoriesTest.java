@@ -57,6 +57,18 @@ class DownloadDirectoriesTest {
         assertThat(directories.owns(WorkType.NOVEL, 42, artwork)).isFalse();
     }
 
+    @Test
+    void claimsLogicalPathWithoutCreatingDirectories() throws Exception {
+        Path output = temp.resolve("logical/42");
+        assertThat(directories.claimIf(WorkType.ARTWORK, 42, output, () -> false)).isFalse();
+        assertThat(directories.owns(WorkType.ARTWORK, 42, output)).isFalse();
+        assertThat(directories.claimIf(WorkType.ARTWORK, 42, output, () -> true)).isTrue();
+        assertThat(directories.owns(WorkType.ARTWORK, 42, output)).isTrue();
+        assertThatThrownBy(() -> directories.claimIf(WorkType.NOVEL, 42, output, () -> true))
+                .isInstanceOf(DirectoryTemplateException.class);
+        assertThat(output.getParent()).doesNotExist();
+    }
+
     @Test @DisplayName("部分下载重启后保留归属，未知非空目录不得接管")
     void retainsClaimAcrossRestart() throws Exception {
         Path output = temp.resolve("custom/42-title");

@@ -138,14 +138,9 @@ class ArtworkDownloadExecutorTest {
         lenient().when(paths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
         lenient().when(taskScheduler.schedule(any(Runnable.class), any(java.time.Instant.class)))
                 .thenReturn(mock(ScheduledFuture.class));
-        lenient().doAnswer(invocation -> { Files.createDirectories(invocation.getArgument(2)); return null; })
-                .when(downloadPathGuard).prepareDirectory(any(), anyLong(), any());
         lenient().when(downloadPathGuard.reserveOutputs(anyLong(), anyCollection())).thenReturn(() -> {});
-        lenient().when(downloadPathGuard.prepareDirectoryIf(any(), anyLong(), any(), any())).thenAnswer(call -> {
-            if (!call.<java.util.function.BooleanSupplier>getArgument(3).getAsBoolean()) return false;
-            Files.createDirectories(call.getArgument(2));
-            return true;
-        });
+        lenient().when(downloadPathGuard.claimDirectoryIf(any(), anyLong(), any(), any()))
+                .thenAnswer(call -> call.<java.util.function.BooleanSupplier>getArgument(3).getAsBoolean());
         lenient().when(artworkDownloadStatistics.today()).thenReturn(new DailyOutcomes(0, 0));
         artworkDownloadExecutor = newExecutor(downloadTaskExecutor);
     }
@@ -164,7 +159,8 @@ class ArtworkDownloadExecutorTest {
                 authorObservationService, artworkAuthorLookup, downloadPathGuard,
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance,
-                workMetadataCapture, MESSAGES, downloadLifecycle, databaseAvailable::get, paths, fileTransactions);
+                workMetadataCapture, MESSAGES, downloadLifecycle, databaseAvailable::get, paths, fileTransactions,
+                mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
     }
 
     private ArtworkDownloadCompletion capturedDownloadCompletion() {
@@ -1864,6 +1860,8 @@ class ArtworkDownloadExecutorTest {
         var folder = tempDir.resolve("67890");
         assertThat(download(id, urls, options)).isFalse();
         assertThat(mediaStore.find(id, 0)).isEmpty();
+        assertThat(folder).doesNotExist();
+        Files.createDirectory(folder);
         Path user = Files.writeString(folder.resolve("animation" + suffix), "independent");
         assertThat(download(id, urls, options)).isFalse();
         try (var files = Files.list(folder)) { assertThat(files.toList()).containsExactly(user); }
@@ -2095,8 +2093,10 @@ class ArtworkDownloadExecutorTest {
             Map<Path, Path> replacements = call.getArgument(0);
             assertThat(reserved).isTrue();
             for (Path file : files) assertThat(Files.readAllBytes(file)).containsExactly(1);
-            for (var entry : replacements.entrySet())
+            for (var entry : replacements.entrySet()) {
+                Files.createDirectories(entry.getKey().getParent());
                 Files.copy(entry.getValue(), entry.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             for (var file : call.<java.util.Collection<Path>>getArgument(1)) Files.deleteIfExists(file);
             call.<Runnable>getArgument(3).run();
             assertThat(reserved).isTrue();
@@ -2149,16 +2149,17 @@ class ArtworkDownloadExecutorTest {
         var urls = java.util.stream.IntStream.range(0, 100).mapToObj(i -> "https://i.pximg.net/" + i + ".jpg").toList();
         for (var url : urls) stubSuccessfulImageDownload(url, new byte[]{42});
         var options = new DownloadRequest.Other();
-        try (var digests = mockStatic(PartialArtwork.class, CALLS_REAL_METHODS)) {
+        try (var digests = mockStatic(java.security.MessageDigest.class, CALLS_REAL_METHODS)) {
             for (int page = 0; page < 99; page++) {
                 options.setSelectedPages(Set.of(page));
                 assertThat(download(id, urls, options)).isTrue();
             }
-            digests.verify(() -> PartialArtwork.fingerprint(any(), any()), times(99));
+            // Each attempt hashes the source layout and its newly written output.
+            digests.verify(() -> java.security.MessageDigest.getInstance("SHA-256"), times(198));
             verify(artworkDownloadHistory, never()).completePartial(any());
             options.setSelectedPages(Set.of(99));
             assertThat(download(id, urls, options)).isTrue();
-            digests.verify(() -> PartialArtwork.fingerprint(any(), any()), times(200));
+            digests.verify(() -> java.security.MessageDigest.getInstance("SHA-256"), times(300));
             verify(artworkDownloadHistory).completePartial(any());
         }
     }
@@ -2260,6 +2261,7 @@ class ArtworkDownloadExecutorTest {
         }
         assertThat(second).doesNotExist();
         assertThat(mediaStore.find(id, 1)).isEmpty();
+        Files.createDirectories(second.getParent());
         Files.write(second, new byte[]{9});
         stubSuccessfulImageDownload(urls.getLast(), new byte[]{2});
         assertThat(download(id, urls, options)).isFalse();
@@ -2394,6 +2396,7 @@ class ArtworkDownloadExecutorTest {
         assertThat(artworkDownloadExecutor.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/", options, null, null)).isFalse();
         assertThat(original).doesNotExist();
         assertThat(Files.readAllBytes(recovery)).isEqualTo(bytes.toByteArray());
+        Files.createDirectories(original.getParent());
         Files.write(original, new byte[]{9});
         assertThat(artworkDownloadExecutor.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/", options, null, null)).isFalse();
         assertThat(Files.readAllBytes(original)).containsExactly(9);
@@ -2519,8 +2522,10 @@ class ArtworkDownloadExecutorTest {
             Map<Path, Path> replacements = call.getArgument(0);
             java.util.Collection<Path> obsolete = call.getArgument(1);
             assertThat(Files.readAllBytes(oldFile)).containsExactly(1);
-            for (var entry : replacements.entrySet())
+            for (var entry : replacements.entrySet()) {
+                Files.createDirectories(entry.getKey().getParent());
                 Files.copy(entry.getValue(), entry.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             for (Path file : obsolete) Files.deleteIfExists(file);
             assertThat(call.<Map<Path, String>>getArgument(3)).containsKey(oldFile);
             call.<Runnable>getArgument(4).run();

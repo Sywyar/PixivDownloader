@@ -79,6 +79,9 @@ class WorkStorageIntegrationTest {
             assertThat(Files.readString(target)).isEqualTo("previous");
             media.publishFiles(Map.of(target, source), () -> called.set(true));
             assertThat(called).isTrue();
+            Path nested = temp.resolve("new/work/page.jpg");
+            media.publishFiles(Map.of(nested, source), () -> {});
+            assertThat(Files.readString(nested)).isEqualTo("replacement");
             assertThat(storage.<String>withFile(reference, Files::readString)).isEqualTo("replacement");
             try (var old = oldRepresentation.getInputStream()) {
                 assertThatThrownBy(old::read).isInstanceOf(IOException.class);

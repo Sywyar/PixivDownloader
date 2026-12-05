@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.download;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import org.springframework.beans.factory.annotation.Qualifier;
 import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
@@ -100,7 +101,15 @@ public class LocalWorkAssetService implements WorkAssetService {
     public void publishFiles(WorkType type, long id, java.util.Map<Path, Path> files, Runnable records) throws IOException {
         requireDatabase();
         try (var ignored = WorkFileLock.acquire(type, id)) {
-            workFiles.publishFiles(files, records);
+            var previous = isReadOnly(type, id) ? List.<WorkAssetFile>of()
+                    : findAsset(type, id).map(LocalWorkAsset::files).orElseGet(List::of);
+            Path existing = previous.stream().map(WorkAssetFile::path).filter(workFiles::registered).findFirst()
+                    .orElseGet(() -> previous.isEmpty() ? null : previous.getFirst().path());
+            ScopedValue.where(WorkStoragePath.EXISTING_OUTPUT, existing)
+                    .call(() -> {
+                        workFiles.publishFiles(files, records);
+                        return null;
+                    });
         }
     }
 

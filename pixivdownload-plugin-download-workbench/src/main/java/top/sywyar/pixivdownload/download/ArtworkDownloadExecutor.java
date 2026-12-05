@@ -69,6 +69,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -114,6 +115,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
     private final DatabaseAvailability database;
     private final RuntimePathProvider paths;
     private final FileTransactionService fileTransactions;
+    private final WorkStorageAccess storage;
 
     // 存储下载状态
     private final ConcurrentHashMap<String, DownloadStatus> downloadStatusMap = new ConcurrentHashMap<>();
@@ -141,7 +143,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                    WorkMetadataCapture workMetadataCapture,
                                    MessageResolver messages,
                                    DownloadLifecycle downloadLifecycle, DatabaseAvailability database,
-                                   RuntimePathProvider paths, FileTransactionService fileTransactions) {
+                                   RuntimePathProvider paths, FileTransactionService fileTransactions, WorkStorageAccess storage) {
         this.downloadSettings = downloadSettings;
         this.eventPublisher = eventPublisher;
         this.artworkDownloadHistory = artworkDownloadHistory;
@@ -166,6 +168,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         this.database = database;
         this.paths = paths;
         this.fileTransactions = fileTransactions;
+        this.storage = storage;
     }
 
     @Override
@@ -312,21 +315,22 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 var layout = new PartialArtwork(artworkId, downloadPath.toString(), imageUrls.size(), fileNamePlan.template(),
                         fileNamePlan.maxLength(), outputSettings, PartialArtwork.sourceRevision(imageUrls, other.getSourceUploadDate()),
                         fileNamePlan.baseNames(), Map.of(), Map.of());
-                if (!downloadPathGuard.prepareDirectoryIf(WorkType.ARTWORK, artworkId, downloadPath,
+                if (!downloadPathGuard.claimDirectoryIf(WorkType.ARTWORK, artworkId, downloadPath,
                         () -> artworkDownloadHistory.startPartial(layout))) {
                     throw LocalizedException.badRequest("download.selection.library-registered",
                             "The artwork is already registered; read its saved pages or submit the whole work to replace its outputs");
                 }
                 partial = layout;
             } else {
-                downloadPathGuard.prepareDirectory(WorkType.ARTWORK, artworkId, downloadPath);
+                downloadPathGuard.claimDirectoryIf(WorkType.ARTWORK, artworkId, downloadPath, () -> true);
             }
             status.setDownloadPath(downloadPath.toString());
             PartialArtwork resume = stageReplacement ? null : partial;
+            Path existingOutput = resume == null ? null : resume.existingOutput(storage).orElse(null);
             if (unresolvedFirstDownload) rebuild.initialSources(downloadPath, fileTransactions, imageFormats);
             MediaSink sink = stageReplacement ? rebuild.wholeArtwork() : imageOutputService.downloadedMedia(artworkId, resume != null);
             var existingFiles = resume == null ? Map.<Integer, List<String>>of()
-                    : resume.verifiedFiles(selected.isEmpty() ? resume.media().keySet() : selected);
+                    : resume.verifiedFiles(selected.isEmpty() ? resume.media().keySet() : selected, storage);
             boolean stagePages = resume != null && existingFiles.size() < requestedCount;
             Path outputDirectory = stageReplacement || stagePages ? rebuild.start(paths, artworkId) : downloadPath;
             AtomicInteger successCount = new AtomicInteger(existingFiles.size());
@@ -379,7 +383,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                             BooleanSupplier cancelled = () -> !database.available() || status.isCancelled() || DownloadCancellation.requested();
                             MediaSink pageSink;
                             if (unresolvedFirstDownload) pageSink = rebuild.initialPage(downloadPath, fileNamePlan.baseName(i));
-                            else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard, artworkId, resume.observeRepair(i), downloadPath, sink, cancelled);
+                            else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard, artworkId, resume.observeRepair(i, storage), downloadPath, sink, cancelled);
                             else pageSink = sink;
                             Path fileStem = resume == null ? outputDirectory.resolve(fileNamePlan.baseName(i))
                                     : rebuild.pageStem(i, fileNamePlan.baseName(i));
@@ -394,7 +398,10 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                     remainingImageBytes);
                             if (extension != null) {
                                 if (unresolvedFirstDownload || resume != null) rebuild.downloadedSource(i, fileStem, extension);
-                                pipeline.submit(() -> attempt.diagnosticScope().where(WorkUploadProgress.CURRENT, uploads).where(WorkStoragePath.CONFIGURED_ROOT, fileNamePlan.root()).run(() -> {
+                                pipeline.submit(() -> attempt.diagnosticScope()
+                                        .where(WorkUploadProgress.CURRENT, uploads)
+                                        .where(WorkStoragePath.CONFIGURED_ROOT, fileNamePlan.root())
+                                        .where(WorkStoragePath.EXISTING_OUTPUT, existingOutput).run(() -> {
                                     try {
                                         processDownloadedImage(status, fileStem, extension, mediaSettings,
                                                 imageNumber, imageUrls.size(), fileExtensions, successCount, pageSink, recordPages);
@@ -452,7 +459,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 if (covered == imageUrls.size()) {
                     // 发布前从持久清单重新验证整部作品，包括本次写入及未请求的旧页。
                     var latest = artworkDownloadHistory.partial(artworkId);
-                    var verified = latest.verifiedFiles();
+                    var verified = latest.verifiedFiles(latest.media().keySet(), storage);
                     covered = verified.size();
                     if (covered != imageUrls.size() && (selected.isEmpty() || !verified.keySet().containsAll(selected)))
                         throw new IOException("Artwork output changed before publication");
@@ -473,7 +480,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                     fileNamePlan.template(), fileNamePlan.recordTime(), fileNamePlan.normalizedAuthorName(),
                     other.getSeriesId(), other.getSeriesOrder(), fileNamePlan.maxLength(), fileNamePlan.baseNames());
             if (stageReplacement) {
-                var expectedHashes = restart ? partial.verifiedOutputs() : Map.<Path, String>of();
+                var expectedHashes = restart ? partial.verifiedOutputs(storage) : Map.<Path, String>of();
                 var previousFiles = restart ? expectedHashes.keySet() : registeredOutputs.orElse(Set.of());
                 ScopedValue.where(WorkUploadProgress.CURRENT, uploads).call(() -> {
                     rebuild.publish(fileTransactions, downloadPathGuard, previousFiles, expectedHashes, completion, imageOutputService.downloadedMedia(artworkId, false), () -> {

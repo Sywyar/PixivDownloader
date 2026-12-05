@@ -31,6 +31,12 @@ public final class DownloadDirectories {
 
     /** 在创建任何作品文件前提交归属；失败下载保留归属供同一作品恢复。 */
     public synchronized void prepare(WorkType type, long id, Path directory) throws IOException {
+        Path target = claim(type, id, directory);
+        PlainFilePathGuard.requirePlainParent(target.resolve(".directory-check"), true);
+        if (!PlainFilePathGuard.isPlainDirectory(target)) throw rejected("unsafe-path");
+    }
+
+    private Path claim(WorkType type, long id, Path directory) throws IOException {
         if (id <= 0) throw rejected("invalid-variable");
         Path target = canonical(directory);
         database.transaction(session -> {
@@ -42,8 +48,7 @@ public final class DownloadDirectories {
             saveClaim(session, type, id, target);
             return null;
         });
-        PlainFilePathGuard.requirePlainParent(target.resolve(".directory-check"), true);
-        if (!PlainFilePathGuard.isPlainDirectory(target)) throw rejected("unsafe-path");
+        return target;
     }
 
     /** Recovery may adopt existing page files. The claim and page registration commit together. */
@@ -77,11 +82,22 @@ public final class DownloadDirectories {
 
     public synchronized boolean prepareIf(WorkType type, long id, Path directory,
                                           java.util.function.BooleanSupplier registerLayout) throws IOException {
+        return claimIf(type, id, directory, registerLayout, true);
+    }
+
+    public synchronized boolean claimIf(WorkType type, long id, Path directory,
+                                        java.util.function.BooleanSupplier registerLayout) throws IOException {
+        return claimIf(type, id, directory, registerLayout, false);
+    }
+
+    private boolean claimIf(WorkType type, long id, Path directory, java.util.function.BooleanSupplier registerLayout,
+                            boolean createDirectory) throws IOException {
         try {
             return database.transaction(session -> {
                 if (!registerLayout.getAsBoolean()) return false;
                 try {
-                    prepare(type, id, directory);
+                    if (createDirectory) prepare(type, id, directory);
+                    else claim(type, id, directory);
                 } catch (IOException failure) {
                     throw new java.io.UncheckedIOException(failure);
                 }

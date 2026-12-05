@@ -73,6 +73,12 @@ public final class WorkStorageTransactions implements WorkFileOperations {
                 destinations.add(ref.get().location());
             } else if (java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) local = true;
         }
+        Path existing = WorkStoragePath.EXISTING_OUTPUT.isBound() ? WorkStoragePath.EXISTING_OUTPUT.get() : null;
+        if (existing != null && !writes.isEmpty()) {
+            var ref = storage.locations().find(existing);
+            if (ref.isPresent()) destinations.add(ref.get().location());
+            else if (java.nio.file.Files.isRegularFile(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS)) local = true;
+        }
         if (destinations.isEmpty() && (local || writes.isEmpty())) return false;
         if (local || destinations.size() > 1) throw new IOException("Cannot publish one work across multiple storage locations");
         URI location = destinations.isEmpty() ? storage.defaultLocation() : destinations.iterator().next();

@@ -328,7 +328,7 @@ public class NovelDownloadService implements NovelDownloader {
             Path downloadRoot = plan.root().toAbsolutePath().normalize();
             Path downloadPath = plan.directory();
             downloadPathGuard.requireWithinRoot(downloadRoot, downloadPath);
-            downloadPathGuard.prepareDirectory(WorkType.NOVEL, novelId, downloadPath);
+            downloadPathGuard.claimDirectoryIf(WorkType.NOVEL, novelId, downloadPath, () -> true);
             status.setDownloadPath(downloadPath.toString());
             ensureNotCancelled(status);
 
