@@ -2025,7 +2025,7 @@ class ArtworkDownloadExecutorTest {
         doAnswer(call -> {
             var event = call.<top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent>getArgument(0);
             if (event.phase() == top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent.Phase.COMPLETED)
-                assertThat(tempDir.resolve("runtime/artwork-rebuild").resolve(workId)).doesNotExist();
+                assertThat(tempDir.resolve("runtime/temp/artwork-rebuild").resolve(workId)).doesNotExist();
             return null;
         }).when(downloadLifecycle).publish(any());
         var files = original.fileNames().stream().map(name -> original.folder().resolve(name + ".jpg")).toList();

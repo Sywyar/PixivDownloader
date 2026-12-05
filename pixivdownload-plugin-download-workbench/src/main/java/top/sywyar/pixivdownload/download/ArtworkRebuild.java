@@ -45,11 +45,19 @@ final class ArtworkRebuild implements AutoCloseable {
     private Path frameArchive;
     private volatile boolean preserveScratch;
     private Path directory;
+    private Path retainedOriginals;
 
     // The caller holds the artwork file lock through cleanup. A retry can discard interrupted scratch files.
     Path start(RuntimePathProvider paths, long artworkId) throws IOException {
         this.artworkId = artworkId;
-        Path root = paths.dataDirectory().resolve("artwork-rebuild");
+        Path data = paths.dataDirectory();
+        Path recoveryRoot = data.resolve("artwork-rebuild");
+        if (!Files.notExists(recoveryRoot, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(recoveryRoot, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Invalid artwork recovery root");
+        retainedOriginals = recoveryRoot.resolve(artworkId + "-originals");
+        Path temp = Files.createDirectories(data.resolve("temp"));
+        Path root = temp.resolve("artwork-rebuild");
         Files.createDirectories(root);
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork staging root");
         Path target = root.resolve(Long.toString(artworkId));
@@ -213,17 +221,13 @@ final class ArtworkRebuild implements AutoCloseable {
         sources.clear();
         frameArchive = null;
         if (directory != null) {
-            discard(retainedOriginals());
+            discard(retainedOriginals);
             if (!preserveScratch && discard(directory)) directory = null;
         }
     }
 
-    private Path retainedOriginals() {
-        return directory.resolveSibling(directory.getFileName() + "-originals");
-    }
-
     private void retainFrames() {
-        Path originals = retainedOriginals();
+        Path originals = retainedOriginals;
         Path retained = originals.resolve("animation");
         Path previous = originals.resolve("previous-animation");
         try {
@@ -244,7 +248,7 @@ final class ArtworkRebuild implements AutoCloseable {
     }
 
     private synchronized void forgetOriginal(int page) {
-        Path originals = retainedOriginals();
+        Path originals = retainedOriginals;
         if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
         try {
             if (Files.deleteIfExists(originals.resolve(Integer.toString(page)))) Files.delete(originals);
@@ -259,7 +263,7 @@ final class ArtworkRebuild implements AutoCloseable {
     private synchronized void retainOriginal(int page, Path source) {
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) return;
         try {
-            Path originals = Files.createDirectories(retainedOriginals());
+            Path originals = Files.createDirectories(retainedOriginals);
             if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
             Path retained = originals.resolve(Integer.toString(page));
             Files.move(source, retained, java.nio.file.StandardCopyOption.REPLACE_EXISTING);

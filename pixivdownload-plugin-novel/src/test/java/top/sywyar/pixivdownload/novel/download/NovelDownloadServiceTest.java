@@ -306,6 +306,7 @@ class NovelDownloadServiceTest {
         request.getOther().setEmbeddedImages(Map.of("123", "https://i.pximg.net/embed.png"));
         when(pixivImageDownloader.downloadImage(any(), any(), any(), any(), any())).thenAnswer(call -> {
             Path stem = call.getArgument(2);
+            assertThat(stem.getParent().getParent()).isEqualTo(tempDir.resolve("runtime/temp/download-staging"));
             Files.writeString(stem.resolveSibling(stem.getFileName() + ".png"), "image");
             return "png";
         });
@@ -316,7 +317,7 @@ class NovelDownloadServiceTest {
         assertThat(tempDir.resolve("novel-7/embed_123.png")).doesNotExist();
         verify(novelDatabase, never()).clearNovelImages(7L);
         verify(novelDatabase, never()).saveNovelImage(anyLong(), any(), any());
-        try (var files = Files.list(tempDir.resolve("runtime/download-staging"))) { assertThat(files).isEmpty(); }
+        try (var files = Files.list(tempDir.resolve("runtime/temp/download-staging"))) { assertThat(files).isEmpty(); }
     }
 
     @ParameterizedTest
@@ -645,7 +646,7 @@ class NovelDownloadServiceTest {
         assertThat(events.getAllValues()).extracting(event -> event.phase().name())
                 .containsExactly("STARTED", "CANCELLED");
         verify(workAssets, never()).publishFiles(any(), anyLong(), any(), any());
-        try (var files = Files.list(tempDir.resolve("runtime/download-staging"))) {
+        try (var files = Files.list(tempDir.resolve("runtime/temp/download-staging"))) {
             assertThat(files).isEmpty();
         }
     }

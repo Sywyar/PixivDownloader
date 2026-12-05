@@ -541,11 +541,14 @@ class UgoiraServiceTest {
                 () -> new ResolvedFfmpegCommand(tempDir.resolve("missing-ffmpeg").toString(), ResolvedFfmpegCommand.Source.FALLBACK));
         var paths = org.mockito.Mockito.mock(top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider.class);
         org.mockito.Mockito.when(paths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
+        Path staging;
         try (var rebuild = new ArtworkRebuild()) {
-            Path staging = rebuild.start(paths, 100L);
+            staging = rebuild.start(paths, 100L);
+            assertThat(staging).isEqualTo(tempDir.resolve("runtime/temp/artwork-rebuild/100"));
             assertThat(service.stageUgoira(100L, request, staging, null, null, null, () -> false,
                     rebuild.wholeArtwork(), rebuild::stageFrameArchive)).isZero();
         }
+        assertThat(staging).doesNotExist();
         Path retained = tempDir.resolve("runtime/artwork-rebuild/100-originals/animation");
         assertThat(Files.readAllBytes(retained.resolve("frames.zip"))).isEqualTo(original);
         var timing = new java.util.Properties();

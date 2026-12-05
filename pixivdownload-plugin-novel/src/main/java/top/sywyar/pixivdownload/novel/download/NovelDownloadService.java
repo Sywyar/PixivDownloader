@@ -332,8 +332,8 @@ public class NovelDownloadService implements NovelDownloader {
             status.setDownloadPath(downloadPath.toString());
             ensureNotCancelled(status);
 
-            Path stagingRoot = runtimePaths.dataDirectory().resolve("download-staging");
-            Files.createDirectories(stagingRoot);
+            Path temp = Files.createDirectories(runtimePaths.dataDirectory().resolve("temp"));
+            Path stagingRoot = Files.createDirectories(temp.resolve("download-staging"));
             stagedDirectory = Files.createTempDirectory(stagingRoot, "novel-");
             Path outputPath = stagedDirectory;
 
