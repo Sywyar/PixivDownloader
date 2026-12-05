@@ -586,6 +586,18 @@ public class OpenApiResponseAcceptance {
                 default -> get(client, admin.copy().uri(base.resolve("/api/openapi.json?lang=" + locale.getKey())));
             };
             var operations = document.required("paths");
+            for (String endpoint : List.of(
+                    "/api/downloaded/thumbnail/{artworkId}/{page}", "/api/downloaded/thumbnail-file/{artworkId}/{page}",
+                    "/api/downloaded/image/{artworkId}/{page}", "/api/downloaded/rawfile/{artworkId}/{page}",
+                    "/api/gallery/novel/{novelId}/cover", "/api/gallery/novel/{novelId}/embed/{imageId}",
+                    "/api/gallery/novel/series/{seriesId}/cover")) {
+                var failure = operations.required(endpoint).requiredAt("/get/responses/503");
+                for (String code : List.of("DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE")) {
+                    if (!failure.required("description").asString().contains(code)
+                            || !declaresCode(document, failure.requiredAt("/content/application~1json/schema"), code))
+                        throw new AssertionError("Missing " + code + " on " + endpoint + " in " + locale.getKey());
+                }
+            }
             var cancel = operations.required("/api/tools/ffmpeg/tasks/{executionId}/cancel").required("post");
             String repairColumn = document.requiredAt("/components/schemas/top.sywyar.pixivdownload.plugin.api.gui.DesktopUiToolHost.FolderArtwork/properties/moved/description").asString();
             if (!repairColumn.contains("move_folder") || !repairColumn.contains("true") || !repairColumn.contains("false"))

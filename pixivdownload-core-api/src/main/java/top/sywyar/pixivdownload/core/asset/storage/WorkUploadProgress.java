@@ -5,35 +5,35 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Bytes acknowledged by storage during a download attempt. More files may join the total as pages are prepared.
- * @param uploadedBytes acknowledged bytes across files
- * @param totalBytes bytes scheduled for upload
- * @param sentBytes bytes consumed by the HTTP transport, counting retried payload only once
- * @param phase current storage operation across active publications
+ * 一次下载的对象存储上传进度。准备更多页面时，待上传总量可能增加。
+ * @param uploadedBytes 存储端已确认接收的字节数
+ * @param totalBytes 已登记待上传的总字节数
+ * @param sentBytes HTTP 传输层已读取的字节数，重试时不重复计数
+ * @param phase 当前活跃发布操作的存储阶段
  */
 public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentBytes, Phase phase) {
-    /** Storage stages reported by the provider. SETTLED ends storage work for this call. */
+    /** 存储提供方报告的阶段。{@code SETTLED} 表示本次存储操作结束。 */
     public enum Phase { PREPARING, UPLOADING, PUBLISHING, SETTLED, FAILED }
 
-    /** Create a snapshot for a provider which reports acknowledged bytes only. */
+    /** 为只报告已确认字节数的存储提供方创建进度快照。 */
     public WorkUploadProgress(long uploadedBytes, long totalBytes) {
         this(uploadedBytes, totalBytes, uploadedBytes, Phase.UPLOADING);
     }
     /**
-     * @param sentBytes transmitted high-water mark, including bytes still awaiting acknowledgement
-     * @param phase provider-reported publication stage
-     * @param uploadedBytes nonnegative acknowledged byte count
-     * @param totalBytes scheduled bytes, at least as large as the acknowledged count
+     * @param sentBytes 已发送的字节数，包含等待存储端确认的部分
+     * @param phase 存储提供方报告的发布阶段
+     * @param uploadedBytes 存储端已确认的非负字节数
+     * @param totalBytes 计划上传的字节总数，不小于已发送的字节数
      */
     public WorkUploadProgress {
         Objects.requireNonNull(phase);
         if (uploadedBytes < 0 || sentBytes < uploadedBytes || sentBytes > totalBytes) throw new IllegalArgumentException("Invalid upload progress");
     }
 
-    /** Optional tracker bound by the caller on each worker performing storage publication. */
+    /** 调用方可在执行存储发布的线程上绑定进度跟踪器。 */
     public static final ScopedValue<Tracker> CURRENT = ScopedValue.newInstance();
 
-    /** Aggregates concurrent publications belonging to one execution. */
+    /** 汇总同一次执行中的并发发布进度。 */
     public static final class Tracker {
         private final Consumer<WorkUploadProgress> listener;
         private long total;
@@ -41,7 +41,7 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
         private long sent;
         private final EnumMap<Phase, Integer> active = new EnumMap<>(Phase.class);
 
-        /** Track one publication so concurrent pages cannot hide each other's current stage. */
+        /** 跟踪单次发布，保留并发页面各自的阶段。 */
         public synchronized Publication beginPublication() {
             var publication = new Publication();
             active.merge(Phase.PREPARING, 1, Integer::sum);
@@ -49,12 +49,12 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             return publication;
         }
 
-        /** Stage of one invocation. Terminal stages release its entry from the attempt. */
+        /** 单次发布的阶段。到达终态后从本次执行的活跃阶段中移除。 */
         public final class Publication {
             private Phase phase = Phase.PREPARING;
             private Publication() {}
 
-            /** @param next the stage reached by this publication */
+            /** @param next 本次发布到达的阶段 */
             public void stage(Phase next) {
                 synchronized (Tracker.this) {
                     if (phase == next) return;
@@ -74,7 +74,7 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             listener.accept(new WorkUploadProgress(uploaded, total, sent, current));
         }
 
-        /** @param bytes newly transmitted payload, excluding replayed bytes of an SDK retry */
+        /** @param bytes 新增的已发送字节数，排除 SDK 重试中重复发送的部分 */
         public synchronized void transmitted(long bytes) {
             if (bytes < 0 || bytes > total - sent) throw new IllegalArgumentException("Invalid transmitted size");
             if (bytes == 0) return;
@@ -85,19 +85,19 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
                 emit(Phase.UPLOADING);
         }
 
-        /** @param listener receives ordered snapshots after the total or acknowledged bytes change */
+        /** @param listener 按顺序接收最新的上传进度快照 */
         public Tracker(Consumer<WorkUploadProgress> listener) {
             this.listener = Objects.requireNonNull(listener);
         }
 
-        /** @param bytes additional bytes scheduled, counted once across SDK retries */
+        /** @param bytes 新增的待上传字节数，SDK 重试时不重复计数 */
         public synchronized void schedule(long bytes) {
             if (bytes < 0) throw new IllegalArgumentException("Negative upload size");
             total = Math.addExact(total, bytes);
             if (bytes > 0) emit(Phase.UPLOADING);
         }
 
-        /** @param bytes newly acknowledged bytes of a previously scheduled transfer */
+        /** @param bytes 存储端新确认的已登记字节数 */
         public synchronized void acknowledge(long bytes) {
             if (bytes < 0 || bytes > total - uploaded) throw new IllegalArgumentException("Invalid acknowledged bytes");
             uploaded += bytes;

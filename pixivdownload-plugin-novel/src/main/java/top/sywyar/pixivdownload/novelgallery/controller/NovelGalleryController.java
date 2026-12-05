@@ -433,6 +433,8 @@ public class NovelGalleryController {
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/cover")
     public ResponseEntity<byte[]> getNovelCover(@PathVariable long novelId,
                                                 WorkVisibilityScope visibilityScope) throws IOException {
@@ -515,6 +517,8 @@ public class NovelGalleryController {
      */
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/embed/{imageId}")
     public ResponseEntity<byte[]> getNovelEmbeddedImage(@PathVariable long novelId,
                                                         @PathVariable String imageId,
@@ -569,6 +573,8 @@ public class NovelGalleryController {
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/series/{seriesId}/cover")
     public ResponseEntity<byte[]> getSeriesCover(@PathVariable long seriesId,
                                                  WorkVisibilityScope visibilityScope) throws IOException {
