@@ -80,7 +80,7 @@ jobs:
           check-latest: true
           distribution: temurin
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
@@ -111,7 +111,7 @@ jobs:
           java-version: '25'
           check-latest: true
           distribution: temurin
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
@@ -148,7 +148,7 @@ jobs:
           java-package: jdk+jmods
           distribution: temurin
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
@@ -257,7 +257,7 @@ jobs:
           java-version: '25'
           check-latest: true
           distribution: temurin
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -287,7 +287,7 @@ jobs:
           java-version: '25'
           check-latest: true
           distribution: temurin
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -341,7 +341,7 @@ jobs:
           java-version: '25'
           check-latest: true
           distribution: temurin
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -362,7 +362,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -389,7 +389,7 @@ jobs:
           java-package: jdk+jmods
           distribution: temurin
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
@@ -433,7 +433,7 @@ jobs:
           java-version: '25'
           check-latest: true
           distribution: temurin
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
@@ -459,7 +459,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: npm
@@ -553,7 +553,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - name: Resolve protected predecessor
@@ -617,7 +617,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: npm
