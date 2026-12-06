@@ -652,6 +652,27 @@ class PixivScheduledIllustWorkExecutorTest {
         assertThat(other.getValue().getUsername()).isEqualTo("reader");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"download.selection.layout-changed", "download.selection.library-registered",
+            "download.rebuild.target-exists", "download.rebuild.output-in-use", ""})
+    void localOutputConflictsUseTheAttemptCodeAndNetworkFailuresRemainRetryable(String code) throws Exception {
+        stubSingleArtwork();
+        var task = task("""
+                {"kind":"mixed","source":{"acquisitionMode":"single-import",
+                  "works":[{"kind":"illust","id":"123","pages":[0]}]}}
+                """);
+        var status = mock(top.sywyar.pixivdownload.download.DownloadStatus.class);
+        when(status.getErrorCode()).thenReturn(code.isEmpty() ? null : code);
+        when(artworkDownloader.getScheduleStatus(123L, Long.toString(task.taskId()))).thenReturn(status);
+
+        assertThatThrownBy(() -> executor().execute(work("123"), context(task, ScheduledNetworkRoute.direct()).context()))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(code.isEmpty() ? ScheduledFailure.Category.RETRYABLE_NETWORK
+                            : ScheduledFailure.Category.OUTPUT_CONFLICT);
+                    assertThat(failure.code()).isEqualTo(code.isEmpty() ? "pixiv.illust.download-failed" : code);
+                });
+    }
+
     @Test
     void selectedPageMissingFromCurrentArtworkFailsOnlyThisWork() throws Exception {
         stubSingleArtwork();

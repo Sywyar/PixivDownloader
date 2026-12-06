@@ -276,7 +276,7 @@ final class NovelDownloadMediaDownloader {
 
     private void ensureNotCancelled(NovelDownloadStatus status) {
         database.requireAvailable();
-        if (status != null && status.isCancelled()) {
+        if (top.sywyar.pixivdownload.core.download.DownloadCancellation.requested() || status != null && status.isCancelled()) {
             throw new CancellationException(messages.get("download.cancelled"));
         }
     }

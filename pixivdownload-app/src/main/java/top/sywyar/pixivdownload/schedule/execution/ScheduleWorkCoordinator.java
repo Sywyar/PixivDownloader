@@ -424,26 +424,34 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                         return workCancellation;
                     }
                 };
-                ScheduledWorkResult result;
                 try {
-                    result = DownloadCancellation.call(workCancellation::isCancellationRequested, () ->
+                    return DownloadCancellation.call(workCancellation::isCancellationRequested, () ->
                             credential.call(workCancellation::isCancellationRequested, () -> {
                         String workType = work.key().workType();
-                        runQueue.dispatched(work.key(), executorOwners.get(workType), executorPublicationIds.get(workType));
+                        synchronized (runQueue) {
+                            workCancellation.throwIfCancellationRequested();
+                            // Checking intake here orders dispatch against a concurrent drain request.
+                            if (intake.isCancellationRequested()) {
+                                workCancellation.throwIfCancellationRequested();
+                                return Completion.deferred(work, retry);
+                            }
+                            runQueue.dispatched(work.key(), executorOwners.get(workType), executorPublicationIds.get(workType));
+                        }
                         workCancellation.throwIfCancellationRequested();
-                        return concurrencyLimiter.execute(taskId, work, executorPublicationIds.get(workType), userActions,
-                                workCancellation, () -> executor.execute(work, context));
+                        var result = concurrencyLimiter.execute(taskId, work, executorPublicationIds.get(workType), userActions,
+                                workCancellation, () -> {
+                                    var executed = executor.execute(work, context);
+                                    return executed == null ? null : validateResult(executed);
+                                });
+                        return result == null
+                                ? Completion.failure(work, retry, new ScheduledFailure(
+                                        ScheduledFailure.Category.INTERNAL, "schedule.work.null-result", 0L))
+                                : Completion.success(work, retry, validateResult(result));
                     }));
                 } catch (ScheduledExecutionException failure) {
                     return Completion.failure(
                             work, retry, sanitizeFailure(failure.toFailure()));
                 }
-                if (result == null) {
-                    return Completion.failure(work, retry, new ScheduledFailure(
-                            ScheduledFailure.Category.INTERNAL,
-                            "schedule.work.null-result", 0L));
-                }
-                return Completion.success(work, retry, validateResult(result));
             }
         } catch (ScheduledExecutionException failure) {
             return Completion.failure(work, retry, sanitizeFailure(failure.toFailure()));
@@ -628,6 +636,11 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledWork work = completion.work();
         String workType = work.key().workType();
         MutableStatistics typeStatistics = statistics.get(workType);
+        if (completion.result() == null && completion.failure() == null) {
+            typeStatistics.attempted--;
+            attemptedWorkCount--;
+            return;
+        }
         if (completion.failure() != null && (completion.failure().category() == ScheduledFailure.Category.CANCELLED
                 || completion.failure().category() == ScheduledFailure.Category.RETRYABLE_NETWORK)) {
             if (runQueue.workCancelled(work.key())) {
@@ -663,7 +676,9 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         }
 
         ScheduledFailure failure = completion.failure();
-        if (failure.category() == ScheduledFailure.Category.NOT_FOUND) {
+        boolean outputConflict = failure.category() == ScheduledFailure.Category.OUTPUT_CONFLICT;
+        if (failure.category() == ScheduledFailure.Category.NOT_FOUND
+                || outputConflict && top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()) {
             store.deletePendingWork(taskId, work.key().workType(), work.key().id());
             pending.remove(work.key());
             typeStatistics.skipped++;
@@ -676,9 +691,12 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledPendingWork previous = pending.get(work.key());
         boolean requiresAction = failure.category() == ScheduledFailure.Category.USER_ACTION_REQUIRED;
         boolean credentialsExhausted = failure.category() == ScheduledFailure.Category.CREDENTIALS_EXHAUSTED;
-        int attempts = requiresAction || credentialsExhausted ? (previous == null ? 0 : previous.attempts()) : completion.retry() && previous != null
-                ? previous.attempts() + 1
-                : 0;
+        // 本地冲突可跨多轮保留，期间沿用已消耗的重试次数。
+        boolean preserveAttempts = outputConflict || requiresAction || credentialsExhausted;
+        boolean countRetry = !preserveAttempts && completion.retry() && previous != null;
+        int attempts = 0;
+        if (countRetry) attempts = previous.attempts() + 1;
+        else if (preserveAttempts && previous != null) attempts = previous.attempts();
         Long firstSeen = previous == null ? now : previous.firstSeenTime();
         ScheduledPendingWork durable = persistenceCodec.toPendingWork(
                 taskId, work, failure.code(), requiresAction ? "{\"requiresUserAction\":true}" : "{}", attempts, firstSeen,
@@ -688,7 +706,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         typeStatistics.pending++;
         runQueue.mark(work.key(),
                 requiresAction || credentialsExhausted ? ScheduleRunQueue.STATUS_PAUSED : ScheduleRunQueue.STATUS_FAILED, failure.code());
-        if (!requiresAction && !credentialsExhausted && completion.retry() && attempts == pendingMaxAttempts) {
+        if (countRetry && attempts == pendingMaxAttempts) {
             ScheduledWorkNotificationPresentation presentation =
                     safeNotificationPresentation(work);
             ScheduleExecutionResult.PendingExhausted event =
@@ -876,6 +894,37 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         return false;
     }
 
+    Map<ScheduledWorkKey, ScheduledWorkResult> completedWorks(String workType) {
+        var owner = executorOwners.get(workType);
+        var completed = new LinkedHashMap<ScheduledWorkKey, ScheduledWorkResult>();
+        for (var item : runQueue.snapshot()) {
+            var itemOwner = item.workExecutorOwner();
+            if (item.key().workType().equals(workType) && itemOwner != null
+                    && itemOwner.featurePluginId().equals(owner.featurePluginId())
+                    && itemOwner.packageId().equals(owner.packageId())
+                    && item.result() != null && (ScheduleRunQueue.STATUS_DOWNLOADED.equals(item.status())
+                    || (ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED.equals(item.status()) && !item.result().attributes().isEmpty()))) {
+                completed.put(item.key(), item.result());
+            }
+        }
+        return Map.copyOf(completed);
+    }
+
+    void reportFinalizedWork(ScheduledWorkKey key, ScheduledWorkResult result, String resultCode)
+            throws ScheduledExecutionException {
+        if (result == null) throw invalidWorkResult();
+        ScheduledWorkResult proposed;
+        try {
+            proposed = new ScheduledWorkResult(result.outcome(), resultCode, result.attributes(), result.liveStatusAvailable());
+        } catch (IllegalArgumentException invalid) {
+            throw invalidWorkResult();
+        }
+        var updated = validateResult(proposed);
+        String status = updated.outcome() == ScheduledWorkResult.Outcome.ALREADY_COMPLETED
+                ? ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED : ScheduleRunQueue.STATUS_DOWNLOADED;
+        runQueue.markResult(key, updated, status, updated.resultCode());
+    }
+
     private ScheduledWorkResult validateResult(ScheduledWorkResult result)
             throws ScheduledExecutionException {
         if (result == null || !isSafeMachineCode(result.resultCode())
@@ -1030,6 +1079,10 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
             ScheduledWorkResult result,
             ScheduledFailure failure
     ) {
+        static Completion deferred(ScheduledWork work, boolean retry) {
+            return new Completion(work, retry, null, null);
+        }
+
         static Completion success(ScheduledWork work, boolean retry, ScheduledWorkResult result) {
             return new Completion(work, retry, result, null);
         }

@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.schedule.execution;
 
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.task.TaskExecutor;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.schedule.ScheduledTask;
 import top.sywyar.pixivdownload.core.schedule.ScheduledPendingWork;
 import top.sywyar.pixivdownload.core.schedule.ScheduledWorkStore;
@@ -26,6 +27,8 @@ import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledSourceExecut
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskDefinition;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskPresentation;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkExecutor;
+import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey;
+import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkRunContext;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkRunStatistics;
 import top.sywyar.pixivdownload.schedule.ScheduleConfig;
@@ -258,7 +261,7 @@ public final class ScheduleExecutionEngine {
             ScheduleDefinitionException,
             ScheduleExecutionControlException,
             ScheduledExecutionException {
-        return executeRun(task, pendingExhaustedListener, policyAccountSuspensionPublisher, null, false);
+        return executeRun(task, pendingExhaustedListener, policyAccountSuspensionPublisher, null, false, () -> {});
     }
 
     /** 手动批次固定接纳时的来源 publication；只重试时不再次发现新作品。 */
@@ -266,14 +269,15 @@ public final class ScheduleExecutionEngine {
             ScheduledTask task,
             String activationToken,
             boolean pendingOnly,
-            Consumer<ScheduleExecutionControlException> policyAccountSuspensionPublisher)
+            Consumer<ScheduleExecutionControlException> policyAccountSuspensionPublisher,
+            Runnable discoveryDrained)
             throws ScheduleSourceUnavailableException,
             ScheduleExecutorUnavailableException,
             ScheduleDefinitionException,
             ScheduleExecutionControlException,
             ScheduledExecutionException {
         if (activationToken == null || activationToken.isBlank()) throw new IllegalArgumentException("activation token required");
-        return executeRun(task, ignored -> {}, policyAccountSuspensionPublisher, activationToken, pendingOnly);
+        return executeRun(task, ignored -> {}, policyAccountSuspensionPublisher, activationToken, pendingOnly, discoveryDrained);
     }
 
     private ScheduleExecutionResult executeRun(
@@ -281,7 +285,8 @@ public final class ScheduleExecutionEngine {
             Consumer<ScheduleExecutionResult.PendingExhausted> pendingExhaustedListener,
             Consumer<ScheduleExecutionControlException> policyAccountSuspensionPublisher,
             String expectedActivationToken,
-            boolean pendingOnly)
+            boolean pendingOnly,
+            Runnable discoveryDrained)
             throws ScheduleSourceUnavailableException,
             ScheduleExecutorUnavailableException,
             ScheduleDefinitionException,
@@ -375,9 +380,10 @@ public final class ScheduleExecutionEngine {
                             config.getAuthFailureCircuitBreaker(), workConcurrencyLimiter.interval(plan.politeDelayMillis()),
                             attempted -> {
                                 if (guardInvoker.hasBatchGuardAt(attempted)) {
-                                    coordinatorRef.get().drain();
-                                    guardInvoker.invoke(
-                                            ScheduledGuardPoint.WORK_BATCH, attempted, null);
+                                    var work = coordinatorRef.get();
+                                    work.drain();
+                                    if (work.attemptedWorkCount() == attempted)
+                                        guardInvoker.invoke(ScheduledGuardPoint.WORK_BATCH, attempted, null);
                                 }
                             }, pendingExhaustedListener);
                     coordinatorRef.set(coordinator);
@@ -449,8 +455,9 @@ public final class ScheduleExecutionEngine {
                         coordinator.stopAccepting();
                         coordinator.drain();
                         cancellation.throwIfCancellationRequested();
+                        if (!pendingOnly && !intake.isCancellationRequested()) discoveryDrained.run();
                         finishExecutors(definition, route, cancellation, credential,
-                                execution.workExecutors(), coordinator.statistics());
+                                execution.workExecutors(), coordinator);
                         guardInvoker.invoke(
                                 ScheduledGuardPoint.RUN_END, coordinator.attemptedWorkCount(), null);
                         cancellation.throwIfCancellationRequested();
@@ -665,7 +672,8 @@ public final class ScheduleExecutionEngine {
             ScheduledCancellation cancellation,
             ScheduleCredentialMaterial credential,
             Map<String, ScheduledWorkExecutor> executors,
-            Map<String, ScheduledWorkRunStatistics> statistics) throws ScheduledExecutionException {
+            ScheduleWorkCoordinator coordinator) throws ScheduledExecutionException {
+        Map<String, ScheduledWorkRunStatistics> statistics = coordinator.statistics();
         ScheduledExecutionException firstFailure = null;
         DeferredFatal fatalFailures = new DeferredFatal();
         for (Map.Entry<String, ScheduledWorkExecutor> entry : executors.entrySet()) {
@@ -674,7 +682,25 @@ public final class ScheduleExecutionEngine {
             try {
                 cancellation.throwIfCancellationRequested();
                 try (var handle = credential.openHandle()) {
-                    ScheduledWorkRunContext context = new ScheduledWorkRunContext() {
+                    class WorkRunContext implements ScheduledWorkRunContext {
+                        private final Thread runner = Thread.currentThread();
+                        private boolean finishing = true;
+                        private Map<ScheduledWorkKey, ScheduledWorkResult> results;
+
+                        @Override
+                        public Map<ScheduledWorkKey, ScheduledWorkResult> completedPacketWorks() {
+                            if (Thread.currentThread() != runner || !finishing || !ManualPacketExecution.active())
+                                return Map.of();
+                            if (results == null) results = coordinator.completedWorks(workType);
+                            return results;
+                        }
+
+                        @Override
+                        public void reportPacketWorkResult(ScheduledWorkKey key, String resultCode)
+                                throws ScheduledExecutionException {
+                            coordinator.reportFinalizedWork(key, key == null ? null : completedPacketWorks().get(key), resultCode);
+                        }
+
                         @Override
                         public String workType() {
                             return workType;
@@ -704,12 +730,15 @@ public final class ScheduleExecutionEngine {
                         public ScheduledCancellation cancellation() {
                             return cancellation;
                         }
-                    };
+                    }
+                    var context = new WorkRunContext();
                     try {
                         entry.getValue().finishRun(context);
                     } catch (ScheduledExecutionException failure) {
                         throw safePluginException(
                                 failure, "schedule.work.finalizer-failed", credential);
+                    } finally {
+                        context.finishing = false;
                     }
                 }
             } catch (ScheduledExecutionException failure) {

@@ -289,7 +289,7 @@ class PixivScheduledNovelWorkExecutorTest {
                 "xRestrict", "1",
                 "ai", "true",
                 "bookmarkStatus", "failed", "collectionStatus", "exists", "downloadedCount", "1",
-                "translationJobId", translationJob.toString()));
+                "translationJobId", translationJob.toString(), "mergeSeriesId", "42"));
         assertThat(result.liveStatusAvailable()).isTrue();
         assertThat(fetches).hasValue(2);
         assertThat(OutboundProxyOverride.isActive()).isFalse();
@@ -695,6 +695,56 @@ class PixivScheduledNovelWorkExecutorTest {
 
         verifyNoInteractions(workMetaCaptureService);
         assertThat(OutboundProxyOverride.isActive()).isFalse();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,COMPLETED", "true,COMPLETED", "false,ALREADY_COMPLETED", "true,ALREADY_COMPLETED"})
+    void manualFinalizerRebuildsSeriesFromDownloadedOrReusedChapters(boolean throwsException, ScheduledWorkResult.Outcome outcome)
+            throws Exception {
+        var task = task("explicit-list", """
+                {"kind":"mixed","source":{"acquisitionMode":"single-import","works":[
+                  {"kind":"novel","id":"123","mergeAfterSeriesId":"42"}]},
+                 "download":{"novelMerge":true,"novelMergeFormat":"html"}}
+                """);
+        when(pixivAjaxProxyClient.get(any(URI.class), isNull())).thenReturn(completeNovelResponse(), completeSeriesResponse());
+        when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(true);
+        var first = executor();
+        var chapter = work("123");
+        var downloaded = first.execute(chapter, context(task, ScheduledNetworkRoute.direct(), null).context());
+        assertThat(downloaded.attributes()).containsEntry("mergeSeriesId", "42");
+        first.abortRun(task);
+
+        var restored = mock(ScheduledWorkRunContext.class);
+        when(restored.workType()).thenReturn("novel");
+        when(restored.task()).thenReturn(task);
+        when(restored.cancellation()).thenReturn(() -> false);
+        when(restored.completedPacketWorks()).thenReturn(Map.of(chapter.key(),
+                new ScheduledWorkResult(outcome, downloaded.resultCode(), downloaded.attributes())));
+        var merge = when(novelMergeService.merge(42L, NovelDownloadService.NovelFormat.HTML));
+        if (throwsException) merge = merge.thenThrow(new IOException("write failed"));
+        else merge = merge.thenReturn(new NovelMergeService.MergeResult(false, "No chapters", null, 0));
+        merge.thenReturn(new NovelMergeService.MergeResult(true, null, "series.html", 1));
+        var afterRestart = executor();
+        assertThatThrownBy(() -> top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> {
+            afterRestart.finishRun(restored);
+            return null;
+        })).isInstanceOfSatisfying(ScheduledExecutionException.class,
+                error -> assertThat(error.code()).isEqualTo("schedule.work.finalizer-failed"));
+        verify(restored).reportPacketWorkResult(chapter.key(), "pixiv.novel.series-merge-failed");
+
+        top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> {
+            afterRestart.finishRun(restored);
+            return null;
+        });
+        verify(restored).reportPacketWorkResult(chapter.key(), "pixiv.novel.series-merged");
+        when(restored.completedPacketWorks()).thenReturn(Map.of(chapter.key(), new ScheduledWorkResult(
+                outcome, "pixiv.novel.series-merged", downloaded.attributes())));
+        top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> {
+            afterRestart.finishRun(restored);
+            return null;
+        });
+        verify(novelMergeService, times(2)).merge(42L, NovelDownloadService.NovelFormat.HTML);
+        verify(novelDownloader).downloadBlocking(any(), isNull());
     }
 
     @Test

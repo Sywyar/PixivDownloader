@@ -56,7 +56,9 @@ public record ScheduledFailure(
          */
         PAYLOAD_UNSUPPORTED,
         /** 插件内部失败。 */
-        INTERNAL
+        INTERNAL,
+        /** 本地输出冲突。手动包记录单件失败，周期计划保留待处理记录供后续执行重放。 */
+        OUTPUT_CONFLICT
     }
 
     /**

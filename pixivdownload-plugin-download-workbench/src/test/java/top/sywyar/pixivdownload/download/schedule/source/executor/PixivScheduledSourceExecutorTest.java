@@ -664,6 +664,22 @@ class PixivScheduledSourceExecutorTest {
     }
 
     @Test
+    void manualFixedSearchContinuesToTheNextPageAfterAPendingDownload() throws Exception {
+        var context = searchContext("illust", 0);
+        context.sink.onDrain = () -> context.pending.add(context.sink.submitted.getFirst().key());
+        when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 1, "PHPSESSID=8_secret"))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("1"), 2));
+        when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 2, "PHPSESSID=8_secret"))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("2"), 2));
+
+        top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> support.discoverSearch(context));
+
+        assertThat(context.sink.submittedKeys()).containsExactly("illust:1", "illust:2");
+        assertThat(context.isPending(new ScheduledWorkKey("illust", "1"))).isTrue();
+        verify(fetchService).fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 2, "PHPSESSID=8_secret");
+    }
+
+    @Test
     void repeatedPageEndsDiscoveryAndALaterFetchFailureIsReported() throws Exception {
         var first = new PixivFetchService.SearchPage(List.of("3", "2"), 0);
         when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 1, "PHPSESSID=8_secret"))

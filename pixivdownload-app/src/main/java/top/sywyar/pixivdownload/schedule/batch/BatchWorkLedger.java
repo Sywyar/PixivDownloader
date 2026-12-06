@@ -33,16 +33,18 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     @Override public Run begin(long taskId) { return run; }
     @Override public Run get(long taskId) { return run; }
 
-    List<ScheduledPendingWork> retryRows(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
+    List<PacketStore.ReplayWork> retryRows(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
         return run.retryRows(taskId, codec, pending);
     }
 
     boolean cancelWork(ScheduledWorkKey key) { return run.stopWork(key, false); }
-    boolean controlBeforeDiscovery(ScheduledWorkKey key, ManualBatchService.ItemAction action) {
-        return run.controlBeforeDiscovery(key, action);
+    boolean controlBeforeDiscovery(ScheduledWorkKey key, ManualBatchService.ItemAction action, PacketStore.Header completed) {
+        return run.controlBeforeDiscovery(key, action, completed);
     }
+
+    void storePending(ScheduledWorkKey key, ScheduledPendingWork pending) { run.storePending(key, pending); }
     boolean pauseWork(ScheduledWorkKey key) { return run.stopWork(key, true); }
-    void status(ScheduledWorkKey key, String status) { run.mark(key, status, null); }
+    void removeWork(Item item, PacketStore.Header header) { run.removeWork(item, header); }
     void replayQueued(Item item) { synchronized (run) { run.publish(item); } }
 
     boolean capacityExceeded() { return run.capacityExceeded; }
@@ -60,6 +62,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                   long pending, Map<String, Long> completedByType) {
         int unfinished() { return Math.toIntExact(total - completed - skipped); }
         boolean remaining() { return paused + active + pending > 0; }
+        Counts retriesQueued(int count) {
+            return new Counts(total, completed, skipped, failed - count, cancelled, paused, active, pending + count, completedByType);
+        }
         long count(ManualBatchService.WorkCategory category) {
             return switch (category) {
                 case COMPLETED -> completed;
@@ -143,6 +148,12 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             publish(item);
         }
 
+        synchronized void removeWork(Item item, PacketStore.Header header) {
+            var removed = replace(item, item.result(), "removed", null);
+            store.removeWork(id, removed, header);
+            publish(removed);
+        }
+
         @Override public synchronized void discovered(ScheduledWork work, ScheduleCapabilityOwner owner, long publication) {
             var key = work.key();
             var previous = works.get(key);
@@ -191,34 +202,57 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             if (item != null && !STATUS_CANCELLED.equals(item.status())) update(replace(item, result, status, message));
         }
 
-        synchronized boolean controlBeforeDiscovery(ScheduledWorkKey key, ManualBatchService.ItemAction action) {
-            if (items.containsKey(key) || "removed".equals(initialStatuses.get(key))) return false;
+        synchronized void storePending(ScheduledWorkKey key, ScheduledPendingWork pending) {
+            var item = items.get(key);
+            if (item != null && STATUS_PAUSED.equals(item.status()) && item.message() == null
+                    && pending.reasonDetailJson() != null
+                    && json.readTree(pending.reasonDetailJson()).path("requiresUserAction").asBoolean(false)) {
+                var needsDecision = replace(item, item.result(), item.status(), pending.reasonCode());
+                store.storeDecision(id, needsDecision, pending);
+                publish(needsDecision);
+            } else {
+                store.pending(id, key, pending);
+            }
+        }
+
+        synchronized boolean controlBeforeDiscovery(ScheduledWorkKey key, ManualBatchService.ItemAction action,
+                                                    PacketStore.Header completed) {
+            String current = initialStatuses.getOrDefault(key, STATUS_PENDING);
+            if (items.containsKey(key) || "removed".equals(current)) return false;
             String status = switch (action) {
-                case PAUSE -> "held";
-                case CANCEL -> STATUS_CANCELLED;
+                case PAUSE, CANCEL -> {
+                    String next = stoppedStatus(current, action == ManualBatchService.ItemAction.PAUSE);
+                    if (next == null) throw new IllegalStateException("batch.action-changed");
+                    yield next;
+                }
                 case DELETE -> "removed";
                 default -> null;
             };
-            if (status == null && !initialStatuses.containsKey(key)) return false;
-            if (!store.initialStatus(id, key, status)) return false;
-            if (status == null) initialStatuses.remove(key);
-            else initialStatuses.put(key, status);
+            if (status == null || !store.initialStatus(id, key, status, completed)) return false;
+            initialStatuses.put(key, status);
             return true;
         }
 
         synchronized boolean stopWork(ScheduledWorkKey key, boolean pause) {
             Item item = items.get(key);
             if (item == null) return false;
-            if ("removed".equals(item.status())) return false;
-            boolean stopping = "running".equals(item.status()) || "pausing".equals(item.status());
-            // 暂停只让作品不再开始；已开始的作品只能取消。
-            if (pause && stopping) throw new IllegalStateException("batch.work-started");
-            if (pause && "held".equals(item.status())) return true;
-            if (!pause && (STATUS_CANCELLED.equals(item.status()) || "cancelling".equals(item.status()))) return true;
-            if (alreadyResolved(key) && !"held".equals(item.status()) && !"pausing".equals(item.status())) return false;
-            String next = pause ? (stopping ? "pausing" : "held") : (stopping ? "cancelling" : STATUS_CANCELLED);
-            update(replace(item, null, next, pause ? "batch.work.paused" : "batch.work.cancelled"));
+            String next = stoppedStatus(item.status(), pause);
+            if (next == null) return false;
+            if (!next.equals(item.status())) update(replace(item, null, next, pause ? "batch.work.paused" : "batch.work.cancelled"));
             return true;
+        }
+
+        private static String stoppedStatus(String status, boolean pause) {
+            return switch (status) {
+                case "removed", STATUS_DOWNLOADED, STATUS_SKIPPED_DOWNLOADED, STATUS_SKIPPED_FILTER -> null;
+                case STATUS_FAILED, STATUS_CANCELLED, "cancelling" -> pause ? null : status;
+                case "running", "pausing" -> {
+                    if (pause) throw new IllegalStateException("batch.work-started");
+                    yield "cancelling";
+                }
+                case STATUS_PENDING, "held", STATUS_PAUSED -> pause ? "held" : STATUS_CANCELLED;
+                default -> null;
+            };
         }
 
         @Override public synchronized boolean workCancelled(ScheduledWorkKey key) {
@@ -269,19 +303,20 @@ final class BatchWorkLedger extends ScheduleRunQueue {
             return new ManualBatchService.Items(start, items.size(), items.values().stream().skip(start).limit(limit).toList());
         }
 
-        synchronized List<ScheduledPendingWork> retryRows(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
-            var retry = new ArrayList<ScheduledPendingWork>();
+        synchronized List<PacketStore.ReplayWork> retryRows(long taskId, ScheduleWorkPersistenceCodec codec, Map<ScheduledWorkKey, ScheduledPendingWork> pending) {
+            var retry = new ArrayList<PacketStore.ReplayWork>();
             for (var item : items.values()) {
                 if (!STATUS_FAILED.equals(item.status())) continue;
                 var row = pending.get(item.key());
                 if (row == null) {
-                    retry.add(codec.toPendingWork(taskId, works.get(item.key()), item.message() == null ? "schedule.work.retry" : item.message(),
-                            "{}", 0, System.currentTimeMillis(), null));
+                    row = codec.toPendingWork(taskId, works.get(item.key()), item.message() == null ? "schedule.work.retry" : item.message(),
+                            "{}", 0, System.currentTimeMillis(), null);
                 } else {
-                    retry.add(new ScheduledPendingWork(row.taskId(), row.workType(), row.workId(), row.payloadSchema(), row.payloadVersion(),
+                    row = new ScheduledPendingWork(row.taskId(), row.workType(), row.workId(), row.payloadSchema(), row.payloadVersion(),
                             row.payloadJson(), row.relationsJson(), row.presentationJson(), row.reasonCode(), row.reasonDetailJson(), 0,
-                            row.firstSeenTime(), row.lastAttemptTime()));
+                            row.firstSeenTime(), row.lastAttemptTime());
                 }
+                retry.add(new PacketStore.ReplayWork(row, replace(item, null, STATUS_PENDING, null)));
             }
             return retry;
         }

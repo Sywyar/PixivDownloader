@@ -62,6 +62,7 @@ public final class ScheduleSchemaContribution {
                         column("item_json", "TEXT", true, null, 0),
                         column("success_time", "INTEGER", true, "0", 0),
                         column("success_signature", "TEXT", false, null, 0),
+                        column("success_result_json", "TEXT", false, null, 0),
                         column("status", "TEXT", true, null, 0),
                         column("pending_json", "TEXT", false, null, 0)),
                         List.of(explicitIndex("idx_packet_item_order", true, "packet_id", "ordinal"),

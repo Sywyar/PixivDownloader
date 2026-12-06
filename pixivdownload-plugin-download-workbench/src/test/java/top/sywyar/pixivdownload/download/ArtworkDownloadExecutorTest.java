@@ -1932,8 +1932,8 @@ class ArtworkDownloadExecutorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void explicitSelectionOfEveryPageCannotOverwriteRegisteredArtwork(int pageCount) throws Exception {
+    @CsvSource({"1,1", "2,2", "2,1"})
+    void explicitPageSelectionCannotOverwriteRegisteredArtwork(int pageCount, int selectedCount) throws Exception {
         long id = 67890L;
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
         var urls = List.of("https://i.pximg.net/0.jpg", "https://i.pximg.net/1.jpg").subList(0, pageCount);
@@ -1941,11 +1941,15 @@ class ArtworkDownloadExecutorTest {
         assertThat(download(id, urls, new DownloadRequest.Other())).isTrue();
         var complete = capturedDownloadCompletion();
         var options = new DownloadRequest.Other();
-        options.setSelectedPages(pageCount == 1 ? Set.of(0) : Set.of(0, 1));
+        options.setSelectedPages(selectedCount == 1 ? Set.of(0) : Set.of(0, 1));
+        options.setScheduleRunIdentity("42");
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/other/{artwork_id}");
         when(artworkDownloadHistory.startPartial(any())).thenReturn(false);
-        assertThat(download(id, urls, options)).isFalse();
+        var scheduled = newExecutor(Runnable::run);
+        assertThat(scheduled.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/", options, null, null)).isFalse();
         assertThat(tempDir.resolve("other")).doesNotExist();
+        assertThat(scheduled.getScheduleStatus(id, "42").getErrorCode())
+                .isEqualTo("download.selection.library-registered");
         verify(downloadLifecycle).publish(argThat(event -> event != null
                 && event.failureReason() == top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent.FailureReason.OUTPUT_ALREADY_REGISTERED));
         for (var url : urls)

@@ -323,7 +323,7 @@ final class LegacyDdlBaseline {
             "CREATE INDEX idx_packet_selection_work ON download_packet_selection(work_id,work_type)",
             "CREATE TABLE download_packet_items (packet_id TEXT NOT NULL, work_type TEXT NOT NULL, work_id TEXT NOT NULL,"
                     + "ordinal INTEGER NOT NULL, work_json TEXT NOT NULL, selected INTEGER NOT NULL DEFAULT 0,"
-                    + "item_json TEXT NOT NULL, success_time INTEGER NOT NULL DEFAULT 0, success_signature TEXT,"
+                    + "item_json TEXT NOT NULL, success_time INTEGER NOT NULL DEFAULT 0, success_signature TEXT, success_result_json TEXT,"
                     + "status TEXT NOT NULL, pending_json TEXT, PRIMARY KEY(packet_id,work_type,work_id))",
             "CREATE UNIQUE INDEX idx_packet_item_order ON download_packet_items(packet_id,ordinal)",
             "CREATE INDEX idx_packet_item_work ON download_packet_items(work_id,work_type)",

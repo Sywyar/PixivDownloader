@@ -106,6 +106,7 @@ test('预览切换期间刷新与重复点击不会闪回，失败时恢复已�
             writes++;
             await mutation.promise;
             matches = [];
+            return null;
         }}},
         addItemsToQueue: async (_ids, _metadata, _source, _username, _authorId, _authorName, onAccepted) => {
             writes++;

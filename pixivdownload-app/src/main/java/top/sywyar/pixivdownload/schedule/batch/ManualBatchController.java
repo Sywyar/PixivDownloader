@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialBinding;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
+import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
 import top.sywyar.pixivdownload.gui.ToolApiRequests;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
@@ -63,9 +64,11 @@ public final class ManualBatchController {
             HttpServletRequest request) throws IOException {
         var body = ToolApiRequests.readStrictStrings(request, Create.class, BODY_LIMIT);
         if (body.definition() == null) throw new InputFieldException("/definition", "required");
+        boolean explicitAnonymous = AcquisitionCredentialsFilter.ANONYMOUS.equals(request.getHeader(AcquisitionCredentialsFilter.HEADER));
         return service.enqueue(new ManualBatchService.Request(body.name(), body.sourceType(), body.activationToken(),
                 body.definition().toString(), body.proxy()), AcquisitionCredentialResolver.resolve(request.getHeader(AcquisitionCredentialResolver.HEADER_NAME)),
-                ProgramAccess.identity(request).orElse(null), new ManualBatchService.EnqueuePolicy(whenIdle, whileDownloading, submissionId, replaceCandidateSnapshot));
+                ProgramAccess.identity(request).orElse(null), new ManualBatchService.EnqueuePolicy(whenIdle, whileDownloading,
+                        submissionId, replaceCandidateSnapshot, explicitAnonymous));
     }
 
     public record Matches(java.util.List<ManualBatchService.Match> matches) {}
@@ -224,15 +227,20 @@ public final class ManualBatchController {
     @Parameter(name = "finishedLast", in = ParameterIn.QUERY, schema = @Schema(type = "boolean", defaultValue = "false"))
     @Parameter(name = "category", in = ParameterIn.QUERY, schema = @Schema(type = "string",
             allowableValues = {"completed", "skipped", "failed", "cancelled", "paused", "active", "pending"}))
+    @Parameter(name = "exportOrder", in = ParameterIn.QUERY,
+            description = "For unfiltered pages with finishedLast=false, keep work positions stable during discovery. "
+                    + "Hidden work positions still count towards total and offset.",
+            schema = @Schema(type = "boolean", defaultValue = "false"))
     @GetMapping("/{id}/items") public ResponseEntity<ManualBatchService.Items> items(@PathVariable UUID id,
             @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "100") int limit,
             @RequestParam(defaultValue = "false") boolean finishedLast, @RequestParam(required = false) String category,
+            @RequestParam(defaultValue = "false") boolean exportOrder,
             HttpServletRequest request) {
         authorize(id, request);
         var filter = category == null ? null : java.util.Arrays.stream(ManualBatchService.WorkCategory.values())
                 .filter(value -> value.name().toLowerCase(Locale.ROOT).equals(category)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("category"));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.items(id, offset, limit, finishedLast, filter));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.items(id, offset, limit, finishedLast, filter, exportOrder));
     }
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
@@ -314,14 +322,16 @@ public final class ManualBatchController {
     @KnownErrorCodes(status = "404", value = "batch.not-found")
     @KnownErrorCodes(status = "409", value = {"batch.not-idle", "batch.cancelled", "batch.work-started", "batch.action-changed",
             "batch.credentials-required", "batch.work-already-queued"})
+    @ApiResponse(responseCode = "204", content = @Content)
     @PostMapping(value = "/{id}/items/{action}", consumes = "application/json")
-    public ManualBatchService.View item(@PathVariable UUID id,
+    public ResponseEntity<ManualBatchService.View> item(@PathVariable UUID id,
             @Parameter(schema = @Schema(allowableValues = {"pause", "resume", "retry", "cancel", "delete"})) @PathVariable String action,
             HttpServletRequest request) throws IOException {
         authorize(id, request);
         var work = ToolApiRequests.readStrictStrings(request, top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey.class, 16 * 1024);
         return service.item(id, work, ManualBatchService.ItemAction.valueOf(action.toUpperCase(Locale.ROOT)),
-                ProgramAccess.identity(request).orElse(null));
+                        ProgramAccess.identity(request).orElse(null))
+                .map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     private void authorize(UUID id, HttpServletRequest request) {

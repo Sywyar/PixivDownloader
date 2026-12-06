@@ -115,7 +115,9 @@ window.PixivBatch.packets = (() => {
             status: status(item.status), rawStatus: item.status, runIdentity: packet?.runIdentity,
             liveStatusAvailable: item.result?.liveStatusAvailable === true, failureCode: item.message, statusMessageKey: messageKey(item.status, item.message), lastMessage: ''};
     }
-    function failureText(row) {
+    function workMessage(row) {
+        if (row.rawStatus === 'downloaded' || row.rawStatus === 'skipped-downloaded')
+            return scheduleQueueWorkMessage(row.failureCode, row.kind) || '';
         if (row.rawStatus !== 'failed') return '';
         return scheduleQueueWorkMessage(row.failureCode, row.kind) || bt('queue.status.failed', '失败');
     }
@@ -259,7 +261,7 @@ window.PixivBatch.packets = (() => {
         if (candidates) candidates.update(queue);
         packets = queue.packets;
         queueInfo = {pauseReason: queue.pauseReason || null, attention: queue.attention || null,
-            downloading: !!queue.downloading, waiting: Number(queue.waiting) || 0,
+            downloading: !!queue.downloading, waiting: Number(queue.waiting) || 0, activeWorks: Number(queue.activeWorks) || 0,
             candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0)};
         loaded = true;
         state.isPaused = queue.paused;
@@ -267,7 +269,10 @@ window.PixivBatch.packets = (() => {
         applySettings(queue.settings);
         if (!selectedPacket()) {
             selected = packets[0]?.id;
+            itemCategory = null;
+            offPageActive = null;
             itemOffset = 0;
+            forceOrder = true;
             changed(false, true);
         }
         renderPanel();
@@ -315,7 +320,7 @@ window.PixivBatch.packets = (() => {
         const next = pageItems(page, true).map(readRow);
         offPageActive = page.offPageActiveWork ? readRow(page.offPageActiveWork) : null;
         let reordered = next.length !== state.queue.length || next.some((row, i) => row !== state.queue[i]);
-        if (reordered && !forceOrder && state.queue.length && holdOrder?.()) {
+        if (reordered && !itemCategory && !forceOrder && state.queue.length && holdOrder?.()) {
             // 已显示的行继续原位更新；新顺序等用户离开列表后重新读取。
             orderDeferred = true;
             reordered = false;
@@ -350,7 +355,7 @@ window.PixivBatch.packets = (() => {
         const rows = [];
         try {
             for (let offset = 0; ; offset += 200) {
-                const page = await request('/' + packet.id + '/items?offset=' + offset + '&limit=200');
+                const page = await request('/' + packet.id + '/items?offset=' + offset + '&limit=200&exportOrder=true');
                 if (selected !== packet.id) return null;
                 rows.push(...pageItems(page).map(item => project(item, packet)));
                 if (offset + 200 >= page.total) return rows;
@@ -368,11 +373,14 @@ window.PixivBatch.packets = (() => {
         if (!row || raw === 'removed') { itemRevision++; changed(true, true); return; }
         const wasFinished = finished(row.rawStatus);
         const statusChanged = raw !== row.rawStatus;
+        const nextStatus = status(raw);
+        const filterStatus = itemCategory === 'active' ? 'downloading' : itemCategory;
+        const membershipChanged = filterStatus && (row.status === filterStatus) !== (nextStatus === filterStatus);
         if (statusChanged) row.failureCode = null;
-        row.status = status(raw);
+        row.status = nextStatus;
         row.rawStatus = raw;
         row.statusMessageKey = messageKey(raw, row.failureCode);
-        const reload = row === offPageActive || wasFinished || (statusChanged && !!reading)
+        const reload = membershipChanged || row === offPageActive || wasFinished || (statusChanged && !!reading)
             || !['running', 'active', 'pending'].includes(raw);
         if (reload) itemRevision++;
         changed(true, reload);
@@ -418,8 +426,10 @@ window.PixivBatch.packets = (() => {
                 await request('/' + id + '/resolve', 'POST', {expectedRun: run, workType: row.workKey.workType,
                     workId: row.workKey.id, reasonCode: 'DOWNLOAD_PATH_ACTION_REQUIRED',
                     userAction: choice.value, rememberForRun: !!choice.remember});
-            } else if (row) await request('/' + id + '/items/' + action, 'POST', row.workKey);
-            else if (action === 'queue/submit') {
+            } else if (row) {
+                const updated = await request('/' + id + '/items/' + action, 'POST', row.workKey);
+                if (action === 'delete' && updated === null && selected === id) selected = null;
+            } else if (action === 'queue/submit') {
                 const {candidates} = await request('?offset=0&limit=1');
                 await request('/queue/submit', 'POST', {candidates: candidates.map(p => ({id:p.id, revision:p.candidateRevision}))});
             } else if (action === 'queue/clear-candidates') {
@@ -638,7 +648,7 @@ window.PixivBatch.packets = (() => {
     function settingsChanged(concurrency, intervalMs) {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
-    return {open, close, request, allWorks, failureText, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
+    return {open, close, request, allWorks, workMessage, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
         selectedPacket, offPageCurrent, setView, select, page, filter, setOrderHold, releaseOrder};
 })();
 

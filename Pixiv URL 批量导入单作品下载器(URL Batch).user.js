@@ -1122,6 +1122,15 @@
         'en-US': {
             'packet.reason.retry-later': "The source is temporarily unavailable.",
             'packet.reason.unknown': "This Packet needs attention before it can continue.",
+            'packet.resume': "Resume selected packet",
+            'packet.retry-finalization': "Retry post-download actions",
+            'packet.reason.schedule.work.finalizer-failed': "Some post-download actions failed. Resume the selected packet to retry them.",
+            'pixiv.novel.series-merge-failed': "The chapters were downloaded. Creating the collected edition failed.",
+            'pixiv.novel.series-merged': "Collected edition created.",
+            'download.rebuild.target-exists': "Cannot replace the output file. Check the existing file before retrying.",
+            'download.selection.layout-changed': "The source, page count, folder or output settings changed. Omit pages to rebuild the whole artwork.",
+            'download.selection.library-registered': "The artwork is registered. Read its saved pages or submit the whole work to replace its outputs.",
+            'download.rebuild.output-in-use': "Another work references a path this download needs to create, replace or remove, or a concurrent operation is using it. The download stopped and the existing files were kept.",
             'packet.reason.batch.work-failed': "Some works failed to download. You can retry the failed works.",
             'packet.reason.batch.work.capacity-exceeded': "This Packet has more works than a single Packet can hold. Narrow the source range and add it again.",
             'packet.reason.batch.discovery-incomplete': "Some works have not been processed yet. Resume to keep downloading.",
@@ -1215,6 +1224,15 @@
         'zh-CN': {
             'packet.reason.retry-later': "来源暂时不可用。",
             'packet.reason.unknown': "下载包需要处理后才能继续。",
+            'packet.resume': "继续所选下载包",
+            'packet.retry-finalization': "重试下载后操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下载后操作失败，可继续所选下载包以重试。",
+            'pixiv.novel.series-merge-failed': "章节已下载。系列合订失败。",
+            'pixiv.novel.series-merged': "系列合订完成。",
+            'download.rebuild.target-exists': "无法替换目标文件。请检查现有文件后重试。",
+            'download.selection.layout-changed': "选页下载的来源、页数、目录或输出设置已变更。请省略 pages，提交整部作品以重新下载。",
+            'download.selection.library-registered': "作品已登记。可直接读取保存的页面，需要重新输出时请提交整部作品。",
+            'download.rebuild.output-in-use': "要新建、替换或清理的路径已被其他作品引用，或正被另一项操作使用。本次下载已停止，已有文件已保留。",
             'packet.reason.batch.work-failed': "部分作品下载失败，可以重试失败的作品。",
             'packet.reason.batch.work.capacity-exceeded': "作品数量超过单个下载包的上限，请缩小来源范围后重新添加。",
             'packet.reason.batch.discovery-incomplete': "还有作品没有处理完，继续即可接着下载。",
@@ -1308,6 +1326,15 @@
         'zh-Hant': {
             'packet.reason.retry-later': "來源暫時無法使用。",
             'packet.reason.unknown': "下載包需要處理後才能繼續。",
+            'packet.resume': "繼續所選下載包",
+            'packet.retry-finalization': "重試下載後操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下載後操作失敗，可繼續所選下載包以重試。",
+            'pixiv.novel.series-merge-failed': "章節已下載。系列合訂失敗。",
+            'pixiv.novel.series-merged': "系列合訂完成。",
+            'download.rebuild.target-exists': "無法取代目標檔案。請檢查現有檔案後重試。",
+            'download.selection.layout-changed': "選頁下載的來源、頁數、目錄或輸出設定已變更。請省略 pages，重新下載完整作品。",
+            'download.selection.library-registered': "作品已登錄。可直接讀取已儲存的頁面，需要重新輸出時請提交整部作品。",
+            'download.rebuild.output-in-use': "要建立、取代或清理的路徑已被其他作品引用，或正由另一項操作使用。已停止下載並保留現有檔案。",
             'packet.reason.batch.work-failed': "部分作品下載失敗，可以重試失敗的作品。",
             'packet.reason.batch.work.capacity-exceeded': "作品數量超過單一下載包的上限，請縮小來源範圍後重新加入。",
             'packet.reason.batch.discovery-incomplete': "還有作品尚未處理完，繼續即可接著下載。",
@@ -1401,6 +1428,15 @@
         'ja-JP': {
             'packet.reason.retry-later': "取得元が一時的に利用できません。",
             'packet.reason.unknown': "この Packet は、対応してからでないと続行できません。",
+            'packet.resume': "選択したパケットを再開",
+            'packet.retry-finalization': "ダウンロード後の処理を再試行",
+            'packet.reason.schedule.work.finalizer-failed': "ダウンロード後の処理に失敗しました。選択したパケットを再開して再試行してください。",
+            'pixiv.novel.series-merge-failed': "各話はダウンロード済みです。シリーズの合本を作成できませんでした。",
+            'pixiv.novel.series-merged': "シリーズの合本を作成しました。",
+            'download.rebuild.target-exists': "出力先のファイルを置き換えられません。既存のファイルを確認してから再試行してください。",
+            'download.selection.layout-changed': "取得元、ページ数、保存先、または出力設定が変わりました。pages を省略して作品全体を再取得してください。",
+            'download.selection.library-registered': "この作品は登録済みです。保存済みのページを読み込むか、作品全体を指定して再取得してください。",
+            'download.rebuild.output-in-use': "作成、置換または削除するパスを別の作品が参照しているか、別の処理が使用中です。ダウンロードを停止し、既存のファイルを保持しました。",
             'packet.reason.batch.work-failed': "一部の作品のダウンロードに失敗しました。失敗した作品を再試行できます。",
             'packet.reason.batch.work.capacity-exceeded': "作品数が 1 つの Packet の上限を超えています。取得範囲を狭めてから追加し直してください。",
             'packet.reason.batch.discovery-incomplete': "まだ処理されていない作品があります。再開するとダウンロードを続けます。",
@@ -1494,6 +1530,15 @@
         'ko-KR': {
             'packet.reason.retry-later': "소스를 일시적으로 사용할 수 없습니다.",
             'packet.reason.unknown': "계속하려면 이 Packet에 조치가 필요합니다.",
+            'packet.resume': "선택한 패킷 계속",
+            'packet.retry-finalization': "다운로드 후 작업 다시 시도",
+            'packet.reason.schedule.work.finalizer-failed': "일부 다운로드 후 작업에 실패했습니다. 선택한 패킷을 계속하여 다시 시도하세요.",
+            'pixiv.novel.series-merge-failed': "각 장을 다운로드했습니다. 시리즈 합본을 만들지 못했습니다.",
+            'pixiv.novel.series-merged': "시리즈 합본을 만들었습니다.",
+            'download.rebuild.target-exists': "출력 파일을 교체할 수 없습니다. 기존 파일을 확인한 뒤 다시 시도하세요.",
+            'download.selection.layout-changed': "원본, 페이지 수, 저장 폴더 또는 출력 설정이 변경되었습니다. pages를 생략하고 작품 전체를 다시 다운로드하세요.",
+            'download.selection.library-registered': "이미 등록한 작품입니다. 저장된 페이지를 읽거나 작품 전체를 요청해 출력을 교체하세요.",
+            'download.rebuild.output-in-use': "만들거나 교체하거나 삭제할 경로를 다른 작품이 참조하거나 다른 작업이 사용 중입니다. 다운로드를 중단하고 기존 파일을 보존했습니다.",
             'packet.reason.batch.work-failed': "일부 작품의 다운로드에 실패했습니다. 실패한 작품을 다시 시도할 수 있습니다.",
             'packet.reason.batch.work.capacity-exceeded': "작품 수가 Packet 하나의 상한을 초과했습니다. 소스 범위를 좁힌 후 다시 추가하세요.",
             'packet.reason.batch.discovery-incomplete': "아직 처리되지 않은 작품이 있습니다. 계속하면 다운로드를 이어 갑니다.",
@@ -2055,10 +2100,11 @@
             if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
             return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
         }
-        project(item) {
+        project(item, packet) {
             const {workType: kind, id} = item.key;
             const status = item.status === 'downloaded' ? 'completed' : item.status.startsWith('skipped') ? 'skipped'
-                : item.status === 'held' ? 'paused' : item.status === 'running' ? 'downloading' : item.status;
+                : item.status === 'held' ? 'paused'
+                    : ['running', 'pausing', 'cancelling'].includes(item.status) ? 'downloading' : item.status;
             const url = /^\d+$/.test(id) && (kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + id
                 : kind === 'illust' ? 'https://www.pixiv.net/artworks/' + id : null);
             const attrs = item.result?.attributes || {};
@@ -2069,6 +2115,7 @@
                 bookmarkResult: url && attrs.bookmarkStatus ? {status: attrs.bookmarkStatus} : undefined,
                 collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
                 filterSkipped: item.status === 'skipped-filter',
+                removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
                 kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
         }
         async allWorks() {
@@ -2077,7 +2124,7 @@
             const rows = [];
             try {
                 for (let offset = 0; ; offset += 200) {
-                    const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200',
+                    const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
                         'GET', undefined, {}, signal);
                     if (id !== this.packetId) return null;
                     rows.push(...this.pageItems(page).map(item => this.project(item)));
@@ -2088,7 +2135,7 @@
         async readProgress(rows, runIdentity, base, revision) {
             if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
             const active = rows.filter(row => row.status === 'downloading' && row.url);
-            // Only visible running works need the separate media-status request.
+            // Poll the running works shown on this page or in the current-work panel.
             for (const row of active) {
                 if (revision !== this.revision) return;
                 const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
@@ -2167,7 +2214,7 @@
                 if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
                 if (interval && document.activeElement !== interval) interval.value = amount;
                 const selected = this.packetId || queue.packets[0]?.id;
-                let rows = [], packet = null, total = 0;
+                let rows = [], packet = null, offPageActive = null, total = 0;
                 if (selected) {
                     const listed = queue.packets.find(packet => packet.id === selected);
                     const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
@@ -2180,9 +2227,10 @@
                         this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                         return this.refresh();
                     }
-                    rows = this.pageItems(page).map(item => this.project(item));
+                    rows = this.pageItems(page).map(item => this.project(item, packet));
+                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
                 }
-                await this.readProgress(rows, packet?.runIdentity, base, revision);
+                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
                 if (revision !== this.revision) return;
                 await this.readTranslations(rows, base, revision);
                 if (revision !== this.revision) return;
@@ -2193,7 +2241,7 @@
                     pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
                     cancelled: packet?.cancelled || 0};
                 this.syncThumbnailMembership?.(packet, total, rows);
-                const current = rows.find(item => item.status === 'downloading') || null;
+                const current = rows.find(item => item.status === 'downloading') || offPageActive;
                 const currentDigest = JSON.stringify(current);
                 if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
                 const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
@@ -2247,6 +2295,22 @@
                 const outcome = document.createElement('span');
                 outcome.setAttribute('role', 'status');
                 controls.append(outcome);
+                const resumePacket = document.createElement('button');
+                resumePacket.type = 'button';
+                resumePacket.onclick = async () => {
+                    if (resumePacket.hidden || resumePacket.disabled || this.packetId !== this.renderedPacketId) return;
+                    const signal = this._queueController.signal;
+                    const startQueue = resumePacket.dataset.finalization === 'true';
+                    resumePacket.disabled = true;
+                    try {
+                        if (await this.command('resume') && startQueue && !signal.aborted && this.packetBase === serverBase && this.isPaused) {
+                            await this.resume();
+                        }
+                    } finally {
+                        resumePacket.disabled = false;
+                    }
+                };
+                controls.append(resumePacket);
                 for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
                     const label = document.createElement('label');
                     const box = document.createElement('input');
@@ -2261,7 +2325,7 @@
                 anchor.after(controls);
                 this.pageControls = controls;
             }
-            const [link, select, older, newer, previous, next, outcome] = this.pageControls.children;
+            const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
             const packets = queue.packets.slice();
             if (packet && !packets.some(entry => entry.id === packet.id)) packets.push(packet);
             const existing = new Map(Array.from(select.options, option => [option.value, option]));
@@ -2282,6 +2346,11 @@
                 t(packet.code, t('packet.reason.unknown')));
             const detail = [reason, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
             if (outcome.textContent !== detail) outcome.textContent = detail;
+            const finalization = packet?.state === 'FAILED' && packet.code === 'schedule.work.finalizer-failed'
+                && !(packet.failed || packet.pending || packet.paused);
+            resumePacket.hidden = !finalization && !(packet?.state === 'FAILED' && packet.canResume === true);
+            resumePacket.dataset.finalization = String(finalization);
+            resumePacket.textContent = t(finalization ? 'packet.retry-finalization' : 'packet.resume');
             const label = t('packet.workbench');
             if (link.textContent !== label) link.textContent = label;
             link.href = serverBase + '/pixiv-batch-alt.html';
@@ -2292,8 +2361,9 @@
             const base = this.packetBase;
             try {
                 const route = '/api/download/batches/';
-                if (!action.startsWith('queue/') && !this.packetId) return false;
-                const path = action.startsWith('queue/') ? action : this.packetId + '/' + (item ? 'items/' : '') + action;
+                const packetId = this.packetId;
+                if (!action.startsWith('queue/') && !packetId) return false;
+                const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
                 const signal = this._queueController.signal;
                 let body = item?.key;
                 if (action === 'queue/submit') {
@@ -2305,6 +2375,9 @@
                 if (clearing) {
                     const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
                     this.ui.setStatus(t(key, null, {count: result?.cleared}));
+                } else if (action === 'delete' && item && result === null && !signal.aborted && this.packetId === packetId) {
+                    this.packetId = null;
+                    this.pageOffset = 0;
                 }
                 await this.refresh();
                 return true;
@@ -2320,7 +2393,7 @@
         }
         removeFromQueue(id) {
             const item = this.queue.find(row => row.id === id);
-            return item && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
+            return item?.removable && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
         }
         async savePacing(concurrency, intervalMs) {
             const base = this.packetBase, signal = this._queueController.signal;
@@ -2366,8 +2439,9 @@
     }
 
     function packetStatusDescription(row, label) {
-        if (!row.lastMessage || row.status === 'completed') return label;
         const message = row.lastMessage;
+        if (!message || row.status === 'completed'
+            && !['pixiv.novel.series-merged', 'pixiv.novel.series-merge-failed'].includes(message)) return label;
         let detail;
         if (/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(message)) {
             const http = /^(.*\.http)-(\d{3})$/.exec(message);
@@ -3105,7 +3179,7 @@
                     : renderQueueDescHtml(q, desc, (s) => this._colorByStatus(s));
                 const translationHtml = q.translation
                     ? `<div>${escapeHtml(UserscriptDownloadOptions.text('translate.' + q.translation.phase, q.translation))}</div>` : '';
-                const canRemove = q.status !== 'downloading';
+                const canRemove = q.removable;
                 const removeBtn = canRemove
                     ? `<button data-remove-id="${escapeHtml(q.id)}" title="${t('common.action.remove', '从队列移除')}" style="background:none;border:none;color:var(--pixiv-panel-muted, #aaa);cursor:pointer;font-size:11px;padding:1px 2px;line-height:1;">✕</button>`
                     : '';

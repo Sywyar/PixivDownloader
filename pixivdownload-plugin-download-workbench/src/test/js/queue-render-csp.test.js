@@ -119,6 +119,17 @@ async function fixture(size = 300, production = false) {
         setLanguage(value){language=value;},rowClass:'ab-queue-item'};
 }
 
+test('路径决定重新待确认时，工作台显示确认保存路径操作', async () => {
+    const f = await fixture(1, true);
+    f.sandbox.PixivBatch.packets = {selectedPacket: () => ({id: 'packet', state: 'FAILED'})};
+    f.sandbox.packetActive = () => false;
+    const row = {packetId: 'packet', rawStatus: 'paused'};
+    assert.ok(f.sandbox.queueRowActions(row).some(action => action.action === 'resume'));
+    row.failureCode = 'DOWNLOAD_PATH_ACTION_REQUIRED';
+    const actions = Array.from(f.sandbox.queueRowActions(row), action => action.action);
+    assert.deepEqual(actions, ['resolve', 'cancel', 'delete']);
+});
+
 test('页外的队首只刷新状态行，它的进度不改动列表', async () => {
     const f = await fixture(1, true);
     const front = {id: 'remote', kind: 'illust', status: 'downloading', title: 'Other page', totalImages: 4, downloadedCount: 1};

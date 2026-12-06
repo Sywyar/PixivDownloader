@@ -37,9 +37,10 @@ class BatchWorkLedgerTest {
         assertThat(run.alreadyResolved(bad.key())).isFalse();
         var retries = ledger.retryRows(1, new ScheduleWorkPersistenceCodec(json), java.util.Map.of());
         assertThat(retries).singleElement().satisfies(row -> {
-            assertThat(row.workId()).isEqualTo("bad");
-            assertThat(row.payloadJson()).isEqualTo(bad.payloadJson());
-            assertThat(row.attempts()).isZero();
+            assertThat(row.pending().workId()).isEqualTo("bad");
+            assertThat(row.pending().payloadJson()).isEqualTo(bad.payloadJson());
+            assertThat(row.pending().attempts()).isZero();
+            assertThat(row.item().status()).isEqualTo(ScheduleRunQueue.STATUS_PENDING);
         });
         run.markResult(bad.key(), ScheduledWorkResult.completed(), ScheduleRunQueue.STATUS_DOWNLOADED, null);
         assertThat(ledger.retryRows(1, new ScheduleWorkPersistenceCodec(json), java.util.Map.of())).isEmpty();
@@ -65,7 +66,7 @@ class BatchWorkLedgerTest {
         assertThat(ledger.counts()).isEqualTo(expected);
         assertThat(BatchWorkLedger.storedCounts(stored, java.util.Map.of("fixture", 1L))).isEqualTo(expected);
         assertThat(ledger.retryRows(1, new ScheduleWorkPersistenceCodec(json), java.util.Map.of()))
-                .extracting(row -> row.workId()).containsExactly(ScheduleRunQueue.STATUS_FAILED);
+                .extracting(row -> row.pending().workId()).containsExactly(ScheduleRunQueue.STATUS_FAILED);
 
         ledger.cancelRemaining();
         var cancelled = ledger.counts();

@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskExecutor;
 import top.sywyar.pixivdownload.core.schedule.ScheduledPendingWork;
 import top.sywyar.pixivdownload.core.schedule.ScheduledTaskStore;
+import top.sywyar.pixivdownload.core.schedule.ScheduledTask;
+import top.sywyar.pixivdownload.core.schedule.ScheduledTaskCreate;
+import top.sywyar.pixivdownload.core.schedule.db.ScheduledTaskMapper;
+import top.sywyar.pixivdownload.core.schedule.db.ScheduledTaskStoreImpl;
+import top.sywyar.pixivdownload.core.schedule.state.ScheduleLastOutcome;
+import top.sywyar.pixivdownload.core.schedule.state.ScheduleRunCompletion;
+import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
+import top.sywyar.pixivdownload.i18n.TestI18nBeans;
+import top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialContext;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialPolicy;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialProbeResult;
@@ -15,6 +24,7 @@ import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledFailure;
 import top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledExecutionGuard;
 import top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardDecision;
 import top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint;
+import top.sywyar.pixivdownload.plugin.api.schedule.network.ScheduledNetworkRoute;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledCheckpoint;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledDiscoveryResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledPendingReplayPolicy;
@@ -52,6 +62,118 @@ import static org.mockito.Mockito.when;
 @DisplayName("计划执行引擎作品协调与持久化")
 class ScheduleExecutionEngineWorkPersistenceTest extends ScheduleExecutionEngineTestSupport {
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void incrementalScheduleRecoversOutputConflictAfterCheckpointAdvanced(boolean restart,
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        String url = "jdbc:sqlite:" + directory.resolve("schedule.db") + "?foreign_keys=on";
+        var dataSource = new org.springframework.jdbc.datasource.DriverManagerDataSource(url);
+        var schema = DatabaseSchemaRegistry.forBuiltInPlugins();
+        var database = DatabaseProviderTestFixtures.initializer(new org.springframework.jdbc.core.JdbcTemplate(dataSource),
+                schema.contributions(), schema.mergedSchema(), TestI18nBeans.appMessages(), event -> {});
+        database.initialize();
+        var mapper = new ScheduledTaskMapper(DatabaseProviderTestFixtures.main(dataSource));
+        var store = new ScheduledTaskStoreImpl(mapper, database);
+        long taskId = store.create(new ScheduledTaskCreate("Incremental output conflict", SOURCE, "fixture",
+                "fixture.definition", 1, "{}", "{}", ScheduledTask.TRIGGER_INTERVAL, 1, null, 1L, 1L));
+        mapper.upsertCredential(taskId, "fixture", POLICY, "account-1", "{}", "fixture-secret", "fixture-reference", 1L);
+        var source = sourceExecutor(1, context -> {
+            for (long id : List.of(100L, 101L)) {
+                if (context.checkpoint() == null
+                        || id > JsonMapper.shared().readTree(context.checkpoint().payloadJson()).path("watermark").asLong()) {
+                    context.workSink().submit(work(Long.toString(id)));
+                }
+            }
+            return ScheduledDiscoveryResult.withCheckpoint(new ScheduledCheckpoint("fixture.checkpoint", 1, "{\"watermark\":101}"));
+        });
+        var conflict = new AtomicBoolean(true);
+        var attempts = new ArrayList<String>();
+        var downloads = new ArrayList<String>();
+        var executor = new ScheduledWorkExecutor() {
+            @Override public String workType() { return WORK; }
+            @Override public ScheduledWorkResult execute(ScheduledWork item, ScheduledWorkContext context)
+                    throws ScheduledExecutionException {
+                String id = item.key().id();
+                attempts.add(id);
+                if ("100".equals(id) && conflict.get()) throw new ScheduledExecutionException(
+                        ScheduledFailure.Category.OUTPUT_CONFLICT, "download.rebuild.output-in-use");
+                downloads.add(id);
+                return ScheduledWorkResult.completed();
+            }
+        };
+        var route = new AtomicReference<ScheduledNetworkRoute>();
+        var policy = credentialPolicy(route);
+        var engine = engine(store, source, executor, policy, guard(context -> ScheduledGuardDecision.proceed()));
+
+        int blockedRuns = restart ? 6 : 1;
+        for (int run = 0; run <= blockedRuns; run++) {
+            if (run == blockedRuns) {
+                conflict.set(false);
+                if (restart) {
+                    var reopened = new org.springframework.jdbc.datasource.DriverManagerDataSource(url);
+                    mapper = new ScheduledTaskMapper(DatabaseProviderTestFixtures.main(reopened));
+                    engine = engine(new ScheduledTaskStoreImpl(mapper, database), source, executor, policy,
+                            guard(context -> ScheduledGuardDecision.proceed()));
+                }
+            }
+            var task = mapper.findById(taskId);
+            var queued = mapper.tryQueueNow(taskId, task.stateVersion(), "fixture-" + run);
+            var running = mapper.startRun(taskId, queued);
+            route.set(null);
+            var result = engine.execute(mapper.findById(taskId));
+            assertThat(result.completedWorkCount()).isEqualTo(run == 0 || run == blockedRuns ? 1 : 0);
+            var checkpoint = result.candidateCheckpoint();
+            assertThat(mapper.completeRun(taskId, running, new ScheduleRunCompletion(2L, ScheduleLastOutcome.OK,
+                    null, null, 3L, checkpoint.schema(), checkpoint.version(), checkpoint.payloadJson()))).isNotNull();
+            assertThat(mapper.findById(taskId).checkpointJson()).isEqualTo("{\"watermark\":101}");
+            if (run < blockedRuns) {
+                assertThat(mapper.listPendingWork(taskId)).singleElement().satisfies(pending -> {
+                    assertThat(pending.workId()).isEqualTo("100");
+                    assertThat(pending.reasonCode()).isEqualTo("download.rebuild.output-in-use");
+                    assertThat(pending.attempts()).isZero();
+                });
+            }
+        }
+        assertThat(mapper.listPendingWork(taskId)).isEmpty();
+        assertThat(attempts).containsOnly("100", "101").hasSize(blockedRuns + 2);
+        assertThat(downloads).containsExactly("101", "100");
+    }
+
+    @Test
+    void outputConflictsPreserveRetryBudgetAndExhaustionNotification() throws Exception {
+        var store = storeWithCredential();
+        var pending = new AtomicReference<ScheduledPendingWork>();
+        when(store.listPendingWork(1L)).thenAnswer(call -> pending.get() == null ? List.of() : List.of(pending.get()));
+        when(store.upsertPendingWork(any())).thenAnswer(call -> {
+            pending.set(call.getArgument(0));
+            return 1;
+        });
+        var source = sourceExecutor(1, context -> {
+            context.workSink().submit(work("alternating"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        });
+        var workerCalls = new AtomicInteger();
+        var route = new AtomicReference<ScheduledNetworkRoute>();
+        var engine = engine(store, source, workExecutor(context -> {
+            if (workerCalls.getAndIncrement() % 2 == 0)
+                throw new ScheduledExecutionException(ScheduledFailure.Category.OUTPUT_CONFLICT, "download.rebuild.output-in-use");
+            throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.network");
+        }), credentialPolicy(route), guard(context -> ScheduledGuardDecision.proceed()));
+        var exhausted = new ArrayList<ScheduleExecutionResult.PendingExhausted>();
+        for (int attempts : List.of(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5)) {
+            route.set(null);
+            engine.execute(task(), exhausted::add);
+            assertThat(pending.get().attempts()).isEqualTo(attempts);
+            assertThat(exhausted).hasSize(attempts == 5 ? 1 : 0);
+        }
+        assertThat(workerCalls).hasValue(10);
+        assertThat(exhausted).singleElement().satisfies(event -> {
+            assertThat(event.workId()).isEqualTo("alternating");
+            assertThat(event.attempts()).isEqualTo(5);
+            assertThat(event.reasonCode()).isEqualTo("fixture.network");
+        });
+    }
+
     @Test
     @DisplayName("手动批次只重试已保留作品，不重新发现来源或提交新检查点")
     void batchRetryDoesNotDiscoverNewWork() throws Exception {
@@ -70,7 +192,7 @@ class ScheduleExecutionEngineWorkPersistenceTest extends ScheduleExecutionEngine
                     executions.incrementAndGet();
                     return ScheduledWorkResult.completed();
                 }), credentialPolicy(new AtomicReference<>()), guard(context -> ScheduledGuardDecision.proceed()));
-        var result = fixture.engine().executeBatch(task(), fixture.activationToken(), true, ignored -> {});
+        var result = fixture.engine().executeBatch(task(), fixture.activationToken(), true, ignored -> {}, () -> {});
         assertThat(discoveries).hasValue(0);
         assertThat(executions).hasValue(1);
         assertThat(result.completedWorkCount()).isEqualTo(1);
@@ -86,7 +208,7 @@ class ScheduleExecutionEngineWorkPersistenceTest extends ScheduleExecutionEngine
         var fixture = credentialEngine(store, source,
                 workExecutor(context -> ScheduledWorkResult.completed()),
                 credentialPolicy(new AtomicReference<>()), guard(context -> ScheduledGuardDecision.proceed()));
-        assertThatThrownBy(() -> fixture.engine().executeBatch(task(), "retired-publication", false, ignored -> {}))
+        assertThatThrownBy(() -> fixture.engine().executeBatch(task(), "retired-publication", false, ignored -> {}, () -> {}))
                 .isInstanceOfSatisfying(ScheduledExecutionException.class,
                         failure -> assertThat(failure.code()).isEqualTo("schedule.error.source-publication-changed"));
         verify(source, never()).plan(any());

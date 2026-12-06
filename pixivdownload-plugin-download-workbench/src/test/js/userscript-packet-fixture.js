@@ -77,6 +77,6 @@ function packetHarness(file = batchFiles[0], handler = () => undefined) {
         ui.elements.interval = document.createElement('input');
         ui.elements.concurrent = document.createElement('input');
     };
-    return {manager, context, requests, events, ui, source, values, mount, timers, document};
+    return {manager, context, requests, events, ui, source, shared, values, mount, timers, document};
 }
 module.exports = {packetHarness, batchFiles, packetId, entry, defaultReply};

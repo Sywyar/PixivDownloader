@@ -1,7 +1,10 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const {fixture, header, work, endpoint} = require('./packet-client-fixture');
 
 test('alt'+' reopens paused backend packets without replaying browser data or writes',async()=>{
@@ -84,6 +87,117 @@ test('部分发现的包保留已下载、已暂停和尚未派发的行', async
         ['2', 'paused'], ['3', 'pending'], ['1', 'completed']]);
     assert.equal(f.state.queue[0].statusMessageKey, 'packet.state.paused');
     assert.deepEqual(Array.from(await f.api.allWorks(), row => row.id), ['1', '2', '3']);
+    f.api.close();
+});
+
+test('运行中的跨页导出和打包各读取完整且唯一的作品集合', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('p', {state: 'RUNNING'}));
+    const complete = Array.from({length: 200}, (_, i) => work(i + 1, 'downloaded'));
+    const last = work(201);
+    const expected = Array.from({length: 201}, (_, i) => i + 1);
+    f.queue.items.set('p', complete);
+    let packIds;
+    f.respond((req, next) => {
+        if (req.url === '/api/archive/pack-artworks') {
+            packIds = req.payload.artworkIds;
+            return new Response(null, {status: 204});
+        }
+        const url = new URL(req.url, 'http://localhost');
+        if (!url.pathname.endsWith('/items') || url.searchParams.get('limit') !== '200') return next(req);
+        const offset = Number(url.searchParams.get('offset'));
+        if (offset === 0) return {total: 201, items: complete};
+        const discovered = {...last, status: 'downloaded'};
+        const order = url.searchParams.get('exportOrder') === 'true' ? [...complete, discovered] : [discovered, ...complete];
+        return {total: 201, items: order.slice(offset)};
+    });
+    await f.mount();
+    const rows = await f.api.allWorks();
+    assert.equal(new Set(Array.from(rows, row => row.id)).size, 201);
+    assert.deepEqual(Array.from(rows, row => Number(row.id)).sort((a, b) => a - b), expected);
+    f.c.PixivArchiveMonitor = class {};
+    f.c.setDockStatus = () => {};
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-engine.js'), 'utf8'), f.c);
+    await f.c.triggerAdminPack();
+    assert.equal(new Set(packIds).size, 201);
+    assert.deepEqual(packIds.sort((a, b) => a - b), expected);
+    f.api.close();
+});
+
+test('等待筛选更新成员和页码，重复数值进度只合并刷新包摘要', async () => {
+    const f = fixture();
+    const packet = header('p', {state: 'RUNNING', pending: 51});
+    f.queue.packets.push(packet);
+    const items = Array.from({length: 51}, (_, i) => work(i + 1));
+    f.queue.items.set('p', items);
+    f.respond((req, next) => {
+        const url = new URL(req.url, 'http://localhost');
+        if (url.searchParams.get('category') !== 'pending') return next(req);
+        const offset = Number(url.searchParams.get('offset'));
+        const pending = items.filter(row => row.status === 'pending');
+        return {items: pending.slice(offset, offset + 50), total: pending.length,
+            offPageActiveWork: items.at(-1).status === 'running' ? items.at(-1) : null};
+    });
+    let model;
+    f.api.setView(view => { model = view; });
+    f.api.setOrderHold(() => true);
+    await f.mount();
+    f.api.filter('pending');
+    await f.flush();
+    f.api.page('item', 1);
+    await f.flush();
+    assert.equal(model.itemPage.offset, 50);
+    assert.equal(f.state.queue[0].id, '51');
+
+    items.at(-1).status = 'running';
+    packet.pending = 50;
+    f.emit('p', items.at(-1).key, 'running');
+    await f.flush();
+    assert.equal(model.itemPage.offset, 0);
+    assert.equal(model.itemPage.total, 50);
+    assert.equal(f.state.queue.length, 50);
+    assert.ok(f.state.queue.every(row => row.status === 'pending'));
+
+    items.forEach(row => { row.status = 'running'; });
+    packet.pending = 0;
+    f.emit('p', null, 'changed');
+    await f.flush();
+    assert.equal(model.itemPage.total, 0);
+    assert.equal(f.state.queue.length, 0);
+    items.at(-1).status = 'pending';
+    packet.pending = 1;
+    f.emit('p', items.at(-1).key, 'pending');
+    await f.flush();
+    assert.equal(model.itemPage.total, 1);
+    assert.equal(f.state.queue[0].id, '51');
+
+    const before = f.requests.length;
+    f.emit('p', items.at(-1).key, 'pending');
+    f.emit('p', items.at(-1).key, 'pending');
+    await f.flush();
+    assert.equal(f.requests.length - before, 1);
+    assert.ok(!f.requests.at(-1).url.includes('/items'));
+    f.api.close();
+});
+
+test('作品操作返回 204 后切换到仍存在的下载包', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('p'), header('q'));
+    f.queue.items.set('p', [work('1')]);
+    f.queue.items.set('q', [work('2')]);
+    f.respond((req, read) => {
+        if (req.method === 'POST' && req.url.endsWith('/p/items/delete')) {
+            f.queue.packets.shift();
+            f.queue.items.delete('p');
+            return new Response(null, {status: 204});
+        }
+        return read(req);
+    });
+    await f.mount();
+    assert.equal(await f.api.command('delete', f.state.queue[0]), true);
+    await f.flush();
+    assert.equal(f.api.selectedPacket().id, 'q');
+    assert.deepEqual(Array.from(f.state.queue, row => row.id), ['2']);
     f.api.close();
 });
 

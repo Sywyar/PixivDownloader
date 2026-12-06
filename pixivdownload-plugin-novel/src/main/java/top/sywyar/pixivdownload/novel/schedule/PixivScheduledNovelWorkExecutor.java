@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure;
@@ -54,6 +55,9 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
     static final int WORK_PAYLOAD_VERSION = 1;
     static final String ENGLISH_TRANSLATION_KEY = "en";
     private static final String SERIES_SOURCE_TYPE = "series";
+    private static final String MERGE_SERIES_ID = "mergeSeriesId";
+    private static final String SERIES_MERGED = "pixiv.novel.series-merged";
+    private static final String SERIES_MERGE_FAILED = "pixiv.novel.series-merge-failed";
 
     private static final Logger log = LoggerFactory.getLogger(PixivScheduledNovelWorkExecutor.class);
 
@@ -260,11 +264,17 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         if (!downloaded) {
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.novel.download-incomplete");
         }
-        if (definition.download().novelMerge() && metadata.seriesId() != null
-                && (definition.download().novelMergeDiscoveredSeries() || metadata.seriesId() == item.path("mergeAfterSeriesId").asLong(0))) {
-            runCache(context.task()).mergeSeries().add(metadata.seriesId());
-        }
         var attributes = new LinkedHashMap<>(resultAttributes(metadata));
+        if (definition.download().novelMerge()) {
+            if (metadata.seriesId() != null && (definition.download().novelMergeDiscoveredSeries()
+                    || metadata.seriesId() == item.path("mergeAfterSeriesId").asLong(0))) {
+                runCache(context.task()).mergeSeries().add(metadata.seriesId());
+                attributes.put(MERGE_SERIES_ID, Long.toString(metadata.seriesId()));
+            }
+            if (SERIES_SOURCE_TYPE.equals(context.task().sourceType()) && definition.seriesId() > 0L) {
+                attributes.put(MERGE_SERIES_ID, Long.toString(definition.seriesId()));
+            }
+        }
         attributes.put("downloadedCount", "1");
         var status = novelDownloader.getScheduleStatus(novelId, request.getOther().getScheduleRunIdentity());
         if (status != null) {
@@ -372,22 +382,59 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         ScheduledTaskDefinition task = Objects.requireNonNull(context.task(), "task");
         SeriesRunCache run = seriesCacheRuns.get(task.taskId());
         clearRunCache(task);
-        if (!WORK_TYPE.equals(context.workType()) || context.statistics().completedWorkCount() <= 0L) return;
+        if (!WORK_TYPE.equals(context.workType())) return;
+        boolean packet = ManualPacketExecution.active();
+        if (!packet && context.statistics().completedWorkCount() <= 0L) return;
         PixivScheduledNovelDefinition definition = run != null && run.task() == task
                 ? run.definition() : readDefinition(task);
         if (!definition.download().novelMerge()) return;
+        var format = NovelDownloadService.NovelFormat.parse(definition.download().novelMergeFormat());
+        if (packet) {
+            mergePacketSeries(context, format);
+            return;
+        }
         var seriesIds = new java.util.TreeSet<Long>();
         if (SERIES_SOURCE_TYPE.equals(task.sourceType()) && definition.seriesId() > 0L) seriesIds.add(definition.seriesId());
         if (run != null && run.task() == task) seriesIds.addAll(run.mergeSeries());
         for (long seriesId : seriesIds) {
             if (context.cancellation().isCancellationRequested()) return;
             try {
-                novelMergeService.merge(seriesId, NovelDownloadService.NovelFormat.parse(definition.download().novelMergeFormat()));
+                novelMergeService.merge(seriesId, format);
             } catch (Exception failure) {
                 log.warn("Scheduled novel series merge failed: taskId={}, seriesId={}, errorType={}",
                         task.taskId(), seriesId, failure.getClass().getSimpleName());
             }
         }
+    }
+
+    private void mergePacketSeries(ScheduledWorkRunContext context,
+                                   NovelDownloadService.NovelFormat format) throws ScheduledExecutionException {
+        var bySeries = new java.util.TreeMap<Long, java.util.List<Map.Entry<ScheduledWorkKey, ScheduledWorkResult>>>();
+        for (var work : context.completedPacketWorks().entrySet()) {
+            String seriesId = work.getValue().attributes().get(MERGE_SERIES_ID);
+            if (seriesId == null) continue;
+            bySeries.computeIfAbsent(canonicalPositiveLong(seriesId), ignored -> new java.util.ArrayList<>()).add(work);
+        }
+        boolean failed = false;
+        for (var series : bySeries.entrySet()) {
+            if (series.getValue().stream().allMatch(work -> SERIES_MERGED.equals(work.getValue().resultCode()))) continue;
+            context.cancellation().throwIfCancellationRequested();
+            String failureType = null;
+            try {
+                if (!novelMergeService.merge(series.getKey(), format).success()) failureType = "UnsuccessfulResult";
+            } catch (Exception failure) {
+                context.cancellation().throwIfCancellationRequested();
+                failureType = failure.getClass().getSimpleName();
+            }
+            if (failureType != null) {
+                failed = true;
+                log.warn("Manual packet novel series merge failed: taskId={}, seriesId={}, errorType={}",
+                        context.task().taskId(), series.getKey(), failureType);
+            }
+            String code = failureType == null ? SERIES_MERGED : SERIES_MERGE_FAILED;
+            for (var work : series.getValue()) context.reportPacketWorkResult(work.getKey(), code);
+        }
+        if (failed) throw failure(ScheduledFailure.Category.INTERNAL, "schedule.work.finalizer-failed");
     }
 
     @Override

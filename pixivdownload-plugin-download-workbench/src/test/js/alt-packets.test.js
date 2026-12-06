@@ -139,10 +139,34 @@ test('每种下载包状态只给出后端会接受的操作，最可能的下�
     h.view([packet('a', {state: 'PAUSED'})], 'a');
     assert.equal(h.get('abPacketBindMenu').hidden, false);
 });
+test('混合失败包保存路径决定后可继续，失败重试仍单独可用', async () => {
+    const h = harness();
+    const failed = packet('a', {state: 'FAILED', total: 2, failed: 1, paused: 1, pending: 0, canResume: false});
+    h.view([failed], 'a');
+    assert.equal(h.get('abPacketResume').hidden, true);
+    assert.equal(h.get('abBtnRetry').hidden, false);
+    h.view([{...failed, canResume: true}], 'a');
+    assert.equal(h.get('abPacketResume').hidden, false);
+    h.get('abPacketResume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    h.get('abBtnRetry').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), [['command', 'resume'], ['command', 'retry']]);
+});
+
 test('状态行一行说明下载包在做什么或为什么停下，原因只显示本地化文案，未知原因不回显机器码', () => {
     const h = harness();
     h.view([packet('a', {state: 'FAILED', failed: 1, pending: 9, code: 'batch.work-failed'})], 'a');
     assert.deepEqual(h.line(), ['danger', 'x', 'packet.state.failed · packet.reason.batch.work-failed', '1 / 10']);
+    h.view([packet('a', {state: 'FAILED', code: 'auth.program.forbidden',
+        programPermission: 'other-work:batches.execute'})], 'a');
+    assert.match(h.line()[2], /other-work:batches\.execute/);
+    h.view([packet('a', {state: 'FAILED', code: 'schedule.error.definition-invalid',
+        field: '/source/works/0/pages', reason: 'invalid_value'})], 'a');
+    assert.match(h.line()[2], /\/source\/works\/0\/pages · invalid_value/);
+    h.view([packet('a', {state: 'FAILED', pending: 0, completed: 10, code: 'schedule.work.finalizer-failed', canResume: true})], 'a');
+    assert.match(h.line()[2], /packet.reason.schedule.work.finalizer-failed/);
+    assert.deepEqual(h.primary(), ['abPacketResume']);
     h.view([packet('a', {state: 'SUSPENDED', code: 'plugin.reason.rate'})], 'a');
     assert.deepEqual(h.line(), ['warn', 'alert', 'packet.state.suspended · Plugin says slow down', '0 / 10']);
     h.view([packet('a', {state: 'SUSPENDED', code: 'vendor.internal.x9'})], 'a');
@@ -255,7 +279,7 @@ test('空列表显示引导，加载前只显示读取提示；队列条与角�
 
     h.context.state.isRunning = true;
     h.view([packet('a', {state: 'RUNNING', active: 1, pending: 3}), packet('b', {state: 'QUEUED', pending: 5})], 'a',
-        {packetPage: {offset: 0, limit: 20, total: 3}, queue: {pauseReason: null, attention: null, candidateWorks: 0, waiting: 1}});
+        {packetPage: {offset: 0, limit: 20, total: 3}, queue: {pauseReason: null, attention: null, candidateWorks: 0, waiting: 1, activeWorks: 1}});
     assert.equal(h.get('abDockBadge').textContent, '9+');
     assert.equal(h.get('abDockBadge').hidden, false);
     assert.equal(h.get('abQueueLamp').className, 'ab-lamp ab-lamp--blue');
@@ -269,6 +293,24 @@ test('空列表显示引导，加载前只显示读取提示；队列条与角�
     h.context.syncQueueBar();
     assert.equal(h.get('abQueueLamp').className, 'ab-lamp ab-lamp--gray');
     assert.equal(h.get('abQueueLamp').lastChild.textContent, 'dock.queue-paused');
+});
+
+test('全局暂停收尾数随可见范围变化，翻页时保持队列汇总', () => {
+    const h = harness();
+    h.context.state.isPaused = true;
+    h.context.state.isRunning = true;
+    const front = [packet('a', {state: 'PAUSING', active: 1}), ...Array.from({length: 19}, (_, i) => packet('p' + i))];
+    const back = [packet('b', {state: 'PAUSING', active: 2})];
+    const queue = {waiting: 2, activeWorks: 3};
+    const text = () => h.get('abQueueLamp').lastChild.textContent;
+    h.view(front, 'a', {queue, packetPage: {offset: 0, limit: 20, total: 21}});
+    assert.equal(text(), 'dock.queue-pausing-count {"count":3}');
+    h.view(back, 'b', {queue, packetPage: {offset: 20, limit: 20, total: 21}});
+    assert.equal(text(), 'dock.queue-pausing-count {"count":3}');
+    h.view(back, 'b', {queue: {waiting: 1, activeWorks: 2}});
+    assert.equal(text(), 'dock.queue-pausing-count {"count":2}');
+    h.view(back, 'b', {queue: {waiting: 1}});
+    assert.equal(text(), 'dock.queue-pausing');
 });
 
 test('自动暂停的原因用短标签说明，用户暂停不加标签', () => {
@@ -505,6 +547,40 @@ test('取消先确认且说明不能继续；队列暂停时继续和重试会�
         '下载包未恢复时不开始队列');
 });
 
+test('可恢复的发现故障只继续所选下载包，并保留全局暂停', async () => {
+    const h = harness();
+    h.context.state.isPaused = true;
+    const requests = [];
+    const packets = h.context.PixivBatch.packets;
+    packets.command = async action => { requests.push([packets.selectedPacket().id, action]); return true; };
+    const failed = packet('a', {state: 'FAILED', total: 0, failed: 0, pending: 0});
+    const other = packet('b', {state: 'QUEUED'});
+    const failures = [
+        {code: 'schedule.pixiv.discovery-network-failed'},
+        {code: 'pixiv.guard.check-failed'},
+        {code: 'fixture.discovery-unavailable'},
+        {code: 'fixture.page-two', total: 2, completed: 1, skipped: 1}
+    ];
+    for (const result of failures) {
+        h.view([other, {...failed, ...result, canResume: true}], 'a', {paused: true});
+        assert.deepEqual(h.primary(), ['abPacketResume']);
+        assert.equal(h.get('abPacketResume').getAttribute('title'), null);
+        h.get('abPacketResume').click();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(requests, failures.map(() => ['a', 'resume']));
+    for (const code of ['schedule.error.definition-invalid', 'schedule.error.source-publication-changed',
+        'batch.work.capacity-exceeded', 'fixture.invalid-config']) {
+        h.view([other, {...failed, code, canResume: false}], 'a');
+        assert.equal(h.get('abPacketResume').hidden, true);
+    }
+    assert.equal(h.context.state.isPaused, true);
+    h.view([other, {...failed, state: 'QUEUED'}], 'a', {paused: true, queue: {waiting: 2}});
+    h.get('abBtnResume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests.at(-1), ['a', 'queue/start']);
+});
+
 test('统计七项是作品筛选：选中项标记按下，零计数项禁用，点击转交筛选', () => {
     const h = harness();
     const stats = h.root.querySelector('.ab-dock-stats');
@@ -623,6 +699,37 @@ test('作品筛选按计数类别读取，再点同一类别取消，切换下�
     assert.equal(views.at(-1).filter, null);
     await f.flush();
     assert.equal(lastItems('b'), endpoint + '/b/items?offset=0&limit=50&finishedLast=true');
+    f.api.close();
+});
+
+test('删除所选下载包时自动切换到下一包并清除失效筛选', async () => {
+    const f = fixture();
+    f.queue.packets.push(header('a', {failed: 1}), header('b', {pending: 1}));
+    f.queue.items.set('a', [work(1, 'failed')]);
+    f.queue.items.set('b', [work(2)]);
+    f.respond((request, next) => {
+        if (request.method === 'DELETE' && request.url === endpoint + '/a') {
+            f.queue.packets.shift();
+            f.queue.items.delete('a');
+            return null;
+        }
+        return next(request);
+    });
+    let model;
+    f.api.setView(view => { model = view; });
+    await f.mount();
+    f.api.filter('failed');
+    await f.flush();
+    assert.equal(model.filter, 'failed');
+
+    assert.equal(await f.api.command('delete'), true);
+    await f.flush();
+
+    assert.equal(model.selected.id, 'b');
+    assert.equal(model.filter, null);
+    assert.equal(f.requests.filter(req => req.url.includes('/b/items')).at(-1).url,
+        endpoint + '/b/items?offset=0&limit=50&finishedLast=true');
+    assert.equal(f.state.queue[0].workKey.id, '2');
     f.api.close();
 });
 

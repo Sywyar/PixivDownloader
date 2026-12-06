@@ -62,6 +62,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -404,6 +405,46 @@ class NovelDownloadServiceTest {
                 any(), any(), anyLong(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), eq(180));
         assertThat(rating.getValue()).isEqualTo(2);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void packetCancellationStopsAnAnonymousImageTransferAndReleasesTheDownloadSlot(boolean cover) throws Exception {
+        var request = txtRequest(119L, null);
+        request.getOther().setCoverUrl("https://i.pximg.net/novel-cover-master/cover.png");
+        if (!cover) {
+            request.setContent("[uploadedimage:123] [uploadedimage:456]");
+            request.getOther().setEmbeddedImages(Map.of(
+                    "123", "https://i.pximg.net/img-original/first.png",
+                    "456", "https://i.pximg.net/img-original/second.png"));
+        }
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var tracker = new QueueTaskTracker("novel");
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var downloader = newService(pool::execute, tracker);
+            when(pixivImageDownloader.downloadImage(any(), any(), any(), isNull(), any()))
+                    .thenAnswer(call -> {
+                        PixivImageTransferObserver observer = call.getArgument(4);
+                        observer.checkCancelled();
+                        observer.onContentLength(20);
+                        observer.onBytesTransferred(10);
+                        cancelled.set(true);
+                        observer.checkCancelled();
+                        throw new AssertionError("cancelled media continued transferring");
+                    });
+
+            boolean completed = top.sywyar.pixivdownload.core.download.DownloadCancellation.call(
+                    cancelled::get, () -> downloader.downloadBlocking(request, null));
+
+            assertThat(completed).isFalse();
+            verify(pixivImageDownloader).downloadImage(any(), any(), any(), isNull(), any());
+            assertThat(downloader.getStatus(119L).isCancelled()).isTrue();
+            var retention = ArgumentCaptor.forClass(Runnable.class);
+            verify(taskScheduler).schedule(retention.capture(), any(Instant.class));
+            retention.getValue().run();
+            assertThat(tracker.activeTaskCount()).isZero();
+            assertThat(downloader.downloadBlocking(txtRequest(120L, null), null)).isTrue();
+        }
     }
 
     @Test

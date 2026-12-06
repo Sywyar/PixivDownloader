@@ -290,12 +290,17 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
                 other,
                 cookie,
                 null);
+        var status = artworkDownloader.getScheduleStatus(artworkId, other.getScheduleRunIdentity());
         if (!downloaded) {
-            throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK,
-                    "pixiv.illust.download-failed");
+            String code = status == null ? null : status.getErrorCode();
+            throw switch (code) {
+                case "download.selection.layout-changed", "download.selection.library-registered",
+                     "download.rebuild.target-exists", "download.rebuild.output-in-use" ->
+                        failure(ScheduledFailure.Category.OUTPUT_CONFLICT, code);
+                case null, default -> failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.illust.download-failed");
+            };
         }
         var completedAttributes = new LinkedHashMap<>(attributes);
-        var status = artworkDownloader.getScheduleStatus(artworkId, other.getScheduleRunIdentity());
         if (status != null) {
             completedAttributes.put("downloadedCount", Integer.toString(status.getDownloadedCount()));
             completedAttributes.put("totalImages", Integer.toString(status.getTotalImages()));

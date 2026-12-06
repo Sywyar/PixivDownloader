@@ -158,10 +158,11 @@ class UserscriptPacketQueue {
         if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
         return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
     }
-    project(item) {
+    project(item, packet) {
         const {workType: kind, id} = item.key;
         const status = item.status === 'downloaded' ? 'completed' : item.status.startsWith('skipped') ? 'skipped'
-            : item.status === 'held' ? 'paused' : item.status === 'running' ? 'downloading' : item.status;
+            : item.status === 'held' ? 'paused'
+                : ['running', 'pausing', 'cancelling'].includes(item.status) ? 'downloading' : item.status;
         const url = /^\d+$/.test(id) && (kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + id
             : kind === 'illust' ? 'https://www.pixiv.net/artworks/' + id : null);
         const attrs = item.result?.attributes || {};
@@ -172,6 +173,7 @@ class UserscriptPacketQueue {
             bookmarkResult: url && attrs.bookmarkStatus ? {status: attrs.bookmarkStatus} : undefined,
             collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
             filterSkipped: item.status === 'skipped-filter',
+            removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
             kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
     }
     async allWorks() {
@@ -180,7 +182,7 @@ class UserscriptPacketQueue {
         const rows = [];
         try {
             for (let offset = 0; ; offset += 200) {
-                const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200',
+                const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
                     'GET', undefined, {}, signal);
                 if (id !== this.packetId) return null;
                 rows.push(...this.pageItems(page).map(item => this.project(item)));
@@ -191,7 +193,7 @@ class UserscriptPacketQueue {
     async readProgress(rows, runIdentity, base, revision) {
         if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
         const active = rows.filter(row => row.status === 'downloading' && row.url);
-        // Only visible running works need the separate media-status request.
+        // Poll the running works shown on this page or in the current-work panel.
         for (const row of active) {
             if (revision !== this.revision) return;
             const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
@@ -270,7 +272,7 @@ class UserscriptPacketQueue {
             if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
             if (interval && document.activeElement !== interval) interval.value = amount;
             const selected = this.packetId || queue.packets[0]?.id;
-            let rows = [], packet = null, total = 0;
+            let rows = [], packet = null, offPageActive = null, total = 0;
             if (selected) {
                 const listed = queue.packets.find(packet => packet.id === selected);
                 const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
@@ -283,9 +285,10 @@ class UserscriptPacketQueue {
                     this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                     return this.refresh();
                 }
-                rows = this.pageItems(page).map(item => this.project(item));
+                rows = this.pageItems(page).map(item => this.project(item, packet));
+                if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
             }
-            await this.readProgress(rows, packet?.runIdentity, base, revision);
+            await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
             if (revision !== this.revision) return;
             await this.readTranslations(rows, base, revision);
             if (revision !== this.revision) return;
@@ -296,7 +299,7 @@ class UserscriptPacketQueue {
                 pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
                 cancelled: packet?.cancelled || 0};
             this.syncThumbnailMembership?.(packet, total, rows);
-            const current = rows.find(item => item.status === 'downloading') || null;
+            const current = rows.find(item => item.status === 'downloading') || offPageActive;
             const currentDigest = JSON.stringify(current);
             if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
             const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
@@ -350,6 +353,22 @@ class UserscriptPacketQueue {
             const outcome = document.createElement('span');
             outcome.setAttribute('role', 'status');
             controls.append(outcome);
+            const resumePacket = document.createElement('button');
+            resumePacket.type = 'button';
+            resumePacket.onclick = async () => {
+                if (resumePacket.hidden || resumePacket.disabled || this.packetId !== this.renderedPacketId) return;
+                const signal = this._queueController.signal;
+                const startQueue = resumePacket.dataset.finalization === 'true';
+                resumePacket.disabled = true;
+                try {
+                    if (await this.command('resume') && startQueue && !signal.aborted && this.packetBase === serverBase && this.isPaused) {
+                        await this.resume();
+                    }
+                } finally {
+                    resumePacket.disabled = false;
+                }
+            };
+            controls.append(resumePacket);
             for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
                 const label = document.createElement('label');
                 const box = document.createElement('input');
@@ -364,7 +383,7 @@ class UserscriptPacketQueue {
             anchor.after(controls);
             this.pageControls = controls;
         }
-        const [link, select, older, newer, previous, next, outcome] = this.pageControls.children;
+        const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
         const packets = queue.packets.slice();
         if (packet && !packets.some(entry => entry.id === packet.id)) packets.push(packet);
         const existing = new Map(Array.from(select.options, option => [option.value, option]));
@@ -385,6 +404,11 @@ class UserscriptPacketQueue {
             t(packet.code, t('packet.reason.unknown')));
         const detail = [reason, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
         if (outcome.textContent !== detail) outcome.textContent = detail;
+        const finalization = packet?.state === 'FAILED' && packet.code === 'schedule.work.finalizer-failed'
+            && !(packet.failed || packet.pending || packet.paused);
+        resumePacket.hidden = !finalization && !(packet?.state === 'FAILED' && packet.canResume === true);
+        resumePacket.dataset.finalization = String(finalization);
+        resumePacket.textContent = t(finalization ? 'packet.retry-finalization' : 'packet.resume');
         const label = t('packet.workbench');
         if (link.textContent !== label) link.textContent = label;
         link.href = serverBase + '/pixiv-batch-alt.html';
@@ -395,8 +419,9 @@ class UserscriptPacketQueue {
         const base = this.packetBase;
         try {
             const route = '/api/download/batches/';
-            if (!action.startsWith('queue/') && !this.packetId) return false;
-            const path = action.startsWith('queue/') ? action : this.packetId + '/' + (item ? 'items/' : '') + action;
+            const packetId = this.packetId;
+            if (!action.startsWith('queue/') && !packetId) return false;
+            const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
             const signal = this._queueController.signal;
             let body = item?.key;
             if (action === 'queue/submit') {
@@ -408,6 +433,9 @@ class UserscriptPacketQueue {
             if (clearing) {
                 const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
                 this.ui.setStatus(t(key, null, {count: result?.cleared}));
+            } else if (action === 'delete' && item && result === null && !signal.aborted && this.packetId === packetId) {
+                this.packetId = null;
+                this.pageOffset = 0;
             }
             await this.refresh();
             return true;
@@ -423,7 +451,7 @@ class UserscriptPacketQueue {
     }
     removeFromQueue(id) {
         const item = this.queue.find(row => row.id === id);
-        return item && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
+        return item?.removable && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
     }
     async savePacing(concurrency, intervalMs) {
         const base = this.packetBase, signal = this._queueController.signal;
@@ -469,8 +497,9 @@ function renderPacketRows(node, rows, createRow) {
 }
 
 function packetStatusDescription(row, label) {
-    if (!row.lastMessage || row.status === 'completed') return label;
     const message = row.lastMessage;
+    if (!message || row.status === 'completed'
+        && !['pixiv.novel.series-merged', 'pixiv.novel.series-merge-failed'].includes(message)) return label;
     let detail;
     if (/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(message)) {
         const http = /^(.*\.http)-(\d{3})$/.exec(message);

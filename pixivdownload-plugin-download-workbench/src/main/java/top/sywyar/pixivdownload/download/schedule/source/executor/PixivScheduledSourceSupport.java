@@ -461,7 +461,8 @@ public final class PixivScheduledSourceSupport {
             if (page >= maxPages || seen.size() == previousSize
                     || result.total() > 0 && seen.size() >= result.total()) break;
             context.workSink().drain();
-            if (submittedOnPage.stream().anyMatch(context::isPending)) {
+            if (!top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                    && submittedOnPage.stream().anyMatch(context::isPending)) {
                 log.info("Stopping search discovery for task {} after page {} with pending work",
                         context.task().taskId(), page);
                 break;

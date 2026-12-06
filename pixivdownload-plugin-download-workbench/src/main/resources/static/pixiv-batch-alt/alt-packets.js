@@ -8,7 +8,8 @@
    ============================================================ */
 const PACKET_REASON_CODES = new Set(['batch.work-failed', 'batch.work.capacity-exceeded', 'batch.discovery-incomplete',
     'batch.credentials-required', 'batch.account-changed', 'batch.execution-failed', 'batch.dispatch-failed',
-    'batch.operation-failed', 'schedule.error.source-publication-changed',
+    'batch.operation-failed', 'schedule.work.finalizer-failed', 'schedule.pixiv.discovery-network-failed',
+    'schedule.error.source-publication-changed',
     'schedule.error.execution-capability-unavailable', 'schedule.error.definition-invalid', 'auth.program.forbidden']);
 const PACKET_STUCK_CODES = new Set(['schedule.error.source-publication-changed', 'schedule.error.definition-invalid',
     'batch.work.capacity-exceeded']);
@@ -90,7 +91,9 @@ function packetReason(packet) {
     if (!text && packet.state === 'RETRY_LATER') text = bt('packet.reason.retry-later', '来源暂时不可用');
     const hint = packet.state === 'RETRY_LATER' && packet.retryAfterMillis > 0
         ? bt('packet.retry-after', '约 {duration} 后重试', {duration: packetDuration(packet.retryAfterMillis)}) : '';
-    return {text: [text, hint].filter(Boolean).join(' · '), tone: packet.state === 'FAILED' ? 'danger'
+    const details = code === 'auth.program.forbidden' ? [packet.programPermission]
+        : code === 'schedule.error.definition-invalid' ? [packet.field, packet.reason] : [];
+    return {text: [text, ...details, hint].filter(Boolean).join(' · '), tone: packet.state === 'FAILED' ? 'danger'
         : packet.state === 'SUSPENDED' || packet.state === 'RETRY_LATER' ? 'warn' : 'info'};
 }
 
@@ -179,11 +182,6 @@ function packetActionButton(id, icon, label, onClick, primary) {
 
 function queueCandidateWorks() {
     return packetModel?.queue?.candidateWorks || 0;
-}
-
-// 正在收尾的作品数：队列暂停后，已加载下载包中仍在执行的作品。
-function queueFinishingWorks() {
-    return (packetModel?.packets || []).reduce((sum, packet) => sum + (packetActive(packet) ? packet.active || 0 : 0), 0);
 }
 
 async function runQueueCommand(button, action) {
@@ -538,7 +536,7 @@ function packetActionPlan(packet) {
     const stuck = PACKET_STUCK_CODES.has(packet.code);
     const retry = open && !bind && packet.failed > 0;
     const resume = open && !bind && !stuck && packet.state !== 'QUEUED'
-        && (packet.state !== 'FAILED' || packet.pending > 0 || packet.code === 'batch.discovery-incomplete');
+        && (packet.canResume ?? (packet.state !== 'FAILED' || packet.pending > 0));
     return {
         pause: ['QUEUED', 'RUNNING'].includes(packet.state),
         cancel: ['QUEUED', 'RUNNING', 'PAUSING'].includes(packet.state) || open,
@@ -559,6 +557,10 @@ function setPacketButton(button, visible, primary) {
     button.classList.toggle('button-tonal', !primary);
 }
 
+function resumeStartsQueue(packet) {
+    return packet?.state !== 'FAILED' || packet.code === 'schedule.work.finalizer-failed';
+}
+
 function syncPacketActions() {
     const pause = document.getElementById('abPacketPause');
     if (!pause) return;
@@ -569,8 +571,7 @@ function syncPacketActions() {
     setPacketButton(pause, !!plan.pause, true);
     const resume = document.getElementById('abPacketResume');
     setPacketButton(resume, !!plan.resume, !plan.retryPrimary);
-    // 队列暂停时继续会同时开始队列，否则下载包只会排队。
-    if (state.isPaused) bindAltText(resume, () => bt('packet.resume-start', '继续并开始队列'), 'title');
+    if (state.isPaused && resumeStartsQueue(packet)) bindAltText(resume, () => bt('packet.resume-start', '继续并开始队列'), 'title');
     else resume.removeAttribute('title');
     const retry = document.getElementById('abBtnRetry');
     setPacketButton(retry, !!plan.retry, !!plan.retryPrimary);
@@ -609,8 +610,9 @@ async function runPacketAction(button, action, confirm) {
         if (done && action === 'delete') {
             abToast('info', bt('packet.deleted', '已删除下载包「{name}」', {name: packet.name}));
         }
-        // 队列暂停时继续或重试会同时开始队列，否则下载包只会排队等待。
-        if (done && (action === 'resume' || action === 'retry') && state.isPaused) await packets.command('queue/start');
+        if (done && state.isPaused && (action === 'retry' || action === 'resume' && resumeStartsQueue(packet))) {
+            await packets.command('queue/start');
+        }
     } finally {
         packetActionBusy = false;
         syncPacketActions();
@@ -625,7 +627,7 @@ function syncQueueBar() {
     if (!lamp) return;
     const paused = !!state.isPaused, busy = !!state.isRunning;
     const holding = paused && (packetModel?.queue?.waiting || 0) > 0;
-    const finishing = queueFinishingWorks();
+    const finishing = packetModel?.queue?.activeWorks || 0;
     if (paused && busy) setPacketLamp(lamp, 'warn', finishing > 0
         ? bt('dock.queue-pausing-count', '正在暂停 {count}', {count: finishing}) : bt('dock.queue-pausing', '正在暂停'));
     else setPacketLamp(lamp, holding ? 'idle' : busy ? 'run' : 'ok', holding ? bt('dock.queue-paused', '已暂停')

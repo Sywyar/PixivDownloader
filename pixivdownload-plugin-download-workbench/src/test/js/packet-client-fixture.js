@@ -53,6 +53,7 @@ function fixture() {
             return {items: items.slice(offset, offset + limit), total: items.length};
         }
         if (req.method === 'POST' && !parts.length) return header('new-packet');
+        if (req.method === 'POST' && parts[1] === 'items') return queue.packets.find(p => p.id === parts[0]);
         if (req.method === 'GET') return queue.packets.find(p => p.id === parts[0]);
         return null;
     };

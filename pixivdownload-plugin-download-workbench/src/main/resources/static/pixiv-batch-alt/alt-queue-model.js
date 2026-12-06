@@ -49,9 +49,10 @@ const QUEUE_ITEM_PROCESS_STATUSES = new Set(['downloading', 'completed', 'failed
 
 function queueItemMessage(q) {
     if (!q) return '';
-    const base = q.statusMessageKey
+    const packetMessage = q.packetId && window.PixivBatch.packets.workMessage(q);
+    const base = packetMessage || (q.statusMessageKey
         ? bt(q.statusMessageKey, q.lastMessage || queueStatusText(q.status), {count: q.downloadedCount})
-        : (q.packetId && window.PixivBatch.packets.failureText(q)) || q.lastMessage || queueStatusText(q.status);
+        : q.lastMessage || queueStatusText(q.status));
     return q.status === 'completed' ? appendPostDownloadOutcome(base, q) : base;
 }
 
