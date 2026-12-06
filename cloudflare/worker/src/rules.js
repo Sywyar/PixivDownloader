@@ -46,9 +46,9 @@ export const BOARD = Object.freeze({
 
 const PRIORITY = new Set([LABEL.high, LABEL.medium, LABEL.low]);
 const TYPES = new Set([LABEL.bug, LABEL.enhancement, LABEL.feature, LABEL.question, LABEL.documentation]);
+const DISMISSED = new Set([LABEL.duplicate, LABEL.invalid, LABEL.wontfix, LABEL.cannotReproduce, LABEL.notPlanned, LABEL.outOfScope]);
 // 直接给出处理结论或完成结果的标签，只能由人或发布证据决定。
-const CONCLUSIONS = new Set([LABEL.duplicate, LABEL.invalid, LABEL.wontfix, LABEL.cannotReproduce, LABEL.notPlanned,
-    LABEL.outOfScope, LABEL.fixed, LABEL.implemented, LABEL.released]);
+const CONCLUSIONS = new Set([...DISMISSED, LABEL.fixed, LABEL.implemented, LABEL.released]);
 
 const STATUS = new Set(['triage', 'confirmed', 'planned', 'inProgress', 'blocked', 'waiting', 'reproduction', 'review',
     'changesRequested', 'fixed', 'implemented', 'released'].map((key) => LABEL[key]));
@@ -56,6 +56,7 @@ const STATUS = new Set(['triage', 'confirmed', 'planned', 'inProgress', 'blocked
 export const labelIds = (issue) => issue.labels.nodes.map((label) => label.id);
 export const isStatus = (id) => STATUS.has(id);
 export const hasType = (labels) => labels.some((id) => TYPES.has(id));
+export const isDismissed = (labels) => labels.some((id) => DISMISSED.has(id));
 /** AI 可以选择的标签。 */
 export const isSuggestible = (id) => !CONCLUSIONS.has(id);
 
@@ -123,6 +124,12 @@ export function issueLinks(body) {
         }
     }
     return { completed: [...completed], linked: [...linked] };
+}
+
+/** 只接受提交正文里的完整完成标识，普通感谢仍只归属贡献。 */
+export function* completedIssuesInCommit(body) {
+    const pattern = /^-[ \t]+(?:完成[ \t]+#([1-9]\d{0,8})[ \t]*[。.]?[ \t]*|感谢\(完成\)[ \t]+@[a-z\d][a-z\d-]*[ \t]+#([1-9]\d{0,8})(?:[ \t]+[^\r\n]*)?[ \t]*)$/gimu;
+    for (const [, plain, thanked] of body.matchAll(pattern)) yield Number(plain ?? thanked);
 }
 
 /** 合并后应换成的进度标签；类型不明或已发布时返回 null。 */

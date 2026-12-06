@@ -77,8 +77,8 @@ export function route(event, payload, config) {
         return ['merged_pull_request', (context) => completeMergedPullRequest(context, payload.pull_request)];
     }
     if (event === 'release' && action === 'released') {
-        const { tag_name: tag, html_url: url, draft, prerelease } = payload.release;
-        return ['release_closeout', (context) => closeReleasedIssues(context, { tag, url, draft, prerelease })];
+        const { tag_name: tag, html_url: url, draft, prerelease, published_at: publishedAt } = payload.release;
+        return ['release_closeout', (context) => closeReleasedIssues(context, { tag, url, draft, prerelease, publishedAt })];
     }
     return null;
 }

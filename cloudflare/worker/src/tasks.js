@@ -1,14 +1,16 @@
 // 业务任务。每个任务都可重复执行：先读当前状态，只补齐差异。
 // 仓库、issue、标签、账号和看板都按 ID 读取与判断。
 import {
-    BOARD, LABEL, awaitsRelease, completionLabel, isStableRelease, isStatus, issueLinks, labelIds, previousRelease, releaseComment,
-    releaseVerdict, reminderComment, replaceStatus, sameLabels, targetColumn,
+    BOARD, LABEL, awaitsRelease, completedIssuesInCommit, completionLabel, isDismissed, isStableRelease, isStatus,
+    issueLinks, labelIds, previousRelease, releaseComment, releaseVerdict, reminderComment, replaceStatus, sameLabels, targetColumn,
 } from './rules.js';
 
 const DAY_MS = 86_400_000;
 const PR_LOOKBACK_MS = 3 * DAY_MS;
 // 每个发布收尾的 issue 需要改标签、留言、关闭三次写入。
 const WRITES_PER_RELEASED_ISSUE = 3;
+const RELEASE_COMMIT_PAGE_SIZE = 50;
+const MAX_RELEASE_COMPLETION_MARKS = 50;
 
 const isMaintainer = (association) => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association);
 
@@ -166,42 +168,116 @@ const RELEASE_FIELDS = 'tagName url isDraft isPrerelease publishedAt';
 const toRelease = (node) => ({ tag: node.tagName, url: node.url, draft: node.isDraft, prerelease: node.isPrerelease,
     publishedAt: node.publishedAt });
 
+async function releaseCompletionMarks({ github, config, log }, release, history, publishedAt) {
+    const issues = new Set();
+    const earlier = history.filter((entry) => isStableRelease(entry) && entry.tag !== release.tag
+        && Date.parse(entry.publishedAt) < publishedAt);
+    const skip = (reason) => {
+        log('warn', reason, { tag: release.tag });
+        return new Set();
+    };
+    if (!earlier.length) return skip('release_completion_baseline_unknown');
+    if (github.remaining < WRITES_PER_RELEASED_ISSUE + 2) return skip('release_completion_deferred');
+    const refs = earlier.map(({ tag }, index) => `r${index}:compare(headRef:${JSON.stringify(`refs/tags/${tag}`)}){status behindBy}`);
+    const { repository } = await github.repoQuery(
+        `query($repository:ID!,$tag:String!){repository:node(id:$repository){... on Repository{ref(qualifiedName:$tag){
+          target{... on Commit{oid} ... on Tag{target{... on Commit{oid}}}} ${refs.join(' ')}}}}}`,
+        { repository: config.repositoryNodeId, tag: `refs/tags/${release.tag}` });
+    const ref = repository.ref;
+    if (!ref) return null;
+    const head = ref.target?.oid ?? ref.target?.target?.oid;
+    const baselines = earlier.map((entry, index) => ({ entry, comparison: ref[`r${index}`] }))
+        .filter(({ comparison }) => ['BEHIND', 'IDENTICAL'].includes(comparison?.status));
+    const baseline = baselines.sort((a, b) => a.comparison.behindBy - b.comparison.behindBy
+        || Date.parse(b.entry.publishedAt) - Date.parse(a.entry.publishedAt))[0];
+    if (!baseline || !/^[0-9a-f]{40}$/u.test(head)) return skip('release_completion_baseline_unknown');
+    if (baseline.comparison.status === 'IDENTICAL') return issues;
+
+    let cursor = null;
+    do {
+        if (github.remaining < WRITES_PER_RELEASED_ISSUE + 2) return skip('release_completion_deferred');
+        const { repository: source } = await github.repoQuery(
+            `query($repository:ID!,$base:String!,$head:String!,$cursor:String){repository:node(id:$repository){... on Repository{
+              ref(qualifiedName:$base){compare(headRef:$head){status
+                commits(first:${RELEASE_COMMIT_PAGE_SIZE},after:$cursor){pageInfo{hasNextPage endCursor} nodes{messageBody}}}}}}}`,
+            { repository: config.repositoryNodeId, base: `refs/tags/${baseline.entry.tag}`, head, cursor });
+        const compared = source.ref?.compare;
+        if (compared?.status !== 'AHEAD') return skip('release_completion_baseline_unknown');
+        for (const { messageBody } of compared.commits.nodes) {
+            for (const number of completedIssuesInCommit(messageBody ?? '')) {
+                issues.add(number);
+                if (issues.size > MAX_RELEASE_COMPLETION_MARKS) return skip('release_completion_marks_truncated');
+            }
+        }
+        const { hasNextPage, endCursor } = compared.commits.pageInfo;
+        if (hasNextPage && (!endCursor || endCursor === cursor)) return skip('release_completion_incomplete');
+        cursor = hasNextPage ? endCursor : null;
+    } while (cursor);
+    return issues;
+}
+
 /** 正式版发布后，把确实包含在内的 issue 标为 released、留言并关闭。 */
 export async function closeReleasedIssues(context, release) {
     const { github, config, log } = context;
     if (!isStableRelease(release)) return { skipped: 'not_a_stable_release' };
-    const fields = `pageInfo{hasNextPage} nodes{id number state stateReason labels(first:50){nodes{id}}
+    const issueFields = `id number state stateReason labels(first:50){nodes{id}}
         comments(last:30){nodes{viewerDidAuthor body}}
-        closures:timelineItems(itemTypes:[CLOSED_EVENT],last:1){nodes{__typename}} ${EVIDENCE_FIELDS}}`;
+        closures:timelineItems(itemTypes:[CLOSED_EVENT],last:1){nodes{... on ClosedEvent{createdAt}}}`;
+    const fields = `pageInfo{hasNextPage} nodes{${issueFields} ${EVIDENCE_FIELDS}}`;
     const { labels, started, repository } = await github.repoQuery(
         `query($labels:[ID!]!,$released:ID!,$repository:ID!){
           labels:nodes(ids:$labels){... on Label{issues(states:[OPEN,CLOSED],first:50,orderBy:{field:UPDATED_AT,direction:DESC}){${fields}}}}
           started:node(id:$released){... on Label{issues(states:OPEN,first:50){${fields}}}}
           repository:node(id:$repository){... on Repository{releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{${RELEASE_FIELDS}}}}}}`,
         { labels: [LABEL.fixed, LABEL.implemented], released: LABEL.released, repository: config.repositoryNodeId });
-    const candidates = new Map([...labels, started].flatMap((label) => label.issues.nodes).map((issue) => [issue.id, issue]));
+    const history = repository.releases.nodes.map(toRelease);
+    const publishedAt = Date.parse(release.publishedAt ?? history.find(({ tag }) => tag === release.tag)?.publishedAt);
+    const marked = await releaseCompletionMarks(context, release, history, publishedAt);
+    if (!marked) return { skipped: 'release_tag_missing' };
+    const candidates = new Map([...labels, started].flatMap((label) => label.issues.nodes).map((issue) => [issue.number, issue]));
     const issues = {};
+    const additional = [...marked].filter((number) => !candidates.has(number));
+    if (additional.length && github.remaining > WRITES_PER_RELEASED_ISSUE) {
+        const lookups = additional.map((number) => `i${number}:issueOrPullRequest(number:${number}){__typename ... on Issue{${issueFields}}}`);
+        const data = await github.repoQuery(
+            `query($id:ID!){repository:node(id:$id){... on Repository{${lookups.join(' ')}}}}`,
+            { id: config.repositoryNodeId }, additional.map((number) => `i${number}`));
+        for (const number of additional) {
+            const issue = data.repository[`i${number}`];
+            if (issue?.__typename === 'Issue') candidates.set(number, issue);
+            else issues[number] = 'not_an_issue';
+        }
+    } else {
+        for (const number of additional) issues[number] = 'deferred_request_budget';
+    }
     const pending = [];
     for (const issue of candidates.values()) {
         const current = labelIds(issue);
         const released = current.includes(LABEL.released);
-        if (issue.state === 'CLOSED' && (released || !awaitsRelease({ stateReason: issue.stateReason, labels: current }))) continue;
+        const explicit = marked.has(issue.number);
+        if (issue.state === 'CLOSED' && (released || (explicit ? issue.stateReason !== 'COMPLETED'
+            : !awaitsRelease({ stateReason: issue.stateReason, labels: current })))) continue;
         // 已标 released 却未关闭：只补完从未关闭过的；人工重新打开的不再关闭。
-        if (released && issue.closures.nodes.length) issues[issue.number] = 'reopened_after_release';
+        const lastClosure = issue.closures.nodes[0];
+        const reopened = issue.state === 'OPEN' && lastClosure
+            && (released || (explicit && Date.parse(lastClosure.createdAt) >= publishedAt));
+        if (reopened) issues[issue.number] = 'reopened_after_release';
+        else if (explicit && isDismissed(current)) issues[issue.number] = 'issue_dismissed';
+        else if (explicit) pending.push({ issue, explicit });
         else if (issue.timelineItems.pageInfo.hasNextPage) issues[issue.number] = 'evidence_incomplete';
         else pending.push({ issue, evidence: evidenceOf(issue, config.defaultBranch) });
     }
-    const shas = pending.flatMap(({ evidence }) => [...evidence.commits, ...evidence.pullRequests]);
+    const shas = pending.flatMap(({ evidence }) => evidence ? [...evidence.commits, ...evidence.pullRequests] : []);
     const contained = await containedCommits(context, release.tag, shas);
     if (!contained) return { skipped: 'release_tag_missing' };
     // 已关闭的 issue 只在首个包含它的版本处理，避免给更早发布的 issue 写上错误的版本号。
-    const previous = pending.some(({ issue }) => issue.state === 'CLOSED')
-        ? previousRelease(repository.releases.nodes.map(toRelease), release.tag) : null;
+    const previous = pending.some(({ issue, explicit }) => issue.state === 'CLOSED' && !explicit)
+        ? previousRelease(history, release.tag) : null;
     const earlier = previous ? await containedCommits(context, previous.tag, shas) : null;
-    for (const { issue, evidence } of pending) {
+    for (const { issue, evidence, explicit } of pending) {
         const closed = issue.state === 'CLOSED';
-        let verdict = releaseVerdict(evidence, contained);
-        if (verdict === 'released' && closed && (!earlier || releaseVerdict(evidence, earlier) === 'released')) {
+        let verdict = explicit ? 'released' : releaseVerdict(evidence, contained);
+        if (!explicit && verdict === 'released' && closed && (!earlier || releaseVerdict(evidence, earlier) === 'released')) {
             verdict = earlier ? 'released_in_earlier_version' : 'previous_release_unknown';
         }
         if (verdict === 'released' && github.remaining < WRITES_PER_RELEASED_ISSUE) verdict = 'deferred_request_budget';

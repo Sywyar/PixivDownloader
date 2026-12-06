@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BOARD, LABEL, acceptedSuggestions, completionLabel, isStableRelease, issueLinks, previousRelease, releaseVerdict, replaceStatus, targetColumn,
+    BOARD, LABEL, acceptedSuggestions, completedIssuesInCommit, completionLabel, isStableRelease, issueLinks, previousRelease, releaseVerdict,
+    replaceStatus, targetColumn,
 } from '../src/rules.js';
 
 test('status labels choose the board column', () => {
@@ -62,6 +63,19 @@ test('being related does not complete an issue', () => {
     for (const line of ['未完成 #5', '部分完成 #5', '完成度 #5', '无法完成 #5']) {
         assert.deepEqual(issueLinks(`## 关联\n${line}`).completed, []);
     }
+});
+
+test('commit completion requires an explicit same-repository marker on its own line', () => {
+    const body = [
+        '- 感谢 @alice #667 反馈的 Bug',
+        '- 感谢(完成) @alice #668 反馈的 Bug',
+        '- 完成 #669',
+        '- 完成 other/repo#670',
+        '引用 - 完成 #671',
+        '- 完成 #672 和 #673',
+        '- 感谢(完成) @alice #0 反馈问题',
+    ].join('\r\n');
+    assert.deepEqual([...completedIssuesInCommit(body)], [668, 669]);
 });
 
 test('completion label follows the issue type and never downgrades a released issue', () => {

@@ -119,17 +119,19 @@ export class Github {
         return this.#token;
     }
 
-    async #graphql(token, query, variables) {
+    async #graphql(token, query, variables, optionalIssues = []) {
         const result = await this.#send('POST', '/graphql', token, { query, variables });
-        // 部分成功同样按失败处理，避免把缺失的数据当成空集合。
-        if (result?.errors?.length) {
-            throw new GithubError('github_graphql_error', String(result.errors[0].type || 'UNKNOWN').slice(0, 60));
+        // GitHub 对不存在的 Issue 编号返回带路径的 NOT_FOUND；其它部分失败同样按失败处理。
+        const failure = result?.errors?.find(({ type, path }) => !(type === 'NOT_FOUND' && path?.length === 2
+            && path[0] === 'repository' && optionalIssues.includes(path[1]) && result.data?.repository?.[path[1]] === null));
+        if (failure) {
+            throw new GithubError('github_graphql_error', String(failure.type || 'UNKNOWN').slice(0, 60));
         }
         if (!result?.data) throw new GithubError('github_invalid_response', 'graphql');
         return result.data;
     }
 
-    async repoQuery(query, variables) { return this.#graphql(await this.#appToken(), query, variables); }
+    async repoQuery(query, variables, optionalIssues) { return this.#graphql(await this.#appToken(), query, variables, optionalIssues); }
 
     projectQuery(query, variables) { return this.#graphql(this.config.projectToken, query, variables); }
 

@@ -177,10 +177,35 @@ const releases = ['v1.15.1', 'v1.15.0', 'v1.14.3'].map((tagName, index) => ({ ta
     isDraft: false, isPrerelease: false, publishedAt: `2026-11-${29 - index}T00:00:00Z` }));
 const listOf = (nodes) => ({ issues: { pageInfo: { hasNextPage: false }, nodes } });
 
-function releaseHarness(issues, inside = [SHA.pr], tagExists = true, { earlier = [], history = releases } = {}) {
+function releaseHarness(issues, inside = [SHA.pr], tagExists = true,
+    { earlier = [], history = releases, commitPages = [], markedIssues = [], comparisons = {} } = {}) {
     return harness(({ path, body }) => {
         if (path !== '/graphql') return {};
         if (body.query.startsWith('mutation')) return graphql({ ok: true });
+        if (body.query.includes('target{... on Commit{oid}')) {
+            const tags = [...body.query.matchAll(/r(\d+):compare\(headRef:"refs\/tags\/([^"]+)"/gu)];
+            const ancestry = Object.fromEntries(tags.map(([, index, tag]) => [`r${index}`, comparisons[tag] ?? {
+                status: commitPages.length ? 'BEHIND' : 'IDENTICAL', behindBy: commitPages.length,
+            }]));
+            return graphql({ repository: { ref: tagExists ? { target: { target: { oid: SHA.commit } }, ...ancestry } : null } });
+        }
+        if (body.query.includes('nodes{messageBody}')) {
+            const page = Number(body.variables.cursor ?? 0);
+            return graphql({ repository: { ref: { compare: { status: 'AHEAD', commits: {
+                nodes: (commitPages[page] ?? []).map((messageBody) => ({ messageBody })),
+                pageInfo: { hasNextPage: page + 1 < commitPages.length, endCursor: String(page + 1) },
+            } } } } });
+        }
+        if (body.query.includes(':issueOrPullRequest(number:')) {
+            const matches = [...body.query.matchAll(/i(\d+):issueOrPullRequest\(number:/gu)];
+            const errors = [];
+            const repository = Object.fromEntries(matches.map(([, number]) => {
+                const issue = markedIssues.find((entry) => entry.number === Number(number));
+                if (!issue) errors.push({ type: 'NOT_FOUND', path: ['repository', `i${number}`] });
+                return [`i${number}`, issue ? { __typename: 'Issue', ...issue } : null];
+            }));
+            return { data: { repository }, errors };
+        }
         if (!body.query.includes('compare(')) {
             const started = issues.filter((issue) => issue.labels.nodes.some((label) => label.id === LABEL.released) && issue.state === 'OPEN');
             const others = issues.filter((issue) => !started.includes(issue));
@@ -221,6 +246,44 @@ test('release closeout refuses missing, partial and unrelated evidence', async (
         assert.equal((await runRelease(h)).result.issues[5], expected);
         assert.equal(h.writes().length, 0);
     }
+});
+
+test('the hotfix tag closes its marked issues while leaving the divergent master PR pending', async () => {
+    const onMaster = (number) => ({ pageInfo: { hasNextPage: false }, nodes: [{
+        isCrossRepository: false, source: { merged: true, baseRefName: 'master',
+            body: `## 关联\n完成 #${number}`, mergeCommit: { oid: SHA.late } },
+    }] });
+    const master = releasedIssue({ id: 'I667', number: 667, timelineItems: onMaster(667) });
+    const hotfix = releasedIssue({ id: 'I668', number: 668, labels: labels('bug'), timelineItems: onMaster(668) });
+    const credited = releasedIssue({ id: 'I669', number: 669, labels: labels('enhancement', 'high') });
+    const independent = { ...releases[2], tagName: 'v1.14.9', publishedAt: '2026-11-27T12:00:00Z' };
+    const h = releaseHarness([master], [], true, {
+        history: [...releases, independent],
+        comparisons: { 'v1.14.9': { status: 'DIVERGED', behindBy: 1 } },
+        commitPages: [['- 感谢 @alice #667 反馈的 Bug\n- 完成 #668'], ['- 感谢(完成) @bob #669 反馈的需求\n- 完成 #670']],
+        markedIssues: [hotfix, credited],
+    });
+    assert.deepEqual((await runRelease(h)).result.issues,
+        { 667: 'linked_pr_not_in_release', 668: 'released', 669: 'released', 670: 'not_an_issue' });
+    const comparisons = h.calls.filter(({ body }) => body?.query?.includes('nodes{messageBody}'));
+    assert.deepEqual(comparisons.map(({ body }) => body.variables), [null, '1'].map((cursor) => ({
+        repository: 'R_kgDOQPc4NQ', base: 'refs/tags/v1.14.3', head: SHA.commit, cursor,
+    })));
+    assert.deepEqual(h.writes().filter(({ name }) => name === 'closeIssue').map(({ vars }) => vars.id), ['I668', 'I669']);
+    assert.deepEqual(h.writes().filter(({ name }) => name === 'updateIssue').map(({ vars }) => vars.labels),
+        [ids('bug', 'released'), ids('enhancement', 'high', 'released')]);
+});
+
+test('hotfix replay respects reopened and dismissed issues and an incomplete completion scan', async () => {
+    const reopened = releasedIssue({ number: 668, labels: labels('bug', 'triage'), closures: { nodes: [{ createdAt: '2026-11-28T02:00:00Z' }] } });
+    const dismissed = releasedIssue({ number: 669, labels: labels('bug', 'wontfix') });
+    const h = releaseHarness([], [], true, { commitPages: [['- 完成 #668\n- 完成 #669']], markedIssues: [reopened, dismissed] });
+    assert.deepEqual((await runRelease(h)).result.issues, { 668: 'reopened_after_release', 669: 'issue_dismissed' });
+    assert.equal(h.writes().length, 0);
+    const large = releaseHarness([], [], true, { commitPages: [Array.from({ length: 51 }, (_, index) => `- 完成 #${index + 667}`)] });
+    assert.deepEqual((await runRelease(large)).result.issues, {});
+    assert.equal(large.writes().length, 0);
+    assert.ok(large.logs.some(({ event, tag }) => event === 'release_completion_marks_truncated' && tag === 'v1.15.0'));
 });
 
 test('interrupted release closeout resumes without repeating the comment', async () => {
