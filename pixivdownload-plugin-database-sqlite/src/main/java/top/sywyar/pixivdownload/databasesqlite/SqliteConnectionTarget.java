@@ -8,6 +8,7 @@ import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionSettings;
 import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
@@ -15,7 +16,11 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Map;
 import java.util.Optional;
+import java.util.WeakHashMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** 固定到单一 SQLite 文件的连接工厂；不创建或迁移业务 schema。 */
 final class SqliteConnectionTarget implements DatabaseConnectionTarget {
@@ -49,8 +54,30 @@ final class SqliteConnectionTarget implements DatabaseConnectionTarget {
     }
     private static final String PREFIX = "jdbc:sqlite:";
     private final Path file;
+    private final WriteQueue writers;
 
-    SqliteConnectionTarget(Path file) { this.file = file.toAbsolutePath().normalize(); }
+    // Keep the canonical path alive while any target uses this queue, including across pool reopens.
+    private record WriteQueue(Path file, ReentrantLock lock) {
+        private static final Map<Path, WeakReference<WriteQueue>> QUEUES = new WeakHashMap<>();
+
+        static synchronized WriteQueue forFile(Path file) {
+            var ref = QUEUES.get(file);
+            var queue = ref == null ? null : ref.get();
+            if (queue == null) {
+                QUEUES.remove(file);
+                queue = new WriteQueue(file, new ReentrantLock(true));
+                QUEUES.put(file, new WeakReference<>(queue));
+            }
+            return queue;
+        }
+    }
+
+    @Override public Optional<Lock> writeStartLock() { return Optional.of(writers.lock()); }
+
+    SqliteConnectionTarget(Path file) {
+        this.file = file.toAbsolutePath().normalize();
+        this.writers = WriteQueue.forFile(this.file);
+    }
 
     SqliteConnectionTarget(DatabaseConnectionSettings settings) throws SQLException {
         if (!settings.username().isEmpty() || !settings.password().isEmpty()) throw invalid();
@@ -65,6 +92,7 @@ final class SqliteConnectionTarget implements DatabaseConnectionTarget {
         } catch (RuntimeException invalidPath) {
             throw invalid();
         }
+        writers = WriteQueue.forFile(file);
     }
 
     @Override public String description() { return "sqlite: " + file; }
@@ -153,15 +181,29 @@ final class SqliteConnectionTarget implements DatabaseConnectionTarget {
     }
 
     @Override public void prepareTransaction(Connection connection, boolean readOnly) throws SQLException {
+        prepareTransaction(connection, readOnly, connection.unwrap(SQLiteConnection.class).getBusyTimeout());
+    }
+
+    @Override public void prepareTransaction(Connection connection, boolean readOnly, int lockWaitMillis) throws SQLException {
         SqliteStorageFunctions.install(connection);
         if (readOnly) return;
-        var config = connection.unwrap(SQLiteConnection.class).getConnectionConfig();
+        var sqlite = connection.unwrap(SQLiteConnection.class);
+        var config = sqlite.getConnectionConfig();
         var previousMode = config.getTransactionMode();
+        int previousTimeout = sqlite.getBusyTimeout();
         try {
+            if (previousTimeout != lockWaitMillis) sqlite.setBusyTimeout(lockWaitMillis);
             config.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
             connection.rollback();
+        } catch (org.sqlite.SQLiteException failure) {
+            if ((failure.getErrorCode() & 0xff) != org.sqlite.SQLiteErrorCode.SQLITE_BUSY.code) throw failure;
+            // Xerial rolled back the empty transaction before BEGIN IMMEDIATE failed. Pool cleanup
+            // still expects a transaction because JDBC auto-commit is false.
+            sqlite.getDatabase().exec("BEGIN DEFERRED", false);
+            throw new java.sql.SQLTimeoutException("DATABASE_BUSY", "55P03");
         } finally {
             config.setTransactionMode(previousMode);
+            if (previousTimeout != lockWaitMillis) sqlite.setBusyTimeout(previousTimeout);
         }
     }
 

@@ -133,6 +133,12 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
         return ResponseEntity.badRequest().body(error(code, messages.get(locale, code, failure.variable())));
     }
 
+    @ExceptionHandler(top.sywyar.pixivdownload.core.database.DatabaseBusyException.class)
+    public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(Locale locale) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(error(
+                top.sywyar.pixivdownload.core.database.DatabaseBusyException.CODE, messages.get(locale, "error.database.busy")));
+    }
+
     @ExceptionHandler(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class)
     public ResponseEntity<ApiErrorResponse> handleDatabaseUnavailable(Locale locale) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(error("DATABASE_UNAVAILABLE",

@@ -415,6 +415,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                             if (other.getDelayMs() > 0) sleepCancellable(other.getDelayMs(), () -> !database.available() || status.isCancelled() || DownloadCancellation.requested());
                         } catch (Exception e) {
                             if (e instanceof CancellationException || e instanceof LocalizedException
+                                    || e instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException
                                     || e instanceof top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException) {
                                 throw e;
                             }
@@ -559,7 +560,11 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             log.error("Artwork download failed: artwork={} attempt={} reason={}", artworkId, attempt.attemptId(), failureReason(e));
             status.setCompleted(true);
             status.setFailed(true);
-            if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
+            if (e instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException) {
+                status.setErrorCode(top.sywyar.pixivdownload.core.database.DatabaseBusyException.CODE);
+                status.setErrorMessageKey("download.error.database-busy");
+                status.setErrorMessage(messages.get("download.error.database-busy"));
+            } else if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
                 status.setErrorCode("directory-template." + directory.reason());
                 status.setErrorMessageKey(status.getErrorCode());
                 status.setErrorMessageArgs(new Object[]{directory.variable()});
@@ -576,6 +581,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             if (!completedAttempt) {
                 var reason = switch (status.getErrorCode()) {
                     case "ACQUISITION_CREDENTIALS_UNAVAILABLE" -> DownloadEvent.FailureReason.CREDENTIALS_UNAVAILABLE;
+                    case top.sywyar.pixivdownload.core.database.DatabaseBusyException.CODE -> DownloadEvent.FailureReason.DATABASE_BUSY;
                     case "download.selection.layout-changed" -> DownloadEvent.FailureReason.OUTPUT_LAYOUT_CONFLICT;
                     case "download.selection.library-registered" -> DownloadEvent.FailureReason.OUTPUT_ALREADY_REGISTERED;
                     case "download.rebuild.target-exists", "download.rebuild.output-in-use" -> DownloadEvent.FailureReason.OUTPUT_FILE_CONFLICT;

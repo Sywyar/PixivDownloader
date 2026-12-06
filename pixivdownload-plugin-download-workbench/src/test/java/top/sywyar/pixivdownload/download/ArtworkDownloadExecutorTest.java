@@ -237,6 +237,24 @@ class ArtworkDownloadExecutorTest {
     }
 
     @Test
+    void publicationBusyPreservesRetryableStatusAndDoesNotReplayDownload() throws Exception {
+        when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
+        stubSuccessfulImageDownload("https://i.pximg.net/fixture.jpg", new byte[]{1});
+        doThrow(new top.sywyar.pixivdownload.core.database.DatabaseBusyException()).when(artworkDownloadHistory).record(any());
+        var executor = newExecutor(Runnable::run);
+        executor.downloadImages(78L, "title", List.of("https://i.pximg.net/fixture.jpg"),
+                "https://www.pixiv.net/artworks/78", new DownloadRequest.Other(), null, "owner");
+        var status = executor.getDownloadStatus(78L);
+        assertThat(status.isFailed()).isTrue();
+        assertThat(status.getErrorCode()).isEqualTo("DATABASE_BUSY");
+        assertThat(status.getErrorMessageKey()).isEqualTo("download.error.database-busy");
+        verify(downloadLifecycle).publish(argThat(event -> event != null
+                && event.failureReason() == top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent.FailureReason.DATABASE_BUSY));
+        verify(artworkDownloadHistory).record(any());
+        verify(pixivImageDownloader).downloadImage(any(), any(), any(), nullable(String.class), any());
+    }
+
+    @Test
     @DisplayName("历史写入后数据库失效时不执行后置收藏或索引维护")
     void databaseFailureStopsPostDownloadActions() throws Exception {
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");

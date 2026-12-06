@@ -52,6 +52,7 @@ import java.util.Locale;
  * <p>响应一律走 {@link ScheduleTaskView}。通用凭证绑定只接收中性取得凭证头与当前来源激活令牌；
  * 来源专属兼容路由由对应来源的适配器拥有。
  */
+@lombok.extern.slf4j.Slf4j
 @HttpApiGroup("core-schedule")
 @RestController
 @RequestMapping("/api/schedule")
@@ -148,10 +149,16 @@ public class ScheduleController {
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @KnownErrorCodes(status = "400", value = {
             "schedule.error.not-found", "schedule.error.busy", "schedule.error.concurrent-change"})
+    @KnownErrorCodes(status = "503", value = top.sywyar.pixivdownload.core.database.DatabaseBusyException.CODE)
     @PostMapping("/tasks/{id}/enabled")
     public ScheduleTaskView setEnabled(@PathVariable long id, @RequestParam boolean enabled, HttpServletRequest httpRequest) {
         requireTask(httpRequest, id);
-        return scheduleService.setEnabled(id, enabled);
+        try {
+            return scheduleService.setEnabled(id, enabled);
+        } catch (top.sywyar.pixivdownload.core.database.DatabaseBusyException busy) {
+            log.warn("Schedule state change failed: taskId={} requestedEnabled={} reason={}", id, enabled, busy.getMessage());
+            throw busy;
+        }
     }
 
     /** 经中性取得凭证头绑定任务当前执行计划声明的凭证策略。 */

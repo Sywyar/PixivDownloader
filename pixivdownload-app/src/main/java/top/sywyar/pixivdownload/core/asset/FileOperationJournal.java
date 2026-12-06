@@ -26,15 +26,23 @@ import java.util.List;
 public class FileOperationJournal {
     private static final String TABLE = "file_operation_entries";
     private final MainDatabase database;
-    private final TransactionTemplate transaction;
+    private final TransactionTemplate prepareTransaction;
+    private final TransactionTemplate commitTransaction;
     private final PathPrefixCodec paths;
 
     public FileOperationJournal(MainDatabase database, PlatformTransactionManager manager,
                                 PathPrefixCodec paths, DatabaseInitializer initializer) {
         this.database = database;
         this.paths = paths;
-        this.transaction = new TransactionTemplate(manager);
+        this.prepareTransaction = journalTransaction(manager, "FileOperationJournal.prepare");
+        this.commitTransaction = journalTransaction(manager, "FileOperationJournal.commit");
+    }
+
+    private static TransactionTemplate journalTransaction(PlatformTransactionManager manager, String name) {
+        var transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transaction.setName(name);
+        return transaction;
     }
 
     public record Entry(int index, Path target, String oldHash, String newHash) {}
@@ -65,7 +73,7 @@ public class FileOperationJournal {
     }
 
     public void prepare(String operation, List<Entry> entries) {
-        transaction.executeWithoutResult(status -> database.transaction(session -> {
+        prepareTransaction.executeWithoutResult(status -> database.transaction(session -> {
             for (Entry entry : entries) {
                 // 恢复必须指向操作发生时的物理路径，不能跟随后来变更的下载符号根。
                 var row = new LinkedHashMap<String, Object>();
@@ -83,7 +91,7 @@ public class FileOperationJournal {
     }
 
     public void commit(String operation, Runnable records) {
-        transaction.executeWithoutResult(status -> {
+        commitTransaction.executeWithoutResult(status -> {
             records.run();
             database.transaction(s -> s.update(TABLE, Map.of("committed", value(1)), operation(operation)));
         });

@@ -210,8 +210,11 @@ public class StagedFileDeletion implements top.sywyar.pixivdownload.core.asset.s
                 if (restoreNeeded) restore(entries.subList(0, applied), directory);
                 if (prepared) cleanInstallTemporaries(entries, directory);
                 cleanStaging(directory);
-                requireDatabase();
-                journal.forget(operation);
+                // A refused prepare never inserted an intent. Skipping the delete avoids another lock wait.
+                if (prepared || !(failure instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException)) {
+                    requireDatabase();
+                    journal.forget(operation);
+                }
                 if (restoreNeeded) log.info("FILE_ROLLBACK_COMPLETED operation={} files={} reason={}", operation, applied,
                         failure instanceof Exception exception ? StorageDiagnostics.reason(exception) : "ERROR");
             } catch (Exception recoveryFailure) {

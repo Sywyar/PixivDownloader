@@ -940,7 +940,7 @@ class DownloadTaskResultStoreTest {
         }
         assertThat(store.find(UUID.randomUUID(), admin)).isEmpty();
     }
-    @ParameterizedTest @EnumSource(value = DownloadEvent.FailureReason.class, names = {"CREDENTIALS_UNAVAILABLE", "OUTPUT_FILE_CONFLICT"})
+    @ParameterizedTest @EnumSource(value = DownloadEvent.FailureReason.class, names = {"CREDENTIALS_UNAVAILABLE", "OUTPUT_FILE_CONFLICT", "DATABASE_BUSY"})
     @DisplayName("终态失败原因在快照过期后可从持久回执和 HTTP 历史恢复")
     void terminalFailureReasonSurvivesRestart(DownloadEvent.FailureReason reason) throws Exception {
         var registry = registry();

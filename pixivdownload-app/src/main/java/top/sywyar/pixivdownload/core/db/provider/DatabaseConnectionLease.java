@@ -60,14 +60,22 @@ public final class DatabaseConnectionLease implements InvocationHandler {
     /** 方言事务准备可使用驱动 API；普通调用方不能通过 unwrap 取得未门控的连接。 */
     public static void prepareTransaction(Connection connection, DatabaseConnectionTarget target,
                                           boolean readOnly) throws SQLException {
+        target.prepareTransaction(transactionConnection(connection), readOnly);
+    }
+
+    public static void prepareTransaction(Connection connection, DatabaseConnectionTarget target,
+                                          boolean readOnly, int lockWaitMillis) throws SQLException {
+        target.prepareTransaction(transactionConnection(connection), readOnly, lockWaitMillis);
+    }
+
+    private static Connection transactionConnection(Connection connection) throws SQLException {
         connection = org.springframework.jdbc.datasource.DataSourceUtils.getTargetConnection(connection);
         if (Proxy.isProxyClass(connection.getClass())
                 && Proxy.getInvocationHandler(connection) instanceof DatabaseConnectionLease lease) {
             lease.requireAvailable();
-            target.prepareTransaction((Connection) lease.delegate, readOnly);
-        } else {
-            target.prepareTransaction(connection, readOnly);
+            return (Connection) lease.delegate;
         }
+        return connection;
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {

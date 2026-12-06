@@ -68,6 +68,7 @@ public final class MainDatabase {
         }
         var transaction = new TransactionTemplate(transactions);
         transaction.setReadOnly(readOnly);
+        transaction.setName(readOnly ? "MainDatabase.read" : "MainDatabase.transaction");
         return transaction.execute(status -> executeBound(work, readOnly, schema, writable, available, status::setRollbackOnly));
     }
 
