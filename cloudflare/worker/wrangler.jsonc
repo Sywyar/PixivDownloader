@@ -1,0 +1,8 @@
+{
+  "name": "pixivdownloader-automation",
+  "main": "dist/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "keep_vars": true
+}
