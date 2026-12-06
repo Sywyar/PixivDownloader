@@ -2,11 +2,13 @@
 
 Scheduled tasks automatically **discover and download** new works at fixed intervals or Cron times while the backend is running. Each task saves a snapshot of its source, filters and download settings when created; later changes on the download page do not affect existing tasks. Closing the browser does not stop execution, but stopping the backend does.
 
+For a one-time download of the source, choose **Queue all** in the workbench. A manual Packet has no timer. You can change concurrency and the interval between works for the manual queue while it runs. A scheduled task uses the values saved with that task.
+
 The application host provides the scheduler and management API. Disabling `download-workbench` removes its download pages, Pixiv sources and illustration executor. Tasks that depend on these capabilities retain their data and progress and are suspended; tasks fully supported by other plugins continue running. Once the required capabilities return, the scheduler automatically rechecks and resumes tasks suspended because a capability was missing. Manual pauses, invalid credentials and policy suspensions still require explicit action.
 
 ## Prerequisites
 
-1. Sign in with an administrator account (unavailable to guests).
+1. Sign in as the administrator.
 2. Keep the backend running with the global `schedule.enabled` switch enabled.
 3. Account-private sources (bookmarks, your works, new works from followed users and collections) and restricted content such as R-18 require a cookie containing a valid `PHPSESSID` bound to the task. Without a valid cookie, private sources are suspended rather than running anonymously without results.
 
@@ -84,7 +86,7 @@ Cards support **Run now**, **Dedicated proxy/cookie**, **Enable / disable** sche
 
 ## Set a separate proxy / cookie
 
-When creating a task in solo mode, a currently saved valid cookie is bound automatically if separate settings are not selected. You can also configure these independently during creation or in the task card's "Dedicated proxy/cookie" dialog:
+When you create a task with valid saved cookies selected, it binds those credentials unless you specify a different cookie. You can set the proxy and cookie independently during creation or in the task card’s **Dedicated proxy/cookie** dialog.
 
 - **Set a separate proxy**: enter `host:port` (such as `127.0.0.1:7890`) to route all of the task's Pixiv requests (discovery, metadata, image/novel downloads and inbox checks for excessive access) through that HTTP proxy. Leave it unchecked to use the global proxy.
 - **Set a separate cookie**: paste a cookie containing `PHPSESSID`, or click "Use currently saved cookie" to fill it in. A bound cookie is not displayed; saving an empty field preserves it, while entering a new value replaces it.

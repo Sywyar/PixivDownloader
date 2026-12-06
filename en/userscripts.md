@@ -2,11 +2,11 @@
 
 Tampermonkey scripts let you select and fetch works or send tasks to the local backend directly from Pixiv pages. Userscripts are optional; batch downloads are also available at `pixiv-batch.html` without them.
 
-The application host provides the script catalog and installation API independently of `download-workbench`. It lists only scripts declared by currently enabled plugins. Disabling the download workbench removes its download-helper scripts, while scripts declared by other plugins, such as the external-import plugin, remain installable. Connecting to the backend in solo mode requires signing in to this app first; when `@updateURL` points to the backend, Tampermonkey's background update requests are not guaranteed to carry the login session.
+The application host provides the script catalog and installation API independently of `download-workbench`. It lists only scripts declared by currently enabled plugins. Disabling the download workbench removes its download-helper scripts, while scripts declared by other plugins, such as the external-import plugin, remain installable. Sign in to the backend as an administrator before connecting. When `@updateURL` points to the backend, Tampermonkey's background update requests are not guaranteed to carry the login session.
 
 ## Prerequisites and script list
 
-Install [Tampermonkey](https://www.tampermonkey.net/) in your browser. The Java-backend scripts and Toolbox require a running backend and a solo-mode login. The browser-only Local Download script needs no backend, but it neither writes metadata nor registers works in the gallery.
+Install [Tampermonkey](https://www.tampermonkey.net/) in your browser. The Java-backend scripts and Toolbox require a running backend and an administrator session. The browser-only Local Download script needs no backend, but it neither writes metadata nor registers works in the gallery.
 
 | Script | Where it runs and what it does |
 | --- | --- |
@@ -17,6 +17,8 @@ Install [Tampermonkey](https://www.tampermonkey.net/) in your browser. The Java-
 | Single-work downloader (Java backend) | Download from a work page (`/artworks/<id>`) through the backend, retaining metadata and auto-bookmarking |
 | Single-work downloader (Local Download) | Save files directly through the browser from a work page; no Java backend needed, and no gallery database registration |
 | Experience Enhancement Toolbox | Provide colored borders marking downloaded works, one-click cookie import and other tools on the right side of Pixiv pages |
+
+Page Scrape, User Batch and URL Batch each create a packet on the backend when you submit, even if you submit the same work twice. Once the backend accepts it, you can close the Pixiv tab and check progress later in the panel or download workbench. Concurrency and the interval between works apply to the whole backend queue. Clearing a packet stops and removes the selected packet and keeps downloaded files. The Java single-work script downloads the current work directly. Local Download saves files through the browser. For works that require a Pixiv login, select a default credential in the backend cookie library. The batch scripts send work IDs or an artist ID to the backend.
 
 The [import external downloads](/en/pixiv-batch-downloader-import) script is provided separately by `pixiv-batch-downloader-import`, outside All-in-One. Install the plugin, restart, then install that script separately.
 
@@ -80,4 +82,4 @@ When contributing a script via `UserscriptContribution`, declare both the presen
 
 - **No script panel appears on Pixiv**: confirm that Tampermonkey and the script are enabled, that the current URL matches the script's `@match` rules (User Batch, for example, runs only on `/users/` pages), and refresh the page. Chrome 138+ also requires Allow user scripts in the extension details.
 - **The download page says Not detected**: the current download page did not receive an in-page message response; this does not mean the script is uninstalled. Check that the script is enabled, has site permissions, and was installed from the same port as the current download page; reinstall from the current backend when updating and refresh (if the install response still lacks `@include`, update the plugin providing the script first).
-- **Backend not running or Connection failed**: check the backend process, solo-mode login state and backend address in the script. If one-click cookie import fails, check Tampermonkey's HttpOnly cookie permission using [your first download](/en/first-download#method-c-the-userscript39s-one-click-cookie-import).
+- **Backend not running or Connection failed**: check the backend process, administrator login and backend address in the script. If one-click cookie import fails, check Tampermonkey's HttpOnly cookie permission using [your first download](/en/first-download#method-c-the-userscript39s-one-click-cookie-import).

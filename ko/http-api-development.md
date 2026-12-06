@@ -23,6 +23,16 @@ WebRouteContribution.admin("/api/example/items")
 - **권한 ID 및 경로 제약**: 전체 권한 ID는 호스트 등록 신원에 따라 `<owner>:<permission>`(예: `example:items.read`)으로 결정되며, 표시 라벨 키는 해당 owner의 표시용 i18n 리소스에 둡니다. 프로그램 권한은 명시적인 `/api/` 라우트와 구체적인 HTTP 메서드에만 사용할 수 있습니다(단일 경로 구간 `*`는 리소스 ID로 사용 가능하며 `**`, `OPTIONS`, GUI/LOCAL 전용 흐름은 불가).
 - **권한 세분화 및 대상 검증**: 같은 권한 아래의 인터페이스는 일관된 업무 목적과 데이터 범위를 가져야 합니다. UI에서 플러그인 그룹을 선택하면 현재 나열된 권한만 일괄 선택하며 미래의 권한에 대한 와일드카드를 저장하지 않습니다. 공유 인터페이스(설정, 미디어 유지보수, 파일 가져오기, 플러그인 수명 주기, 예약 작업 등)는 `core` 진입점 권한뿐 아니라 부작용이 발생하기 전에 대상 플러그인이나 수집원의 권한도 검증하고, 읽기 목록은 인가된 대상만 남도록 필터링해야 합니다(업무별 복합 권한과 전용 진입점은 [OpenAPI와 프로그램 키: 권한 범위와 전용 흐름](/ko/http-api#권한-범위와-전용-흐름) 참고).
 
+수집원과 각 작품 실행기는 각각 `batches.execute` 권한을 선언합니다. 프로그램 키는 자신이 생성한 Packet과 그 안의 작품만 조작할 수 있으며, 설치 전체의 대기열 제어에는 `core:batches.queue`를 사용합니다. 목록과 이벤트는 호출한 키의 Packet 및 공유 대기열 변경 사항을 반환합니다. 진행률을 연결할 때 `runIdentity`를 불투명 문자열로 처리합니다. 소설 결과에 `attributes.translationJobId`가 있으면 `GET /api/novel/translate-status/{novelId}?jobId={uuid}`로 해당 번역 작업을 조회할 수 있습니다.
+
+`POST /api/download/batches/queue/enqueue`는 `whenIdle`, `whileDownloading`과 선택 사항인 UUID `submissionId`를 받습니다. 같은 요청을 다시 보낼 때는 UUID를 그대로 사용합니다. `queue/membership`은 유형이 포함된 작품 키를 최대 200개 받습니다. 목록에서 읽은 후보 ID와 리비전을 `queue/submit`으로 보내고 HTTP 409를 받으면 목록을 새로 고치세요. 함께 제출된 Packet은 같은 `submissionGroup`을 갖습니다. `queue/retry`는 실패한 작품을 다시 시도하고 `queue/clear-candidates`는 후보를 비웁니다.
+
+프로그램 키로 두 삭제 작업을 호출하려면 `core:batches.delete` 권한이 필요합니다. `POST /api/download/batches/queue/clear-candidates`는 호출자가 아직 제출하지 않은 후보만 지우고 기본적으로 HTTP 204를 반환합니다. 개수가 필요하면 `Prefer: return=representation` 헤더를 보내세요. 이때 HTTP 200을 반환하며 후보가 비어 있으면 응답은 `{"cleared":0}`입니다.
+
+`POST /api/download/batches/queue/clear-submitted`는 모든 페이지에서 제출한 패킷을 지우고 HTTP 200과 함께 실제 삭제한 개수를 `cleared` 필드에 반환합니다. 관리자는 제출된 모든 패킷을, 프로그램 키는 자신이 제출한 패킷만 지울 수 있습니다. 대상에 실행 중이거나 중지 중인 다운로드가 있으면 HTTP 409(`batch.clear-active`)를 반환하고 모두 보존합니다. 실행 중인 패킷을 취소하고 다운로드가 멈춘 뒤 다시 시도하세요. 후보 패킷과 다운로드한 파일은 그대로 남습니다.
+
+처음 설정할 때 `POST /api/setup/init`의 `mode`는 `solo`여야 합니다. CLI는 `--mode=solo`를 허용하며 `--mode=multi`를 지정하면 오류로 종료합니다. `/api/batch/state`는 환경설정을 저장하고 기존 `pixiv_batch_queue` 필드는 버립니다. 대기열 내용은 Packet API로 조회합니다.
+
 | 업무 영역 | 권한 분리 원칙 | 추가 보안 검증 |
 | --- | --- | --- |
 | 설정 및 프리셋 | 읽기, 검증, 저장 분리 | 각 필드의 실제 owner 확인. 민감한 값은 `stored` 플래그만 반환하고 평문은 절대 반환하지 않음 |

@@ -58,6 +58,8 @@ Windows のインストールディレクトリを移動した後は、インス
 | `database.maximum-pool-size` | `28` | 主データベースの接続プール上限。最小 `8` |
 | `ffmpeg.max-concurrent` | `2` | FFmpeg の変換とメディア調査で共有する同時実行数。範囲 `1–8`、バックエンド再起動後に反映 |
 
+手動キューの同時実行数と作品間の待機時間は、ダウンロード画面または一括スクリプトのパネルで変更できます。どちらで変更してもバックエンドに保存されます。
+
 固定の安全上限は設定で引き上げられません。作品画像・表紙・埋め込み画像は 1 枚 100 MiB、1 回のイラスト・小説ダウンロードタスクは合計 1 GiB です。うごイラ ZIP は 100 MiB、最大 500 フレーム・エントリー、展開後は 1 エントリー 32 MiB、合計 200 MiB、1 フレーム 25,000,000 ピクセルです。1 回の変換は最長 10 分、出力は 100 MiB です。サービスは `Content-Length`、実際のデコード済みストリーム、画像ヘッダーの許可リストを確認し、上限超過時は中断して不完全なファイルを削除します。
 
 ### 主データベースとエンジンの切り替え
@@ -152,24 +154,14 @@ plugin-catalog.repositories:
 
 ユーザースクリプトとの併用などで、ブラウザーから `pixiv.net` へ接続する際もバックエンドと同じプロキシを使い、システム全体のプロキシは有効にしたくない場合、OS またはブラウザーの「自動プロキシ設定スクリプト（PAC）URL」を `http://localhost:6999/proxy.pac` に設定できます。このマシンからだけアクセスでき、プロキシ設定のホットリロードに合わせて自動更新され、Pixiv 関連ドメインだけをプロキシ経由にします。
 
-### マルチユーザーモードのクォータとゲストのレート制限
+### ゲスト招待と管理者のアーカイブ
 
-`multi-mode.*` は、マルチユーザーモードで未ログインかつ招待コードを持たない**匿名ユーザー**だけを対象にします。招待コードを持つ**招待ゲスト**は、`solo` / `multi` の両方で独立した `guest-invite.*` のレート制限を使います。
+ゲストは招待コードで管理者が指定した範囲の作品を閲覧できます。管理者はギャラリーの作品を ZIP に書き出せます。
 
 | キー | デフォルト | 説明 |
 | --- | --- | --- |
-| `multi-mode.quota.enabled` | `true` | 匿名ユーザーのクォータを有効化 |
-| `multi-mode.quota.max-artworks` | `50` | 1 周期での作品数の上限 |
-| `multi-mode.quota.reset-period-hours` | `24` | クォータのリセット周期（時間） |
-| `multi-mode.quota.archive-expire-minutes` | `60` | 作成したアーカイブの有効期間（分） |
-| `multi-mode.quota.limit-image` | `0` | 1 作品の画像数がこの値を超えると複数作品分に換算。`0` は換算しない |
-| `multi-mode.quota.max-proxy-requests` | `200` | プロキシリクエストのクォータ |
-| `multi-mode.quota.archive-max-concurrent` | `10` | アーカイブ作成の同時実行上限 |
-| `multi-mode.post-download-mode` | `pack-and-delete` | `pack-and-delete`、`never-delete`、`timed-delete` から選択 |
-| `multi-mode.delete-after-hours` | `72` | `timed-delete` で保持する時間数 |
-| `multi-mode.limit-page` | `3` | ページ数の上限。`0` は無制限 |
-| `multi-mode.request-limit-minute` | `300` | 匿名ユーザーの毎分リクエスト上限 |
-| `multi-mode.static-resource-request-limit-minute` | `1200` | 匿名ユーザーの毎分静的リソースリクエスト上限 |
+| `archive.expire-minutes` | `60` | 管理者が書き出した ZIP の保持時間（分） |
+| `archive.max-concurrent` | `10` | 同時に作成できる管理者アーカイブの上限 |
 | `guest-invite.request-limit-minute` | `300` | 招待ゲストの毎分リクエスト上限 |
 | `guest-invite.static-resource-request-limit-minute` | `1200` | 招待ゲストの毎分静的リソースリクエスト上限 |
 | `guest-invite.tts-request-limit-minute` | `30` | 招待ゲストの毎分 TTS リクエスト上限 |

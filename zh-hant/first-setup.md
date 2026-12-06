@@ -17,14 +17,14 @@
 3. 依實際網路填寫 HTTP 代理主機與連接埠（如本機代理 `127.0.0.1` 與 `7890`）；可直接連線至目標服務時，可關閉代理。
 4. 儲存後存取 `http://localhost:6999/pixiv-batch.html`，使用剛建立的管理員帳號登入。
 
-桌面與瀏覽器初始化介面固定使用自用模式（`solo`）。`setup.html` 僅允許本機迴路存取；遠端伺服器或容器請使用下方 CLI 初始化。後續修改一般設定請在桌面「設定」頁儲存，代理與各外掛網路路徑的適用範圍見[網路存取與第三方服務](/zh-hant/network-access)。
+`setup.html` 僅允許本機迴路存取；遠端伺服器或容器請使用下方 CLI 初始化。後續修改一般設定請在桌面「設定」頁儲存，代理與各外掛網路路徑的適用範圍見[網路存取與第三方服務](/zh-hant/network-access)。
 
 ## 命令列初始化（伺服器 / 無頭模式）
 
 進入完整解壓縮後的發行目錄，確認同一資料目錄沒有正在執行的執行個體。將下方 `APP.jar` 替換為實際主程式 JAR 名稱：
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --mode=solo
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup
 ```
 
 依提示輸入管理員使用者名稱、密碼和代理設定。帳號狀態寫入 `state/setup_config.json`，代理設定寫入 `config/config.yaml`。完成後啟動無頭服務：
@@ -36,17 +36,17 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 自動化腳本可一次傳入全部參數（請將密碼與代理替換為實際值；命令列參數會出現在 Shell 歷史紀錄和處理程序清單中）：
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
-不需要代理時使用 `--proxy-enabled=false`。CLI 仍支援 `--mode=solo` 或 `--mode=multi`；訪客唯讀分享優先使用[進階參考中的訪客邀請](/zh-hant/usage-guide#訪客邀請)。
+可省略模式參數，既有指令中的 `--mode=solo` 也可保留。 不需要代理時使用 `--proxy-enabled=false`。如要分享唯讀畫廊，請參閱[進階參考中的訪客邀請](/zh-hant/usage-guide#訪客邀請)。
 
 ## Docker 初始化
 
 依 [Docker 安裝說明](/zh-hant/installation#方式三：docker-部署)準備好映像檔與掛載目錄後，在 `docker-compose.yml` 所在目錄執行：
 
 ```bash
-docker compose run --rm app --setup --mode=solo
+docker compose run --rm app --setup
 docker compose up -d
 docker compose logs -f app
 ```

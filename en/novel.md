@@ -24,13 +24,13 @@ With the `novel` plugin enabled, you can save individual novels or entire series
 
 ### Novel series and EPUB compilations
 
-1. Select "Series mode" on the download page, paste a series URL and click "Parse and preview":
+1. Select **Series mode** on the download page and paste a series URL such as the one below.
 
    ```text
    https://www.pixiv.net/novel/series/123456
    ```
 
-2. Select "Queue all" or choose individual chapters to queue, then start downloading.
+2. To download the entire series, click **Queue all**. The server fetches its chapters using the series ID. For selected chapters, open the preview, choose the chapters and add them to the queue. Click **Start download**.
 
 | Format | Features |
 | --- | --- |

@@ -45,7 +45,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 自動化スクリプトで非対話形式の初期化が必要な場合は、引数を明示できます。パスワードとプロキシは実際の値に置き換えてください。コマンドラインのパスワードはシェル履歴やプロセス一覧に残るため、通常は対話形式を優先してください。
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
 プロキシが不要なら `--proxy-enabled=false` に変更します。Linux / macOS でバックグラウンド実行する例です。
@@ -83,7 +83,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 3. 初期化を実行し、その後で常駐コンテナーを起動します。
 
    ```bash
-   docker compose run --rm app --setup --mode=solo
+   docker compose run --rm app --setup
    docker compose up -d
    docker compose logs -f app
    ```
@@ -97,7 +97,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 コンテナー内の `127.0.0.1` はコンテナー自身を指します。`docker-compose.yml` は `host.docker.internal` をホストのゲートウェイに割り当てています。ホストのプロキシを使う場合は、`--setup` または `config/config.yaml` のプロキシホストを `host.docker.internal` に設定し、ホスト側のプロキシがコンテナーのネットワークからの接続を許可していることを確認してください。
 
 ```bash
-docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.internal --proxy-port=7890
+docker compose run --rm app --setup --proxy-host=host.docker.internal --proxy-port=7890
 ```
 
 マウントした `config/config.yaml` を変更した後は、`docker compose restart app` で反映します。`server.port` を変更する場合は、`docker-compose.yml` のポート割り当てとヘルスチェックのアドレスも変更してください。
@@ -106,8 +106,8 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 | --- | --- |
 | `./config/` | `config.yaml`、プラグインの業務設定、暗号化された認証情報 |
 | `./state/` | ログイン状態、`setup_config.json`、キューの再開情報、インスタンスロック、SQLite ネイティブライブラリの展開ディレクトリ |
-| `./data/` | SQLite データベース、コレクションのアイコン、サムネイルと TTS キャッシュ、補完処理の状態、参照音声 |
-| `./pixiv-download/` | ダウンロードしたイラスト、漫画、うごイラ、小説、一時アーカイブ `_archives` |
+| `./data/` | SQLite データベース、コレクションのアイコン、サムネイルと TTS キャッシュ、補完処理の状態、参照音声、管理者が書き出した ZIP (`archives/`) |
+| `./pixiv-download/` | ダウンロードしたイラスト、漫画、うごイラ、小説 |
 | `./log/` | 実行ログ |
 | 名前付きボリューム `plugins` | インストール済みプラグインと provenance |
 
@@ -130,4 +130,4 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 - `http://localhost:6999/pixiv-gallery.html`：作品ギャラリー。既定でインストールされる `gallery` が提供
 - `http://localhost:6999/monitor.html`：ダウンロード監視ページ
 
-既定でインストールされる公式プラグインには、`download-workbench`、`database-sqlite`、`gui-compose`（既定のデスクトップ画面）、`gui-swing`（予備のデスクトップ画面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog`、`multi-mode-decision-survey` などがあります。`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` などは、必要に応じてプラグインマーケットやオフライン完全パッケージから取得できます。選択中のプライマリデータベースプラグインが使えない場合は復旧モードに入り、ログイン、プラグイン管理、修復の入口だけを公開します。オプションのプラグインが無効または存在しない場合は、そのプラグインのページと機能だけが利用できなくなります。[プラグイン管理](/ja/plugin-management)と[ストレージとバックアップ](/ja/storage)を参照してください。
+既定でインストールされる公式プラグインには、`download-workbench`、`database-sqlite`、`gui-compose`（既定のデスクトップ画面）、`gui-swing`（予備のデスクトップ画面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog` などがあります。`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` などは、必要に応じてプラグインマーケットやオフライン完全パッケージから取得できます。選択中のプライマリデータベースプラグインが使えない場合は復旧モードに入り、ログイン、プラグイン管理、修復の入口だけを公開します。オプションのプラグインが無効または存在しない場合は、そのプラグインのページと機能だけが利用できなくなります。[プラグイン管理](/ja/plugin-management)と[ストレージとバックアップ](/ja/storage)を参照してください。

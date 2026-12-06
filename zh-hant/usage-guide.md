@@ -16,7 +16,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 | `--no-gui` | 不啟動桌面 GUI，適用於無頭伺服器或 Docker（首次啟動前必須先完成 `--setup`，否則以結束代碼 `78` 結束） |
 | `--intro` | 啟動時在瀏覽器開啟產品介紹頁 |
 | `--help`、`-h` | 印出命令列說明並結束 |
-| `--setup` | 首次初始化管理員帳號、執行模式與 HTTP 代理 |
+| `--setup` | 首次初始化管理員帳號與 HTTP 代理 |
 | `--change-password` | 驗證原密碼後修改管理員密碼 |
 | `--reset-password` | 忘記密碼時在本機強制重設管理員密碼 |
 | `--web-publications` | 離線查詢或還原頁面編輯器的已發布頁面狀態（詳見[頁面編輯器](/zh-hant/page-editor#表單驗證與資源授權)） |
@@ -48,7 +48,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 
 ## 自動收藏與動圖（Ugoira）處理
 
-- **自動收藏**：在下載頁勾選「自動收藏」後，後端在作品下載完成時，使用已儲存的 Cookie（需含 `PHPSESSID`）呼叫 Pixiv API 收藏作品；使用者腳本則使用瀏覽器目前的 Pixiv 登入狀態收藏，不向後端轉送 `document.cookie`。收藏會盡力執行（best-effort），收藏失敗不會使已完成的下載變為失敗。
+- **自動收藏**：下載頁和三個批次腳本會使用後端儲存的 Pixiv 憑證（需要 `PHPSESSID`）收藏下載完成的作品。Java 單件作品腳本使用瀏覽器目前的 Pixiv 登入狀態。收藏失敗時，已下載的檔案仍會保留。
 - **動圖（Ugoira）**：下載 ZIP 影格包並依影格順序解壓縮後，呼叫系統 `PATH` 或自動安裝的 `ffmpeg` 轉碼為所選格式（預設 WebP，可選 GIF、APNG、MP4 或保留原始 ZIP，詳見[設定參考](/zh-hant/configuration#圖片與-ugoira-儲存格式)），同時將首個影格儲存為 `_p0_thumb.jpg` 縮圖。
 
 ## 下載監控、疑似重複偵測與桌面工具
@@ -63,6 +63,6 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 
 ## 訪客邀請
 
-訪客邀請在 `solo` 與 `multi` 模式下皆可使用。管理員在畫廊右上角點擊「邀請訪客」，設定到期時間、允許的內容分級（SFW / R18 / R18G）及標籤 / 作者白名單後，即可複製 `http://host:port/invite?code=xxx`，分享給外部訪客唯讀瀏覽。所有邀請碼可在 `http://localhost:6999/pixiv-invite-manage.html` 集中查看、停用或刪除。
+管理員在畫廊右上角點擊「邀請訪客」，設定到期時間、允許的內容分級（SFW / R18 / R18G）及標籤 / 作者白名單後，即可複製 `http://host:port/invite?code=xxx`，分享給外部訪客唯讀瀏覽。所有邀請碼可在 `http://localhost:6999/pixiv-invite-manage.html` 集中查看、停用或刪除。
 
 開啟邀請連結僅顯示預填邀請碼的兌換頁，不會在 `GET` 請求中直接建立工作階段。訪客提交邀請碼並通過已發布的驗證元件後，宿主才會簽發獨立的訪客工作階段憑證（舊版直接使用原始邀請碼的 Cookie 無法登入，須重新兌換；登出即撤銷當次工作階段憑證，暫停、刪除或過期的邀請碼立即拒絕存取）。

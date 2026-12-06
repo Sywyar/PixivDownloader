@@ -58,6 +58,8 @@ Swing 与 Compose 设置页均提供「配置与环境迁移」，仅读取已�
 | `database.maximum-pool-size` | `28` | 主数据库连接池上限（最小 `8`） |
 | `ffmpeg.max-concurrent` | `2` | FFmpeg 转码与媒体探测共享并发数（范围 `1–8`，重启后端生效） |
 
+工作台的手动队列共用一套并发数与作品间隔，在下载页或批量脚本面板调整。后端会保存这两个值。
+
 固定安全上限（不可通过配置调高）：单张作品图片 / 封面 / 内嵌图上限 100 MiB，单次插画或小说下载任务累计上限 1 GiB；Ugoira ZIP 上限 100 MiB、最多 500 帧/条目、单条目解压 32 MiB、总解压 200 MiB、单帧 25,000,000 像素，单次转码最长 10 分钟、输出 100 MiB。服务同时校验 `Content-Length`、实际解码流与图片文件头白名单，超限中止并清理半文件。
 
 ### 主数据库与引擎切换
@@ -152,24 +154,14 @@ plugin-catalog.repositories:
 
 若希望浏览器访问 `pixiv.net`（如配合油猴脚本）也走后端配置的同一代理、但不想开启全局系统代理，可将系统或浏览器的「自动代理配置脚本（PAC）URL」设为 `http://localhost:6999/proxy.pac`（仅本机可访问，随代理配置热重载自动更新，仅对 Pixiv 相关域名走代理）。
 
-### 多人模式配额与访客限流
+### 访客邀请与管理员归档
 
-`multi-mode.*` 仅约束多人模式下未登录且无邀请码的**游客**；持邀请码的**访客**在 `solo` / `multi` 模式下均使用独立的 `guest-invite.*` 限流：
+邀请码允许访客只读浏览管理员指定的内容。管理员可从画廊导出作品 ZIP。
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `multi-mode.quota.enabled` | `true` | 游客配额开关 |
-| `multi-mode.quota.max-artworks` | `50` | 周期内最大作品配额 |
-| `multi-mode.quota.reset-period-hours` | `24` | 配额重置周期（小时） |
-| `multi-mode.quota.archive-expire-minutes` | `60` | 打包归档过期分钟数 |
-| `multi-mode.quota.limit-image` | `0` | 单作品超过多少张图折算多份配额（`0` 不折算） |
-| `multi-mode.quota.max-proxy-requests` | `200` | 代理请求配额 |
-| `multi-mode.quota.archive-max-concurrent` | `10` | 归档并发上限 |
-| `multi-mode.post-download-mode` | `pack-and-delete` | 可选 `pack-and-delete`、`never-delete`、`timed-delete` |
-| `multi-mode.delete-after-hours` | `72` | `timed-delete` 保留小时数 |
-| `multi-mode.limit-page` | `3` | 页数限制（`0` 不限制） |
-| `multi-mode.request-limit-minute` | `300` | 游客每分钟请求上限 |
-| `multi-mode.static-resource-request-limit-minute` | `1200` | 游客每分钟静态资源请求上限 |
+| `archive.expire-minutes` | `60` | 管理员导出 ZIP 的保留时间（分钟） |
+| `archive.max-concurrent` | `10` | 同时生成的管理员归档上限 |
 | `guest-invite.request-limit-minute` | `300` | 邀请访客每分钟请求上限 |
 | `guest-invite.static-resource-request-limit-minute` | `1200` | 邀请访客每分钟静态资源上限 |
 | `guest-invite.tts-request-limit-minute` | `30` | 邀请访客每分钟 TTS 请求上限 |

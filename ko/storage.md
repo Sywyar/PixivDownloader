@@ -7,13 +7,15 @@ PixivDownloader는 다운로드 작품, 호스트 실행 파일과 외부 플러
 | 분류 | 기본 경로 | 용도 |
 | --- | --- | --- |
 | 설정 | `config/` | 호스트 `config.yaml`, 플러그인 업무 설정과 암호화된 자격 증명 |
-| 상태 | `state/` | 초기화 상태, 로그인 세션, 대기열 체크포인트, GUI 안내 표시와 플러그인 상태 |
+| 상태 | `state/` | 초기화 상태, 로그인 세션, GUI 안내 표시 및 플러그인 상태 |
 | 데이터 | `data/` | SQLite 주 DB, 플러그인 전용 DB, 컬렉션 아이콘, 썸네일/TTS 캐시와 마이그레이션/복구 기록 |
 | 플러그인 | `plugins/` | 외부 플러그인 설치 패키지, provenance와 실행 시 전용 고정 작업 공간 |
 | 로그 | `log/` | GUI와 백엔드 실행 로그 |
 | 작품 | 저장 디렉터리 템플릿을 확장한 경로 | 일러스트와 소설의 최종 저장 디렉터리이며 모드별로 재정의 가능 |
 
 작품 메타데이터와 페이지별 미디어 기록은 선택한 데이터베이스에 모아 저장합니다. 새 다운로드는 작품 폴더에 `.meta.json`이나 `.media.properties`를 생성하지 않습니다. Ugoira의 원본 ZIP을 보존할 때는 프레임 타이밍을 담은 `.frames.properties`가 함께 제공됩니다. 설정, 데이터베이스, 플러그인 패키지, 상태나 캐시를 작품 다운로드 루트 폴더에 넣지 마세요.
+
+기본 데이터베이스에는 다운로드 대기열과 각 Packet의 설정, 작품별 처리 기록이 저장됩니다. 프로그램을 다시 시작하면 대기열이 일시 정지됩니다. 내용을 확인한 후 직접 시작하세요. 메모리에만 저장된 인증 정보를 사용한 Packet은 인증 정보를 다시 지정해야 할 수 있습니다.
 
 ## 실행 시 파일 상세
 
@@ -26,7 +28,7 @@ PixivDownloader는 다운로드 작품, 호스트 실행 파일과 외부 플러
 | `config/credentials/{pluginId}.properties` | 호스트가 암호화하여 관리하고 owner별로 주입하는 민감 자격 증명 봉투 |
 | `config/image_classifier.properties` | 지원이 종료된 이미지 분류 도구의 기존 설정 |
 | `config/web-publications.enrolled` | 페이지 편집기의 정식 게시 등록 파일. 캐시로 취급하여 삭제하면 안 됨 |
-| `state/setup_config.json` | 초기 관리자 계정, 실행 모드와 로그인 상태. 삭제하면 다시 초기화해야 함 |
+| `state/setup_config.json` | 관리자 계정 초기 설정 및 로그인 상태. 이 파일을 삭제하면 초기 설정을 다시 해야 합니다. |
 | `state/download-workbench/batch_state.json` | 다운로드 작업대 설정 및 저장한 입력값 |
 | `state/gui/`, `state/download_root_marker.txt` | GUI 안내 표시, 마지막으로 해석한 다운로드 루트 절대 경로 |
 | `state/{pluginId}/` | 플러그인이 `RuntimePathProvider`로 얻는 owner 상태 폴더 |
@@ -60,7 +62,7 @@ JVM 속성 `pixivdownload.plugins-dir`로 플러그인 루트 폴더를 지정�
 | `pixiv-download/novel-{artwork_id}/` | 개별 소설의 TXT / HTML / EPUB와 내장 이미지 |
 | `{root}/novel-series-{seriesId}/` | 소설 시리즈 표지와 합본 |
 | `{root}/douyin/{owner}/...` | Douyin 플러그인 기본 다운로드 폴더 또는 해당 플러그인에서 설정한 사용자 정의 폴더 |
-| `{root}/_archives/{token}.zip` | 일괄 내보내기와 다중 사용자 모드 할당량용 단기 압축 파일 |
+| `{root}/_archives/{token}.zip` | 관리자가 일괄 내보낼 때 생성되는 임시 ZIP 파일 |
 
 서드파티 다운로드 유형 플러그인도 작품을 `{root}/{pluginId}/` 또는 설정에서 지정한 작품 폴더에 저장해야 합니다. 도구 페이지의 '기존 데이터 및 메타데이터 가져오기'는 등록된 폴더의 이전 `<작품 ID>.meta.json` 스냅샷을 가져올 수 있으며, 스냅샷이 없어도 경로에 작품 ID가 포함되어 있으면 [로컬 작품 가져오기](/ko/local-import)로 파일 참조를 다시 등록하고 데이터 보완으로 메타데이터를 채울 수 있습니다.
 

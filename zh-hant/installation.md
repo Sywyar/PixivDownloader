@@ -45,7 +45,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 需要在自動化腳本中以非互動方式初始化時，可明確傳入參數（請將密碼和代理替換為實際值；命令列密碼會留在 Shell 歷史紀錄或處理程序清單中，日常操作優先使用互動模式）：
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
 不需要代理時改傳 `--proxy-enabled=false`。Linux / macOS 背景執行範例：
@@ -83,7 +83,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 3. 執行首次初始化，再啟動常駐容器：
 
    ```bash
-   docker compose run --rm app --setup --mode=solo
+   docker compose run --rm app --setup
    docker compose up -d
    docker compose logs -f app
    ```
@@ -97,7 +97,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 容器內的 `127.0.0.1` 指向容器本身。`docker-compose.yml` 已將 `host.docker.internal` 對應至宿主機閘道；使用宿主機代理時，在 `--setup` 或 `config/config.yaml` 中將代理主機設為 `host.docker.internal`（並確認宿主機代理允許來自容器網段的連線）：
 
 ```bash
-docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.internal --proxy-port=7890
+docker compose run --rm app --setup --proxy-host=host.docker.internal --proxy-port=7890
 ```
 
 修改掛載的 `config/config.yaml` 後，執行 `docker compose restart app` 生效；若修改 `server.port`，需同步調整 `docker-compose.yml` 的連接埠對應與健康檢查位址。
@@ -106,8 +106,8 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 | --- | --- |
 | `./config/` | `config.yaml`、外掛業務設定與加密憑證 |
 | `./state/` | 登入狀態、`setup_config.json`、佇列續傳狀態、執行個體鎖與 SQLite 原生程式庫解壓縮目錄 |
-| `./data/` | SQLite 資料庫、收藏夾圖示、縮圖與 TTS 快取、回填狀態、參考音 |
-| `./pixiv-download/` | 下載的插畫、漫畫、動圖、小說與暫存封存檔 `_archives` |
+| `./data/` | SQLite 資料庫、收藏夾圖示、縮圖與 TTS 快取、回填狀態、參考音、管理員匯出的 ZIP (`archives/`) |
+| `./pixiv-download/` | 下載的插畫、漫畫、動圖與小說 |
 | `./log/` | 執行日誌 |
 | 具名磁碟區 `plugins` | 已安裝外掛與 provenance |
 
@@ -130,4 +130,4 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 - `http://localhost:6999/pixiv-gallery.html`：作品畫廊（由預設安裝的 `gallery` 提供）
 - `http://localhost:6999/monitor.html`：下載監控頁
 
-預設安裝的官方外掛包括 `download-workbench`、`database-sqlite`、`gui-compose`（預設桌面介面）、`gui-swing`（備用桌面介面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog`、`multi-mode-decision-survey` 等；`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` 等可依需求從外掛市場或離線完整包取得。目前選定的主資料庫外掛無法使用時，會進入復原模式，僅開放登入、外掛管理與修復入口；選用外掛停用或缺少時，僅撤回其所屬頁面與能力，詳見[外掛管理](/zh-hant/plugin-management)與[儲存與備份](/zh-hant/storage)。
+預設安裝的官方外掛包括 `download-workbench`、`database-sqlite`、`gui-compose`（預設桌面介面）、`gui-swing`（備用桌面介面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog` 等；`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` 等可依需求從外掛市場或離線完整包取得。目前選定的主資料庫外掛無法使用時，會進入復原模式，僅開放登入、外掛管理與修復入口；選用外掛停用或缺少時，僅撤回其所屬頁面與能力，詳見[外掛管理](/zh-hant/plugin-management)與[儲存與備份](/zh-hant/storage)。

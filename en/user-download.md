@@ -7,8 +7,8 @@ Enter an artist profile link or numeric ID in User mode on the download page to 
 1. Open `http://localhost:6999/pixiv-batch.html` and switch to User mode.
 2. Paste an artist profile link or numeric user ID.
 3. Select the download scope: Illustrations + Manga + Animations, Novels or Requests. Novels require the `novel` plugin.
-4. Click Parse and preview, then configure additional filters as needed.
-5. Click Queue all, or select particular works to queue, then click Start download.
+4. Set any additional filters. To download the artist’s entire selected category, click **Queue all**. The server fetches the pages for you.
+5. For individual works, use **Parse and preview**, select the works you want and add them to the queue. Click **Start download**.
 6. After downloading, inspect successful, skipped and failed entries in the queue.
 
 The following formats are supported. `123456` is an example; replace it with the actual artist ID:

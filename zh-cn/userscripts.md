@@ -2,11 +2,11 @@
 
 通过 Tampermonkey 脚本可在 Pixiv 网页直接勾选、抓取作品或将任务发往本地后端。油猴脚本为可选项，不安装脚本也可在 `pixiv-batch.html` 完成批量下载。
 
-脚本目录与安装 API 由应用宿主提供，不依赖 `download-workbench`。宿主仅列出当前已启用插件声明的脚本；停用下载工作台会移除其下载辅助脚本，其他插件（如外部导入插件）声明的脚本仍可安装。单人模式连接后端需先登录本程序；`@updateURL` 指向后端时不保证 Tampermonkey 后台更新请求携带登录会话。
+脚本目录与安装 API 由应用宿主提供，不依赖 `download-workbench`。宿主仅列出当前已启用插件声明的脚本；停用下载工作台会移除其下载辅助脚本，其他插件（如外部导入插件）声明的脚本仍可安装。连接后端需先以管理员身份登录；`@updateURL` 指向后端时不保证 Tampermonkey 后台更新请求携带登录会话。
 
 ## 前提与脚本列表
 
-浏览器需安装 [Tampermonkey](https://www.tampermonkey.net/)。使用 Java 后端版脚本或工具箱时，后端必须运行且已在单人模式下登录；纯浏览器 `Local Download` 无需后端，但不会写入元数据或登记画廊。
+浏览器需安装 [Tampermonkey](https://www.tampermonkey.net/)。使用 Java 后端版脚本或工具箱时，后端必须运行且已以管理员身份登录；纯浏览器 `Local Download` 无需后端，但不会写入元数据或登记画廊。
 
 | 脚本名称 | 生效位置与用途 |
 | --- | --- |
@@ -17,6 +17,8 @@
 | 单作品下载器 (Java 后端版) | 在单作品页（`/artworks/<id>`）经后端下载，保留元数据与自动收藏 |
 | 单作品下载器 (Local Download) | 在单作品页由浏览器直接保存文件，无需 Java 后端，不入画廊数据库 |
 | 体验增强工具箱 (Toolbox) | 在 Pixiv 页面右侧提供已下载作品彩色边框标记、一键导入 Cookie 等功能 |
+
+Page Scrape、User Batch 和 URL Batch 每次提交都会在后端创建一个工作包。即使再次提交同一作品，也会得到新包。后端确认接收后可以关闭 Pixiv 页面；重新打开面板或下载工作台即可查看进度。并发数和作品间隔对整个后端队列生效，清空操作只停止并删除选中的包，已下载文件会保留。Java 单作品脚本直接下载当前作品，Local Download 则把文件保存在浏览器下载目录。 需要 Pixiv 登录态时，先在后端的 Cookie 库选好默认凭据。批量脚本向后端发送作品编号或画师编号。
 
 [导入外部下载](/zh-cn/pixiv-batch-downloader-import)脚本由 `pixiv-batch-downloader-import` 插件单独提供，不包含在 All-in-One 中；安装插件并重启后单独安装该脚本。
 
@@ -80,4 +82,4 @@
 
 - **Pixiv 页面没有出现脚本面板**：确认 Tampermonkey 扩展与对应脚本均已启用、当前 URL 匹配脚本 `@match` 规则（如 User Batch 仅在 `/users/` 页面生效），并刷新页面。Chrome 138+ 还需在扩展详情中开启「允许用户脚本」。
 - **下载页显示「未检测到」**：表示当前下载页未收到脚本的页内消息响应，不代表未安装。请核对脚本是否启用、站点权限及安装来源端口是否与当前下载页一致；需要更新时从当前后端重新安装并刷新下载页（若安装响应仍无 `@include`，需先更新提供该脚本的插件）。
-- **提示「后端未运行」或「连接失败」**：核对后端进程状态、单人模式登录态及脚本中的后端地址。一键导入 Cookie 失败时，按[第一次下载](/zh-cn/first-download#方式-c：油猴脚本「一键导入-cookie」)检查 Tampermonkey 的 HttpOnly Cookie 权限。
+- **提示「后端未运行」或「连接失败」**：核对后端进程状态、管理员登录状态及脚本中的后端地址。一键导入 Cookie 失败时，按[第一次下载](/zh-cn/first-download#方式-c：油猴脚本「一键导入-cookie」)检查 Tampermonkey 的 HttpOnly Cookie 权限。

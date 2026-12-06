@@ -7,13 +7,15 @@ PixivDownloader keeps downloaded works, host runtime files and external plugin p
 | Category | Default path | Purpose |
 | --- | --- | --- |
 | Configuration | `config/` | Host `config.yaml`, plugin business configuration and encrypted credentials |
-| State | `state/` | Initialization state, login sessions, queue checkpoints, GUI onboarding markers and plugin state |
+| State | `state/` | Initialization state, login sessions, GUI onboarding markers and plugin state |
 | Data | `data/` | SQLite main database, private plugin databases, collection icons, thumbnail / TTS caches and migration / recovery records |
 | Plugins | `plugins/` | External plugin packages, provenance and private frozen runtime workspaces |
 | Logs | `log/` | GUI and backend runtime logs |
 | Works | Expanded save directory template | Final artwork and novel directories; modes can override the default |
 
 Work metadata and per-page media records are stored centrally in the selected database. New downloads no longer create `.meta.json` or `.media.properties` in work directories. When an original Ugoira ZIP is retained, its `.frames.properties` frame timings are still included. Do not put configuration, databases, plugin packages, state or caches in the work download root.
+
+The main database stores the download queue, each Packet’s settings and its work history. After a restart, review the queue and start it when you are ready. Packets that used an in-memory credential may first need a replacement.
 
 ## Runtime file details
 
@@ -26,7 +28,7 @@ Work metadata and per-page media records are stored centrally in the selected da
 | `config/credentials/{pluginId}.properties` | Sensitive credential envelopes, encrypted and maintained by the host and injected per owner |
 | `config/image_classifier.properties` | Retained settings for the retired image classifier |
 | `config/web-publications.enrolled` | Page editor live-publication enrollment file; do not remove it as cache |
-| `state/setup_config.json` | First-time account initialization, operating mode and login state; deleting it requires initialization again |
+| `state/setup_config.json` | Administrator account setup and login state. Deleting this file requires first-time setup again. |
 | `state/download-workbench/batch_state.json` | Download workbench preferences and saved inputs |
 | `state/gui/`, `state/download_root_marker.txt` | GUI onboarding markers and the last resolved absolute download-root path |
 | `state/{pluginId}/` | Owner state directory obtained by a plugin through `RuntimePathProvider` |
@@ -60,7 +62,7 @@ Illustration and novel save paths are controlled by [work directory templates](/
 | `pixiv-download/novel-{artwork_id}/` | A single novel's TXT / HTML / EPUB and embedded images |
 | `{root}/novel-series-{seriesId}/` | Novel-series cover and compiled book |
 | `{root}/douyin/{owner}/...` | Douyin plugin's default download directory, or its configured custom directory |
-| `{root}/_archives/{token}.zip` | Short-lived archives for batch export and multi-mode quotas |
+| `{root}/_archives/{token}.zip` | Short-lived ZIP files for administrator exports |
 
 Third-party download-type plugins should likewise save works under `{root}/{pluginId}/` or the work directory specified in their settings. Legacy data and metadata import on the Tools page can import historical `<work ID>.meta.json` snapshots from registered directories; if no snapshot exists but paths contain artwork IDs, use [local artwork import](/en/local-import) to re-register file references and backfill metadata.
 

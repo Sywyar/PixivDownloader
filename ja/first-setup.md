@@ -17,14 +17,14 @@
 3. 実際のネットワークに合わせて HTTP プロキシのホストとポートを入力します。ローカルプロキシなら `127.0.0.1` と `7890` などです。対象サービスに直接接続できる場合は、プロキシを無効にできます。
 4. 保存後に `http://localhost:6999/pixiv-batch.html` を開き、作成した管理者アカウントでログインします。
 
-デスクトップとブラウザーの初期化画面は、シングルユーザーモード（`solo`）を使用します。`setup.html` はローカルのループバック接続からのみアクセスできます。リモートサーバーやコンテナーでは、以下の CLI 初期化を使ってください。その後の通常の設定変更はデスクトップの「設定」ページで保存します。プロキシと各プラグインの通信経路の適用範囲は、[ネットワークアクセスと外部サービス](/ja/network-access)を参照してください。
+`setup.html` はローカルのループバック接続からのみアクセスできます。リモートサーバーやコンテナーでは、以下の CLI 初期化を使ってください。その後の通常の設定変更はデスクトップの「設定」ページで保存します。プロキシと各プラグインの通信経路の適用範囲は、[ネットワークアクセスと外部サービス](/ja/network-access)を参照してください。
 
 ## コマンドラインで初期化する（サーバー / ヘッドレス環境）
 
 配布パッケージ全体を展開したディレクトリに移動し、同じデータディレクトリを使うインスタンスが動作していないことを確認します。以下の `APP.jar` は実際の本体 JAR 名に置き換えてください。
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --mode=solo
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup
 ```
 
 画面の案内に従って、管理者のユーザー名、パスワード、プロキシ設定を入力します。アカウントの状態は `state/setup_config.json`、プロキシ設定は `config/config.yaml` に保存されます。完了したらヘッドレスサービスを起動します。
@@ -36,17 +36,17 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 自動化スクリプトでは、すべての引数をまとめて指定できます。パスワードとプロキシは実際の値に置き換えてください。コマンドライン引数はシェルの履歴やプロセス一覧に表示されます。
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
-プロキシが不要な場合は `--proxy-enabled=false` を使います。CLI は `--mode=solo` と `--mode=multi` の両方に対応しています。ゲストへの読み取り専用の共有には、[詳細リファレンスのゲスト招待](/ja/usage-guide#ゲスト招待)を優先してください。
+モードの指定は省略できます。既存のコマンドでは `--mode=solo` を引き続き使えます。 プロキシが不要な場合は `--proxy-enabled=false` を指定します。閲覧専用で共有する方法は、[詳細リファレンスのゲスト招待](/ja/usage-guide#ゲスト招待)を参照してください。
 
 ## Docker で初期化する
 
 [Docker のインストール手順](/ja/installation#方法-3：docker-でデプロイする)に従ってイメージとマウントディレクトリを準備し、`docker-compose.yml` のあるディレクトリで実行します。
 
 ```bash
-docker compose run --rm app --setup --mode=solo
+docker compose run --rm app --setup
 docker compose up -d
 docker compose logs -f app
 ```

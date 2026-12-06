@@ -4,11 +4,25 @@ If you have a list of work links or IDs, paste them into Batch import individual
 
 ## Steps
 
-1. Open `http://localhost:6999/pixiv-batch.html` and switch to Batch import individual works.
+1. Open `http://localhost:6999/pixiv-batch-alt.html` and switch to Batch import individual works.
 2. Paste the URL or ID list into the text box, one entry per line, and click Fetch information.
 3. Check the recognized work types and count.
 4. Set Additional filters and Download settings as needed, add the works to the queue and click Start download.
 5. When downloading finishes, check the queue results. Completed works, existing-work skips, filter skips and failures are counted separately.
+
+## Working with download Packets
+
+In the new workbench and batch userscripts, works wait in a candidate Packet until you click **Start download**. Add individual works or selections from several pages to the same Packet. Filters, formats, credentials and destinations apply as selected. Sources or settings that require independent execution keep separate Packets within that submission. Queue all saves the source range for the server to discover.
+
+Automatic submission has separate settings for an idle queue and one with active downloads. With the corresponding setting off, new works stay in the candidate list. The preview marks works across all your pending Packets. **Retry failed downloads** retries eligible failures across Packets and reuses matching successful results.
+
+Choose **Clear all download packets** in the queue menu to remove submitted Packets on every page, including queued, paused and finished Packets. Candidate Packets and downloaded files stay in place. The workbench cancels queued and active packets before removing their records. It waits for downloads that are stopping.
+
+Maximum concurrency and the interval between works apply across the manual queue. The server uses new values when starting more work and lets active downloads continue. You can close the page while the server downloads. Reopen the workbench and use **Select a Packet** to check progress. After a server restart, the manual queue stays paused. Check the Packet status, then click **Start download**.
+
+A Packet remembers which entries you chose from the credential library and their order. If you submit a one-time cookie, the server uses an enabled library credential when it can verify that both belong to the same Pixiv account. Otherwise, the cookie stays in memory until the service stops. If a Packet needs credentials after a restart, select a valid cookie, choose **Use selected credentials** on that Packet and resume. Account-specific sources require the same Pixiv account.
+
+Pausing a packet lets downloads in progress finish and stops the server from starting more works. Cancelling interrupts active downloads and marks the remaining works as cancelled. A cancelled packet cannot resume. Retrying processes only failed works.
 
 ## Input format
 
@@ -55,10 +69,10 @@ Additional filters supports content rating (All / All ages / R18+ / R-18 / R-18G
 
 ## Download profiles and multiple Cookies
 
-- **Download profiles (administrator only, up to 64)**: save current download settings and additional filters as a profile and switch via the dropdown (profiles exclude Cookies, proxies, download destinations and queues). Switching applies immediately to queued and newly added works, while in-flight downloads continue with their original parameters.
+- **Download profiles (administrator only, up to 64)**: save current download settings and additional filters as a profile and switch via the dropdown (profiles exclude Cookies, proxies, download destinations and queues). After switching profiles, works added to a download packet use the current profile. Works already in a packet keep the settings they had when added.
 - **State isolation**: current page settings, the profile library and scheduled tasks are stored separately. Editing page parameters does not overwrite a profile unless you explicitly save it in the profile menu, and reloading the page restores only current page settings. Editing or deleting a profile does not alter saved scheduled tasks; applying a profile while editing a scheduled task updates only the draft until saved.
 - **Multiple Cookies (administrator only, up to 8)**: select active Cookies and move them up or down to set the preferred and fallback order. The server encrypts the credential store; the page reads only names and statuses (legacy single-Cookie entries are cleared only after storage and read-back verification succeed). Binding saved credentials to a scheduled task copies the candidates at that moment, so later library or page-selection changes require rebinding on the task. If all candidates become unavailable, the queue pauses automatically until you fix the credentials and resume manually.
-- **API default Cookie (administrator only)**: Set or clear the API default in a cookie's **⋯** menu. Adding the first cookie sets it as the default. On upgrade, solo mode adopts the saved first-choice cookie on startup. In multi mode, migration runs when an administrator opens the download page in the browser with the saved choice. Clearing the default keeps it unset. Requests that depend on a disabled API default fail.
+- **API default cookie (administrator only).** Use the cookie’s **⋯** menu to set or clear the API default. The first cookie you add becomes the default. Clearing it leaves the default unset. Requests that rely on a disabled default fail.
 
 ## Troubleshooting and related guides
 

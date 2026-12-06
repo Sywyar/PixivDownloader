@@ -120,7 +120,9 @@ public final class ExampleDownloadPf4jPlugin
 
 ### Web ルート、静的リソース、i18n、通知テンプレート、アンケートスロット
 
-すべての Controller パス、静的リソース、HTML ページは、同じプラグインの `routes()` で `AccessPolicy` を宣言する必要があります。`publicRoute`、`visitor`、`visitorAndInvitedGuest`、`invitedGuest`、`admin`、`local`、`gui` に対応し、未宣言の `path + method` は 404 を返します。
+SDK 2.x では、既存バイナリ用に旧ルート宣言を保持しています。ホストは `AccessPolicy.VISITOR` を `ADMIN` として、`VISITOR_AND_INVITED_GUEST` を `INVITED_GUEST` として扱います。ページからのリクエストで識別するのは管理者または招待ゲストです。既存のプラグインは引き続き `Audience.VISITOR` を参照できます。`ApplicationModeProvider.getMode()` は常に `"solo"` を返します。廃止予定の訪問者クォータとマルチユーザー設定サービスは制限や設定変更を適用しません。
+
+すべての Controller パス、静的リソース、HTML ページは、同じプラグインの `routes()` で `AccessPolicy` を宣言する必要があります。`publicRoute`、`invitedGuest`、`admin`、`local`、`gui` に対応し、未宣言の `path + method` は 404 を返します。
 
 ```java
 @Override
@@ -139,17 +141,33 @@ public List<WebRouteContribution> routes() {
 
 ダウンロード種類の関連機能は同じプラグインがまとめて提供します。
 
-1. **`DownloadTypeDescriptor` を宣言**：`PixivFeaturePlugin.downloadTypes()` で descriptor を返します。`contractVersion = DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION`、全体で一意の `type`、i18n キー、アイコン・色 token、同一オリジンの動作モジュール `moduleUrl`、対応する取得モード `single-import` / `user` / `series` / `search` / `quick`、`cancelSupported`、絞り込み・設定の許可リストを指定します。
-2. **フロントエンド動作モジュールを実装**：`moduleUrl` 内で `PixivBatch.queueTypes.registerModule(initializer)` を呼び、必須の `process(item, context)` と、宣言した `import`、`acquisition.*`、`filters`、`settings` を実装します。状態は `context.updateItem(patch)` で更新し、`DownloadTasks` を使う場合は `context.bindTask(taskId)` で実行 UUID に関連付けます。非同期コールバックが書き戻す前に `AbortSignal` / `isActive()` を確認し、`onCleanup()` でリソースを解放してください。
+1. **`DownloadTypeDescriptor` を宣言**：`PixivFeaturePlugin.downloadTypes()` で descriptor を返します。`contractVersion = DownloadTypeDescriptor.PACKET_CONTRACT_VERSION`、全体で一意の `type`、i18n キー、アイコン・色 token、同一オリジンの動作モジュール `moduleUrl`、対応する取得モード `single-import` / `user` / `series` / `search` / `quick`、`cancelSupported`、絞り込み・設定の許可リストを指定します。JavaScript が返す descriptor にも `contractVersion: 2` を指定します。ホストはバージョン 1 の型宣言を拒否します。JavaScript モジュールがバージョンを省略した場合やバージョン 1 を指定した場合、ワークベンチはその型を有効にしません。
+2. `moduleUrl` で `PixivBatch.queueTypes.registerModule(initializer)` を呼び出します。初期化関数は `{descriptor}` を返します。この記述子の `packetSource` に取得元の識別子を指定し、同期関数 `packetDefinition(items)` から選択した作品の定義を JSON オブジェクトとして返します。宣言した `import`、`acquisition.*`、`filters`、`settings` も実装します。非同期プレビューは有効化時のキャンセルシグナルを受け取り、`onCleanup()` でリスナーを解除します。
    作品カードはワークベンチが描画します。`acquisition.*` の `render`、`cardId`、`gridCardId`、`innerCardHtml` は省略できます。これらのフックを必須とする旧バージョンにも対応する場合は、実装を残してください。
 3. **バックエンドで信頼できる利用者識別を解決**：Controller に親コンテキストの `RequestOwnerIdentityResolver` を注入して、現在のリクエストの利用者を解決します。本文やパラメーターで自己申告された owner UUID を信頼してはいけません。ファイルが耐久的に保存され、記録がコミットされてから完了とします。
 4. **`QueueOperations` と実際の処理完了待ち（Quiesce / Drain）を実装**：`workKey` は不透明な文字列で、ホストが `POST /api/download/queue/{queueType}/cancel` の JSON 本文に入れて渡します。非同期・バックグラウンドタスクを持つキューは、`prepareQuiesce` をオーバーライドして新規受付を停止し、正の世代番号を持つ実際の `QueueDrain` を返す必要があります。処理中のタスクがゼロになってから drain を完了します。
-5. **UI スロットとスケジュール機能（任意）**：`uiSlots()` で `WebUiSlotContribution` を提供します（ホストの `PixivVue.mountUiSlot` を使い、Vue runtime は同梱しない）。`scheduledSourceDescriptors()` と子コンテキストの `ScheduledSourceExecutor` / `ScheduledWorkExecutor` Bean でスケジュール機能を提供します（ホストがスケジューリング、ロック、認証情報、ウォーターマークのコミットを担当）。次ページへ進む前や作品種別を切り替える前に現在のバッチ完了を待つ場合は `context.workSink().drain()` を呼び出し、完了後に `context.isPending(key)` でそのページに再試行待ちの作品が残っているか確認できます。
+5. `scheduledSourceDescriptors()` で取得元を宣言し、子コンテキストに `ScheduledSourceExecutor` と `ScheduledWorkExecutor` を登録します。取得元は型付きの作品キーを出力し、作品実行器はファイルとデータベースへの書き込みが確定してから結果を返します。ページ内の処理を待つには `context.workSink().drain()` を呼び、`context.isPending(key)` で再試行待ちを調べます。任意の UI スロットは `WebUiSlotContribution` で宣言し、ホストの `PixivVue.mountUiSlot` でマウントします。
+   `finishRun(context)` の `completedPacketWorks()` で、この実行器がパケット内で処理した作品の結果を読み取れます。過去の実行でダウンロードした作品と、結果属性付きで別のパケットから再利用した作品が含まれます。後続処理の結果コードは `reportPacketWorkResult(key, resultCode)` で保存します。ダウンロード済み・スキップ済みの件数は変わりません。定期スケジュールでは `completedPacketWorks()` は空のマップを返します。
+   利用者の対応が必要なローカル出力の競合では、作品実行器からカテゴリが `OUTPUT_CONFLICT` の `ScheduledExecutionException` を具体的な理由コードとともに送出できます。ホストはその作品を失敗として記録し、ほかの作品を処理します。手動ダウンロードパケットでは、競合を解消した後に再試行できます。定期スケジュールでは保留レコードを保持し、取得元の再処理ポリシーに従って後続の実行で再試行します。競合は再試行回数を消費しません。`reportPacketWorkResult` に無効なコードを渡すと、`schedule.work.invalid-result` の `ScheduledExecutionException` が送出されます。
 6. **統一送信入口 `POST /api/download/tasks` への接続（`DownloadSubmissionHandler`）**：プラグインの子コンテキストに `DownloadSubmissionHandler` Bean を登録します：
    - `workType()` で作品種別 ID を返し、OpenAPI に入力スキーマを出力する場合は `inputSchemaResource()` でプラグイン内 JSON Schema の絶対クラスパスを返します。
    - `submit` でオプションを検証し、正常復帰前にホストから渡された `DownloadAttempt` を `DownloadLifecycle.track` で登録します。
    - **エラーと理由コードの伝播**：ホストは SDK のデフォルトメソッド `submitAndReportFailure` を介してプラグインプロキシ越しに失敗理由を受け取ります（既存の実装は引き続き `submit` のみを実装可能）。上流のメタデータ照会で明確に 404 が返った場合は `new DownloadTaskException(DownloadTaskException.Code.WORK_NOT_FOUND)` をスローすると初回送信で `404 WORK_NOT_FOUND` が返ります（個別ページや添付ファイルのみが欠けている場合はそのリソースの失敗として扱う）。送信オプションが不正な場合は JSON Pointer と安定した理由コードを持つ `InputFieldException`（例：`/options/pages` と `out_of_range`。診断に入力原値や認証情報を含めないこと）をスローします。
    - **進捗の報告**：現在の工程の総数が既知かつ正の値である場合、その試行で登録したキューハンドルを使って `DownloadLifecycle.reportProgress(attempt, task, progress)` を呼び出します（`DownloadTaskProgress` の単位は `PAGES`、`IMAGES`、`BYTES` のいずれかで完了数と総数を同一単位にし、最終結果は終端イベントで確定します）。
+
+`plugin-templates/download-type-plugin` は Pixiv 以外の取得元の実装例です。2 作品を選択すると、フロントエンドは以下の定義を返します。取得元は `example-download.ids`、作品型は `example-download` として登録します。他のプラグインは独自のスキーマを使用できます。
+
+```json
+{"ids":["42","43"]}
+```
+
+ワークベンチは定義のスナップショットと取得元の現在の `activationToken` を送信します。一度に選択する作品型には同じ `packetSource` が必要です。ワークベンチは最初に選択した型の `packetDefinition` に一覧全体を渡します。この関数で選択されたすべての型を処理してください。サーバーが定義を検証し、作品の検出と実行を担当するため、ページを閉じても処理は続きます。認証情報は専用の経路で渡します。
+
+ダウンロード後の進捗を表示するには、`ScheduledWorkResult.liveStatusAvailable` を設定し、実際に受け付けた処理の ID を結果属性に保存します。任意の `packetResultProgress(row, signal)` は該当する処理を照会し、`{liveStatus, done}` を返します。該当する記録がなければ `null` を返します。`done`、ページの終了、Packet の切り替えでポーリングは止まります。状態は表示時に翻訳し、キャンセル通知でリクエストを終了してください。
+
+明示的に選んだ作品をまとめるには、取得元の定義スキーマのルートに `x-packet-items` を指定します。`array` は作品配列への JSON Pointer、`id` と `type` は各要素を基準とする JSON Pointer です。型が固定なら `type` の代わりに `workType` を使います。指定しない場合は取得元の定義全体を保持します。
+
+`"x-packet-items": {"array":"/items","id":"/id","type":"/type"}`
 
 ## プラグイン専用ギャラリーの追加
 

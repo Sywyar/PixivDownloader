@@ -45,7 +45,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 需要在自动化脚本中非交互初始化时，可显式传入参数（请将密码和代理替换为实际值；命令行密码会留在 Shell 历史或进程列表中，日常操作优先使用交互模式）：
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
 无需代理时改传 `--proxy-enabled=false`。Linux / macOS 后台运行示例：
@@ -83,7 +83,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 3. 执行首次初始化，再启动常驻容器：
 
    ```bash
-   docker compose run --rm app --setup --mode=solo
+   docker compose run --rm app --setup
    docker compose up -d
    docker compose logs -f app
    ```
@@ -97,7 +97,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 容器内的 `127.0.0.1` 指向容器自身。`docker-compose.yml` 已将 `host.docker.internal` 映射到宿主机网关；复用宿主机代理时，在 `--setup` 或 `config/config.yaml` 中将代理主机设为 `host.docker.internal`（并确认宿主机代理允许来自容器网段的连接）：
 
 ```bash
-docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.internal --proxy-port=7890
+docker compose run --rm app --setup --proxy-host=host.docker.internal --proxy-port=7890
 ```
 
 修改挂载的 `config/config.yaml` 后执行 `docker compose restart app` 生效；若修改 `server.port`，需同步调整 `docker-compose.yml` 的端口映射与健康检查地址。
@@ -106,8 +106,8 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 | --- | --- |
 | `./config/` | `config.yaml`、插件业务配置与加密凭据 |
 | `./state/` | 登录态、`setup_config.json`、队列断点、实例锁与 SQLite 原生库解压目录 |
-| `./data/` | SQLite 数据库、收藏夹图标、缩略图与 TTS 缓存、回填状态、参考音 |
-| `./pixiv-download/` | 下载的插画、漫画、动图、小说与临时归档 `_archives` |
+| `./data/` | SQLite 数据库、收藏夹图标、缩略图与 TTS 缓存、回填状态、参考音、管理员导出的 ZIP (`archives/`) |
+| `./pixiv-download/` | 下载的插画、漫画、动图和小说 |
 | `./log/` | 运行日志 |
 | 命名卷 `plugins` | 已安装插件与 provenance |
 
@@ -130,4 +130,4 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 - `http://localhost:6999/pixiv-gallery.html`：作品画廊（由默认安装的 `gallery` 提供）
 - `http://localhost:6999/monitor.html`：下载监控页
 
-默认安装的官方插件包括 `download-workbench`、`database-sqlite`、`gui-compose`（默认桌面界面）、`gui-swing`（后备桌面界面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog`、`multi-mode-decision-survey` 等；`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` 等可按需从插件市场或离线全量包获取。当前选定的主数据库插件不可用时会进入恢复模式，只开放登录、插件管理与修复入口；可选插件停用或缺失仅撤回其所属页面与能力，详见[插件管理](/zh-cn/plugin-management)与[存储与备份](/zh-cn/storage)。
+默认安装的官方插件包括 `download-workbench`、`database-sqlite`、`gui-compose`（默认桌面界面）、`gui-swing`（后备桌面界面）、`gallery`、`gallery-tools`、`novel`、`notification`、`push`、`mail`、`tts`、`ai`、`posthog` 等；`database-postgresql`、`pixiv-batch-downloader-import`、`page-editor`、`captcha`、`translation` 等可按需从插件市场或离线全量包获取。当前选定的主数据库插件不可用时会进入恢复模式，只开放登录、插件管理与修复入口；可选插件停用或缺失仅撤回其所属页面与能力，详见[插件管理](/zh-cn/plugin-management)与[存储与备份](/zh-cn/storage)。

@@ -10,7 +10,7 @@ The first administrator login starts an onboarding guide across pages. It introd
 
 ## 2. Save a Pixiv cookie if needed
 
-Public all-ages illustrations can be downloaded without a cookie. **R-18 / R-18G works, search downloads, Quick Fetch and works visible only after login require a cookie containing a valid `PHPSESSID`**; restricted works are skipped without one. Sign in to [Pixiv](https://www.pixiv.net/) in your browser, then obtain the cookie using one of these methods:
+Public all-ages illustrations can be downloaded without a cookie. **R-18 / R-18G works, Quick Fetch and works visible only after login require a cookie containing a valid `PHPSESSID`**; restricted works are skipped without one. Searches can return fewer results without a Pixiv login. Sign in to [Pixiv](https://www.pixiv.net/) in your browser, then obtain the cookie using one of these methods:
 
 ### Method A: browser developer tools (recommended; no extra extension permissions)
 
@@ -45,6 +45,8 @@ Public all-ages illustrations can be downloaded without a cookie. **R-18 / R-18G
 3. Click Fetch information and confirm the work's title and type in the preview.
 4. Add the work to the queue and click Start download.
 5. Check Download queue: waiting, downloading, completed, skipped because it already exists, and failed entries have separate status labels. Click a failed entry to see the specific reason.
+
+The server creates a Packet for the work. You can close your browser while it downloads and select the same Packet when you return to check the result.
 
 ## 4. Check local files and the gallery
 

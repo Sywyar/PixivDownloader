@@ -139,16 +139,22 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 
 ## 백그라운드 수동 배치
 
-프로세스당 동시에 하나의 수동 배치만 보관합니다(클라이언트 연결이 끊어져도 백그라운드에서 계속 실행되지만 프로세스 재시작 후에는 복원되지 않음. 새 배치를 만들기 전에 유휴 상태의 기존 배치를 먼저 삭제하세요):
+대기열에는 최대 256개의 Packet과 각 Packet의 제출 당시 정의 및 작품 기록이 저장됩니다. 페이지를 닫아도 서버는 처리를 계속합니다. 서비스를 다시 시작하면 대기열은 일시 정지 상태입니다. 메모리에만 저장된 인증 정보를 사용하던 미완료 Packet은 인증 정보를 다시 입력할 때까지 기다립니다.
 
 1. **수집원 조회**: `GET /api/schedule/sources`에서 현재 `sourceType`과 `activationToken`을 가져옵니다(정의 형식은 해당 플러그인이 해석하며 `explicit-list`, 작가 게시물, 커미션, 검색, 시리즈, 북마크, 팔로우 새 작품, 컬렉션 지원).
-2. **배치 생성**: `POST /api/download/batches`로 `name`, `sourceType`, `activationToken`, `definition`(JSON 객체, UTF-8 직렬화 후 최대 1 MiB, 전체 요청 최대 8 MiB) 및 선택적 `proxy`를 제출합니다. 제출 시 `403`이 반환되면 `programPermission`에서 확인된 누락 권한을 읽을 수 있으며, `202`를 받으면 `core:batches.read` 권한으로 `Location`을 조회합니다(백그라운드 실행 중 권한이 부족하면 배치 결과의 `programPermission`에도 권한 ID가 기록됨).
+2. **배치 생성**: `POST /api/download/batches`로 `name`, `sourceType`, `activationToken`, `definition`(JSON 객체, UTF-8 직렬화 후 최대 1 MiB, 전체 요청 최대 8 MiB) 및 선택적 `proxy`를 제출합니다. 제출 시 `403`이 반환되면 `programPermission`에서 확인된 누락 권한을 읽을 수 있으며, `202`를 받으면 `core:batches.read` 권한으로 `Location`을 조회합니다(백그라운드 실행 중 권한이 부족하면 배치 결과의 `programPermission`에도 권한 ID가 기록됨). 대기열이 일시 정지 상태라면 관리자 또는 `core:batches.queue` 권한이 있는 키가 대기열을 시작해야 대기 중인 작품을 실행합니다.
 3. **상태 및 항목 폴링**: `GET /api/download/batches/{id}`로 전체 상태를 조회하고(`state`로 단계 판별, `code`는 선택적 사유 코드로 `batch.work-failed`이면 `items` 확인, 작가 배치의 `schedule.pixiv.discovery-not-found`이면 작가 ID 확인), `GET /api/download/batches/{id}/items?offset=0&limit=100`으로 항목을 페이지별로 조회합니다(페이지당 최대 200개. 항목 식별자는 배치 UUID + `workType` + `id`이며 개별 다운로드 작업의 실행 UUID와 다름).
-4. **제어 및 재개**: `POST /api/download/batches/{id}/pause`, `/cancel`, `/resume`, `/retry`는 각각 일시 중지, 취소, 탐색 재개, 이미 발견된 실패 항목만 재시도합니다(중지 중 상태는 실제 실행이 종료된 뒤에야 종료 상태가 되며, 완료되었거나 필터로 건너뛴 작품은 재개 시 다시 실행하지 않음).
+4. **제어 및 재개**. `POST /api/download/batches/{id}/pause`는 진행 중인 작품이 끝나면 `PAUSED` 상태가 됩니다. `/cancel`은 진행 중인 작품을 중단하고 작업이 멈추면 종료 상태 `CANCELLED`가 됩니다. `/resume`은 대기 중인 작품을 재개하고 `/retry`는 실패한 작품만 재시도합니다. 취소된 패킷에 `/resume` 또는 `/retry`를 호출하면 HTTP 409가 반환됩니다.
+
+   작품은 `category`에 `completed`, `skipped`, `failed`, `cancelled`, `paused`, `active`, `pending`을 지정해 필터링할 수 있습니다. 내보낼 때는 `exportOrder=true`를 지정하고 `finishedLast=false`를 유지한 채 `category`를 생략합니다. 작품을 탐색하는 동안 위치가 고정되며, 숨겨진 위치도 `total`과 `offset`에 포함됩니다.
 5. **자격 증명 교체, 보류 항목 처리 및 삭제**:
    - 유휴 상태에서 `PUT /api/download/batches/{id}/credentials`(본문 `{"expectedRun": 1}`, 최대 16 KiB. 새 자격 증명은 요청 헤더로 전달하고 헤더 생략 시 삭제하며 재개 전 다시 검사)를 호출합니다.
    - `POST /api/download/batches/{id}/resolve`로 보류 항목을 처리합니다(본문에 `expectedRun`, `workType`, `workId`, `reasonCode`, `userAction`, `rememberForRun` 포함, 최대 16 KiB. 사유와 실행 회차가 현재 보류 기록과 일치해야 함). `DOWNLOAD_PATH_ACTION_REQUIRED`에는 `TRUNCATE`, `DEFAULT_NAME` 또는 `CANCEL`을 지정하세요. 다른 값을 보내면 400 응답의 `/userAction` 필드에 오류가 표시됩니다. 작품은 확인 대기 상태이므로 값을 고쳐 바로 다시 보낼 수 있습니다.
    - 유휴 상태에서 `DELETE /api/download/batches/{id}`로 배치 기록을 삭제합니다.
+
+`GET /api/download/batches?offset=0&limit=100`은 `paused`, `settings`, `offset`, `total`, `packets`를 반환합니다. 배치와 작품 목록은 모두 페이지당 1~200개를 조회할 수 있습니다. `GET /api/download/batches/events`에서 변경 이벤트를 구독하고 재연결할 때 `Last-Event-ID`를 보냅니다. `change`에는 `packetId`, `work`, `status`가 담깁니다. `packetId`가 null이면 공유 대기열이 바뀐 것입니다. 작품별 결과는 작품 목록에서 조회합니다. `reset`을 받으면 대기열과 현재 작품 페이지를 다시 조회합니다.
+
+`POST /api/download/batches/queue/start`와 `POST /api/download/batches/queue/pause`는 공유 대기열을 제어합니다. `PUT /api/download/batches/queue/settings`에서 `concurrency`(1~16)와 `intervalMs`(0~3600000)를 설정합니다. 개별 작품을 제어하려면 `{"workType":"illust","id":"42"}`와 같은 키를 `/api/download/batches/{id}/items/{action}`에 POST합니다. `pause`, `resume`, `retry`, `cancel`, `delete`를 지원하며 재개, 재시도, 삭제는 Packet이 유휴 상태일 때 가능합니다. Packet의 작품 실행 간격과 동시 실행 수는 공유 대기열의 `intervalMs`와 `concurrency`에서 설정합니다. 기존 정의의 `download.concurrent`와 `download.intervalMs`는 예약 실행에 적용됩니다. 이미지 다운로드 간격과 검색 페이지 간격은 수집원 정의에 둡니다.
 
 배치는 최대 5,000개 항목과 인코딩된 내용 예약 예산 64 MiB 중 먼저 도달하는 한도를 적용합니다. 필터는 콘텐츠 등급, AI, 태그, 일러스트 유형, 페이지 수, 소설 글자 수와 최소 북마크 수를 지원합니다(북마크 수 필터가 켜져 있을 때 북마크 수를 알 수 없는 작품은 통과하지 못함).
 
@@ -160,14 +166,16 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 
 - **일러스트·소설 혼합 목록(`explicit-list`) `definition` 예시**(작품 ID는 양의 정수 십진 문자열이어야 하며 같은 유형 안에서 중복될 수 없습니다. 예시 ID는 실제 작품으로 바꾸세요. `/definition/source/acquisitionMode`가 없으면 배치 생성 전에 400 반환):
 
+  Pixiv의 `explicit-list`에는 아래 정의를 사용합니다. `pages`는 원본 일러스트의 페이지 번호이며 0부터 시작합니다. 생략하면 전체 페이지를 받습니다. 각 항목은 작품 유형, ID, 수집원 디렉터리 설정을 유지합니다. 소설의 `mergeAfterSeriesId`는 합본을 만들 시리즈를 지정합니다. `download`의 `novelTranslateMerge`와 `novelTranslateMergeFormat`으로 번역본 합본 여부와 형식을 지정할 수 있으며, 생략하면 `novelMerge`와 `novelMergeFormat`을 따릅니다. `novelMergeDiscoveredSeries`와 `novelMerge`를 함께 켜면 이번 실행에서 실제로 다운로드한 소설의 시리즈마다 종료 시 한 번씩 합본을 만듭니다.
+
   ```json
   {
     "kind": "mixed",
     "source": {
       "acquisitionMode": "single-import",
       "works": [
-        {"kind": "illust", "id": "123"},
-        {"kind": "novel", "id": "456"}
+        {"kind": "illust", "id": "123", "pages": [0, 2]},
+        {"kind": "novel", "id": "456", "acquisitionMode": "user", "username": "reader"}
       ]
     },
     "filters": {
@@ -177,8 +185,6 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
       "tagsFuzzy": []
     },
     "download": {
-      "concurrent": 1,
-      "intervalMs": 1000,
       "bookmark": false
     }
   }
@@ -247,7 +253,7 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
   - **플러그인 수명 주기 및 보안 정책**: `core:plugins.*`의 해당 동작 권한 + 대상 플러그인의 `<plugin>:plugins.manage`가 필요합니다(역방향 소비자 플러그인이 있으면 해당 소비자 권한도 확인. `core:plugins.install`과 `plugin-market:install`은 서버 코드 실행을 허용하고 `core:hooks.publish`는 전역 작업 보호 정책을 변경하므로 신중히 부여).
   - **수집 자격 증명**: `core:credentials.read`는 자격 증명 이름과 상태만 반환하며 비밀 값은 반환하지 않습니다. `X-Acquisition-Credentials` 헤더로 저장된 공유 자격 증명을 참조하려면 업무 권한 외에 `core:credentials.use`가 필요합니다(해당 요청의 일회성 자격 증명을 직접 전달할 때는 `X-Acquisition-Credential` 사용).
   - **자격 증명 헤더 생략**: `x-acquisition-when-omitted`는 작업별로 선언됩니다. `default`이면 `core:credentials.use` 권한이 있는 키는 `defaultId`를 사용합니다. 기본값이나 권한이 없으면 익명으로 접근합니다. `none`은 API 기본값을 사용하지 않습니다. 익명 접근인지 작업의 자격 증명을 쓰는지는 작업 설명을 확인하세요. `required`는 헤더 둘 중 하나가 필요하다는 뜻입니다. 필드가 없으면 작업의 매개변수와 설명을 확인하세요. `X-Acquisition-Source`는 자격 증명의 출처를 표시합니다. 계정의 열람 및 표시 설정에 따라 작품이 숨겨질 수 있습니다. 기본값은 [Cookie 목록](/ko/batch-download) 또는 `PUT /api/acquisition/credentials`의 `defaultId`에서 설정할 수 있습니다.
-- **데이터 격리와 설치 전체 범위**: 다운로드 작업과 수동 배치는 키 신원별로 격리됩니다(각 키는 자신이 만든 작업과 배치만 조회·취소·관리할 수 있으며 관리자는 전체 조회 가능. 단 프로세스당 1개인 수동 배치 슬롯은 모든 키가 공유). 갤러리, 소설 라이브러리, 컬렉션, 번역, 받은 편지함, 아카이브, 페이지 편집, 설정, 로그, 업데이트, 유지보수, 데이터베이스 이전과 환경 아카이브는 공유 설치 전체에 직접 적용되며 키별 전용 사본이 아닙니다. 로컬 전용 유지보수·복구 API는 계속 로컬 루프백 출발지를 요구합니다.
+- **데이터 격리와 설치 전체 범위**: 다운로드 작업과 수동 배치는 키 신원별로 격리됩니다(각 키는 자신이 만든 작업과 배치만 조회·취소·관리할 수 있으며 관리자는 전체 조회 가능. `core:batches.queue` 권한을 가진 키는 공유 대기열을 제어할 수 있음). 갤러리, 소설 라이브러리, 컬렉션, 번역, 받은 편지함, 아카이브, 페이지 편집, 설정, 로그, 업데이트, 유지보수, 데이터베이스 이전과 환경 아카이브는 공유 설치 전체에 직접 적용되며 키별 전용 사본이 아닙니다. 로컬 전용 유지보수·복구 API는 계속 로컬 루프백 출발지를 요구합니다.
 - **프로그램 전용 진입점**: 초기 인증 설정, 키 관리, GUI token, CAPTCHA 상호작용, 브라우저 수집 티켓, 익명 할당량 및 페이지 조립은 전용 흐름을 유지하며 이전 브라우저 호환 라우트에는 프로그램 권한을 부여하지 않습니다. 프로그램에서는 `/api/download/tasks`(다운로드 및 진행 상황), `/api/tools/file-import`(기록 파일 가져오기), `/api/library/artworks/{id}`(작품 관리), `/api/page-editor`(페이지 편집) 및 `/api/admin/notifications/test` 또는 `/test-all`(받은 편지함 알림 테스트)을 사용하세요.
 
 | 권한 | 용도 | 메서드 및 경로 |
@@ -272,7 +278,9 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 | `core:batches.credentials` | 이 키의 배치 인증 정보 변경 | PUT `/api/download/batches/*/credentials` |
 | `core:batches.delete` | 이 키의 배치 기록 삭제 | DELETE `/api/download/batches/*` |
 | `core:batches.pause` | 이 키의 배치 일시 중지 | POST `/api/download/batches/*/pause` |
-| `core:batches.read` | 이 키의 배치 및 결과 조회 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches` |
+| `core:batches.read` | 이 키의 배치 및 결과 조회 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches`; GET `/api/download/batches/events` |
+| `core:batches.items` | 이 키의 Packet에 속한 작품 제어 | POST `/api/download/batches/*/items/*` |
+| `core:batches.queue` | 공유 Packet 대기열과 설정 관리 | POST `/api/download/batches/queue/start`, `/api/download/batches/queue/pause`; PUT `/api/download/batches/queue/settings` |
 | `core:batches.resolve` | 이 키의 배치에서 확인 대기 항목 처리 | POST `/api/download/batches/*/resolve` |
 | `core:batches.resume` | 이 키의 배치 재개 또는 재시도 | POST `/api/download/batches/*/resume`; POST `/api/download/batches/*/retry` |
 | `core:classifier.configure` | 이미지 분류 설정 변경 (지원 종료, HTTP 410) | PUT `/api/tools/classifier/settings` |
@@ -377,8 +385,8 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 | `download-workbench:pixiv.read` | Pixiv 온라인 데이터 조회 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 공유 다운로드 프리셋 읽기 | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 공유 다운로드 프리셋 수정 | PUT `/api/batch/profiles` |
-| `download-workbench:state.read` | 솔로 모드 작업대 상태 읽기 | GET `/api/batch/state` |
-| `download-workbench:state.write` | 솔로 모드 작업대 상태 수정 | POST `/api/batch/state` |
+| `download-workbench:state.read` | 작업대 환경설정 조회 | GET `/api/batch/state` |
+| `download-workbench:state.write` | 작업대 환경설정 저장 | POST `/api/batch/state` |
 | `gallery-tools:duplicates.read` | 중복 작품 및 검사 상태 보기 | GET `/api/duplicates/groups`; GET `/api/duplicates/scan/status` |
 | `gallery-tools:duplicates.scan` | 중복 작품 검사 | POST `/api/duplicates/rescan`; POST `/api/duplicates/scan` |
 | `gallery-tools:statistics.read` | 전체 라이브러리 통계 보기 | GET `/api/stats/dashboard` |

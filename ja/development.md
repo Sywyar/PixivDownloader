@@ -6,7 +6,9 @@
 
 ホスト、SDK、公式プラグインは JDK 25 を使用し、Java/Kotlin のコンパイル対象も 25 に統一します。サードパーティープラグインの開発にも JDK 25 が必要です。Temurin 25 で ProGuard ビルドを実行する場合は、JDK の完全なバージョンと一致する JMOD をダウンロードし、`jmods/` に配置してください。CI は `actions/setup-java` の `java-package: jdk+jmods` で両方を準備し、チェックサムと署名を検証します。
 
-フレームワークの基準は Spring Boot 4.1.2、Spring Framework 7、Jackson 3、SDK 2.0.0 です。プラグインを更新する前に [SDK の移行](/ja/plugin-development)を完了してください。SDK 1.x のバイナリはこのホストに直接読み込めません。
+フレームワークの基準は Spring Boot 4.1.2、Spring Framework 7、Jackson 3、SDK 2.1.0 です。プラグインを更新する前に [SDK の移行](/ja/plugin-development)を完了してください。SDK 1.x のバイナリはこのホストに直接読み込めません。
+
+ワークベンチを変更したら、Pixiv の明示的な作品リストと `plugin-templates/download-type-plugin` の両方をテストします。ページを閉じても取得元が処理を続けることを確認し、Packet UUID で再接続します。実装手順は[ダウンロード種類の追加](/ja/plugin-development)を参照してください。
 
 | ツール | 必要なバージョン | 用途 |
 | --- | --- | --- |

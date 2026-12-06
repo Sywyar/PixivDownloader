@@ -59,9 +59,9 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 检查防火墙是否放行代理端口，容器部署确认使用了 `host.docker.internal` 而非 `127.0.0.1`。
 4. 区分全局代理、计划任务独立代理、插件自有代理和浏览器直连请求，详见[网络访问与第三方服务](/zh-cn/network-access)。
 
-### 多人模式在反向代理后所有用户共享同一限流
+### 通过反向代理获取真实客户端地址
 
-未配置可信代理时，后端按 TCP 源 IP 限流。在 `config/config.yaml` 的 `server.trusted-proxy-cidrs` 中填入实际反代出口或容器网段（如 `172.18.0.0/16`），并让反代传递完整的 `Forwarded` 或 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`，详见[配置参考中的 HTTPS 与反向代理](/zh-cn/configuration#https-与反向代理)。
+若要让后端识别反向代理转发的客户端地址，在 `config/config.yaml` 的 `server.trusted-proxy-cidrs` 中填入实际反代出口或容器网段（如 `172.18.0.0/16`），并让反代传递完整的 `Forwarded` 或 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`，详见[配置参考中的 HTTPS 与反向代理](/zh-cn/configuration#https-与反向代理)。
 
 ### 局域网其他设备无法访问
 
@@ -87,11 +87,10 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 可在播放栏切换为「浏览器引擎」。
 4. 邀请访客受 `guest-invite.tts-request-limit-minute`（默认每分钟 30 次）限流，超限返回 429；管理员不受此限制。
 
-### 批量下载部分失败、文件名模板不生效或配额消耗快
+### 批量下载部分失败，或文件名模板不生效
 
 - **部分失败**：检查作品是否已被作者删除/设为私有、Cookie 是否过期；遇到上游限流时降低并发数并增大作品间隔。
 - **文件名模板**：变量须加花括号（如 `{artwork_id}`），且仅对修改后的新下载生效（支持变量见[文件名模板变量](/zh-cn/usage-guide#文件名模板变量)）。
-- **多人模式多图配额**：`multi-mode.quota.limit-image` 大于 `0` 时，超过该页数的多图作品会按比例折算多个配额。
 
 ## 桌面 GUI 与数据库
 
@@ -113,12 +112,12 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 
 - 确认 Tampermonkey 与脚本已启用、当前页面匹配 `@match`（如 User Batch 仅在 `/users/` 生效），并刷新页面。
 - **双面板**：All-in-One 与独立下载脚本不要同时启用，保留其一即可。
-- **连不上后端**：确认后端已启动、单人模式已登录；非 `localhost:6999` 部署时须同时修改脚本内的后端地址并更新 `@connect` 许可，详见[油猴脚本](/zh-cn/userscripts)。
+- **连不上后端**：确认后端已启动、已用管理员账号登录；非 `localhost:6999` 部署时须同时修改脚本内的后端地址并更新 `@connect` 许可，详见[油猴脚本](/zh-cn/userscripts)。
 
 ### 账号安全、身份隔离与 HTTPS
 
 - 本工具使用你提供的 Cookie 请求 Pixiv，请合理设置并发与间隔并遵守平台规则。
-- **身份区分**：`multi` 模式下未登录且无邀请码的用户为**游客**（按 UUID 与 `multi-mode.*` 隔离）；持邀请码的用户为**访客**（在 `solo` / `multi` 下均只读访问白名单内容，受 `guest-invite.*` 限流）。
+- 访客通过邀请码登录后，只能查看管理员允许的内容。`guest-invite.*` 限制访客请求；作品归档导出由管理员操作。
 - **启用 HTTPS**：在 `config/config.yaml` 中设置 `server.ssl.enabled: true`、`server.ssl.certificate` 与 `server.ssl.certificate-private-key`（详见[配置参考](/zh-cn/configuration#https-与反向代理)）。
 
 ## 提交问题反馈

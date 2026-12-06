@@ -16,7 +16,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 | `--no-gui` | 不启动桌面 GUI，适用于无头服务器或 Docker（首次启动前必须先完成 `--setup`，否则以退出码 `78` 退出） |
 | `--intro` | 启动时在浏览器打开产品介绍页 |
 | `--help`、`-h` | 打印命令行帮助并退出 |
-| `--setup` | 首次初始化管理员账号、运行模式与 HTTP 代理 |
+| `--setup` | 首次初始化管理员账号与 HTTP 代理 |
 | `--change-password` | 验证原密码后修改管理员密码 |
 | `--reset-password` | 忘记密码时在本机强制重置管理员密码 |
 | `--web-publications` | 离线查询或恢复页面编辑器的已发布页面状态（详见[页面编辑器](/zh-cn/page-editor#表单验证与资源授权)） |
@@ -48,7 +48,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 
 ## 自动收藏与动图（Ugoira）处理
 
-- **自动收藏**：在下载页勾选「自动收藏」后，后端在作品下载完成时使用已保存的 Cookie（需含 `PHPSESSID`）调用 Pixiv API 收藏作品；油猴脚本则使用浏览器当前 Pixiv 登录态收藏，不向后端转发 `document.cookie`。收藏为尽力执行（best-effort），收藏失败不会使已完成的下载变为失败。
+- **自动收藏**：下载页和三个批量脚本使用后端保存的 Pixiv 凭据（需要 `PHPSESSID`）收藏下载完成的作品。Java 单作品脚本使用当前浏览器的 Pixiv 登录状态。收藏失败时，已下载的文件仍然保留。
 - **动图（Ugoira）**：下载 ZIP 帧包并按帧序解压后，调用系统 `PATH` 或自动安装的 `ffmpeg` 转码为所选格式（默认 WebP，可选 GIF、APNG、MP4 或保留原始 ZIP，详见[配置参考](/zh-cn/configuration#图片与-ugoira-保存格式)），同时将首帧保存为 `_p0_thumb.jpg` 缩略图。
 
 ## 下载监控、疑似重复检测与桌面工具
@@ -63,6 +63,6 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 
 ## 访客邀请
 
-访客邀请在 `solo` 与 `multi` 模式下均可用。管理员在画廊右上角点击「邀请访客」，设置过期时间、允许的内容分级（SFW / R18 / R18G）及标签 / 作者白名单后，即可复制 `http://host:port/invite?code=xxx` 分享给外部访客只读浏览。所有邀请码可在 `http://localhost:6999/pixiv-invite-manage.html` 集中查看、禁用或删除。
+管理员在画廊右上角点击「邀请访客」，设置过期时间、允许的内容分级（SFW / R18 / R18G）及标签 / 作者白名单后，即可复制 `http://host:port/invite?code=xxx` 分享给外部访客只读浏览。所有邀请码可在 `http://localhost:6999/pixiv-invite-manage.html` 集中查看、禁用或删除。
 
 打开邀请链接仅展示预填邀请码的兑换页，不会在 `GET` 请求中直接建立会话。访客提交邀请码并通过已发布的验证组件后，宿主才会签发独立的访客会话凭据（旧版直接使用原始邀请码的 Cookie 无法登录，需重新兑换；退出登录即撤销当次会话凭据，暂停、删除或过期的邀请码立即拒绝访问）。

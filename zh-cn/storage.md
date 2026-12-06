@@ -7,13 +7,15 @@ PixivDownloader 将下载作品、宿主运行期文件与外置插件包分目�
 | 类别 | 默认路径 | 用途 |
 | --- | --- | --- |
 | 配置 | `config/` | 宿主 `config.yaml`、插件业务配置与加密凭据 |
-| 状态 | `state/` | 初始化状态、登录会话、队列断点、GUI 引导标记与插件状态 |
+| 状态 | `state/` | 初始化状态、登录会话、GUI 引导标记与插件状态 |
 | 数据 | `data/` | SQLite 主库、插件私库、收藏夹图标、缩略图/TTS 缓存与迁移/恢复记录 |
 | 插件 | `plugins/` | 外置插件安装包、provenance 与运行期私有冻结工作区 |
 | 日志 | `log/` | GUI 与后端运行日志 |
 | 作品 | 按保存目录模板展开 | 插画与小说的最终作品目录；可按模式覆盖 |
 
 作品元数据与逐页媒体记录集中保存在所选数据库中，新下载不再在作品目录生成 `.meta.json` 或 `.media.properties`（Ugoira 保留原始 ZIP 时仍附带 `.frames.properties` 帧时序）。请勿将配置、数据库、插件包、状态或缓存放入作品下载根目录。
+
+主数据库保存下载队列、各下载包（Packet）的设置和逐件处理记录。重启后队列暂停，核对后可手动启动。使用内存凭据的下载包可能需要先重新绑定凭据。
 
 ## 运行期文件明细
 
@@ -26,7 +28,7 @@ PixivDownloader 将下载作品、宿主运行期文件与外置插件包分目�
 | `config/credentials/{pluginId}.properties` | 宿主加密维护、按 owner 注入的敏感凭据信封 |
 | `config/image_classifier.properties` | 保留的旧版图片分类配置 |
 | `config/web-publications.enrolled` | 页面编辑器正式发布登记文件（不可当作缓存清理） |
-| `state/setup_config.json` | 首次初始化账号、运行模式与登录状态（删除会导致需要重新初始化） |
+| `state/setup_config.json` | 管理员账号初始化与登录状态。删除此文件后需要重新初始化。 |
 | `state/download-workbench/batch_state.json` | 下载工作台偏好和已保存的输入 |
 | `state/gui/`、`state/download_root_marker.txt` | GUI 引导标记、上次解析的下载根绝对路径 |
 | `state/{pluginId}/` | 插件通过 `RuntimePathProvider` 取得的 owner 状态目录 |
@@ -60,7 +62,7 @@ PixivDownloader 将下载作品、宿主运行期文件与外置插件包分目�
 | `pixiv-download/novel-{artwork_id}/` | 单篇小说的 TXT / HTML / EPUB 与内嵌图片 |
 | `{root}/novel-series-{seriesId}/` | 小说系列封面与合订本 |
 | `{root}/douyin/{owner}/...` | Douyin 插件默认下载目录（或该插件配置的自定义目录） |
-| `{root}/_archives/{token}.zip` | 批量导出与多人模式配额的短期压缩包 |
+| `{root}/_archives/{token}.zip` | 管理员批量导出的临时 ZIP 文件 |
 
 第三方下载类型插件同样应将作品保存在 `{root}/{pluginId}/` 或用户在插件设置中指定的作品目录。工具页「旧数据与元数据导入」可从已登记作品目录导入历史 `<作品 ID>.meta.json` 快照；若无快照但路径中包含作品 ID，可使用[本地作品导入](/zh-cn/local-import)重新登记文件引用并配合数据回填补齐元数据。
 

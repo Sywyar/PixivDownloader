@@ -59,9 +59,9 @@ Startup arguments are validated strictly. Misspelled switches (such as `--no-gui
 3. Check that the firewall allows the proxy port. For containers, confirm that you use `host.docker.internal` rather than `127.0.0.1`.
 4. Distinguish the global proxy, task-specific proxies, plugin-owned proxies and direct browser requests; see [Network access and third-party services](/en/network-access).
 
-### All users behind a reverse proxy share one rate limit in multi mode
+### How does the server identify clients behind a reverse proxy?
 
-Without trusted proxy configuration, the backend rate-limits by TCP source IP. Set `server.trusted-proxy-cidrs` in `config/config.yaml` to the actual reverse proxy egress or container subnet (such as `172.18.0.0/16`), and have the reverse proxy send complete `Forwarded` or `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host` headers. See [HTTPS and reverse proxies in Configuration reference](/en/configuration#https-and-reverse-proxies).
+To identify the client behind a reverse proxy, set `server.trusted-proxy-cidrs` in `config/config.yaml` to the actual reverse proxy egress or container subnet (such as `172.18.0.0/16`), and have the reverse proxy send complete `Forwarded` or `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host` headers. See [HTTPS and reverse proxies in Configuration reference](/en/configuration#https-and-reverse-proxies).
 
 ### Other devices on the LAN cannot connect
 
@@ -87,11 +87,10 @@ Confirm that the firewall allows `server.port` (default `6999`) and the service 
 3. You can switch to "Browser engine" in the playback bar.
 4. Invited guests are rate-limited by `guest-invite.tts-request-limit-minute` (default 30 requests per minute); exceeding it returns 429. Administrators are not subject to this limit.
 
-### Some batch downloads fail, filename templates do not apply, or quota is used quickly
+### Some batch downloads fail or filename templates do not apply
 
 - **Partial failure**: check whether the author deleted the work or made it private, and whether the cookie expired. For upstream rate limits, reduce concurrency and increase the interval between works.
 - **Filename templates**: enclose variables in braces (such as `{artwork_id}`). Changes apply only to new downloads afterward (see [Filename template variables](/en/usage-guide#filename-template-variables) for supported variables).
-- **Multi-page quota in multi mode**: when `multi-mode.quota.limit-image` is greater than `0`, works with more pages than that threshold consume a proportionally larger number of quota units.
 
 ## Desktop GUI and database
 
@@ -113,12 +112,12 @@ Confirm that the firewall allows `server.port` (default `6999`) and the service 
 
 - Confirm that Tampermonkey and the script are enabled, that the current page matches `@match` (for example, User Batch runs only on `/users/`), and refresh the page.
 - **Duplicate panels**: do not enable All-in-One and individual download scripts together; keep only one option enabled.
-- **Cannot connect to the backend**: confirm that the backend is running and that you are signed in for solo mode. For deployments other than `localhost:6999`, change both the backend address inside the script and its `@connect` permission; see [Userscripts](/en/userscripts).
+- **Cannot connect to the backend**: confirm that the backend is running and that you are signed in as an administrator. For deployments other than `localhost:6999`, change both the backend address inside the script and its `@connect` permission; see [Userscripts](/en/userscripts).
 
 ### Account security, identity isolation and HTTPS
 
 - This tool requests Pixiv using the cookie you provide. Set reasonable concurrency and intervals, and follow the platform's rules.
-- **Identity distinction**: users in `multi` mode who are not signed in and have no invitation code are **visitors** (isolated by UUID and `multi-mode.*`). Users with invitation codes are **invited guests** (read-only access to allowlisted content in both `solo` / `multi`, rate-limited by `guest-invite.*`).
+- Invited guests can read only the content the administrator shares with them. The `guest-invite.*` limits apply to those sessions. Exporting works as an archive requires an administrator account.
 - **Enable HTTPS**: set `server.ssl.enabled: true`, `server.ssl.certificate` and `server.ssl.certificate-private-key` in `config/config.yaml` (see [Configuration reference](/en/configuration#https-and-reverse-proxies)).
 
 ## Report an issue

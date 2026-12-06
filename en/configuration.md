@@ -58,6 +58,8 @@ After moving the Windows installation directory, run the installer, select the n
 | `database.maximum-pool-size` | `28` | Main database connection pool limit (minimum `8`) |
 | `ffmpeg.max-concurrent` | `2` | Shared concurrency for FFmpeg transcoding and media probing (range `1–8`; takes effect after a backend restart) |
 
+To change how many works the manual queue runs at once or the interval between works, use the download workbench or a batch script panel. Both update the same settings on the backend.
+
 Fixed safety limits (cannot be raised through configuration): 100 MiB per work image / cover / embedded image and 1 GiB total per illustration or novel download task. Ugoira ZIPs are limited to 100 MiB, 500 frames/entries, 32 MiB extracted per entry, 200 MiB total extracted data and 25,000,000 pixels per frame. A transcode is limited to 10 minutes and 100 MiB output. The service checks `Content-Length`, the actual decoded stream and an image-header allowlist; exceeding limits aborts the operation and removes partial files.
 
 ### Main database and engine switching
@@ -152,24 +154,14 @@ Repository `id` must be unique and cannot use the reserved values `official`, `c
 
 To have browser access to `pixiv.net` (for example, when using userscripts) use the same proxy configured in the backend without enabling a global system proxy, set the system or browser's "Automatic proxy configuration script (PAC) URL" to `http://localhost:6999/proxy.pac` (accessible only locally, automatically updated on proxy configuration hot reload, and proxies only Pixiv-related domains).
 
-### Multi-mode quotas and guest rate limits
+### Guest invitations and administrator archives
 
-`multi-mode.*` applies only to **visitors** in multi mode who are not signed in and have no invitation code. **Invited guests** use separate `guest-invite.*` limits in both `solo` / `multi` modes:
+An invitation grants read-only access to the content the administrator selects. Administrators can export works from the gallery as ZIP files.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `multi-mode.quota.enabled` | `true` | Visitor quota switch |
-| `multi-mode.quota.max-artworks` | `50` | Maximum work quota per period |
-| `multi-mode.quota.reset-period-hours` | `24` | Quota reset period in hours |
-| `multi-mode.quota.archive-expire-minutes` | `60` | Packaged archive expiry in minutes |
-| `multi-mode.quota.limit-image` | `0` | Image count above which one work consumes multiple quota units (`0` disables conversion) |
-| `multi-mode.quota.max-proxy-requests` | `200` | Proxy request quota |
-| `multi-mode.quota.archive-max-concurrent` | `10` | Archive concurrency limit |
-| `multi-mode.post-download-mode` | `pack-and-delete` | Options: `pack-and-delete`, `never-delete`, `timed-delete` |
-| `multi-mode.delete-after-hours` | `72` | Retention hours for `timed-delete` |
-| `multi-mode.limit-page` | `3` | Page limit (`0` means unlimited) |
-| `multi-mode.request-limit-minute` | `300` | Visitor requests per minute |
-| `multi-mode.static-resource-request-limit-minute` | `1200` | Visitor static resource requests per minute |
+| `archive.expire-minutes` | `60` | Minutes to retain an exported ZIP |
+| `archive.max-concurrent` | `10` | Maximum number of administrator archives being created at once |
 | `guest-invite.request-limit-minute` | `300` | Invited guest requests per minute |
 | `guest-invite.static-resource-request-limit-minute` | `1200` | Invited guest static resource requests per minute |
 | `guest-invite.tts-request-limit-minute` | `30` | Invited guest TTS requests per minute |

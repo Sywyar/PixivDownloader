@@ -2,7 +2,7 @@
 
 The official `pixiv-batch-downloader-import` plugin and its dedicated userscript register illustrations, manga, animations and novels downloaded by PixivBatchDownloader in the local gallery as **read-only references**. Source files are neither copied nor moved, and deleting a gallery record retains the original files. You can also batch-import existing PixivBatchDownloader history into the gallery.
 
-The browser and this app must run on the same machine, with the app in solo mode (`solo`). The script connects only to the local loopback service and does not need the browser's Allow access to file URLs permission.
+Run the browser and the app on the same machine. The script connects through the local loopback interface, so you can leave the browser’s **Allow access to file URLs** permission off.
 
 ## Enable automatic import
 
@@ -21,7 +21,7 @@ If no directory was configured in advance, the first complete work's absolute pa
 If a finished download does not appear in the gallery, open Automatic import status from the Tampermonkey menu on the Pixiv page:
 
 - `SOURCE_ROOT_REQUIRED`: confirm the suggested directory in the desktop dialog, or specify the download root in settings.
-- `SERVER_UNAVAILABLE`: check that the local backend is running, that you are signed in in solo mode, and that the port under Set local service address in the script menu is correct.
+- `SERVER_UNAVAILABLE` means the script could not reach the local service. Check that the backend is running, that you are signed in as the administrator in your browser and that the port in **Set local service address** is correct.
 
 When the backend is temporarily unavailable, pending records stay in Tampermonkey storage, up to 1,000 works, 5,000 files or 8 MiB. Opening a Pixiv page retries them automatically with backoff. Works with missing pages, unknown metadata, skipped downloads or path conflicts are not registered as complete works. Upstream events are based on [this pinned PixivBatchDownloader source version](https://github.com/xuejianxianzun/PixivBatchDownloader/tree/e3bbdfdd2fb452cc9073450b8aa1ad065f982b64); metadata for a batch must arrive before its successful-download events.
 
@@ -47,6 +47,8 @@ History import verifies only local records and source files (page counts are der
 3. Check the pending, existing and missing / conflicting counts (up to 100 details are shown; if the pending count is `0`, the check ends there), then click Start import to send records to the local service for file verification and registration.
 
 Keep the page open during import. 100% means processing is finished, not that every item succeeded. Cancelling, leaving the page or switching servers stops further processing; registered works remain. Temporary data is stored in `data/pixiv-batch-downloader-import/browser-history/` and cleaned up after normal completion or about 15 minutes of inactivity.
+
+This import reads a third-party downloader’s history from your browser. To download new works after leaving the Pixiv page, use [workbench Packets](/en/batch-download).
 
 ### Method 2: import exported JSON through desktop tools
 

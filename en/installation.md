@@ -45,7 +45,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 For noninteractive initialization in automation scripts, supply parameters explicitly. Replace the password and proxy with actual values; a command-line password remains in shell history or process listings, so prefer interactive mode for routine use:
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
 Use `--proxy-enabled=false` if no proxy is needed. Example of running in the background on Linux / macOS:
@@ -83,7 +83,7 @@ The repository's `Dockerfile` builds an image from a signed, complete Java distr
 3. Complete first-time initialization, then start the persistent container:
 
    ```bash
-   docker compose run --rm app --setup --mode=solo
+   docker compose run --rm app --setup
    docker compose up -d
    docker compose logs -f app
    ```
@@ -97,7 +97,7 @@ By default, the port binds only to `127.0.0.1:6999` on the host. Open `http://12
 Inside the container, `127.0.0.1` refers to the container itself. `docker-compose.yml` maps `host.docker.internal` to the host gateway. To reuse the host's proxy, set the proxy host to `host.docker.internal` in `--setup` or `config/config.yaml`, and make sure the host proxy accepts connections from the container subnet:
 
 ```bash
-docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.internal --proxy-port=7890
+docker compose run --rm app --setup --proxy-host=host.docker.internal --proxy-port=7890
 ```
 
 After editing the mounted `config/config.yaml`, run `docker compose restart app` to apply it. If you change `server.port`, update the port mapping and health-check address in `docker-compose.yml` too.
@@ -106,8 +106,8 @@ After editing the mounted `config/config.yaml`, run `docker compose restart app`
 | --- | --- |
 | `./config/` | `config.yaml`, plugin business configuration and encrypted credentials |
 | `./state/` | Login state, `setup_config.json`, queue checkpoints, instance locks and the SQLite native-library extraction directory |
-| `./data/` | SQLite databases, collection icons, thumbnail and TTS caches, backfill state and reference voices |
-| `./pixiv-download/` | Downloaded illustrations, manga, animations, novels and temporary `_archives` |
+| `./data/` | SQLite databases, collection icons, thumbnail and TTS caches, backfill state and reference voices, ZIP files exported by the administrator (`archives/`) |
+| `./pixiv-download/` | Downloaded illustrations, manga, animations and novels |
 | `./log/` | Runtime logs |
 | Named volume `plugins` | Installed plugins and provenance |
 
@@ -130,4 +130,4 @@ Common entries:
 - `http://localhost:6999/pixiv-gallery.html`: artwork gallery, provided by the default-installed `gallery`
 - `http://localhost:6999/monitor.html`: download monitoring page
 
-Default-installed official plugins include `download-workbench`, `database-sqlite`, `gui-compose` (default desktop interface), `gui-swing` (fallback desktop interface), `gallery`, `gallery-tools`, `novel`, `notification`, `push`, `mail`, `tts`, `ai`, `posthog` and `multi-mode-decision-survey`. Plugins such as `database-postgresql`, `pixiv-batch-downloader-import`, `page-editor`, `captcha` and `translation` are available on demand from the plugin market or full-offline package. If the selected main database plugin is unavailable, the app enters recovery mode and exposes only login, plugin management and repair entries. Disabling or removing an optional plugin withdraws only its pages and capabilities; see [plugin management](/en/plugin-management) and [storage and backup](/en/storage).
+Default-installed official plugins include `download-workbench`, `database-sqlite`, `gui-compose` (default desktop interface), `gui-swing` (fallback desktop interface), `gallery`, `gallery-tools`, `novel`, `notification`, `push`, `mail`, `tts`, `ai` and `posthog`. Plugins such as `database-postgresql`, `pixiv-batch-downloader-import`, `page-editor`, `captcha` and `translation` are available on demand from the plugin market or full-offline package. If the selected main database plugin is unavailable, the app enters recovery mode and exposes only login, plugin management and repair entries. Disabling or removing an optional plugin withdraws only its pages and capabilities; see [plugin management](/en/plugin-management) and [storage and backup](/en/storage).

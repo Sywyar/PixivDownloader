@@ -59,9 +59,9 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 방화벽이 프록시 포트를 허용하는지 확인합니다. 컨테이너에서는 `127.0.0.1` 대신 `host.docker.internal`을 사용했는지 확인합니다.
 4. 전역 프록시, 예약 작업의 개별 프록시, 플러그인 자체 프록시와 브라우저 직접 요청을 구분합니다. [네트워크 접근 및 외부 서비스](/ko/network-access)를 참고하세요.
 
-### 리버스 프록시 뒤의 다중 사용자 모드에서 모든 사용자가 같은 요청 제한을 공유함
+### 리버스 프록시 뒤에서 클라이언트 주소를 확인하려면
 
-신뢰할 수 있는 프록시를 설정하지 않으면 백엔드는 TCP 출발지 IP로 요청을 제한합니다. `config/config.yaml`의 `server.trusted-proxy-cidrs`에 실제 리버스 프록시 출구 주소나 컨테이너 네트워크 대역(예: `172.18.0.0/16`)을 입력하고 리버스 프록시가 전체 `Forwarded` 또는 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`를 전달하도록 하세요. [설정 참조의 HTTPS 및 리버스 프록시](/ko/configuration#https-및-리버스-프록시)를 참고하세요.
+리버스 프록시를 통해 클라이언트 주소를 확인하려면 `config/config.yaml`의 `server.trusted-proxy-cidrs`에 실제 리버스 프록시 출구 주소나 컨테이너 네트워크 대역(예: `172.18.0.0/16`)을 입력하고 리버스 프록시가 전체 `Forwarded` 또는 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`를 전달하도록 하세요. [설정 참조의 HTTPS 및 리버스 프록시](/ko/configuration#https-및-리버스-프록시)를 참고하세요.
 
 ### LAN의 다른 기기에서 접근할 수 없음
 
@@ -87,11 +87,10 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 재생 막대에서 '브라우저 엔진'으로 전환할 수 있습니다.
 4. 초대된 게스트에는 `guest-invite.tts-request-limit-minute`(기본 분당 30회) 제한이 적용되며 초과 시 429를 반환합니다. 관리자는 이 제한을 받지 않습니다.
 
-### 일괄 다운로드 일부 실패, 파일명 템플릿 미적용 또는 빠른 할당량 소진
+### 일괄 다운로드 일부가 실패하거나 파일명 템플릿이 적용되지 않을 때
 
 - **일부 실패**: 작가가 작품을 삭제하거나 비공개로 바꿨는지, Cookie가 만료되었는지 확인하세요. 외부 서비스의 요청 제한에 걸리면 동시 작업 수를 낮추고 작품 간격을 늘리세요.
 - **파일명 템플릿**: 변수에는 `{artwork_id}`처럼 중괄호가 필요하며 수정 이후의 새 다운로드에만 적용됩니다. 지원 변수는 [파일명 템플릿 변수](/ko/usage-guide#파일명-템플릿-변수)를 참고하세요.
-- **다중 사용자 모드의 여러 이미지 할당량**: `multi-mode.quota.limit-image`가 `0`보다 크면 이 페이지 수를 넘는 다중 이미지 작품은 비율에 따라 여러 할당량으로 환산됩니다.
 
 ## 데스크톱 GUI 및 데이터베이스
 
@@ -113,12 +112,12 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 
 - Tampermonkey와 스크립트가 활성화되어 있는지, 현재 페이지가 `@match`에 맞는지 확인하고 새로고침하세요. 예를 들어 User Batch는 `/users/`에만 적용됩니다.
 - **패널 두 개**: All-in-One과 개별 다운로드 스크립트를 동시에 활성화하지 말고 하나만 유지하세요.
-- **백엔드 연결 실패**: 백엔드가 시작되었고 개인용 모드로 로그인했는지 확인하세요. `localhost:6999`가 아닌 환경에서는 스크립트의 백엔드 주소를 변경하고 `@connect` 권한도 갱신해야 합니다. [사용자 스크립트](/ko/userscripts)를 참고하세요.
+- **백엔드 연결 실패**: 백엔드가 시작되었고 관리자로 로그인했는지 확인하세요. `localhost:6999`가 아닌 환경에서는 스크립트의 백엔드 주소를 변경하고 `@connect` 권한도 갱신해야 합니다. [사용자 스크립트](/ko/userscripts)를 참고하세요.
 
 ### 계정 보안, 신원 격리 및 HTTPS
 
 - 이 도구는 사용자가 제공한 Cookie로 Pixiv에 요청합니다. 동시 작업 수와 간격을 적절히 설정하고 플랫폼 규칙을 준수하세요.
-- **신원 구분**: `multi` 모드에서 로그인하지 않았고 초대 코드도 없는 사용자는 **익명 방문자**입니다. UUID와 `multi-mode.*`로 격리합니다. 초대 코드를 가진 사용자는 **게스트**이며 `solo` / `multi` 모두에서 허용 목록의 콘텐츠에 읽기 전용으로 접근하고 `guest-invite.*` 요청 제한을 받습니다.
+- 게스트는 초대 코드를 등록한 뒤 관리자가 허용한 콘텐츠만 열람할 수 있습니다. 해당 세션에는 `guest-invite.*` 요청 제한이 적용됩니다. 작품을 아카이브로 내보내려면 관리자 로그인이 필요합니다.
 - **HTTPS 활성화**: `config/config.yaml`에 `server.ssl.enabled: true`, `server.ssl.certificate`와 `server.ssl.certificate-private-key`를 설정하세요([설정 참조](/ko/configuration#https-및-리버스-프록시) 참고).
 
 ## 문제 보고

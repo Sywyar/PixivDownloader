@@ -6,7 +6,9 @@
 
 호스트, SDK와 공식 플러그인은 JDK 25를 사용하며 Java/Kotlin 컴파일 대상도 25로 통일합니다. 서드파티 플러그인 개발에도 JDK 25가 필요합니다. Temurin 25로 ProGuard 빌드를 실행하려면 JDK의 전체 버전과 일치하는 JMOD를 내려받아 `jmods/`에 배치해야 합니다. CI는 `actions/setup-java`의 `java-package: jdk+jmods`로 두 구성 요소를 준비하고 체크섬과 서명을 검증합니다.
 
-프레임워크 기준은 Spring Boot 4.1.2, Spring Framework 7, Jackson 3, SDK 2.0.0입니다. 플러그인을 업그레이드하기 전에 [SDK 이전](/ko/plugin-development)을 완료하세요. SDK 1.x 바이너리는 이 호스트에 직접 불러올 수 없습니다.
+프레임워크 기준은 Spring Boot 4.1.2, Spring Framework 7, Jackson 3, SDK 2.1.0입니다. 플러그인을 업그레이드하기 전에 [SDK 이전](/ko/plugin-development)을 완료하세요. SDK 1.x 바이너리는 이 호스트에 직접 불러올 수 없습니다.
+
+작업대를 수정할 때 Pixiv 명시적 작품 목록과 `plugin-templates/download-type-plugin`을 함께 테스트합니다. 페이지를 닫은 뒤에도 수집원이 실행되는지 확인하고 Packet UUID로 다시 연결합니다. 자세한 계약은 [다운로드 유형 개발 절차](/ko/plugin-development)를 참조하세요.
 
 | 도구 | 버전 요구 사항 | 용도 |
 | --- | --- | --- |

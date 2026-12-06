@@ -139,16 +139,22 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 
 ## 后台手动批次
 
-每个进程同一时间仅保留一个手动批次（客户端断开后仍在后台继续执行，但不跨进程重启恢复；新建批次前必须先删除已空闲的旧批次）：
+队列最多持久保存 256 个 Packet，以及各自提交时的定义和作品记录。关闭网页后服务端继续执行。服务重启后队列处于暂停状态。仅使用内存凭据的未完成 Packet 会等待补交凭据。
 
 1. **查询可用来源**：`GET /api/schedule/sources` 获取当前 `sourceType` 与 `activationToken`（来源定义由所属插件解释，支持单作品列表 `explicit-list`、作者投稿、约稿、搜索、系列、收藏、关注新作和珍藏集）。
-2. **创建批次**：`POST /api/download/batches` 提交 `name`、`sourceType`、`activationToken`、`definition`（JSON 对象，UTF-8 序列化上限 1 MiB，整请求上限 8 MiB）及可选 `proxy`。若提交时返回 `403`，可从响应体 `programPermission` 读取缺失权限 ID；返回 `202` 后持 `core:batches.read` 访问 `Location`（后台执行若缺权，批次结果同样在 `programPermission` 中标明）。
+2. **创建批次**：`POST /api/download/batches` 提交 `name`、`sourceType`、`activationToken`、`definition`（JSON 对象，UTF-8 序列化上限 1 MiB，整请求上限 8 MiB）及可选 `proxy`。若提交时返回 `403`，可从响应体 `programPermission` 读取缺失权限 ID；返回 `202` 后持 `core:batches.read` 访问 `Location`（后台执行若缺权，批次结果同样在 `programPermission` 中标明）。队列暂停时，管理员或具有 `core:batches.queue` 的密钥必须启动队列，已排队的作品才会开始执行。
 3. **轮询状态与条目**：`GET /api/download/batches/{id}` 查看整体状态（以 `state` 判断阶段；`code` 为可选原因码，如 `batch.work-failed` 可进一步查 `items`，作者批次 `schedule.pixiv.discovery-not-found` 需核对作者 ID），`GET /api/download/batches/{id}/items?offset=0&limit=100` 分页读取条目（单页最多 200 项；逐项标识为批次 UUID + `workType` + `id`，不同于单项下载的执行 UUID）。
-4. **控制与恢复**：`POST /api/download/batches/{id}/pause`、`/cancel`、`/resume`、`/retry` 分别暂停、取消、恢复扫描或仅重试已发现的失败项（停止中状态须等待在途执行实际退出后才进入终态；已完成和筛选跳过的作品在恢复时不会重复执行）。
+4. **控制与恢复**。`POST /api/download/batches/{id}/pause` 等已开始的作品结束后进入 `PAUSED`。`/cancel` 中断正在执行的作品，收尾后进入终态 `CANCELLED`。`/resume` 继续等待中的作品，`/retry` 只重试失败作品。已取消的包调用 `/resume` 或 `/retry` 会返回 HTTP 409。
+
+   按 `category` 筛选作品时，可选 `completed`、`skipped`、`failed`、`cancelled`、`paused`、`active`、`pending`。导出时设置 `exportOrder=true`，保留 `finishedLast=false` 并省略 `category`。发现作品期间位置保持稳定，隐藏的作品位置仍计入 `total` 和 `offset`。
 5. **替换凭据、处理待确认项与删除**：
    - 在批次空闲时调用 `PUT /api/download/batches/{id}/credentials`（正文 `{"expectedRun": 1}`，上限 16 KiB；通过请求头传入新凭据，省略请求头表示清除，恢复前会重新探活）。
    - 调用 `POST /api/download/batches/{id}/resolve` 处理待确认项（正文含 `expectedRun`、`workType`、`workId`、`reasonCode`、`userAction`、`rememberForRun`，上限 16 KiB；原因与轮次须匹配当前记录）。 遇到 `DOWNLOAD_PATH_ACTION_REQUIRED` 时可选 `TRUNCATE`、`DEFAULT_NAME` 或 `CANCEL`。其他值返回 400，字段为 `/userAction`。作品仍待确认，可直接改正后重试。
    - 空闲时调用 `DELETE /api/download/batches/{id}` 删除批次记录。
+
+`GET /api/download/batches?offset=0&limit=100` 返回 `paused`、`settings`、`offset`、`total` 和 `packets`。批次与作品列表每页均可读取 1–200 项。通过 `GET /api/download/batches/events` 订阅变化，重连时传 `Last-Event-ID`。`change` 包含 `packetId`、`work` 和 `status`，其中 `packetId` 为空表示共享队列变化。需要作品结果时读取作品页。收到 `reset` 后重新读取队列及当前作品页。
+
+`POST /api/download/batches/queue/start` 和 `POST /api/download/batches/queue/pause` 控制共享队列。`PUT /api/download/batches/queue/settings` 接收 `concurrency`（1–16）和 `intervalMs`（0–3600000）。对单件作品操作时，将 `{"workType":"illust","id":"42"}` 这样的作品标识 POST 到 `/api/download/batches/{id}/items/{action}`。可选 `pause`、`resume`、`retry`、`cancel`、`delete`，其中恢复、重试和删除要求 Packet 空闲。 Packet 通过共享队列的 `concurrency` 与 `intervalMs` 控制作品执行。旧定义中的 `download.concurrent`、`download.intervalMs` 用于计划执行。图像间隔、搜索翻页间隔仍属于来源定义。
 
 单批次最多接纳 5,000 项作品，并受 64 MiB 编码内容预留预算约束（先达到者生效）。筛选支持内容分级、AI、标签、插画类型、页数、小说字数和最低收藏数（启用收藏数筛选时，未知收藏数不予通过）。
 
@@ -160,14 +166,16 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 
 - **混合作品列表（`explicit-list`）`definition` 示例**（作品 ID 须为正整数十进制字符串，同类型不可重复；请将演示 ID 替换为实际作品，缺少 `/definition/source/acquisitionMode` 会在创建前返回 400）：
 
+  Pixiv 的 `explicit-list` 使用以下定义。`pages` 按原插画页序从 0 编号，省略即下载全部页。每项保留作品类型、ID 与来源目录上下文。小说可以用 `mergeAfterSeriesId` 指定需要合订的匹配系列。`download` 中的 `novelTranslateMerge` 和 `novelTranslateMergeFormat` 分别控制译文合订与格式，省略时沿用 `novelMerge` 和 `novelMergeFormat`。 同时启用 `novelMergeDiscoveredSeries` 与 `novelMerge`，会在本轮结束时按实际下载的小说系列逐个合订，每个系列一次。
+
   ```json
   {
     "kind": "mixed",
     "source": {
       "acquisitionMode": "single-import",
       "works": [
-        {"kind": "illust", "id": "123"},
-        {"kind": "novel", "id": "456"}
+        {"kind": "illust", "id": "123", "pages": [0, 2]},
+        {"kind": "novel", "id": "456", "acquisitionMode": "user", "username": "reader"}
       ]
     },
     "filters": {
@@ -177,8 +185,6 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
       "tagsFuzzy": []
     },
     "download": {
-      "concurrent": 1,
-      "intervalMs": 1000,
       "bookmark": false
     }
   }
@@ -247,7 +253,7 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
   - **插件生命周期与安全策略**：需 `core:plugins.*` 对应动作权限 + 目标插件的 `<plugin>:plugins.manage`（有反向依赖消费者时还须具备消费者权限；`core:plugins.install` 与 `plugin-market:install` 允许在服务器执行代码，`core:hooks.publish` 允许修改全局操作保护策略，请谨慎授权）。
   - **采集凭据**：`core:credentials.read` 仅返回凭据名称与状态、不返回秘密；请求头通过 `X-Acquisition-Credentials` 引用已保存共享凭据时，除业务权限外还需 `core:credentials.use`（单次直接传入凭据仍用 `X-Acquisition-Credential`）。
   - **省略凭据头**：接口目录按操作声明 `x-acquisition-when-omitted`。`default` 表示持有 `core:credentials.use` 的密钥使用 `defaultId`，无默认或无该权限时匿名访问。`none` 表示此操作跳过 API 默认，具体使用匿名还是任务凭据请查看操作说明。`required` 表示必须提供一个凭据头。字段缺失时查看该操作的参数和说明。`X-Acquisition-Source` 记录凭据来源，账号的浏览与显示设置仍可能隐藏作品。可在下载页的 [Cookie 列表](/zh-cn/batch-download)设置默认，也可通过 `PUT /api/acquisition/credentials` 的 `defaultId` 设置。
-- **数据隔离与安装级作用域**：下载任务与手动批次按密钥身份隔离（每把密钥只能查询、取消和管理自己创建的任务与批次，管理员仍可查看全局；多把密钥仍共享单进程唯一手动批次槽位）。画廊、小说库、收藏夹、翻译、站内信、归档、页面编辑、设置、日志、更新、维护、数据库迁移与环境归档均直接作用于共享安装实例，不为每把密钥维护私有副本；本机专属维护与恢复接口仍强制校验本机回环来源。
+- **数据隔离与安装级作用域**：下载任务与手动批次按密钥身份隔离（每把密钥只能查询、取消和管理自己创建的任务与批次，管理员仍可查看全局；持有 `core:batches.queue` 的密钥可控制共享队列）。画廊、小说库、收藏夹、翻译、站内信、归档、页面编辑、设置、日志、更新、维护、数据库迁移与环境归档均直接作用于共享安装实例，不为每把密钥维护私有副本；本机专属维护与恢复接口仍强制校验本机回环来源。
 - **程序专用入口**：身份建立、密钥管理、GUI token、验证码交互、浏览器采集票据、匿名配额与页面装配保留专用流程，旧浏览器兼容路由不开放程序权限。程序调用请使用 `/api/download/tasks`（下载与进度）、`/api/tools/file-import`（记录文件导入）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（页面编辑）以及 `/api/admin/notifications/test`、`/test-all`（站内信测试）。
 
 | 权限 | 用途 | 方法与路径 |
@@ -272,7 +278,9 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 | `core:batches.credentials` | 替换本密钥的批次凭据 | PUT `/api/download/batches/*/credentials` |
 | `core:batches.delete` | 删除本密钥的批次记录 | DELETE `/api/download/batches/*` |
 | `core:batches.pause` | 暂停本密钥的批次 | POST `/api/download/batches/*/pause` |
-| `core:batches.read` | 查看本密钥的批次与结果 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches` |
+| `core:batches.read` | 查看本密钥的批次与结果 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches`; GET `/api/download/batches/events` |
+| `core:batches.items` | 操作本密钥 Packet 中的单件作品 | POST `/api/download/batches/*/items/*` |
+| `core:batches.queue` | 控制共享 Packet 队列及其设置 | POST `/api/download/batches/queue/start`, `/api/download/batches/queue/pause`; PUT `/api/download/batches/queue/settings` |
 | `core:batches.resolve` | 处理本密钥批次的待确认项 | POST `/api/download/batches/*/resolve` |
 | `core:batches.resume` | 恢复或重试本密钥的批次 | POST `/api/download/batches/*/resume`; POST `/api/download/batches/*/retry` |
 | `core:classifier.configure` | 修改图片分类设置 (已退役, HTTP 410) | PUT `/api/tools/classifier/settings` |
@@ -377,8 +385,8 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 | `download-workbench:pixiv.read` | 查询 Pixiv 在线数据 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 读取共享下载预设 | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 修改共享下载预设 | PUT `/api/batch/profiles` |
-| `download-workbench:state.read` | 读取单人模式的工作台状态 | GET `/api/batch/state` |
-| `download-workbench:state.write` | 修改单人模式的工作台状态 | POST `/api/batch/state` |
+| `download-workbench:state.read` | 读取工作台偏好设置 | GET `/api/batch/state` |
+| `download-workbench:state.write` | 保存工作台偏好设置 | POST `/api/batch/state` |
 | `gallery-tools:duplicates.read` | 查看重复作品与扫描状态 | GET `/api/duplicates/groups`; GET `/api/duplicates/scan/status` |
 | `gallery-tools:duplicates.scan` | 扫描重复作品 | POST `/api/duplicates/rescan`; POST `/api/duplicates/scan` |
 | `gallery-tools:statistics.read` | 查看全库统计 | GET `/api/stats/dashboard` |

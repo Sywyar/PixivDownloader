@@ -16,7 +16,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 | `--no-gui` | Start without the desktop GUI, for headless servers or Docker (complete `--setup` before the first start; otherwise the application exits with code `78`) |
 | `--intro` | Open the product introduction page in a browser at startup |
 | `--help`, `-h` | Print command-line help and exit |
-| `--setup` | Initialize the administrator account, operating mode and HTTP proxy |
+| `--setup` | Initialize the administrator account and HTTP proxy |
 | `--change-password` | Change the administrator password after verifying the old password |
 | `--reset-password` | Force a local administrator password reset when the password is forgotten |
 | `--web-publications` | Query or recover the page editor's published page state offline (see [Page editor](/en/page-editor#form-verification-and-resource-authorization)) |
@@ -48,7 +48,7 @@ The following variables are available under "Download settings → Filename temp
 
 ## Automatic bookmarking and Ugoira processing
 
-- **Automatic bookmarking**: when "Auto bookmark" is selected on the download page, the backend uses the saved cookie (which must contain `PHPSESSID`) to call the Pixiv API and bookmark a work after its download finishes. The userscript instead uses the browser's current Pixiv session and does not forward `document.cookie` to the backend. Bookmarking is best-effort: a failed bookmark does not turn a completed download into a failure.
+- **Automatic bookmarking** uses the Pixiv credentials saved on the backend (including `PHPSESSID`) for the download page and the three batch scripts. The Java single-work script uses the current browser session. A failed bookmark leaves the downloaded files in place.
 - **Ugoira**: after downloading the ZIP of frames and extracting them in frame order, the application uses `ffmpeg` from the system `PATH` or its automatic installation to convert them to the selected format (WebP by default; GIF, APNG, MP4 or the original ZIP are also available; see [Configuration reference](/en/configuration#image-and-ugoira-output-formats)). It also saves the first frame as the `_p0_thumb.jpg` thumbnail.
 
 ## Download monitor, duplicate detection and desktop tools
@@ -63,6 +63,6 @@ The following variables are available under "Download settings → Filename temp
 
 ## Guest invitations
 
-Guest invitations are available in both `solo` and `multi` modes. In the gallery's upper-right corner, an administrator can click "Invite Guests", set an expiry time, allowed content ratings (SFW / R18 / R18G) and tag / author allowlists, then copy `http://host:port/invite?code=xxx` to share read-only access with external guests. All invitation codes can be viewed, disabled or deleted centrally at `http://localhost:6999/pixiv-invite-manage.html`.
+In the gallery's upper-right corner, an administrator can click "Invite Guests", set an expiry time, allowed content ratings (SFW / R18 / R18G) and tag / author allowlists, then copy `http://host:port/invite?code=xxx` to share read-only access with external guests. All invitation codes can be viewed, disabled or deleted centrally at `http://localhost:6999/pixiv-invite-manage.html`.
 
 Opening an invitation link only displays a prefilled redemption page and does not create a session on `GET`. After the guest submits the code and completes any published verification components, the host issues a distinct guest session credential (legacy raw-code cookies cannot sign in and must be redeemed again; signing out revokes the current credential, and paused, deleted or expired codes immediately deny access).

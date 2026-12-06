@@ -6,7 +6,9 @@ This page covers environment setup, module boundaries, builds and tests, develop
 
 The host, SDK and official plugins use JDK 25, with Java and Kotlin compilation targeting 25. Third-party plugin development also requires JDK 25. For ProGuard builds with Temurin 25, download the JMOD archive matching the full JDK version and place its contents in `jmods/`. CI prepares both with `actions/setup-java` and `java-package: jdk+jmods`, retaining checksum and signature verification.
 
-The framework baseline is Spring Boot 4.1.2, Spring Framework 7, Jackson 3 and SDK 2.0.0. Complete the [SDK migration](/en/plugin-development) before upgrading plugins; SDK 1.x binaries cannot load directly into this host.
+The framework baseline is Spring Boot 4.1.2, Spring Framework 7, Jackson 3 and SDK 2.1.0. Complete the [SDK migration](/en/plugin-development) before upgrading plugins; SDK 1.x binaries cannot load directly into this host.
+
+For download-workbench changes, test both a Pixiv explicit selection and `plugin-templates/download-type-plugin`. Exercise the source after closing the page and reconnect with the Packet UUID. The [download type workflow](/en/plugin-development) describes the frontend and server contracts.
 
 | Tool | Version requirement | Purpose |
 | --- | --- | --- |

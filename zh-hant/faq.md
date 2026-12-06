@@ -59,9 +59,9 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 檢查防火牆是否放行代理連接埠，容器部署確認使用了 `host.docker.internal` 而非 `127.0.0.1`。
 4. 區分全域代理、排程工作獨立代理、外掛自有代理和瀏覽器直接連線請求，詳見[網路存取與第三方服務](/zh-hant/network-access)。
 
-### 多人模式在反向代理後，所有使用者共用同一限流
+### 透過反向代理取得用戶端位址
 
-未設定可信任代理時，後端依 TCP 來源 IP 限流。在 `config/config.yaml` 的 `server.trusted-proxy-cidrs` 中填入實際反向代理出口或容器網段（如 `172.18.0.0/16`），並讓反向代理傳遞完整的 `Forwarded` 或 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`，詳見[設定參考中的 HTTPS 與反向代理](/zh-hant/configuration#https-與反向代理)。
+若要讓後端辨識反向代理傳來的用戶端位址，在 `config/config.yaml` 的 `server.trusted-proxy-cidrs` 中填入實際反向代理出口或容器網段（如 `172.18.0.0/16`），並讓反向代理傳遞完整的 `Forwarded` 或 `X-Forwarded-For` + `X-Forwarded-Proto` + `X-Forwarded-Host`，詳見[設定參考中的 HTTPS 與反向代理](/zh-hant/configuration#https-與反向代理)。
 
 ### 區域網路其他裝置無法存取
 
@@ -87,11 +87,10 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 3. 可在播放列切換為「瀏覽器引擎」。
 4. 受邀訪客受 `guest-invite.tts-request-limit-minute`（預設每分鐘 30 次）限流，超限回傳 429；管理員不受此限制。
 
-### 批次下載部分失敗、檔名範本不生效或配額消耗快
+### 批次下載部分失敗，或檔名範本不生效
 
 - **部分失敗**：檢查作品是否已被作者刪除/設為私人、Cookie 是否過期；遇到上游限流時，降低並行數並增加作品間隔。
 - **檔名範本**：變數須加大括號（如 `{artwork_id}`），且僅對修改後的新下載生效（支援的變數見[檔名範本變數](/zh-hant/usage-guide#檔名範本變數)）。
-- **多人模式多圖配額**：`multi-mode.quota.limit-image` 大於 `0` 時，超過該頁數的多圖作品會依比例折算多個配額。
 
 ## 桌面 GUI 與資料庫
 
@@ -113,12 +112,12 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --reset-password
 
 - 確認 Tampermonkey 與腳本已啟用、目前頁面符合 `@match`（如 User Batch 僅在 `/users/` 生效），並重新整理頁面。
 - **雙面板**：All-in-One 與獨立下載腳本不要同時啟用，保留其一即可。
-- **無法連線至後端**：確認後端已啟動、單人模式已登入；部署並非使用 `localhost:6999` 時，須同時修改腳本內的後端位址並更新 `@connect` 許可，詳見[使用者腳本](/zh-hant/userscripts)。
+- **無法連線至後端**：確認後端已啟動、已用管理員帳號登入；部署並非使用 `localhost:6999` 時，須同時修改腳本內的後端位址並更新 `@connect` 許可，詳見[使用者腳本](/zh-hant/userscripts)。
 
 ### 帳號安全、身分隔離與 HTTPS
 
 - 本工具使用你提供的 Cookie 請求 Pixiv，請合理設定並行數與間隔並遵守平台規則。
-- **身分區分**：`multi` 模式下未登入且無邀請碼的使用者為**遊客**（依 UUID 與 `multi-mode.*` 隔離）；持邀請碼的使用者為**訪客**（在 `solo` / `multi` 下皆只能唯讀存取白名單內容，受 `guest-invite.*` 限流）。
+- 訪客兌換邀請碼後，只能檢視管理員允許的內容。`guest-invite.*` 限制訪客請求，作品封存由管理員匯出。
 - **啟用 HTTPS**：在 `config/config.yaml` 中設定 `server.ssl.enabled: true`、`server.ssl.certificate` 與 `server.ssl.certificate-private-key`（詳見[設定參考](/zh-hant/configuration#https-與反向代理)）。
 
 ## 提交問題回饋

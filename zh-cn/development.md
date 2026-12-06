@@ -6,7 +6,9 @@
 
 宿主、SDK 与官方插件统一使用 JDK 25，Java/Kotlin 编译目标为 25；第三方插件开发也需要 JDK 25。使用 Temurin 25 运行 ProGuard 构建时，还需下载与 JDK 完整版本一致的 JMOD 并放入其 `jmods/`；CI 通过 `actions/setup-java` 的 `java-package: jdk+jmods` 准备，保留摘要和签名校验。
 
-框架基线为 Spring Boot 4.1.2、Spring Framework 7、Jackson 3 和 SDK 2.0.0。升级插件前请完成[SDK 迁移](/zh-cn/plugin-development)，SDK 1.x 二进制不能直接加载到此宿主。
+框架基线为 Spring Boot 4.1.2、Spring Framework 7、Jackson 3 和 SDK 2.1.0。升级插件前请完成[SDK 迁移](/zh-cn/plugin-development)，SDK 1.x 二进制不能直接加载到此宿主。
+
+修改下载工作台时，同时测试 Pixiv 的显式作品列表和 `plugin-templates/download-type-plugin`。关页后核验来源执行，再用 Packet UUID 重新连接。前后端契约见[下载类型工作流](/zh-cn/plugin-development)。
 
 | 工具 | 版本要求 | 用途 |
 | --- | --- | --- |

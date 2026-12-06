@@ -25,7 +25,7 @@ Quick Fetch on the download page uses your saved Pixiv cookie to retrieve the cu
 After expanding a specific work list, use Additional filters to filter the current preview page live by content rating, AI works, tags, work type, page count, word count and minimum bookmark count:
 
 - **Queue page**: queue only works visible on the current page after filtering.
-- **Queue all**: queue every work in the source, then check each work against the filters during download. Nonmatching works show a skip reason in the queue.
+- **Queue all** sends the open source to the server. It fetches each page and applies the filters you chose when queuing. A followed artist keeps the selected illustration or novel category. A collection can include both. Check the queue for each work’s result or skip reason.
 
 While viewing the followed-artist list or collection list, open a specific artist or collection before filtering or queuing works.
 
@@ -33,7 +33,7 @@ While viewing the followed-artist list or collection list, open a specific artis
 
 After expanding a specific source (bookmarks, your works, your request works, new works by followed users, or a particular followed artist or collection), enter a name and trigger in the Save as scheduled task card at the bottom of the page to save it as an automatic background download task.
 
-?> Bookmarks, new works by followed users and collections are private account sources. Their tasks must have a valid cookie bound to them; new tasks in solo mode bind the current cookie automatically. The source type is read-only after creation. To change it, delete and recreate the task; see [scheduled tasks](/en/scheduled-tasks).
+?> Bookmarks, new works by followed users and collections are private account sources. Their tasks must have a valid cookie bound to them; new tasks bind the current cookie automatically. The source type is read-only after creation. To change it, delete and recreate the task; see [scheduled tasks](/en/scheduled-tasks).
 
 ## Check results and troubleshoot
 

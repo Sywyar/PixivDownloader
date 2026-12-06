@@ -139,16 +139,22 @@ Apply presets through the same save endpoint. Repository edits (`PUT /api/settin
 
 ## Background manual batches
 
-Each process retains at most one manual batch at a time (execution continues in the background if the client disconnects, but does not survive a process restart; delete an idle batch before creating a new one):
+The queue persists up to 256 Packets, including their submitted definitions and work records. Closing a page leaves the server running. After a service restart the queue starts paused. An unfinished Packet that needs a credential held only in memory waits for a replacement before it can resume.
 
 1. **Discover sources**: `GET /api/schedule/sources` returns available `sourceType` values and their `activationToken` (interpreted by the source plugin; supports `explicit-list`, artist posts, commissions, search, series, bookmarks, followed new works and collections).
-2. **Create a batch**: `POST /api/download/batches` with `name`, `sourceType`, `activationToken`, `definition` (JSON object, up to 1 MiB serialized in UTF-8; 8 MiB total request limit) and optional `proxy`. A `403` response reports any known missing grant in `programPermission`; after `202`, follow `Location` with `core:batches.read` (if background execution lacks a grant, the batch result likewise reports `programPermission`).
+2. **Create a batch**: `POST /api/download/batches` with `name`, `sourceType`, `activationToken`, `definition` (JSON object, up to 1 MiB serialized in UTF-8; 8 MiB total request limit) and optional `proxy`. A `403` response reports any known missing grant in `programPermission`; after `202`, follow `Location` with `core:batches.read` (if background execution lacks a grant, the batch result likewise reports `programPermission`). If the queue is paused, an administrator or a key with `core:batches.queue` must start it before any queued work runs.
 3. **Poll status and items**: `GET /api/download/batches/{id}` returns batch status (use `state` for lifecycle phase; `code` is an optional reason code such as `batch.work-failed`—inspect `items`—or `schedule.pixiv.discovery-not-found` when an author ID should be checked), and `GET /api/download/batches/{id}/items?offset=0&limit=100` pages through items (up to 200 per page; each item is identified by batch UUID + `workType` + `id`, distinct from an individual download task UUID).
-4. **Control and resume**: `POST /api/download/batches/{id}/pause`, `/cancel`, `/resume` and `/retry` pause, cancel, resume discovery or retry discovered failures only (stopping states become terminal only after in-flight execution exits; completed and filter-skipped works are not re-run on resume).
+4. **Control and resume.** `POST /api/download/batches/{id}/pause` reaches `PAUSED` once active downloads finish. `/cancel` interrupts active downloads and reaches the terminal state `CANCELLED` once they stop. `/resume` continues pending works, and `/retry` retries failed works only. Both `/resume` and `/retry` return HTTP 409 for cancelled packets.
+
+   Filter works with `category` set to `completed`, `skipped`, `failed`, `cancelled`, `paused`, `active` or `pending`. For export, set `exportOrder=true`, leave `finishedLast=false` and omit `category`. Work positions stay stable during discovery. Hidden positions still count towards `total` and `offset`.
 5. **Replace credentials, resolve pending items and delete**:
    - While idle, call `PUT /api/download/batches/{id}/credentials` (`{"expectedRun": 1}`, up to 16 KiB; pass new credentials via request header or omit the header to clear them—credentials are re-probed before resuming).
    - Call `POST /api/download/batches/{id}/resolve` with `expectedRun`, `workType`, `workId`, `reasonCode`, `userAction` and `rememberForRun` (up to 16 KiB; reason and run must match the pending record). For `DOWNLOAD_PATH_ACTION_REQUIRED`, choose `TRUNCATE`, `DEFAULT_NAME` or `CANCEL`. An unsupported value returns 400 at `/userAction`. Correct it while the item is still pending.
    - While idle, call `DELETE /api/download/batches/{id}` to remove the batch record.
+
+Read `GET /api/download/batches?offset=0&limit=100` for `paused`, `settings`, `offset`, `total` and `packets`. Both list endpoints accept 1–200 results per page. Subscribe to `GET /api/download/batches/events` with `Last-Event-ID` to resume the stream. A `change` names the affected `packetId`, `work` and `status`. A null `packetId` identifies a shared queue change. Read the items endpoint for the work result. On `reset`, reload the queue and the visible items page.
+
+`POST /api/download/batches/queue/start` and `POST /api/download/batches/queue/pause` control the shared queue. `PUT /api/download/batches/queue/settings` takes `concurrency` (1–16) and `intervalMs` (0–3600000). To act on a single work, post its key, for example `{"workType":"illust","id":"42"}`, to `/api/download/batches/{id}/items/{action}`. Supported actions are `pause`, `resume`, `retry`, `cancel` and `delete`. Resume, retry and delete require an idle Packet. Use the shared queue settings `concurrency` and `intervalMs` to pace Packet works. The older definition fields `download.concurrent` and `download.intervalMs` apply to scheduled runs. Image and search page delays remain part of the source definition.
 
 A batch accepts at most 5,000 items and a 64 MiB encoded-content reservation budget (whichever is reached first). Filters support content rating, AI, tags, illustration type, page count, novel word count and minimum bookmark count (works with unknown bookmark counts do not pass an active bookmark filter).
 
@@ -160,14 +166,16 @@ A batch accepts at most 5,000 items and a 64 MiB encoded-content reservation bud
 
 - **Mixed work list (`explicit-list`) `definition` example** (work IDs must be positive decimal integer strings without duplicates within the same type; replace the sample IDs with actual works—omitting `/definition/source/acquisitionMode` returns 400 before batch creation):
 
+  For the Pixiv `explicit-list` source use the definition below. `pages` contains zero-based original illustration page indices. Omit it to select all pages. Each work keeps its type, ID and source directory context. For novels, `mergeAfterSeriesId` selects a matching series for export. `novelTranslateMerge` and `novelTranslateMergeFormat` independently control translated collections in `download` and inherit `novelMerge` and `novelMergeFormat` when omitted. Enable both `novelMergeDiscoveredSeries` and `novelMerge` to export each series that contributed a downloaded novel once at the end of the run.
+
   ```json
   {
     "kind": "mixed",
     "source": {
       "acquisitionMode": "single-import",
       "works": [
-        {"kind": "illust", "id": "123"},
-        {"kind": "novel", "id": "456"}
+        {"kind": "illust", "id": "123", "pages": [0, 2]},
+        {"kind": "novel", "id": "456", "acquisitionMode": "user", "username": "reader"}
       ]
     },
     "filters": {
@@ -177,8 +185,6 @@ A batch accepts at most 5,000 items and a 64 MiB encoded-content reservation bud
       "tagsFuzzy": []
     },
     "download": {
-      "concurrent": 1,
-      "intervalMs": 1000,
       "bookmark": false
     }
   }
@@ -247,7 +253,7 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
   - **Plugin lifecycle and security policies**: require the specific `core:plugins.*` action + `<plugin>:plugins.manage` for the target plugin (plus consumer authorization when reverse dependencies exist; `core:plugins.install` and `plugin-market:install` allow server-side code execution, and `core:hooks.publish` modifies global operation protection policies—grant with care).
   - **Acquisition credentials**: `core:credentials.read` returns credential names and statuses without secrets; referencing stored shared credentials via `X-Acquisition-Credentials` requires `core:credentials.use` in addition to the business permission (supplying a one-off credential directly still uses `X-Acquisition-Credential`).
   - **Omitting the credential headers**: Each operation can declare `x-acquisition-when-omitted`. With `default`, a key holding `core:credentials.use` uses `defaultId`. Without a default or that permission, the request is anonymous. `none` skips the API default. Check the operation's description for anonymous access or a task credential. `required` means one header is needed. If the marker is absent, read the operation's parameters and description. `X-Acquisition-Source` reports the credential source. The account's browsing and display settings can still hide works. Set the default in the [cookie list](/en/batch-download) or through `defaultId` in `PUT /api/acquisition/credentials`.
-- **Data isolation vs. installation-wide scope**: download tasks and manual batches are isolated per key identity (a key can query, cancel and manage only its own tasks and batches, while administrators retain global visibility; all keys still share the single per-process manual batch slot). Gallery, novel library, collections, translation, inbox, archives, page editor, settings, logs, updates, maintenance, database migration and environment archives operate directly on the shared installation rather than per-key copies; local-only maintenance and recovery endpoints still enforce local loopback origin checks.
+- **Data isolation vs. installation-wide scope**: download tasks and manual batches are isolated per key identity (a key can query, cancel and manage only its own tasks and batches, while administrators retain global visibility; keys with `core:batches.queue` can control the shared queue). Gallery, novel library, collections, translation, inbox, archives, page editor, settings, logs, updates, maintenance, database migration and environment archives operate directly on the shared installation rather than per-key copies; local-only maintenance and recovery endpoints still enforce local loopback origin checks.
 - **Dedicated program endpoints**: identity setup, key management, GUI tokens, CAPTCHA challenges, browser collection tickets, anonymous quotas and page assembly retain their dedicated flows, and legacy browser-compatibility routes do not grant program-key access. Use `/api/download/tasks` (downloads and progress), `/api/tools/file-import` (record-file import), `/api/library/artworks/{id}` (artwork management), `/api/page-editor` (page editing) and `/api/admin/notifications/test` or `/test-all` (inbox notification tests).
 
 | Permission | Purpose | Method and path |
@@ -272,7 +278,9 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 | `core:batches.credentials` | Replace credentials for this key's batches | PUT `/api/download/batches/*/credentials` |
 | `core:batches.delete` | Delete this key's batch records | DELETE `/api/download/batches/*` |
 | `core:batches.pause` | Pause this key's batches | POST `/api/download/batches/*/pause` |
-| `core:batches.read` | Read this key's batches and results | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches` |
+| `core:batches.read` | Read this key's batches and results | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches`; GET `/api/download/batches/events` |
+| `core:batches.items` | Act on a work in this key's Packet | POST `/api/download/batches/*/items/*` |
+| `core:batches.queue` | Control the shared Packet queue and its settings | POST `/api/download/batches/queue/start`, `/api/download/batches/queue/pause`; PUT `/api/download/batches/queue/settings` |
 | `core:batches.resolve` | Resolve pending actions in this key's batches | POST `/api/download/batches/*/resolve` |
 | `core:batches.resume` | Resume or retry this key's batches | POST `/api/download/batches/*/resume`; POST `/api/download/batches/*/retry` |
 | `core:classifier.configure` | Change image classification settings (retired, HTTP 410) | PUT `/api/tools/classifier/settings` |
@@ -377,8 +385,8 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 | `download-workbench:pixiv.read` | Query online Pixiv data | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | Read shared download profiles | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | Edit shared download profiles | PUT `/api/batch/profiles` |
-| `download-workbench:state.read` | Read solo-mode workbench state | GET `/api/batch/state` |
-| `download-workbench:state.write` | Edit solo-mode workbench state | POST `/api/batch/state` |
+| `download-workbench:state.read` | Read workbench preferences | GET `/api/batch/state` |
+| `download-workbench:state.write` | Save workbench preferences | POST `/api/batch/state` |
 | `gallery-tools:duplicates.read` | View duplicate works and scan status | GET `/api/duplicates/groups`; GET `/api/duplicates/scan/status` |
 | `gallery-tools:duplicates.scan` | Scan for duplicate works | POST `/api/duplicates/rescan`; POST `/api/duplicates/scan` |
 | `gallery-tools:statistics.read` | View statistics for the entire library | GET `/api/stats/dashboard` |

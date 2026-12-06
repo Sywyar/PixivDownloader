@@ -23,6 +23,16 @@ WebRouteContribution.admin("/api/example/items")
 - **権限 ID と対象パス**：完全な権限 ID はホストの登録 owner に基づき `<owner>:<permission>`（例：`example:items.read`）となり、表示ラベルのキーは owner の表示用 i18n リソースに配置します。プログラム権限は明示的な `/api/` ルートと具体的な HTTP メソッドにのみ適用されます（単一パス区間の `*` はリソース ID として使用可。`**`、`OPTIONS`、GUI/LOCAL 専用フローは不可）。
 - **権限の粒度と対象リソースの検証**：同一権限を共有するエンドポイントは同じ業務目的とデータ範囲を持つ必要があります。UI でのプラグイン単位の一括選択は現在一覧にある権限だけを選択し、将来の権限に対するワイルドカードは保存しません。共有 API（設定、メディア保守、ファイルインポート、プラグイン管理、スケジュールタスクなど）は `core` の入口権限に加え、副作用を生じる前に対象プラグインや取得元の権限も検証し、読み取り一覧は認可済み対象のみに絞り込みます（業務別の複合権限と専用入口は [OpenAPI とプログラムキー：権限の範囲と専用フロー](/ja/http-api#権限の範囲と専用フロー)を参照）。
 
+取得元と各作品実行器はそれぞれ `batches.execute` 権限を宣言します。プログラムキーによる操作は、そのキーが作成した Packet とその作品に限定し、インストール全体のキュー操作には `core:batches.queue` を使用します。一覧とイベントに含まれるのは呼び出したキーの Packet と共有キューの変更です。進捗を照合するときは `runIdentity` を不透明な文字列として扱います。小説の結果に `attributes.translationJobId` があれば、`GET /api/novel/translate-status/{novelId}?jobId={uuid}` で該当ジョブを照会できます。
+
+`POST /api/download/batches/queue/enqueue` は `whenIdle`、`whileDownloading`、任意の UUID `submissionId` を受け取ります。同じリクエストを再送するときは UUID を変えません。`queue/membership` には型付きの作品キーを最大 200 件渡せます。`queue/submit` に一覧から取得した候補 ID とリビジョンを渡し、HTTP 409 の場合は一覧を再取得してください。同時に送信した Packet は `submissionGroup` を共有します。`queue/retry` は失敗した作品を再試行し、`queue/clear-candidates` は候補を消去します。
+
+どちらの消去操作にも、プログラムキーには `core:batches.delete` 権限が必要です。`POST /api/download/batches/queue/clear-candidates` は呼び出し元の未送信の候補だけを消去し、通常は HTTP 204 を返します。件数が必要な場合は `Prefer: return=representation` を指定してください。HTTP 200 が返り、候補が空なら応答は `{"cleared":0}` です。
+
+`POST /api/download/batches/queue/clear-submitted` は全ページの送信済みパケットを対象とし、HTTP 200 と実際に消去した件数 `cleared` を返します。管理者は全件を、プログラムキーは自身が送信した分だけを消去できます。対象に実行中または停止処理中のダウンロードがあれば HTTP 409（`batch.clear-active`）となり、全件が残ります。実行中のパケットをキャンセルし、処理が止まってから再試行してください。候補パケットとダウンロード済みのファイルは残ります。
+
+初期設定時の `POST /api/setup/init` には `mode` として `solo` を指定します。CLI は `--mode=solo` を受け付け、`--mode=multi` 指定時はエラーで終了します。`/api/batch/state` は設定を保存し、旧フィールド `pixiv_batch_queue` を破棄します。キューの内容は Packet API で取得します。
+
 | 業務領域 | 権限の分割方針 | 追加の安全検証 |
 | --- | --- | --- |
 | 設定とプリセット | 読み取り・検証・保存を分離 | 各フィールドの実際の owner を検証。機密値は `stored` フラグのみ返し平文は返さない |

@@ -120,7 +120,9 @@ public final class ExampleDownloadPf4jPlugin
 
 ### Web 路由、静态资源、i18n、通知模板与问卷槽位
 
-每个 Controller 路径、静态资源和 HTML 页面均须由同一插件在 `routes()` 中声明 `AccessPolicy`（支持 `publicRoute`、`visitor`、`visitorAndInvitedGuest`、`invitedGuest`、`admin`、`local`、`gui`；未声明的 `path + method` 返回 404）：
+SDK 2.x 保留旧路由声明的二进制兼容性。宿主将 `AccessPolicy.VISITOR` 映射为 `ADMIN`，将 `VISITOR_AND_INVITED_GUEST` 映射为 `INVITED_GUEST`。页面请求只解析出管理员或邀请访客。旧插件仍可引用 `Audience.VISITOR`。`ApplicationModeProvider.getMode()` 固定返回 `"solo"`，已废弃的游客配额和多人设置服务不再执行配额或设置操作。
+
+每个 Controller 路径、静态资源和 HTML 页面均须由同一插件在 `routes()` 中声明 `AccessPolicy`（支持 `publicRoute`、`invitedGuest`、`admin`、`local`、`gui`；未声明的 `path + method` 返回 404）：
 
 ```java
 @Override
@@ -139,17 +141,33 @@ public List<WebRouteContribution> routes() {
 
 下载类型由同一插件协同贡献：
 
-1. **声明 `DownloadTypeDescriptor`**：在 `PixivFeaturePlugin.downloadTypes()` 中返回 descriptor（`contractVersion = DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION`、全局唯一 `type`、i18n 键、图标与颜色 token、同源行为模块 `moduleUrl`、支持的取得模式 `single-import` / `user` / `series` / `search` / `quick`、`cancelSupported`、筛选与设置白名单）。
-2. **实现前端行为模块**：在 `moduleUrl` 中调用 `PixivBatch.queueTypes.registerModule(initializer)`，实现 `process(item, context)`（必填，通过 `context.updateItem(patch)` 更新状态，使用 `DownloadTasks` 时通过 `context.bindTask(taskId)` 绑定执行 UUID）及已声明的 `import`、`acquisition.*`、`filters`、`settings`。异步回调写回前须检查 `AbortSignal` / `isActive()`，并在 `onCleanup()` 释放资源。
+1. **声明 `DownloadTypeDescriptor`**：在 `PixivFeaturePlugin.downloadTypes()` 中返回 descriptor（`contractVersion = DownloadTypeDescriptor.PACKET_CONTRACT_VERSION`、全局唯一 `type`、i18n 键、图标与颜色 token、同源行为模块 `moduleUrl`、支持的取得模式 `single-import` / `user` / `series` / `search` / `quick`、`cancelSupported`、筛选与设置白名单）。JavaScript 返回的 descriptor 也须声明 `contractVersion: 2`。宿主拒绝版本 1 的类型声明。JavaScript 模块省略版本或声明为 1 时，工作台不会启用该类型。
+2. 在 `moduleUrl` 中调用 `PixivBatch.queueTypes.registerModule(initializer)`。初始化函数返回 `{descriptor}`。在该描述符上声明 `packetSource`（来源类型的精确标识）和同步函数 `packetDefinition(items)`，将选中的作品转换成普通 JSON 对象。实现已声明的 `import`、`acquisition.*`、`filters` 和 `settings`。异步预览应跟随本次激活的取消信号，并在 `onCleanup()` 释放监听器。
    工作台负责绘制作品卡片，`acquisition.*` 可以省略 `render`、`cardId`、`gridCardId` 和 `innerCardHtml`。如果插件也支持要求这些钩子的旧版工作台，请保留相应实现。
 3. **后端解析可信身份**：Controller 注入父上下文提供的 `RequestOwnerIdentityResolver` 解析当前请求身份（严禁信任请求体或参数自报的 owner UUID），并在文件耐久落盘且记录提交后才标记完成。
 4. **实现 `QueueOperations` 与真实排空（Quiesce / Drain）**：`workKey` 为不透明字符串（由宿主通过 `POST /api/download/queue/{queueType}/cancel` 的 JSON 请求体传递）。凡有异步或后台任务的队列，必须覆写 `prepareQuiesce` 停止新接纳并返回正代际的真实 `QueueDrain`，待在途任务归零后完成 drain。
-5. **UI 槽位与计划任务能力（可选）**：通过 `uiSlots()` 贡献 `WebUiSlotContribution`（使用宿主 `PixivVue.mountUiSlot`，不打包 Vue runtime）；通过 `scheduledSourceDescriptors()` 及子上下文 `ScheduledSourceExecutor` / `ScheduledWorkExecutor` Bean 贡献计划任务支持（宿主负责调度、锁、凭据与水位线提交）。当来源执行器需在翻页或切换作品类别前等待本批完成时，可调用 `context.workSink().drain()`，返回后再通过 `context.isPending(key)` 检查当前页是否仍有待重试作品。
+5. 在 `scheduledSourceDescriptors()` 声明来源，在子上下文注册 `ScheduledSourceExecutor` 与 `ScheduledWorkExecutor`。来源提交带类型的作品标识，作品执行器在落盘和数据库提交后报告结果。需要等本页执行完毕再翻页时，可调用 `context.workSink().drain()`，再用 `context.isPending(key)` 检查待重试作品。可选 UI 槽位通过 `WebUiSlotContribution` 声明，使用宿主提供的 `PixivVue.mountUiSlot` 挂载。
+   在 `finishRun(context)` 中，可通过 `completedPacketWorks()` 读取该执行器在下载包中的作品结果，包含此前各轮已下载的作品和带有结果属性的跨包复用作品。用 `reportPacketWorkResult(key, resultCode)` 保存后续操作的结果码。作品原有的下载或跳过计数保持不变。周期计划的 `completedPacketWorks()` 返回空映射。
+   作品执行器遇到需要用户处理的本地输出冲突时，可抛出类别为 `OUTPUT_CONFLICT` 的 `ScheduledExecutionException`，并提供具体原因码。宿主将该作品记为失败并继续处理其它作品。手动下载包可在排除冲突后重试。周期计划保留待处理记录，按来源的重放策略在后续轮次重试，冲突不消耗重试次数。`reportPacketWorkResult` 收到非法结果码时抛出 `ScheduledExecutionException`，错误码为 `schedule.work.invalid-result`。
 6. **接入统一提交入口 `POST /api/download/tasks`（`DownloadSubmissionHandler`）**：在插件子上下文注册 `DownloadSubmissionHandler` Bean：
    - `workType()` 返回作品类型标识，`inputSchemaResource()` 可返回插件内 JSON Schema 的绝对 classpath 路径供宿主生成 OpenAPI。
    - 在 `submit` 中校验输入选项，并在成功返回前调用 `DownloadLifecycle.track` 登记宿主传入的 `DownloadAttempt`。
    - **错误与原因码回传**：宿主通过 SDK 默认方法 `submitAndReportFailure` 跨越插件代理传递结构化失败原因（已有实现可继续只覆写 `submit`）。若上游查询作品元数据时明确返回 404，抛出 `new DownloadTaskException(DownloadTaskException.Code.WORK_NOT_FOUND)` 使首次提交直接返回 `404 WORK_NOT_FOUND`（仅缺单页或附件时保留对应资源失败语义）；若提交选项非法，抛出带 JSON Pointer 与稳定原因码的 `InputFieldException`（如 `/options/pages` 与 `out_of_range`，诊断中严禁包含输入原值或凭据）。
    - **进度报告**：当前步骤总量已知且大于 `0` 时，使用该尝试登记的队列句柄调用 `DownloadLifecycle.reportProgress(attempt, task, progress)`（`DownloadTaskProgress` 单位可选 `PAGES`、`IMAGES` 或 `BYTES`，已完成数与总数须同单位；最终状态仍由终态事件决定）。
+
+`plugin-templates/download-type-plugin` 演示了非 Pixiv 来源。选中两部作品时，前端返回下面的定义。来源注册为 `example-download.ids`，作品类型为 `example-download`。其他插件可以自行定义来源格式。
+
+```json
+{"ids":["42","43"]}
+```
+
+工作台对定义取快照，连同来源当前的 `activationToken` 一起提交。混合选中的作品类型须声明相同的 `packetSource`。工作台把完整列表交给首个选中类型的 `packetDefinition`，该函数须能处理其中的所有类型。服务端校验定义、发现并执行作品，关页后仍会继续。凭据由独立的凭据通道传递。
+
+需要展示下载完成后的进度时，设置 `ScheduledWorkResult.liveStatusAvailable`，并在结果属性中保存实际提交的操作 ID。可选的 `packetResultProgress(row, signal)` 读取该次操作，返回 `{liveStatus, done}`。没有匹配记录时返回 `null`。工作台在 `done`、离页或切换 Packet 后停止该轮询。使用机器状态，在展示时翻译，并响应取消信号释放请求。
+
+要让宿主归并显式选择的作品，在来源定义 schema 的根节点声明 `x-packet-items`。`array` 指向作品数组，`id` 和 `type` 是相对于单件作品的 JSON Pointer。固定作品类型时用 `workType` 取代 `type`。省略声明时，宿主保留整个来源定义。
+
+`"x-packet-items": {"array":"/items","id":"/id","type":"/type"}`
 
 ## 新增插件自有画廊
 

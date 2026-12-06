@@ -139,16 +139,22 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 
 ## バックグラウンド手動バッチ
 
-1 プロセスあたり同時に保持できる手動バッチは 1 件です（クライアント切断後もバックグラウンドで継続しますが、プロセス再起動後には復元されません。新規作成前に待機中の旧バッチを削除してください）：
+キューには最大 256 件の Packet と、送信時の定義および作品レコードが保存されます。ページを閉じても実行は続きます。サービスの再起動後はキューが一時停止状態になります。メモリ内の認証情報を使用していた未完了の Packet は認証情報の再設定を待ちます。
 
 1. **利用可能な取得元の取得**：`GET /api/schedule/sources` で現在の `sourceType` と `activationToken` を取得します（定義形式は取得元プラグインが解釈し、`explicit-list`、作者投稿、リクエスト、検索、シリーズ、ブックマーク、フォロー新着、コレクションに対応）。
-2. **バッチの作成**：`POST /api/download/batches` に `name`、`sourceType`、`activationToken`、`definition`（JSON オブジェクト、UTF-8 シリアライズ後で最大 1 MiB、リクエスト全体で最大 8 MiB）、任意の `proxy` を送信します。送信時の `403` では特定できた不足権限が `programPermission` に返り、`202` 受理後は `core:batches.read` で `Location` を参照します（バックグラウンド実行時の権限不足もバッチ結果の `programPermission` に記録されます）。
+2. **バッチの作成**：`POST /api/download/batches` に `name`、`sourceType`、`activationToken`、`definition`（JSON オブジェクト、UTF-8 シリアライズ後で最大 1 MiB、リクエスト全体で最大 8 MiB）、任意の `proxy` を送信します。送信時の `403` では特定できた不足権限が `programPermission` に返り、`202` 受理後は `core:batches.read` で `Location` を参照します（バックグラウンド実行時の権限不足もバッチ結果の `programPermission` に記録されます）。 キューが一時停止中なら、管理者または `core:batches.queue` を持つキーでキューを開始すると、待機中の作品が実行されます。
 3. **状態と項目のポーリング**：`GET /api/download/batches/{id}` でバッチ全体の状態（`state` で段階を判定。`code` は任意の理由コードで、`batch.work-failed` なら `items` を確認、作者バッチの `schedule.pixiv.discovery-not-found` なら作者 ID を確認）を取得し、`GET /api/download/batches/{id}/items?offset=0&limit=100` で項目一覧（1 ページ最大 200 件。項目識別子はバッチ UUID + `workType` + `id` で、個別ダウンロードの実行 UUID とは別）を取得します。
-4. **制御と再開**：`POST /api/download/batches/{id}/pause`、`/cancel`、`/resume`、`/retry` で一時停止、キャンセル、走査再開、発見済み失敗項目のみの再試行を行います（停止中は実行中の処理が実際に終了してから終端状態に遷移し、完了済みやフィルター除外済みの作品は再開時に再実行されません）。
+4. **制御と再開**。`POST /api/download/batches/{id}/pause` は実行中の作品が完了すると `PAUSED` になります。`/cancel` は実行中の作品を中断し、停止処理が終わると終端状態 `CANCELLED` になります。`/resume` は待機中の作品を再開し、`/retry` は失敗した作品だけを再試行します。キャンセル済みパケットの `/resume` と `/retry` は HTTP 409 を返します。
+
+   `category` には `completed`、`skipped`、`failed`、`cancelled`、`paused`、`active`、`pending` を指定できます。エクスポート時は `exportOrder=true` を設定し、`finishedLast=false` のまま `category` を省略します。作品の検出中も並び位置は固定され、非表示の位置も `total` と `offset` に含まれます。
 5. **認証情報の差し替え・保留項目の解決・削除**：
    - 待機中に `PUT /api/download/batches/{id}/credentials`（本文 `{"expectedRun": 1}`、最大 16 KiB。新しい認証情報はリクエストヘッダーで渡し、ヘッダー省略で消去。再開前に再検証）を呼び出します。
    - `POST /api/download/batches/{id}/resolve` で保留項目を解決します（本文に `expectedRun`、`workType`、`workId`、`reasonCode`、`userAction`、`rememberForRun` を指定、最大 16 KiB。理由と実行回が現在の記録と一致する必要あり）。 `DOWNLOAD_PATH_ACTION_REQUIRED` では `TRUNCATE`、`DEFAULT_NAME`、`CANCEL` のいずれかを指定してください。それ以外の値は 400 となり、`/userAction` が示されます。作品は確認待ちのままなので、値を修正して再送できます。
    - 待機中に `DELETE /api/download/batches/{id}` でバッチ記録を削除します。
+
+`GET /api/download/batches?offset=0&limit=100` は `paused`、`settings`、`offset`、`total`、`packets` を返します。バッチ一覧と作品一覧はいずれも 1 ページ 1～200 件です。`GET /api/download/batches/events` で更新を購読し、再接続時には `Last-Event-ID` を送ります。`change` には `packetId`、`work`、`status` が含まれます。`packetId` が null なら共有キューの変更です。作品の結果は作品一覧から取得します。`reset` を受け取ったらキューと表示中の作品ページを再取得します。
+
+`POST /api/download/batches/queue/start` と `POST /api/download/batches/queue/pause` は共有キューを操作します。`PUT /api/download/batches/queue/settings` で `concurrency`（1～16）と `intervalMs`（0～3600000）を設定します。個別作品は `{"workType":"illust","id":"42"}` のようなキーを `/api/download/batches/{id}/items/{action}` に POST して操作します。`pause`、`resume`、`retry`、`cancel`、`delete` が使えます。再開、再試行、削除は Packet がアイドル状態のときに行います。 Packet の実行間隔と同時実行数は共有キューの `intervalMs` と `concurrency` で設定します。旧定義の `download.concurrent` と `download.intervalMs` はスケジュール実行に適用されます。画像の取得間隔と検索ページ間の待ち時間は取得元の定義に含めます。
 
 1 バッチの上限は 5,000 項目または符号化内容の予約予算 64 MiB のうち先に到達した方です。フィルターは年齢区分、AI、タグ、イラスト種別、ページ数、小説文字数、最小ブックマーク数に対応します（ブックマーク数フィルター有効時、ブックマーク数不明の作品は通過しません）。
 
@@ -160,14 +166,16 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 
 - **イラスト・小説混在リスト（`explicit-list`）の `definition` 例**（作品 ID は正の整数の 10 進文字列で同一種別内の重複不可。サンプルの ID は実際の作品に置き換えてください。`/definition/source/acquisitionMode` が欠けている場合はバッチ作成前に 400 が返ります）：
 
+  Pixiv の `explicit-list` には以下の定義を指定します。`pages` は元のイラストの 0 始まりのページ番号です。省略すると全ページが対象になります。各作品は型、ID、取得元のディレクトリ設定を保持します。小説では `mergeAfterSeriesId` に合本するシリーズの ID を指定できます。`download` の `novelTranslateMerge` と `novelTranslateMergeFormat` で翻訳版の合本と形式を指定でき、省略時は `novelMerge` と `novelMergeFormat` を引き継ぎます。 `novelMergeDiscoveredSeries` と `novelMerge` をともに有効にすると、実際にダウンロードした小説の各シリーズを実行終了時に一度ずつ合本します。
+
   ```json
   {
     "kind": "mixed",
     "source": {
       "acquisitionMode": "single-import",
       "works": [
-        {"kind": "illust", "id": "123"},
-        {"kind": "novel", "id": "456"}
+        {"kind": "illust", "id": "123", "pages": [0, 2]},
+        {"kind": "novel", "id": "456", "acquisitionMode": "user", "username": "reader"}
       ]
     },
     "filters": {
@@ -177,8 +185,6 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
       "tagsFuzzy": []
     },
     "download": {
-      "concurrent": 1,
-      "intervalMs": 1000,
       "bookmark": false
     }
   }
@@ -247,7 +253,7 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
   - **プラグインのライフサイクルとセキュリティポリシー**：`core:plugins.*` の各操作権限 + 対象プラグインの `<plugin>:plugins.manage` が必要です（逆依存の利用側プラグインがある場合はその権限も確認。`core:plugins.install` と `plugin-market:install` はサーバー上でのコード実行を許可し、`core:hooks.publish` はグローバル操作保護ポリシーを変更できるため慎重に付与してください）。
   - **取得用認証情報**：`core:credentials.read` は名前と状態のみを返し秘密値は返しません。`X-Acquisition-Credentials` ヘッダーで保存済み共有認証情報を参照する場合は、業務権限に加えて `core:credentials.use` が必要です（その回限りの認証情報を直接渡す場合は `X-Acquisition-Credential`）。
   - **認証情報ヘッダーの省略**：`x-acquisition-when-omitted` は操作ごとの指定です。`default` の場合、`core:credentials.use` を持つキーは `defaultId` の項目を使います。既定値または権限がなければ匿名です。`none` の操作は API の既定値を使いません。匿名アクセスかタスクの認証情報を使うかは操作の説明を確認してください。`required` ではどちらかのヘッダーが必要です。フィールドがなければ操作の説明とパラメーターを確認してください。`X-Acquisition-Source` は認証情報の出どころを示します。作品の表示にはアカウントの閲覧と表示の設定も影響します。[Cookie 一覧](/ja/batch-download)または `PUT /api/acquisition/credentials` の `defaultId` で既定値を設定できます。
-- **データ分離とインストール全体のスコープ**：ダウンロードタスクと手動バッチはキーの識別情報ごとに分離されます（各キーは自身が作成したタスクとバッチのみを照会・キャンセル・管理でき、管理者は全体を参照可能。ただしプロセスあたり 1 件の手動バッチ枠は全キーで共有します）。ギャラリー、小説ライブラリ、コレクション、翻訳、受信箱、アーカイブ、ページ編集、設定、ログ、更新、保守、データベース移行、環境アーカイブは共有インストールに直接作用し、キーごとの専用コピーではありません。ローカル専用の保守・復旧 API は引き続きローカルループバック接続元を必須とします。
+- **データ分離とインストール全体のスコープ**：ダウンロードタスクと手動バッチはキーの識別情報ごとに分離されます（各キーは自身が作成したタスクとバッチのみを照会・キャンセル・管理でき、管理者は全体を参照可能。`core:batches.queue` を持つキーは共有キューを操作できます）。ギャラリー、小説ライブラリ、コレクション、翻訳、受信箱、アーカイブ、ページ編集、設定、ログ、更新、保守、データベース移行、環境アーカイブは共有インストールに直接作用し、キーごとの専用コピーではありません。ローカル専用の保守・復旧 API は引き続きローカルループバック接続元を必須とします。
 - **プログラム専用エンドポイント**：初期認証設定、キー管理、GUI token、CAPTCHA 対話、ブラウザー収集チケット、匿名クォータ、ページ組み立ては専用フローを維持し、旧ブラウザー互換ルートにはプログラム権限を付与しません。プログラムからは `/api/download/tasks`（ダウンロードと進捗）、`/api/tools/file-import`（記録ファイルインポート）、`/api/library/artworks/{id}`（作品管理）、`/api/page-editor`（ページ編集）、`/api/admin/notifications/test` または `/test-all`（サイト内通知テスト）を使用してください。
 
 | 権限 | 用途 | メソッドとパス |
@@ -272,7 +278,9 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 | `core:batches.credentials` | このキーのバッチ認証情報を更新 | PUT `/api/download/batches/*/credentials` |
 | `core:batches.delete` | このキーのバッチ記録を削除 | DELETE `/api/download/batches/*` |
 | `core:batches.pause` | このキーのバッチを一時停止 | POST `/api/download/batches/*/pause` |
-| `core:batches.read` | このキーのバッチと結果を表示 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches` |
+| `core:batches.read` | このキーのバッチと結果を表示 | GET `/api/download/batches/*/items`; GET `/api/download/batches/*`; GET `/api/download/batches`; GET `/api/download/batches/events` |
+| `core:batches.items` | このキーが作成した Packet の作品を操作 | POST `/api/download/batches/*/items/*` |
+| `core:batches.queue` | 共有 Packet キューとその設定を管理 | POST `/api/download/batches/queue/start`, `/api/download/batches/queue/pause`; PUT `/api/download/batches/queue/settings` |
 | `core:batches.resolve` | このキーのバッチの確認待ち項目に対応 | POST `/api/download/batches/*/resolve` |
 | `core:batches.resume` | このキーのバッチを再開・再試行 | POST `/api/download/batches/*/resume`; POST `/api/download/batches/*/retry` |
 | `core:classifier.configure` | 画像分類設定を変更 (提供終了, HTTP 410) | PUT `/api/tools/classifier/settings` |
@@ -377,8 +385,8 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 | `download-workbench:pixiv.read` | Pixiv のオンラインデータを取得 | GET `/api/pixiv/artwork/*/meta`; GET `/api/pixiv/artwork/*/pages`; GET `/api/pixiv/artwork/*/ugoira`; GET `/api/pixiv/me/collection/*/works`; GET `/api/pixiv/me/collections`; GET `/api/pixiv/me/follow-latest`; GET `/api/pixiv/me/following`; GET `/api/pixiv/me/illust-bookmarks`; GET `/api/pixiv/search/range`; GET `/api/pixiv/search`; GET `/api/pixiv/series/*`; GET `/api/pixiv/user/*/artworks`; GET `/api/pixiv/user/*/illust-cards`; GET `/api/pixiv/user/*/request-artworks` |
 | `download-workbench:profiles.read` | 共有ダウンロードプリセットを読む | GET `/api/batch/profiles` |
 | `download-workbench:profiles.write` | 共有ダウンロードプリセットを編集 | PUT `/api/batch/profiles` |
-| `download-workbench:state.read` | ソロモードのワークベンチ状態を読む | GET `/api/batch/state` |
-| `download-workbench:state.write` | ソロモードのワークベンチ状態を編集 | POST `/api/batch/state` |
+| `download-workbench:state.read` | ワークベンチの設定を取得 | GET `/api/batch/state` |
+| `download-workbench:state.write` | ワークベンチの設定を保存 | POST `/api/batch/state` |
 | `gallery-tools:duplicates.read` | 重複作品とスキャン状況を表示 | GET `/api/duplicates/groups`; GET `/api/duplicates/scan/status` |
 | `gallery-tools:duplicates.scan` | 重複作品をスキャン | POST `/api/duplicates/rescan`; POST `/api/duplicates/scan` |
 | `gallery-tools:statistics.read` | ライブラリ全体の統計を表示 | GET `/api/stats/dashboard` |

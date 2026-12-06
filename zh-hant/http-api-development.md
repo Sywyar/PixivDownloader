@@ -23,6 +23,16 @@ WebRouteContribution.admin("/api/example/items")
 - **權限 ID 與適用路徑**：完整權限 ID 由宿主依外掛註冊身分自動組合為 `<owner>:<permission>`（如 `example:items.read`），顯示文字 key 放入該 owner 的顯示 i18n 資源中。程式權限僅支援明確的 `/api/` 路由與具體 HTTP 方法（支援單一路徑區段 `*` 表示資源 ID，不接受 `**`、`OPTIONS` 或 GUI/LOCAL 專用路由）。
 - **權限粒度與目標複核**：同一權限下的介面應具有一致的業務目的與資料範圍；外掛分組勾選僅批次選擇目前明確列出的權限，不產生面向未來權限的萬用字元。共用介面（設定、媒體維護、檔案匯入、外掛生命週期、排程工作等）除核驗 `core` 入口權限外，還必須在產生任何副作用前核驗目標外掛或來源的權限，並依已獲授權範圍裁剪讀取清單（各業務域的組合規則與專用入口見 [OpenAPI 與程式金鑰：權限範圍與專用入口](/zh-hant/http-api#權限範圍與專用入口)）。
 
+Packet 的來源和每個作品執行器各自宣告 `batches.execute` 權限。程式金鑰只能操作自己建立的 Packet 或其中的作品，整個佇列的控制權限為 `core:batches.queue`。清單和事件僅提供目前金鑰的 Packet 與共用佇列變更。關聯進度時，將 `runIdentity` 視為不透明字串。小說結果若包含 `attributes.translationJobId`，可用 `GET /api/novel/translate-status/{novelId}?jobId={uuid}` 查詢該次翻譯。
+
+`POST /api/download/batches/queue/enqueue` 接受 `whenIdle`、`whileDownloading` 和選填的 UUID `submissionId`。重送相同請求時請沿用 UUID。`queue/membership` 每次最多接受 200 個含類型的作品鍵。將佇列快照的候選包 ID 和版本傳給 `queue/submit`，收到 HTTP 409 時重新整理。同次送出的包共用 `submissionGroup`。`queue/retry` 重試失敗作品，`queue/clear-candidates` 清除候選作品。
+
+程式金鑰呼叫這兩個清除操作都需要 `core:batches.delete` 權限。`POST /api/download/batches/queue/clear-candidates` 只清除呼叫者尚未提交的候選包，預設回傳 HTTP 204。若需要數量，請送出請求標頭 `Prefer: return=representation`，此時會回傳 HTTP 200。候選清單為空時，回應為 `{"cleared":0}`。
+
+`POST /api/download/batches/queue/clear-submitted` 會跨頁清除已提交的包，回傳 HTTP 200，欄位 `cleared` 是實際清除的包數。管理員可以清除所有已提交的包，程式金鑰只能清除自己提交的包。只要目標中有下載正在執行或停止中，就會回傳 HTTP 409（`batch.clear-active`），整批保留。先取消正在下載的包，等下載停止後再試一次。候選包和已下載的檔案都會保留。
+
+首次初始化時，`POST /api/setup/init` 的 `mode` 必須為 `solo`。CLI 接受 `--mode=solo`，傳入 `--mode=multi` 會報錯結束。`/api/batch/state` 儲存偏好設定並捨棄舊欄位 `pixiv_batch_queue`。佇列內容請透過 Packet API 讀取。
+
 | 業務域 | 權限拆分原則 | 附加安全核驗 |
 | --- | --- | --- |
 | 設定與預設 | 讀取、驗證與儲存分離 | 核驗每個欄位的實際 owner；敏感值只回傳 `stored` 標記、絕不回傳明文 |

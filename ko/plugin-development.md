@@ -120,7 +120,9 @@ public final class ExampleDownloadPf4jPlugin
 
 ### Web 라우트, 정적 리소스, i18n, 알림 템플릿 및 설문 슬롯
 
-모든 Controller 경로, 정적 리소스와 HTML 페이지는 같은 플러그인이 `routes()`에서 `AccessPolicy`를 선언해야 합니다. `publicRoute`, `visitor`, `visitorAndInvitedGuest`, `invitedGuest`, `admin`, `local`, `gui`를 지원하며 선언하지 않은 `path + method`는 404를 반환합니다.
+SDK 2.x는 기존 바이너리에서 사용하는 경로 선언을 유지합니다. 호스트는 `AccessPolicy.VISITOR`를 `ADMIN`으로, `VISITOR_AND_INVITED_GUEST`를 `INVITED_GUEST`로 처리합니다. 페이지 요청에서 식별하는 사용자는 관리자 또는 초대받은 게스트입니다. 기존 플러그인은 `Audience.VISITOR`를 계속 참조할 수 있습니다. `ApplicationModeProvider.getMode()`는 항상 `"solo"`를 반환합니다. 사용 중단 예정인 방문자 할당량 및 다중 사용자 설정 서비스는 할당량이나 설정 변경을 적용하지 않습니다.
+
+모든 Controller 경로, 정적 리소스와 HTML 페이지는 같은 플러그인이 `routes()`에서 `AccessPolicy`를 선언해야 합니다. `publicRoute`, `invitedGuest`, `admin`, `local`, `gui`를 지원하며 선언하지 않은 `path + method`는 404를 반환합니다.
 
 ```java
 @Override
@@ -139,17 +141,33 @@ public List<WebRouteContribution> routes() {
 
 다운로드 유형은 같은 플러그인이 함께 제공합니다.
 
-1. **`DownloadTypeDescriptor` 선언**: `PixivFeaturePlugin.downloadTypes()`에서 descriptor를 반환합니다. `contractVersion = DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION`, 전역 고유 `type`, i18n 키, 아이콘과 색상 token, 동일 출처 동작 모듈 `moduleUrl`, 지원하는 가져오기 모드 `single-import` / `user` / `series` / `search` / `quick`, `cancelSupported`, 필터와 설정 허용 목록을 포함합니다.
-2. **프런트엔드 동작 모듈 구현**: `moduleUrl`에서 `PixivBatch.queueTypes.registerModule(initializer)`를 호출합니다. 필수 `process(item, context)`를 구현하고 `context.updateItem(patch)`로 상태를 갱신합니다. `DownloadTasks`를 사용하면 `context.bindTask(taskId)`로 실행 UUID를 연결합니다. 선언한 `import`, `acquisition.*`, `filters`, `settings`도 구현합니다. 비동기 콜백이 값을 쓰기 전에 `AbortSignal` / `isActive()`를 확인하고 `onCleanup()`에서 리소스를 해제해야 합니다.
+1. **`DownloadTypeDescriptor` 선언**: `PixivFeaturePlugin.downloadTypes()`에서 descriptor를 반환합니다. `contractVersion = DownloadTypeDescriptor.PACKET_CONTRACT_VERSION`, 전역 고유 `type`, i18n 키, 아이콘과 색상 token, 동일 출처 동작 모듈 `moduleUrl`, 지원하는 가져오기 모드 `single-import` / `user` / `series` / `search` / `quick`, `cancelSupported`, 필터와 설정 허용 목록을 포함합니다. JavaScript가 반환하는 descriptor에도 `contractVersion: 2`를 지정하세요. 호스트는 버전 1인 타입 선언을 거부합니다. JavaScript 모듈이 버전을 생략하거나 버전 1을 선언하면 워크벤치는 해당 타입을 활성화하지 않습니다.
+2. `moduleUrl`에서 `PixivBatch.queueTypes.registerModule(initializer)`를 호출합니다. 초기화 함수는 `{descriptor}`를 반환합니다. 이 서술자의 `packetSource`에 수집원 식별자를 지정하고, 동기 함수 `packetDefinition(items)`에서 선택한 작품의 정의를 일반 JSON 객체로 반환합니다. 선언한 `import`, `acquisition.*`, `filters`, `settings` 훅도 구현합니다. 비동기 미리보기에는 활성화 시 받은 취소 신호를 전달하고 `onCleanup()`에서 리스너를 해제합니다.
    작품 카드는 워크벤치가 그립니다. `acquisition.*`에서 `render`, `cardId`, `gridCardId`, `innerCardHtml`을 생략할 수 있습니다. 이 훅이 필수인 이전 버전도 지원한다면 기존 구현을 유지하세요.
 3. **백엔드에서 신뢰할 수 있는 신원 해석**: Controller에 부모 컨텍스트의 `RequestOwnerIdentityResolver`를 주입하여 현재 요청의 신원을 해석합니다. 요청 본문이나 인수가 스스로 제공한 owner UUID를 신뢰해서는 안 됩니다. 파일을 내구성 있게 저장하고 기록을 커밋한 후에만 완료로 표시합니다.
 4. **`QueueOperations` 및 실제 Quiesce / Drain 구현**: `workKey`는 불투명 문자열이며 호스트가 `POST /api/download/queue/{queueType}/cancel`의 JSON 요청 본문으로 전달합니다. 비동기나 백그라운드 작업이 있는 대기열은 `prepareQuiesce`를 재정의하여 새 작업 수락을 중지하고 양의 세대를 가진 실제 `QueueDrain`을 반환해야 합니다. 진행 중인 작업이 0이 된 후 drain을 완료합니다.
-5. **UI 슬롯 및 예약 작업 기능(선택 사항)**: `uiSlots()`로 `WebUiSlotContribution`을 제공합니다(호스트 `PixivVue.mountUiSlot`을 사용하며 Vue runtime은 패키징하지 않음). `scheduledSourceDescriptors()`와 자식 컨텍스트의 `ScheduledSourceExecutor` / `ScheduledWorkExecutor` Bean으로 예약 작업을 지원합니다(호스트가 스케줄링, 잠금, 자격 증명과 워터마크 커밋을 담당). 다음 페이지를 요청하거나 작품 유형을 바꾸기 전에 현재 배치 완료를 기다리려면 `context.workSink().drain()`을 호출하고, 반환된 뒤 `context.isPending(key)`로 현재 페이지에 재시도 대기 작품이 남아 있는지 확인할 수 있습니다.
+5. `scheduledSourceDescriptors()`에서 수집원을 선언하고 자식 컨텍스트에 `ScheduledSourceExecutor`와 `ScheduledWorkExecutor` 빈을 등록합니다. 수집원은 작품 유형과 ID를 전달하고 작품 실행기는 파일 저장과 데이터베이스 커밋이 끝나면 결과를 반환합니다. 다음 페이지로 넘어가기 전에 `context.workSink().drain()`으로 현재 페이지의 처리를 기다리고 `context.isPending(key)`로 재시도 대상을 확인할 수 있습니다. 선택적 UI 슬롯은 `WebUiSlotContribution`으로 선언하고 호스트의 `PixivVue.mountUiSlot`으로 마운트합니다.
+   `finishRun(context)`에서 `completedPacketWorks()`를 호출하면 이 실행기가 패킷에서 처리한 작품의 결과를 읽을 수 있습니다. 이전 실행에서 다운로드한 작품과 결과 속성이 있는 다른 패킷의 재사용 작품이 포함됩니다. `reportPacketWorkResult(key, resultCode)`로 후속 작업의 결과 코드를 저장합니다. 기존 다운로드 및 건너뛰기 집계는 유지됩니다. 반복 예약 작업에서 `completedPacketWorks()`는 빈 맵을 반환합니다.
+   사용자가 해결해야 하는 로컬 출력 충돌이 발생하면 작품 실행기는 범주가 `OUTPUT_CONFLICT`인 `ScheduledExecutionException`을 구체적인 이유 코드와 함께 던질 수 있습니다. 호스트는 해당 작품을 실패로 기록하고 다른 작품을 계속 처리합니다. 수동 다운로드 패킷에서는 충돌을 해결한 뒤 다시 시도할 수 있습니다. 주기 일정은 대기 기록을 유지하고 소스의 재처리 정책에 따라 다음 실행에서 재시도합니다. 충돌은 재시도 횟수를 소모하지 않습니다. `reportPacketWorkResult`에 잘못된 코드를 전달하면 오류 코드가 `schedule.work.invalid-result`인 `ScheduledExecutionException`이 발생합니다.
 6. **통합 작업 제출 진입점 `POST /api/download/tasks` 연결(`DownloadSubmissionHandler`)**: 플러그인 자식 컨텍스트에 `DownloadSubmissionHandler` Bean을 등록합니다:
    - `workType()`에서 작품 유형 ID를 반환하고, OpenAPI에 입력 스키마를 포함하려면 `inputSchemaResource()`에서 플러그인 내 JSON Schema의 절대 클래스패스 경로를 반환합니다.
    - `submit`에서 옵션을 검증하고 정상 반환 전에 호스트가 전달한 `DownloadAttempt`를 `DownloadLifecycle.track`으로 등록합니다.
    - **오류 및 사유 코드 전달**: 호스트는 SDK 기본 메서드 `submitAndReportFailure`를 호출해 플러그인 프록시 너머로 실패 사유를 전달합니다(기존 처리기는 계속 `submit`만 구현 가능). 원본 메타데이터 조회에서 명확히 404가 반환되면 `new DownloadTaskException(DownloadTaskException.Code.WORK_NOT_FOUND)`를 던져 최초 제출이 `404 WORK_NOT_FOUND`를 반환하게 하고(특정 페이지나 첨부 파일만 누락된 경우 해당 리소스 실패 의미 유지), 제출 옵션이 잘못된 경우 JSON Pointer와 안정적인 사유 코드를 담은 `InputFieldException`(예: `/options/pages`와 `out_of_range`, 진단 정보에 입력 원본값이나 자격 증명 포함 금지)을 던집니다.
    - **진행률 보고**: 현재 단계의 전체 작업량이 알려진 양수일 때 해당 시도에 등록한 큐 핸들로 `DownloadLifecycle.reportProgress(attempt, task, progress)`를 호출합니다(`DownloadTaskProgress` 단위는 `PAGES`, `IMAGES`, `BYTES` 중 하나이며 완료 수와 전체 수는 같은 단위 사용. 최종 결과는 종료 이벤트로 결정).
+
+`plugin-templates/download-type-plugin`은 Pixiv 외부 수집원의 예제입니다. 두 작품을 선택하면 프런트엔드가 아래 정의를 반환합니다. 수집원은 `example-download.ids`, 작품 유형은 `example-download`로 등록합니다. 다른 플러그인은 자체 정의 스키마를 사용할 수 있습니다.
+
+```json
+{"ids":["42","43"]}
+```
+
+작업대는 정의의 스냅샷을 수집원의 현재 `activationToken`과 함께 제출합니다. 한 번에 선택한 작품 유형은 같은 `packetSource`를 사용해야 합니다. 작업대는 첫 번째 유형의 `packetDefinition`에 전체 목록을 전달하므로 이 함수가 선택한 모든 유형을 처리해야 합니다. 서버가 정의를 검증하고 작품을 찾아 실행하므로 페이지를 닫아도 처리가 계속됩니다. 인증 정보는 별도 경로로 전달합니다.
+
+다운로드 후 진행률을 표시하려면 `ScheduledWorkResult.liveStatusAvailable`을 설정하고 실제로 접수한 작업 ID를 결과 속성에 저장합니다. 선택적 함수 `packetResultProgress(row, signal)`는 해당 작업을 조회하여 `{liveStatus, done}`을 반환합니다. 일치하는 기록이 없으면 `null`을 반환합니다. `done` 상태가 되거나 페이지를 떠나거나 선택한 Packet이 바뀌면 폴링이 종료됩니다. 상태 문구는 표시할 때 번역하고 취소 신호를 받으면 요청을 정리하세요.
+
+명시적으로 선택한 작품을 묶으려면 수집원 정의 스키마의 루트에 `x-packet-items`를 선언하세요. `array`는 작품 배열을 가리키며 `id`와 `type`은 각 항목을 기준으로 하는 JSON Pointer입니다. 유형이 고정되어 있으면 `type` 대신 `workType`을 사용하세요. 선언을 생략하면 수집원 정의 전체가 유지됩니다.
+
+`"x-packet-items": {"array":"/items","id":"/id","type":"/type"}`
 
 ## 플러그인 자체 갤러리 추가
 

@@ -58,6 +58,8 @@ Windows 설치 폴더를 이동한 후 설치 패키지를 실행하고 새 폴�
 | `database.maximum-pool-size` | `28` | 주 데이터베이스 연결 풀 상한. 최솟값 `8` |
 | `ffmpeg.max-concurrent` | `2` | FFmpeg 변환과 미디어 탐색의 공유 동시 작업 수. 범위 `1–8`, 백엔드 재시작 후 적용 |
 
+수동 대기열에서 동시에 실행할 작품 수와 작품 간 간격은 다운로드 작업 화면이나 일괄 스크립트 패널에서 조정하세요. 두 곳 모두 같은 백엔드 설정을 변경합니다.
+
 설정으로 높일 수 없는 고정 안전 상한이 있습니다. 작품 이미지 / 표지 / 내장 이미지 하나는 최대 100 MiB, 단일 일러스트 또는 소설 다운로드 작업의 누적 상한은 1 GiB입니다. Ugoira ZIP은 최대 100 MiB, 프레임/항목 500개, 항목당 압축 해제 32 MiB, 총 압축 해제 200 MiB, 프레임당 25,000,000픽셀입니다. 한 번의 변환은 최대 10분, 출력은 100 MiB입니다. 서비스는 `Content-Length`, 실제 디코딩 스트림과 이미지 파일 헤더 허용 목록을 함께 검증하며 상한을 넘으면 중단하고 불완전한 파일을 정리합니다.
 
 ### 주 데이터베이스 및 엔진 전환
@@ -152,24 +154,14 @@ plugin-catalog.repositories:
 
 사용자 스크립트 사용 등으로 브라우저의 `pixiv.net` 접근에도 백엔드와 같은 프록시를 쓰되 시스템 전체 프록시는 켜고 싶지 않다면 시스템 또는 브라우저의 '자동 프록시 설정 스크립트(PAC) URL'을 `http://localhost:6999/proxy.pac`로 설정할 수 있습니다. 로컬에서만 접근할 수 있고 프록시 설정의 실시간 재로딩에 따라 자동 갱신되며 Pixiv 관련 도메인만 프록시로 보냅니다.
 
-### 다중 사용자 모드 할당량 및 게스트 요청 제한
+### 게스트 초대와 관리자 아카이브
 
-`multi-mode.*`는 다중 사용자 모드에서 로그인하지 않았고 초대 코드도 없는 **익명 방문자**만 제한합니다. 초대 코드를 가진 **게스트**는 `solo` / `multi` 모두에서 별도의 `guest-invite.*` 제한을 사용합니다.
+초대 코드를 받은 게스트는 관리자가 지정한 콘텐츠를 읽을 수 있습니다. 관리자는 갤러리에서 작품을 ZIP으로 내보낼 수 있습니다.
 
 | 키 | 기본값 | 설명 |
 | --- | --- | --- |
-| `multi-mode.quota.enabled` | `true` | 익명 방문자 할당량 스위치 |
-| `multi-mode.quota.max-artworks` | `50` | 주기당 최대 작품 할당량 |
-| `multi-mode.quota.reset-period-hours` | `24` | 할당량 초기화 주기(시간) |
-| `multi-mode.quota.archive-expire-minutes` | `60` | 압축 아카이브 만료 시간(분) |
-| `multi-mode.quota.limit-image` | `0` | 작품당 이미지가 이 수를 넘으면 여러 할당량으로 환산. `0`은 환산하지 않음 |
-| `multi-mode.quota.max-proxy-requests` | `200` | 프록시 요청 할당량 |
-| `multi-mode.quota.archive-max-concurrent` | `10` | 동시 아카이브 작업 상한 |
-| `multi-mode.post-download-mode` | `pack-and-delete` | `pack-and-delete`, `never-delete`, `timed-delete` 선택 가능 |
-| `multi-mode.delete-after-hours` | `72` | `timed-delete` 보존 시간 |
-| `multi-mode.limit-page` | `3` | 페이지 수 제한. `0`은 제한 없음 |
-| `multi-mode.request-limit-minute` | `300` | 익명 방문자의 분당 요청 상한 |
-| `multi-mode.static-resource-request-limit-minute` | `1200` | 익명 방문자의 분당 정적 리소스 요청 상한 |
+| `archive.expire-minutes` | `60` | 관리자가 내보낸 ZIP 보관 시간(분) |
+| `archive.max-concurrent` | `10` | 동시에 생성할 수 있는 관리자 아카이브 수 |
 | `guest-invite.request-limit-minute` | `300` | 초대 게스트의 분당 요청 상한 |
 | `guest-invite.static-resource-request-limit-minute` | `1200` | 초대 게스트의 분당 정적 리소스 요청 상한 |
 | `guest-invite.tts-request-limit-minute` | `30` | 초대 게스트의 분당 TTS 요청 상한 |

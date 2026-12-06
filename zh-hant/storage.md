@@ -7,13 +7,15 @@ PixivDownloader 將下載作品、宿主執行期檔案與外部外掛套件分�
 | 類別 | 預設路徑 | 用途 |
 | --- | --- | --- |
 | 設定 | `config/` | 宿主 `config.yaml`、外掛業務設定與加密憑證 |
-| 狀態 | `state/` | 初始化狀態、登入工作階段、佇列續傳狀態、GUI 引導標記與外掛狀態 |
+| 狀態 | `state/` | 初始化狀態、登入工作階段、GUI 引導標記與外掛狀態 |
 | 資料 | `data/` | SQLite 主資料庫、外掛私有資料庫、收藏夾圖示、縮圖/TTS 快取與遷移/還原紀錄 |
 | 外掛 | `plugins/` | 外部外掛安裝包、provenance 與執行期私有凍結工作區 |
 | 日誌 | `log/` | GUI 與後端執行日誌 |
 | 作品 | 依儲存目錄範本展開 | 插畫與小說的最終作品目錄；可依模式覆寫 |
 
 作品中繼資料與逐頁媒體紀錄集中儲存在所選資料庫中，新下載不再在作品目錄產生 `.meta.json` 或 `.media.properties`（Ugoira 保留原始 ZIP 時仍附帶 `.frames.properties` 影格時序）。請勿將設定、資料庫、外掛套件、狀態或快取放入作品下載根目錄。
+
+主資料庫保存下載佇列、各下載包（Packet）的設定和每件作品的處理紀錄。重新啟動程式後佇列會暫停，可在核對後手動啟動。使用記憶體憑證的下載包可能需要先重新綁定憑證。
 
 ## 執行期檔案明細
 
@@ -26,7 +28,7 @@ PixivDownloader 將下載作品、宿主執行期檔案與外部外掛套件分�
 | `config/credentials/{pluginId}.properties` | 由宿主加密維護、依 owner 注入的敏感憑證封裝 |
 | `config/image_classifier.properties` | 保留的舊版圖片分類設定 |
 | `config/web-publications.enrolled` | 頁面編輯器正式發布登記檔案（不可當作快取清理） |
-| `state/setup_config.json` | 首次初始化帳號、執行模式與登入狀態（刪除會導致需要重新初始化） |
+| `state/setup_config.json` | 管理員帳號初始化與登入狀態。刪除此檔案後需要重新初始化。 |
 | `state/download-workbench/batch_state.json` | 下載工作台偏好設定與儲存的輸入內容 |
 | `state/gui/`、`state/download_root_marker.txt` | GUI 引導標記、上次解析的下載根絕對路徑 |
 | `state/{pluginId}/` | 外掛透過 `RuntimePathProvider` 取得的 owner 狀態目錄 |
@@ -60,7 +62,7 @@ PixivDownloader 將下載作品、宿主執行期檔案與外部外掛套件分�
 | `pixiv-download/novel-{artwork_id}/` | 單篇小說的 TXT / HTML / EPUB 與內嵌圖片 |
 | `{root}/novel-series-{seriesId}/` | 小說系列封面與合訂本 |
 | `{root}/douyin/{owner}/...` | Douyin 外掛預設下載目錄（或該外掛設定的自訂目錄） |
-| `{root}/_archives/{token}.zip` | 批次匯出與多人模式配額的短期壓縮檔 |
+| `{root}/_archives/{token}.zip` | 管理員批次匯出的暫存 ZIP 檔 |
 
 第三方下載類型外掛同樣應將作品儲存在 `{root}/{pluginId}/` 或使用者在外掛設定中指定的作品目錄。工具頁「舊資料與中繼資料匯入」可從已登記作品目錄匯入歷史 `<作品 ID>.meta.json` 快照；若無快照但路徑含作品 ID，可使用[本地作品匯入](/zh-hant/local-import)重新登記檔案參照並搭配資料回填補齊中繼資料。
 

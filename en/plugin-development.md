@@ -120,7 +120,9 @@ public final class ExampleDownloadPf4jPlugin
 
 ### Web routes, static resources, i18n, notification templates and survey slots
 
-Every Controller path, static resource and HTML page must have an `AccessPolicy` declared by the same plugin in `routes()` (supports `publicRoute`, `visitor`, `visitorAndInvitedGuest`, `invitedGuest`, `admin`, `local`, `gui`; undeclared `path + method` combinations return 404):
+SDK 2.x keeps the old route helpers for binary compatibility. The host maps `AccessPolicy.VISITOR` to `ADMIN` and `VISITOR_AND_INVITED_GUEST` to `INVITED_GUEST`. The host resolves the page audience as administrator or invited guest. `Audience.VISITOR` remains available to existing binaries. `ApplicationModeProvider.getMode()` returns `"solo"`. The deprecated visitor quota and multiplayer settings services are inert.
+
+Every Controller path, static resource and HTML page must have an `AccessPolicy` declared by the same plugin in `routes()` (supports `publicRoute`, `invitedGuest`, `admin`, `local`, `gui`; undeclared `path + method` combinations return 404):
 
 ```java
 @Override
@@ -139,17 +141,33 @@ public List<WebRouteContribution> routes() {
 
 The same plugin contributes the parts of a download type together:
 
-1. **Declare `DownloadTypeDescriptor`**: return a descriptor from `PixivFeaturePlugin.downloadTypes()` (`contractVersion = DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION`, globally unique `type`, i18n keys, icon and color tokens, same-origin behavior-module `moduleUrl`, supported acquisition modes `single-import` / `user` / `series` / `search` / `quick`, `cancelSupported`, and filter/settings allowlists).
-2. **Implement the frontend behavior module**: call `PixivBatch.queueTypes.registerModule(initializer)` from `moduleUrl`. Implement `process(item, context)` (required; update state through `context.updateItem(patch)` and bind the execution UUID through `context.bindTask(taskId)` when using `DownloadTasks`), plus declared `import`, `acquisition.*`, `filters` and `settings`. Check `AbortSignal` / `isActive()` before writing back from async callbacks, and release resources in `onCleanup()`.
+1. **Declare `DownloadTypeDescriptor`**: return a descriptor from `PixivFeaturePlugin.downloadTypes()` (`contractVersion = DownloadTypeDescriptor.PACKET_CONTRACT_VERSION`, globally unique `type`, i18n keys, icon and color tokens, same-origin behavior-module `moduleUrl`, supported acquisition modes `single-import` / `user` / `series` / `search` / `quick`, `cancelSupported`, and filter/settings allowlists). Set `contractVersion: 2` on the JavaScript descriptor too. The host rejects version 1 type declarations. The workbench leaves the type inactive if the JavaScript module omits the version or reports version 1.
+2. Register the frontend module with `PixivBatch.queueTypes.registerModule(initializer)`. The initializer returns `{descriptor}`. On that descriptor, declare `packetSource` (the exact source type) and a synchronous `packetDefinition(items)` that builds a plain JSON object from the selected works. Implement the declared `import`, `acquisition.*`, `filters` and `settings` hooks. Use the activation signal for async preview requests and release listeners in `onCleanup()`.
    The workbench renders the result cards. Plugins can omit `render`, `cardId`, `gridCardId` and `innerCardHtml` from `acquisition.*`. Keep those hooks if your plugin also supports workbench versions that require them.
 3. **Resolve trusted identity in the backend**: inject the parent context's `RequestOwnerIdentityResolver` into the Controller to resolve the current request identity (never trust an owner UUID self-reported in a request body or parameter). Mark completion only after files are durably written and records committed.
 4. **Implement `QueueOperations` and real Quiesce / Drain**: `workKey` is an opaque string (passed by the host in the JSON body of `POST /api/download/queue/{queueType}/cancel`). Any queue with async or background tasks must override `prepareQuiesce`, stop new admissions and return a real `QueueDrain` with a positive generation. Complete the drain only once in-flight tasks reach zero.
-5. **UI slots and scheduled-task capabilities (optional)**: contribute `WebUiSlotContribution` through `uiSlots()` (use host `PixivVue.mountUiSlot`; do not bundle the Vue runtime). Contribute scheduling support through `scheduledSourceDescriptors()` and child-context `ScheduledSourceExecutor` / `ScheduledWorkExecutor` Beans (the host manages scheduling, locks, credentials and watermark commits). When a source executor needs to wait for the current batch before advancing pages or switching work categories, call `context.workSink().drain()`, then check `context.isPending(key)` to see whether any work on the current page is still awaiting retry.
+5. Publish the source through `scheduledSourceDescriptors()` and register `ScheduledSourceExecutor` and `ScheduledWorkExecutor` beans. The source emits typed work keys and the work executor reports the result after storage commits. A source that must finish one page before advancing can call `context.workSink().drain()` and inspect `context.isPending(key)`. Optional UI slots use `WebUiSlotContribution` and the host's `PixivVue.mountUiSlot`.
+   In `finishRun(context)`, call `completedPacketWorks()` to read this executor’s results for the packet, including downloads from previous runs and works reused from other packets that have result attributes. Use `reportPacketWorkResult(key, resultCode)` to save the outcome of a follow-up action. The original download or skip counts stay the same. For recurring schedules, `completedPacketWorks()` returns an empty map.
+   For a local output conflict that needs user intervention, a work executor can throw `ScheduledExecutionException` with category `OUTPUT_CONFLICT` and a specific reason code. The host marks that work as failed and continues processing the others. Users can retry the work in a manual packet after resolving the conflict. Periodic schedules keep a pending record for later runs according to the source’s replay policy. The conflict consumes no retry attempts. An invalid code passed to `reportPacketWorkResult` raises `ScheduledExecutionException` with code `schedule.work.invalid-result`.
 6. **Integrate with unified task submission `POST /api/download/tasks` (`DownloadSubmissionHandler`)**: register a `DownloadSubmissionHandler` Bean in the plugin child context:
    - Return the work-type identifier from `workType()` and optionally the absolute classpath path of a JSON Schema from `inputSchemaResource()` for OpenAPI generation.
    - Validate options in `submit` and register the host-supplied `DownloadAttempt` via `DownloadLifecycle.track` before returning.
    - **Structured error and reason propagation**: the host calls the SDK default method `submitAndReportFailure` to propagate failure reasons across the plugin proxy (existing handlers can continue overriding `submit`). Throw `new DownloadTaskException(DownloadTaskException.Code.WORK_NOT_FOUND)` when upstream metadata lookup returns 404 so initial submission returns `404 WORK_NOT_FOUND` (keep resource-level failure semantics when only a single page or attachment is missing); throw `InputFieldException` with a JSON Pointer and stable reason code (such as `/options/pages` and `out_of_range`, without raw input values or credentials) when options are invalid.
    - **Progress reporting**: when the total for the current step is known and greater than `0`, call `DownloadLifecycle.reportProgress(attempt, task, progress)` using the queue handle registered for that attempt (`DownloadTaskProgress` supports `PAGES`, `IMAGES` or `BYTES` with matching completed/total units; final outcome is still determined by the terminal event).
+
+The `plugin-templates/download-type-plugin` example accepts non-Pixiv IDs. For two selected works its frontend returns the definition below. Register `example-download.ids` as the source and `example-download` as the work type. Other providers can choose their own definition schema.
+
+```json
+{"ids":["42","43"]}
+```
+
+The workbench snapshots the definition and sends it with the source's current `activationToken`. Types in a mixed selection must share a `packetSource`. The workbench calls the first selected type’s `packetDefinition` with the full list, so it must encode every selected type. The server validates the definition, discovers the works and executes them after the page closes. Keep credentials out of the definition.
+
+For post-download progress, set `ScheduledWorkResult.liveStatusAvailable` and store the submitted operation's ID in its result attributes. The optional `packetResultProgress(row, signal)` hook reads that operation and returns `{liveStatus, done}`. Return `null` when the record is missing. Polling ends on `done`, page exit or a change of Packet. Localize the returned machine state at display time and release requests on abort.
+
+To let the host group explicit works, add `x-packet-items` to the root of the source definition schema. `array` points to the list, and `id` and `type` are JSON Pointers relative to each entry. For one fixed type, use `workType` in place of `type`. A source without the annotation keeps its whole definition.
+
+`"x-packet-items": {"array":"/items","id":"/id","type":"/type"}`
 
 ## Add a plugin-owned gallery
 

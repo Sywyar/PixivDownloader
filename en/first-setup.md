@@ -17,14 +17,14 @@ After [installation and startup](/en/installation), choose the initialization me
 3. Enter the HTTP proxy host and port for your network, such as `127.0.0.1` and `7890` for a local proxy. You can disable the proxy if the target services are directly reachable.
 4. Save, then open `http://localhost:6999/pixiv-batch.html` and sign in with the administrator account you just created.
 
-Desktop and browser setup always use solo mode (`solo`). `setup.html` allows local loopback access only; use the CLI below for a remote server or container. Save later changes to ordinary configuration on the desktop Settings page. See [network access and third-party services](/en/network-access) for the scope of proxy settings and each plugin's network route.
+`setup.html` allows local loopback access only; use the CLI below for a remote server or container. Save later changes to ordinary configuration on the desktop Settings page. See [network access and third-party services](/en/network-access) for the scope of proxy settings and each plugin's network route.
 
 ## Initialize from the command line (server / headless mode)
 
 Open the fully extracted distribution directory and make sure no instance is running against the same data directory. Replace `APP.jar` below with the actual application JAR filename:
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --mode=solo
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup
 ```
 
 Follow the prompts for the administrator username, password and proxy settings. Account state is written to `state/setup_config.json`, and proxy settings to `config/config.yaml`. Once setup is complete, start the headless service:
@@ -36,17 +36,17 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 Automation scripts can supply all parameters at once. Replace the password and proxy with actual values; command-line arguments appear in shell history and process listings:
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
-Use `--proxy-enabled=false` if no proxy is needed. The CLI still supports `--mode=solo` and `--mode=multi`; for read-only sharing with guests, prefer [guest invitations in the advanced reference](/en/usage-guide#guest-invitations).
+The mode argument is optional. Existing commands may keep `--mode=solo`. Use `--proxy-enabled=false` if you do not need a proxy. To share read-only access, see [guest invitations in the advanced reference](/en/usage-guide#guest-invitations).
 
 ## Initialize Docker
 
 Prepare the image and mounted directories using the [Docker installation instructions](/en/installation#method-3-docker-deployment), then run these commands in the directory containing `docker-compose.yml`:
 
 ```bash
-docker compose run --rm app --setup --mode=solo
+docker compose run --rm app --setup
 docker compose up -d
 docker compose logs -f app
 ```

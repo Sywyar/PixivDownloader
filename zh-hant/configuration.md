@@ -58,6 +58,8 @@ Swing 與 Compose 設定頁均提供「設定與環境遷移」，僅讀取已�
 | `database.maximum-pool-size` | `28` | 主資料庫連線池上限（最小 `8`） |
 | `ffmpeg.max-concurrent` | `2` | FFmpeg 轉碼與媒體探測共用並行數（範圍 `1–8`，重新啟動後端生效） |
 
+下載工作台的手動佇列共用並行數與作品間隔，可在下載頁或批次腳本面板調整。後端會儲存這兩項設定。
+
 固定安全上限（不可透過設定調高）：單張作品圖片 / 封面 / 內嵌圖上限 100 MiB，單次插畫或小說下載任務累計上限 1 GiB；Ugoira ZIP 上限 100 MiB、最多 500 個影格/項目、單項目解壓縮 32 MiB、總解壓縮 200 MiB、單影格 25,000,000 像素，單次轉碼最長 10 分鐘、輸出 100 MiB。服務同時核驗 `Content-Length`、實際解碼串流與圖片檔頭白名單，超限時中止並清理未完成檔案。
 
 ### 主資料庫與引擎切換
@@ -152,24 +154,14 @@ plugin-catalog.repositories:
 
 若希望瀏覽器存取 `pixiv.net`（如搭配使用者腳本）也經由後端設定的同一代理，但不想開啟全域系統代理，可將系統或瀏覽器的「自動代理設定腳本（PAC）URL」設為 `http://localhost:6999/proxy.pac`（僅本機可存取，隨代理設定熱重載自動更新，僅對 Pixiv 相關網域使用代理）。
 
-### 多人模式配額與訪客限流
+### 訪客邀請與管理員封存
 
-`multi-mode.*` 僅限制多人模式下未登入且無邀請碼的**遊客**；持邀請碼的**訪客**在 `solo` / `multi` 模式下皆使用獨立的 `guest-invite.*` 限流：
+訪客可用邀請碼唯讀瀏覽管理員指定的內容。管理員可在畫廊將作品匯出為 ZIP。
 
 | 鍵 | 預設值 | 說明 |
 | --- | --- | --- |
-| `multi-mode.quota.enabled` | `true` | 遊客配額開關 |
-| `multi-mode.quota.max-artworks` | `50` | 週期內最大作品配額 |
-| `multi-mode.quota.reset-period-hours` | `24` | 配額重設週期（小時） |
-| `multi-mode.quota.archive-expire-minutes` | `60` | 打包封存檔到期分鐘數 |
-| `multi-mode.quota.limit-image` | `0` | 單件作品超過多少張圖時折算多份配額（`0` 不折算） |
-| `multi-mode.quota.max-proxy-requests` | `200` | 代理請求配額 |
-| `multi-mode.quota.archive-max-concurrent` | `10` | 封存並行上限 |
-| `multi-mode.post-download-mode` | `pack-and-delete` | 可選 `pack-and-delete`、`never-delete`、`timed-delete` |
-| `multi-mode.delete-after-hours` | `72` | `timed-delete` 保留小時數 |
-| `multi-mode.limit-page` | `3` | 頁數限制（`0` 不限制） |
-| `multi-mode.request-limit-minute` | `300` | 遊客每分鐘請求上限 |
-| `multi-mode.static-resource-request-limit-minute` | `1200` | 遊客每分鐘靜態資源請求上限 |
+| `archive.expire-minutes` | `60` | 管理員匯出 ZIP 的保留時間（分鐘） |
+| `archive.max-concurrent` | `10` | 同時建立的管理員封存檔上限 |
 | `guest-invite.request-limit-minute` | `300` | 受邀訪客每分鐘請求上限 |
 | `guest-invite.static-resource-request-limit-minute` | `1200` | 受邀訪客每分鐘靜態資源上限 |
 | `guest-invite.tts-request-limit-minute` | `30` | 受邀訪客每分鐘 TTS 請求上限 |

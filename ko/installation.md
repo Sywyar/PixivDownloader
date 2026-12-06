@@ -45,7 +45,7 @@ java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui
 자동화 스크립트에서 비대화형 초기화가 필요하면 인수를 명시적으로 전달할 수 있습니다. 비밀번호와 프록시는 실제 값으로 바꾸세요. 명령줄 비밀번호는 Shell 기록이나 프로세스 목록에 남으므로 일상적인 작업에서는 대화형 모드를 우선 사용하세요.
 
 ```text
-java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --mode=solo --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
+java -Dfile.encoding=UTF-8 -jar APP.jar --setup --username=admin --password=REPLACE_WITH_A_UNIQUE_PASSWORD --proxy-enabled=true --proxy-host=127.0.0.1 --proxy-port=7890
 ```
 
 프록시가 필요 없으면 `--proxy-enabled=false`로 바꿉니다. Linux / macOS 백그라운드 실행 예시:
@@ -83,7 +83,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 3. 초기 설정을 실행한 후 상시 컨테이너를 시작합니다.
 
    ```bash
-   docker compose run --rm app --setup --mode=solo
+   docker compose run --rm app --setup
    docker compose up -d
    docker compose logs -f app
    ```
@@ -97,7 +97,7 @@ nohup java -Dfile.encoding=UTF-8 -jar APP.jar --no-gui > app.log 2>&1 &
 컨테이너의 `127.0.0.1`은 컨테이너 자체를 가리킵니다. `docker-compose.yml`은 `host.docker.internal`을 호스트 게이트웨이에 매핑합니다. 호스트 프록시를 재사용하려면 `--setup` 또는 `config/config.yaml`에서 프록시 호스트를 `host.docker.internal`로 설정하고 호스트 프록시가 컨테이너 네트워크 대역의 연결을 허용하는지 확인하세요.
 
 ```bash
-docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.internal --proxy-port=7890
+docker compose run --rm app --setup --proxy-host=host.docker.internal --proxy-port=7890
 ```
 
 마운트한 `config/config.yaml`을 수정하면 `docker compose restart app`을 실행해야 적용됩니다. `server.port`를 바꾸면 `docker-compose.yml`의 포트 매핑과 상태 검사 주소도 함께 바꿔야 합니다.
@@ -106,8 +106,8 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 | --- | --- |
 | `./config/` | `config.yaml`, 플러그인 업무 설정과 암호화된 자격 증명 |
 | `./state/` | 로그인 상태, `setup_config.json`, 대기열 체크포인트, 인스턴스 잠금과 SQLite 네이티브 라이브러리 압축 해제 폴더 |
-| `./data/` | SQLite 데이터베이스, 컬렉션 아이콘, 썸네일과 TTS 캐시, 데이터 보완 상태, 참조 음성 |
-| `./pixiv-download/` | 다운로드한 일러스트, 만화, 움짤, 소설과 임시 아카이브 `_archives` |
+| `./data/` | SQLite 데이터베이스, 컬렉션 아이콘, 썸네일과 TTS 캐시, 데이터 보완 상태, 참조 음성, 관리자가 내보낸 ZIP 파일 (`archives/`) |
+| `./pixiv-download/` | 다운로드한 일러스트, 만화, 움짤, 소설 |
 | `./log/` | 실행 로그 |
 | 이름 있는 볼륨 `plugins` | 설치한 플러그인과 provenance |
 
@@ -130,4 +130,4 @@ docker compose run --rm app --setup --mode=solo --proxy-host=host.docker.interna
 - `http://localhost:6999/pixiv-gallery.html`: 작품 갤러리(기본 설치된 `gallery` 제공)
 - `http://localhost:6999/monitor.html`: 다운로드 모니터
 
-기본 설치 공식 플러그인에는 `download-workbench`, `database-sqlite`, `gui-compose`(기본 데스크톱 UI), `gui-swing`(대체 데스크톱 UI), `gallery`, `gallery-tools`, `novel`, `notification`, `push`, `mail`, `tts`, `ai`, `posthog`, `multi-mode-decision-survey` 등이 있습니다. `database-postgresql`, `pixiv-batch-downloader-import`, `page-editor`, `captcha`, `translation` 등은 필요에 따라 플러그인 마켓이나 오프라인 전체 패키지에서 받을 수 있습니다. 현재 선택한 주 데이터베이스 플러그인을 사용할 수 없으면 복구 모드로 들어가 로그인, 플러그인 관리와 복구 기능만 열립니다. 선택적 플러그인이 없거나 비활성화되면 해당 페이지와 기능만 철회됩니다. [플러그인 관리](/ko/plugin-management)와 [저장소 및 백업](/ko/storage)을 참고하세요.
+기본 설치 공식 플러그인에는 `download-workbench`, `database-sqlite`, `gui-compose`(기본 데스크톱 UI), `gui-swing`(대체 데스크톱 UI), `gallery`, `gallery-tools`, `novel`, `notification`, `push`, `mail`, `tts`, `ai`, `posthog` 등이 있습니다. `database-postgresql`, `pixiv-batch-downloader-import`, `page-editor`, `captcha`, `translation` 등은 필요에 따라 플러그인 마켓이나 오프라인 전체 패키지에서 받을 수 있습니다. 현재 선택한 주 데이터베이스 플러그인을 사용할 수 없으면 복구 모드로 들어가 로그인, 플러그인 관리와 복구 기능만 열립니다. 선택적 플러그인이 없거나 비활성화되면 해당 페이지와 기능만 철회됩니다. [플러그인 관리](/ko/plugin-management)와 [저장소 및 백업](/ko/storage)을 참고하세요.
