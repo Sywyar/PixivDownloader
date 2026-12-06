@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
 import { appJwt, verifySignature } from '../src/crypto.js';
-import { BOARD, LABEL } from '../src/rules.js';
+import { BOARD, LABEL, releaseComment, reminderComment } from '../src/rules.js';
 import worker, { handleScheduled, handleWebhook, readConfig } from '../src/index.js';
 
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -10,6 +10,7 @@ const pkcs1 = keys.privateKey.export({ type: 'pkcs1', format: 'pem' });
 const pkcs8 = keys.privateKey.export({ type: 'pkcs8', format: 'pem' });
 const SECRET = 'webhook-secret-value';
 const PROJECT_TOKEN = 'project-token-value';
+const ATTRIBUTION = '由项目 Issue 自动化服务发布 · [查看自动化规则 / Automation rules](https://github.com/Sywyar/PixivDownloader/blob/master/cloudflare/worker/README.md)';
 
 const env = (extra = {}) => ({
     REPO_ID: '1089943605', REPO_NODE_ID: 'R_kgDOQPc4NQ', OWNER_ID: '83223374', DEFAULT_BRANCH: 'master', WAITING_REMINDER_DAYS: '14', GITHUB_APP_CLIENT_ID: 'client', GITHUB_APP_PRIVATE_KEY: pkcs1,
@@ -226,6 +227,9 @@ test('a released issue is labeled, then commented, then closed', async () => {
     assert.deepEqual((await runRelease(h)).result, { tag: 'v1.15.0', issues: { 5: 'released' } });
     assert.deepEqual(h.writes().map(({ name }) => name), ['updateIssue', 'addComment', 'closeIssue']);
     assert.deepEqual(h.writes()[0].vars, { id: 'I5', labels: ids('bug', 'released') });
+    assert.deepEqual(h.writes()[1].vars, {
+        id: 'I5', body: `${releaseComment({ tag: release.tag_name, url: release.html_url })}\n\n${ATTRIBUTION}`,
+    });
     assert.deepEqual(h.writes()[2].vars, { id: 'I5' });
 });
 
@@ -290,9 +294,13 @@ test('interrupted release closeout resumes without repeating the comment', async
     const first = releaseHarness([releasedIssue()]);
     await runRelease(first);
     const { body } = first.writes()[1].vars;
-    const h = releaseHarness([releasedIssue({ labels: labels('bug', 'released'), comments: { nodes: [{ viewerDidAuthor: true, body }] } })]);
-    await runRelease(h);
-    assert.deepEqual(h.writes().map(({ name }) => name), ['closeIssue']);
+    for (const existing of [body, releaseComment({ tag: release.tag_name, url: release.html_url })]) {
+        const h = releaseHarness([releasedIssue({
+            labels: labels('bug', 'released'), comments: { nodes: [{ viewerDidAuthor: true, body: existing }] },
+        })]);
+        await runRelease(h);
+        assert.deepEqual(h.writes().map(({ name }) => name), ['closeIssue']);
+    }
 });
 
 const closedFixed = (extra = {}) => releasedIssue({ state: 'CLOSED', stateReason: 'COMPLETED', closures: { nodes: [{}] }, ...extra });
@@ -407,6 +415,9 @@ test('waiting issues get one reminder per waiting period', async () => {
         const outcome = await handleScheduled({ scheduledTime: at(2) }, env(), h.options);
         assert.equal(outcome.result.issues[5], expected);
         assert.equal(h.writes().length, writes);
+        if (expected === 'reminded') {
+            assert.deepEqual(h.writes()[0].vars, { id: 'I5', body: `${reminderComment('renamed')}\n\n${ATTRIBUTION}` });
+        }
     }
 });
 

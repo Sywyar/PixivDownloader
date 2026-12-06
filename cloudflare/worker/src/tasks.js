@@ -289,7 +289,9 @@ export async function closeReleasedIssues(context, release) {
         };
         const comment = async () => {
             const body = releaseComment(release);
-            if (!issue.comments.nodes.some((entry) => entry.viewerDidAuthor && entry.body === body)) await github.comment(issue, body, 'released');
+            const posted = issue.comments.nodes.some((entry) => entry.viewerDidAuthor
+                && (entry.body === body || entry.body?.startsWith(`${body}\n\n`)));
+            if (!posted) await github.comment(issue, body, 'released');
         };
         // 中断后可以续做：未关闭的靠「released 但未关闭过」找回，已关闭的靠尚未替换的进度标签找回。
         if (closed) {

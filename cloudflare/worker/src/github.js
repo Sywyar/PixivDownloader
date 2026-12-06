@@ -4,6 +4,7 @@ import { BOARD } from './rules.js';
 const API = 'https://api.github.com';
 const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const COMMENT_ATTRIBUTION = '由项目 Issue 自动化服务发布 · [查看自动化规则 / Automation rules](https://github.com/Sywyar/PixivDownloader/blob/master/cloudflare/worker/README.md)';
 
 export class GithubError extends Error {
     constructor(code, detail) {
@@ -161,7 +162,8 @@ export class Github {
 
     comment(issue, body, kind) {
         return this.#write('comment', { issue: issue.number, kind }, () => this.repoQuery(
-            'mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){subject{id}}}', { id: issue.id, body }));
+            'mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){subject{id}}}',
+            { id: issue.id, body: `${body}\n\n${COMMENT_ATTRIBUTION}` }));
     }
 
     closeCompleted(issue) {
