@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -37,7 +38,7 @@ final class ImageOutputPipeline implements AutoCloseable {
         awaitCapacity();
         if (executor == null) task.run();
         else {
-            completion.submit(task, null);
+            completion.submit(DownloadCancellation.capture(task), null);
             pending++;
         }
     }

@@ -424,7 +424,7 @@ public final class DownloadExtensionRegistry {
         if (descriptor == null) {
             throw new IllegalStateException("null download type descriptor (plugin: " + pluginId + ")");
         }
-        if (descriptor.contractVersion() != DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION) {
+        if (descriptor.contractVersion() != DownloadTypeDescriptor.PACKET_CONTRACT_VERSION) {
             throw new IllegalStateException("unsupported download type descriptor version: "
                     + descriptor.contractVersion() + " (type: " + descriptor.type() + ")");
         }

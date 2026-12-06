@@ -14,6 +14,7 @@ import static top.sywyar.pixivdownload.novel.schedule.PixivScheduleDefaults.*;
 /** 小说执行器对当前 Pixiv 计划任务定义的模块内只读投影。 */
 record PixivScheduledNovelDefinition(
         JsonNode source,
+        java.util.Map<String, JsonNode> explicitItems,
         Filters filters,
         Download download) {
 
@@ -44,8 +45,17 @@ record PixivScheduledNovelDefinition(
         }
         return new PixivScheduledNovelDefinition(
                 root.path("source"),
+                indexItems(root.path("source").path("works")),
                 parseFilters(root.path("filters")),
                 parseDownload(root.path("download")));
+    }
+
+    private static java.util.Map<String, JsonNode> indexItems(JsonNode works) {
+        var items = new java.util.HashMap<String, JsonNode>();
+        for (JsonNode item : works) {
+            if ("novel".equals(item.path("kind").asString())) items.put(item.path("id").asString(), item);
+        }
+        return java.util.Map.copyOf(items);
     }
 
     long seriesId() {
@@ -67,14 +77,19 @@ record PixivScheduledNovelDefinition(
 
     private static Download parseDownload(JsonNode download) {
         String template = download.path("fileNameTemplate").asString(DOWNLOAD_FILE_NAME_TEMPLATE);
+        boolean merge = download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE);
+        String mergeFormat = download.path("novelMergeFormat").asString(DOWNLOAD_NOVEL_MERGE_FORMAT);
         return new Download(
                 template.isBlank() ? null : template,
                 download.path("bookmark").asBoolean(DOWNLOAD_BOOKMARK),
                 longOrNull(download.path("collectionId")),
+                download.path("skipHistory").asBoolean(DOWNLOAD_SKIP_HISTORY),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
-                download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE),
-                download.path("novelMergeFormat").asString(DOWNLOAD_NOVEL_MERGE_FORMAT),
+                merge, mergeFormat,
+                download.path("novelMergeDiscoveredSeries").asBoolean(false),
+                download.path("novelTranslateMerge").asBoolean(merge),
+                download.path("novelTranslateMergeFormat").asString(mergeFormat),
                 download.path("novelAutoTranslate").asBoolean(DOWNLOAD_NOVEL_AUTO_TRANSLATE),
                 download.path("novelTranslateLanguage").asString(DOWNLOAD_NOVEL_TRANSLATE_LANGUAGE),
                 intOrNull(download.path("novelTranslateSegmentSize")),
@@ -139,10 +154,13 @@ record PixivScheduledNovelDefinition(
             String fileNameTemplate,
             boolean bookmark,
             Long collectionId,
-            boolean redownloadDeleted,
+            boolean skipHistory, boolean redownloadDeleted,
             String novelFormat,
             boolean novelMerge,
             String novelMergeFormat,
+            boolean novelMergeDiscoveredSeries,
+            boolean novelTranslateMerge,
+            String novelTranslateMergeFormat,
             boolean novelAutoTranslate,
             String novelTranslateLanguage,
             Integer novelTranslateSegmentSize,

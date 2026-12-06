@@ -217,7 +217,7 @@ test('缺省任务只改名称时补齐同源下载参数，保留凭证降级�
 
 test('显式零值和用户设置不被默认值覆盖，改动筛选仍正常保存', async () => {
     const download = {...defaults.download, concurrent: 6, intervalMs: 0, imageDelayMs: 0,
-        mediaQuality: 77, novelTranslateLanguage: 'custom', novelMerge: true};
+        skipHistory: false, mediaQuality: 77, novelTranslateLanguage: 'custom', novelMerge: true};
     const h = setup({paramsJson: JSON.stringify({source: {word: 'configured', maxPages: -1}, download})});
     h.confirm(true);
     h.context.openScheduleEditor(h.task);
@@ -228,6 +228,19 @@ test('显式零值和用户设置不被默认值覆盖，改动筛选仍正常�
     assert.equal(saved.source.maxPages, -1);
     assert.equal(saved.source.mode, 'safe');
     assert.equal(saved.filters.content, 'safe');
+});
+
+test('计划编辑器恢复原历史策略并保存切换后的值', async () => {
+    for (const initial of [true, false]) {
+        const h = setup({paramsJson: JSON.stringify({source: {word: 'history'}, download: {skipHistory: initial}})});
+        h.run('state.settings.skipHistory=' + !initial);
+        h.confirm(true);
+        h.context.openScheduleEditor(h.task);
+        assert.equal(h.run('scheduleState.editing.settings.skipHistory'), initial);
+        h.run('scheduleState.editing.settings.skipHistory=' + !initial);
+        await h.save();
+        assert.equal(JSON.parse(h.requests[0].body.definitionJson).download.skipHistory, !initial);
+    }
 });
 
 test('编辑跳转来源入口，共用采集逻辑保存原任务，随后恢复手动设置',async()=>{
@@ -374,29 +387,17 @@ test('计划编辑期间手动下载继续使用原筛选，取消编辑后仍�
     for (const manualContent of ['all', 'r18']) {
         const h = setup({paramsJson: JSON.stringify({source: {word: 'draft', maxPages: 1},
             filters: {content: manualContent === 'all' ? 'r18' : 'all'}})});
-        for (const name of ['renderCurrent', 'setDockStatus', 'saveQueue', 'updateButtonsState',
-            'ensureSharedSSE', 'closeAllSSE', 'openSSE', 'closeSSE']) h.context[name] = () => {};
-        h.load('../pixiv-batch/batch-artwork-requests.js', '../pixiv-batch/batch-archive.js', 'alt-engine.js', '../pixiv-batch/download-workers.js', 'alt-engine-workers.js');
-        h.context.PixivBatch.queueTypes.filtersFor = () => null;
-        h.context.handlePathActionError = () => false;
-        h.context.mergeUgoiraProgress = () => null;
-        h.context.getArtworkPages = async () => ['https://i.pximg.net/example.jpg'];
-        h.context.waitForFinalStatusBySSE = async () => ({completed: true, downloadedCount: 1});
-        const submitted = [];
-        h.context.sendDownload = async id => { submitted.push(id); return {}; };
-        let resolveMeta;
-        h.context.getArtworkMeta = () => new Promise(resolve => { resolveMeta = resolve; });
-        h.run(`extraFilters.content=${JSON.stringify(manualContent)};state.settings.skipHistory=false;state.isRunning=true;`);
-        const item = {id: '123', kind: 'illust', status: 'downloading'};
-        const running = h.context.processIllustItem(item);
+        h.context.queueDownloadMode = () => 'user';
+        h.run("extraFilters.content='" + manualContent + "'; state.settings.fileNameTemplate='manual-name';");
+        const definition = () => h.context.PixivBatch.pixivExplicitDefinition([{id: '123', kind: 'illust', username: 'Chosen user'}]);
+        const before = definition();
         h.context.openScheduleEditor(h.task);
-        assert.equal(h.run('state.isRunning'), true);
         assert.equal(h.context.altCaptureScheduleSource(0).params.filters.content,
             manualContent === 'all' ? 'r18' : 'all');
-        resolveMeta({xRestrict: 0, illustType: 0, pageCount: 1, tags: []});
-        await running;
-        assert.equal(item.status, manualContent === 'all' ? 'completed' : 'skipped');
-        assert.deepEqual(submitted, manualContent === 'all' ? ['123'] : []);
+        const during = definition();
+        assert.equal(during.filters.content, manualContent);
+        assert.equal(during.download.fileNameTemplate, 'manual-name');
+        assert.deepEqual(during, before);
         h.confirm(true);
         await h.context.cancelScheduleEdit();
         assert.equal(h.run('extraFilters.content'), manualContent);

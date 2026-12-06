@@ -12,10 +12,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.novel.db.NovelDatabase;
 import top.sywyar.pixivdownload.novel.browser.NovelBrowserFetchTicketStore;
@@ -27,7 +24,6 @@ import top.sywyar.pixivdownload.novelgallery.NovelGalleryService;
 import top.sywyar.pixivdownload.core.work.model.WorkRestriction;
 import top.sywyar.pixivdownload.core.work.model.WorkVisibilityScope;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,10 +51,7 @@ class NovelDownloadControllerMergeDownloadTest {
     @Mock private NovelGalleryService novelGalleryService;
     @Mock private NovelMergeService novelMergeService;
     @Mock private NovelTranslationService novelTranslationService;
-    @Mock private ApplicationModeProvider applicationModeProvider;
     @Mock private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
-    @Mock private VisitorDownloadQuotaService visitorDownloadQuotaService;
-    @Mock private MultiModeSettings multiModeSettings;
     @Mock private MessageResolver messages;
 
     private NovelDownloadController controller() {
@@ -69,13 +62,9 @@ class NovelDownloadControllerMergeDownloadTest {
                 novelGalleryService,
                 novelMergeService,
                 novelTranslationService,
-                applicationModeProvider,
                 requestOwnerIdentityResolver,
-                visitorDownloadQuotaService,
-                multiModeSettings,
                 JsonMapper.builderWithJackson2Defaults().build(),
                 mock(PixivAjaxClient.class),
-                mock(PixivProxyAccessPolicy.class),
                 messages,
                 new NovelBrowserFetchTicketStore());
     }

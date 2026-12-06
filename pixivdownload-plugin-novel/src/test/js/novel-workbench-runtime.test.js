@@ -11,7 +11,6 @@ const ENTRY_PATH = '/pixiv-novel-download/novel-queue-type.js';
 const SOURCE = fs.readFileSync(path.join(NOVEL_STATIC, 'novel-queue-type.js'), 'utf8');
 const MODULE_SOURCES = Object.fromEntries([
     'novel-queue-acquisition.js',
-    'novel-queue-download.js',
     'novel-queue-search.js',
     'novel-queue-view.js'
 ].map(file => [`/pixiv-novel-download/${file}`,
@@ -22,11 +21,6 @@ const WORKBENCH = path.join(ROOT, 'pixivdownload-plugin-download-workbench', 'sr
 const QUEUE_TYPES_SOURCE = [
     'batch-queue-types-normalize.js', 'batch-queue-types-runtime.js', 'batch-queue-types.js'
 ].map(file => fs.readFileSync(path.join(WORKBENCH, file), 'utf8')).join('\n');
-const DOWNLOAD_SOURCE = [
-    'batch-archive.js', 'batch-download-quota.js', 'filename-template.js', 'batch-artwork-requests.js', 'batch-download-artwork.js',
-    'download-workers.js', 'batch-download-workers.js', 'batch-download.js'
-].map(file => fs.readFileSync(path.join(WORKBENCH, file), 'utf8')).join('\n');
-
 function interpolate(template, vars) {
     return String(template).replace(/\{([a-zA-Z0-9_.-]+)\}/g, (match, key) =>
         vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
@@ -68,7 +62,7 @@ function manifest(revision, downloadTypes) {
 
 function novelType() {
     return {
-        contractVersion: 1,
+        contractVersion: 2,
         type: 'novel',
         owner: {
             pluginId: 'novel-owner',
@@ -156,18 +150,9 @@ function runtimeHarness(manifests) {
     return {sandbox, qt};
 }
 
-async function waitUntil(predicate) {
-    for (let i = 0; i < 50; i++) {
-        if (predicate()) return;
-        await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    throw new Error('timed out waiting for test condition');
-}
-
 (async function () {
     let initializer = null;
     let submoduleInitializer = null;
-    let requestSignal = null;
     const sandbox = {
         window: {PixivBatch: {queueTypes: {
             registerModule(candidate) { initializer = candidate; return true; },
@@ -189,16 +174,7 @@ async function waitUntil(predicate) {
         bt: (_key, fallback, vars) => interpolate(fallback, vars),
         apiGet: url => Promise.resolve({bookmarkCount: 77, url}),
         state: {settings: {skipHistory: true, redownloadDeleted: false}, queue: []},
-        setCurrent() {},
-        renderQueue() {},
-        updateStats() {},
-        saveQueue() {},
-        fetch(_url, init) {
-            requestSignal = init && init.signal;
-            return new Promise((_resolve, reject) => {
-                requestSignal.addEventListener('abort', () => reject(new Error('aborted')), {once: true});
-            });
-        }
+        fetch() { throw new Error('Unexpected provider request'); }
     };
     vm.createContext(sandbox);
     vm.runInContext(SOURCE, sandbox);
@@ -300,24 +276,14 @@ async function waitUntil(predicate) {
     assert.strictEqual(descriptor.canonicalUrl({id: 'n43'}),
         'https://www.pixiv.net/novel/show.php?id=43');
     assert.strictEqual(descriptor.canonicalUrl({id: 'invalid'}), '');
-    const item = {id: 'n42', novelId: '42', kind: 'novel', status: 'downloading'};
-    const processing = descriptor.process(item, context);
-    for (let i = 0; i < 10 && !requestSignal; i++) await Promise.resolve();
-    assert.strictEqual(requestSignal, controller.signal,
-        'Novel 在途历史请求应使用当前 publication signal');
-    active = false;
-    controller.abort();
-    await assert.rejects(processing, error => error && error.code === 'STALE_QUEUE_TYPE');
-    assert.strictEqual(item.status, 'downloading', '过期 publication 不应由 provider 误记为普通失败');
+    const item = {id: 'n42', novelId: '42', kind: 'novel'};
+    assert.equal(descriptor.packetSource, 'explicit-list');
+    sandbox.window.PixivBatch.pixivExplicitDefinition = works => ({ids: works.map(row => row.novelId)});
+    assert.deepEqual(Array.from(descriptor.packetDefinition([item]).ids), ['42']);
 
     const h = runtimeHarness([manifest(1, [novelType()]), manifest(2, [])]);
     h.sandbox.bt = key => key;
-    h.sandbox.state = {settings: {skipHistory: true, redownloadDeleted: false}, queue: []};
-    h.sandbox.updateStats = function () {};
-    h.sandbox.saveQueue = function () {};
-    h.sandbox.renderQueue = function () {};
-    h.sandbox.setCurrent = function () {};
-    vm.runInContext(DOWNLOAD_SOURCE, h.sandbox);
+    h.sandbox.window.PixivBatch.pixivExplicitDefinition = sandbox.window.PixivBatch.pixivExplicitDefinition;
     await h.qt.bootstrap();
 
     const runtimeFilter = h.qt.filtersFor('novel');
@@ -356,28 +322,12 @@ async function waitUntil(predicate) {
     assert.strictEqual(await myNovels.load(), 'loaded');
     assert.deepStrictEqual(myWorksLoads, [['novel', 1]], '我的小说应加载当前类型的第一页');
 
-    let runtimeSignal = null;
-    h.sandbox.fetch = function (url, init) {
-        if (String(url).includes('/api/download/extensions')) {
-            return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve(manifest(2, []))});
-        }
-        runtimeSignal = init && init.signal;
-        return new Promise((_resolve, reject) => {
-            runtimeSignal.addEventListener('abort', () => reject(new Error('aborted')), {once: true});
-        });
-    };
-    const runtimeItem = {id: 'n42', novelId: '42', kind: 'novel', status: 'downloading'};
-    const runtimeProcessing = h.sandbox.window.PixivBatch.download.processSingle(runtimeItem);
-    await waitUntil(() => !!runtimeSignal);
+    const old = h.qt.get('novel').packetDefinition;
+    assert.deepEqual(Array.from(old([item]).ids), ['42']);
     await h.qt.refresh();
-    assert.strictEqual(h.qt.queueLiveStatus({
-        kind: 'novel', liveStatus: {phase: 'TRANSLATING'}
-    }), null);
-    await runtimeProcessing;
-    assert.ok(runtimeSignal.aborted && runtimeItem.status === 'paused'
-        && runtimeItem.lastMessage === 'queue.message.type-unavailable',
-    `Novel 在途历史请求在 publication 撤回后应由真实 workbench runtime 暂停且不误记失败：`
-        + `aborted=${runtimeSignal.aborted}, status=${runtimeItem.status}, message=${runtimeItem.lastMessage}`);
+    assert.equal(h.qt.queueLiveStatus({kind: 'novel', liveStatus: {phase: 'TRANSLATING'}}), null);
+    assert.throws(() => old([item]), error => error.code === 'STALE_QUEUE_TYPE');
+    assert.equal(item.status, undefined);
 
     console.log('novel-workbench-runtime.test.js: assertions passed ✓');
 })().catch(error => {

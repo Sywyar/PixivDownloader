@@ -189,6 +189,8 @@ public final class RuntimeFiles {
         return dataDirectory().resolve(GALLERY_THUMBNAILS_DIR).normalize();
     }
 
+    public static Path archiveDirectory() { return dataDirectory().resolve("archives"); }
+
     public static Path downloadTaskResultsDirectory() {
         return dataDirectory().resolve("download-task-results").normalize();
     }

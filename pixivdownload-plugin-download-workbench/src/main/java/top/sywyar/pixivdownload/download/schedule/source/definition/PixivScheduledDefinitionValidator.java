@@ -18,6 +18,8 @@ public final class PixivScheduledDefinitionValidator {
     private static final String MY_BOOKMARKS = "my-bookmarks";
     private static final String FOLLOW_LATEST = "follow-latest";
     private static final String COLLECTION = "collection";
+    private static final Set<String> EXPLICIT_ITEM_FIELDS = Set.of(
+            "kind", "id", "pages", "acquisitionMode", "username", "mergeAfterSeriesId");
     private static final long MAX_SAFE_JSON_INTEGER = 9_007_199_254_740_991L;
 
     private PixivScheduledDefinitionValidator() {
@@ -29,14 +31,7 @@ public final class PixivScheduledDefinitionValidator {
         if (source == null || !source.isObject()) {
             throw invalidDefinition();
         }
-        try {
-            top.sywyar.pixivdownload.plugin.api.download.type.DownloadAcquisitionMode.fromCode(
-                    source.path("acquisitionMode").asString(null));
-        } catch (IllegalArgumentException invalid) { throw invalidDefinition(); }
-        JsonNode username = source.get("username");
-        if (username != null && (!username.isString() || username.stringValue().length() > 512)) throw invalidDefinition();
-        if ("user".equals(source.path("acquisitionMode").asString(null))
-                && (username == null || username.stringValue().isBlank())) throw invalidDefinition();
+        validateAcquisition(source, null);
         switch (sourceType) {
             case USER_NEW, USER_REQUEST -> requirePositiveId(source.get("userId"));
             case SERIES -> requirePositiveId(source.get("seriesId"));
@@ -55,19 +50,50 @@ public final class PixivScheduledDefinitionValidator {
     }
 
     private static void validateExplicitList(JsonNode root, JsonNode source) throws ScheduledExecutionException {
-        if (!"mixed".equals(root.path("kind").asString(null))
-                || !"single-import".equals(source.path("acquisitionMode").asString(null))) throw invalidDefinition();
+        if (!"mixed".equals(root.path("kind").asString(null)) || !source.path("acquisitionMode").isString()
+                || source.get("acquisitionMode").stringValue().isBlank()) throw invalidDefinition();
         JsonNode works = source.path("works");
         if (!works.isArray() || works.isEmpty() || works.size() > 5000) throw invalidDefinition();
         Set<String> keys = new java.util.HashSet<>();
         for (JsonNode work : works) {
             String kind = work.path("kind").asString("");
             JsonNode id = work.path("id");
-            if (!work.isObject() || work.size() != 2 || !Set.of("illust", "novel").contains(kind)
-                    || !id.isString() || !id.stringValue().matches("[1-9][0-9]{0,18}")) throw invalidDefinition();
+            if (!work.isObject() || !EXPLICIT_ITEM_FIELDS.containsAll(work.propertyNames())
+                    || !Set.of("illust", "novel").contains(kind) || !id.isString() || !id.stringValue().matches("[1-9][0-9]{0,18}")) throw invalidDefinition();
+            validateAcquisition(work, source);
+            if (work.has("pages")) {
+                JsonNode pages = work.get("pages");
+                if (!"illust".equals(kind) || !pages.isArray() || pages.isEmpty()) throw invalidDefinition();
+                Set<Integer> unique = new java.util.HashSet<>();
+                for (JsonNode page : pages) {
+                    if (!page.isIntegralNumber() || !page.canConvertToInt() || page.intValue() < 0
+                            || !unique.add(page.intValue())) throw invalidDefinition();
+                }
+            }
+            if (work.has("mergeAfterSeriesId")) {
+                if (!"novel".equals(kind)) throw invalidDefinition();
+                requirePositiveId(work.get("mergeAfterSeriesId"));
+            }
             requirePositiveId(id);
             if (!keys.add(kind + ":" + id.stringValue())) throw invalidDefinition();
         }
+    }
+
+    private static void validateAcquisition(JsonNode node, JsonNode fallback) throws ScheduledExecutionException {
+        String mode = node.path("acquisitionMode").asString(fallback == null ? null
+                : fallback.path("acquisitionMode").asString(null));
+        if (fallback != null && node.has("acquisitionMode")
+                && (!node.get("acquisitionMode").isString() || node.get("acquisitionMode").stringValue().isBlank())) {
+            throw invalidDefinition();
+        }
+        try {
+            top.sywyar.pixivdownload.plugin.api.download.type.DownloadAcquisitionMode.fromCode(mode);
+        } catch (IllegalArgumentException invalid) {
+            throw invalidDefinition();
+        }
+        JsonNode username = node.has("username") || fallback == null ? node.get("username") : fallback.get("username");
+        if (username != null && (!username.isString() || username.stringValue().length() > 512)) throw invalidDefinition();
+        if ("user".equals(mode) && (username == null || username.stringValue().isBlank())) throw invalidDefinition();
     }
 
     private static void validateSearchSource(JsonNode source)
@@ -79,10 +105,13 @@ public final class PixivScheduledDefinitionValidator {
         validateEnum(source, "order", Set.of("date_d", "date", "popular_d"));
         validateEnum(source, "mode", Set.of("all", "safe", "r18"));
         validateEnum(source, "sMode", Set.of("s_tag", "s_tc"));
+        JsonNode first = source.get("startPage");
+        Integer firstPage = optionalInteger(first);
+        if (first != null && (firstPage == null || firstPage < 1)) throw invalidDefinition();
         JsonNode rawMaxPages = source.get("maxPages");
         Integer maxPages = optionalInteger(rawMaxPages);
         if (hasNonBlankValue(rawMaxPages)
-                && (maxPages == null || maxPages != -1 && maxPages < 1)) {
+                && (maxPages == null || maxPages != -1 && (maxPages < 1 || firstPage != null && (long) firstPage + maxPages - 1 > Integer.MAX_VALUE))) {
             throw invalidDefinition();
         }
     }
@@ -124,6 +153,10 @@ public final class PixivScheduledDefinitionValidator {
                 throw new ScheduledExecutionException(ScheduledFailure.Category.INVALID_DEFINITION,
                         "schedule.pixiv.page-delay-invalid");
             }
+            for (String flag : java.util.List.of("novelMergeDiscoveredSeries", "novelTranslateMerge", "skipHistory")) {
+                if (download.has(flag) && !download.get(flag).isBoolean()) throw invalidDefinition();
+            }
+            validateEnum(download, "novelTranslateMergeFormat", Set.of("txt", "html", "epub"));
             validateMinimum(download, "concurrent", 1);
             validateLongMinimum(download, "intervalMs", 0L);
             validateMinimum(download, "imageDelayMs", 0);

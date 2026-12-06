@@ -51,7 +51,7 @@ class BatchStateControllerTest {
     @DisplayName("缺失状态为空对象，完整替换后查询和重启均恢复原始 JSON")
     void persistsAndReloadsState() throws Exception {
         Path file = directory.resolve("owner/batch_state.json");
-        BatchStateController controller = controller(file, "solo");
+        BatchStateController controller = controller(file);
         controller.loadState();
         assertThat(state(controller)).isEqualTo("{}");
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -61,7 +61,7 @@ class BatchStateControllerTest {
         mvc.perform(get(ENDPOINT)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state.template").value("作品😀"))
                 .andExpect(jsonPath("$.state.queue[1]").value(2));
-        BatchStateController restarted = controller(file, "solo");
+        BatchStateController restarted = controller(file);
         restarted.loadState();
         assertThat(state(restarted)).isEqualTo(state(controller));
         controller.saveState(request("{\"fresh\":true}"));
@@ -72,11 +72,24 @@ class BatchStateControllerTest {
     }
 
     @Test
+    void migratesOnlyTheObsoleteQueueAndRejectsItOnSubsequentSaves() throws Exception {
+        Path file = directory.resolve("batch_state.json");
+        Files.writeString(file, "{\"pixiv_batch_queue\":\"old\",\"pixiv_mode\":\"user\"}", StandardCharsets.UTF_8);
+        var controller = controller(file);
+        controller.loadState();
+        assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"user\"}");
+        controller.saveState(request("{\"pixiv_batch_queue\":[],\"pixiv_mode\":\"series\"}"));
+        controller.loadState();
+        assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"series\"}");
+        assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(state(controller));
+    }
+
+    @Test
     @DisplayName("父路径不可写时传播失败，查询不发布未保存的状态")
     void failedDirectoryCreationDoesNotPublishCache() throws Exception {
         Path blocker = directory.resolve("blocked");
         Files.writeString(blocker, "preserved", StandardCharsets.UTF_8);
-        BatchStateController controller = controller(blocker.resolve("batch_state.json"), "solo");
+        BatchStateController controller = controller(blocker.resolve("batch_state.json"));
         assertThatThrownBy(() -> controller.saveState(request("{\"new\":true}")))
                 .isInstanceOf(IOException.class);
         assertThat(state(controller)).isEqualTo("{}");
@@ -88,7 +101,7 @@ class BatchStateControllerTest {
     void failedReplacementKeepsPreviousState() throws Exception {
         Path file = directory.resolve("batch_state.json");
         Files.writeString(file, "{\"old\":true}", StandardCharsets.UTF_8);
-        BatchStateController controller = controller(file, "solo");
+        BatchStateController controller = controller(file);
         controller.loadState();
         Path backup = directory.resolve("previous.json");
         Files.move(file, backup);
@@ -113,7 +126,7 @@ class BatchStateControllerTest {
     @DisplayName("并发整份保存后缓存、磁盘和重启读取属于同一份完整快照")
     void concurrentWritersPublishCompleteSnapshots() throws Exception {
         Path file = directory.resolve("batch_state.json");
-        BatchStateController controller = controller(file, "solo");
+        BatchStateController controller = controller(file);
         var executor = Executors.newFixedThreadPool(4);
         var start = new CountDownLatch(1);
         var futures = new ArrayList<Future<?>>();
@@ -141,7 +154,7 @@ class BatchStateControllerTest {
         String saved = Files.readString(file, StandardCharsets.UTF_8);
         assertThat(saved).isIn(snapshots);
         assertThat(state(controller)).isEqualTo(saved);
-        BatchStateController restarted = controller(file, "solo");
+        BatchStateController restarted = controller(file);
         restarted.loadState();
         assertThat(state(restarted)).isEqualTo(saved);
     }
@@ -151,7 +164,7 @@ class BatchStateControllerTest {
     @DisplayName("缺失或非对象状态返回 400，保留已保存内容")
     void rejectsInvalidState(String body) throws Exception {
         Path file = directory.resolve("batch_state.json");
-        BatchStateController controller = controller(file, "solo");
+        BatchStateController controller = controller(file);
         controller.saveState(request("{\"old\":true}"));
         MockMvcBuilders.standaloneSetup(controller).build()
                 .perform(post(ENDPOINT).contentType(MediaType.APPLICATION_JSON).content(body))
@@ -161,16 +174,6 @@ class BatchStateControllerTest {
         assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(state(controller));
     }
 
-    @Test
-    @DisplayName("多人模式拒绝读写且不创建状态文件")
-    void multiModeCannotReadOrWriteState() throws Exception {
-        Path file = directory.resolve("batch_state.json");
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller(file, "multi")).build();
-        mvc.perform(get(ENDPOINT)).andExpect(status().isForbidden());
-        mvc.perform(post(ENDPOINT).contentType(MediaType.APPLICATION_JSON).content("{\"state\":{}}"))
-                .andExpect(status().isForbidden());
-        assertThat(file).doesNotExist();
-    }
 
     @Test
     @DisplayName("单人模式在启动时交接已保存的首选 Cookie ID")
@@ -181,17 +184,16 @@ class BatchStateControllerTest {
         BatchStateFiles files = mock(BatchStateFiles.class);
         when(files.stateFile()).thenReturn(file);
         var ids = new java.util.ArrayList<String>();
-        new BatchStateController(files, () -> "solo", mock(MessageResolver.class), ids::add).loadState();
-        new BatchStateController(files, () -> "multi", mock(MessageResolver.class), ids::add).loadState();
+        new BatchStateController(files, mock(MessageResolver.class), ids::add).loadState();
         assertThat(ids).containsExactly("preferred");
     }
 
-    private BatchStateController controller(Path file, String mode) {
+    private BatchStateController controller(Path file) {
         BatchStateFiles files = mock(BatchStateFiles.class);
         when(files.stateFile()).thenReturn(file);
         MessageResolver messages = mock(MessageResolver.class);
         when(messages.get("error.request.param.invalid")).thenReturn("Invalid request parameters");
-        return new BatchStateController(files, () -> mode, messages, null);
+        return new BatchStateController(files, messages, null);
     }
 
     private static BatchStateRequest request(String state) throws IOException {

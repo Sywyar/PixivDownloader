@@ -31,12 +31,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class PluginReleaseScriptsTest {
 
     @Test
-    @DisplayName("官方插件描述符保留通知与统计依赖声明")
-    void officialDescriptorsDeclareNotificationAndStatisticsDependencies() throws Exception {
+    @DisplayName("官方插件描述符保留通知依赖声明")
+    void officialDescriptorsDeclareNotificationDependency() throws Exception {
         assertThat(pluginDescriptor("pixivdownload-plugin-mail")).contains("plugin.dependencies=notification@1.0");
         assertThat(pluginDescriptor("pixivdownload-plugin-push")).contains("plugin.dependencies=notification@1.0");
-        assertThat(pluginDescriptor("pixivdownload-plugin-download-workbench"))
-                .contains("plugin.dependencies=posthog?@1.0");
     }
 
     @Test
@@ -191,7 +189,7 @@ class PluginReleaseScriptsTest {
 
         assertThat(officialPluginIds).contains("download-workbench");
         assertThat(officialPluginIds).contains("posthog");
-        assertThat(officialPluginIds).contains("multi-mode-decision-survey");
+        assertThat(officialPluginIds).doesNotContain("multi-mode-decision-survey");
         assertThat(officialPluginIds).contains("notification");
         assertThat(officialPluginIds).contains("gui-compose");
         assertThat(generator).contains(
@@ -1423,49 +1421,6 @@ class PluginReleaseScriptsTest {
             assertThat(script).as(name).doesNotContain("Set-Content -Path $PrivateKeyFile");
             assertThat(script).as(name).doesNotContain("WriteAllText($PrivateKeyFile");
         }
-    }
-
-    @Test
-    @DisplayName("调查资源按依赖顺序装配且 official-surveys profile 启用发布位")
-    void surveyPublisherOwnsPostHogConfigurationAndOfficialProfileActivatesIt() throws Exception {
-        assertThat(pluginDescriptor("pixivdownload-plugin-download-workbench"))
-                .contains("plugin.dependencies=posthog?@1.0");
-        assertThat(pluginDescriptor("pixivdownload-plugin-multi-mode-decision-survey"))
-                .contains("plugin.dependencies=posthog@1.0,notification@1.0");
-        assertThat(Files.readString(repoRoot().resolve("pixivdownload-plugin-download-workbench")
-                .resolve("src/main/resources/static/pixiv-batch-alt.html"), StandardCharsets.UTF_8))
-                .contains("/pixiv-posthog/pixiv-posthog.js")
-                .contains("/pixiv-layout-feedback/release-activation.js")
-                .contains("/pixiv-layout-feedback/posthog-config.js")
-                .doesNotContain("/pixiv-layout-feedback/public-config.js");
-
-        assertThat(workflow("publish-plugins.yml"))
-                .doesNotContain("PIXIV_LAYOUT_SURVEY", "pixiv.layout-survey", "Repository Variables");
-        assertThat(workflow("publish-plugins.yml"))
-                .contains("github.repository == 'Sywyar/PixivDownloader'");
-        String rootPom = Files.readString(repoRoot().resolve("pom.xml"), StandardCharsets.UTF_8);
-        assertThat(rootPom)
-                .contains("<layout-survey.official-release-enabled>false</layout-survey.official-release-enabled>")
-                .contains("<multi-mode-decision-survey.official-release-enabled>false</multi-mode-decision-survey.official-release-enabled>")
-                .contains("<id>official-surveys</id>")
-                .contains("<layout-survey.official-release-enabled>true</layout-survey.official-release-enabled>")
-                .contains("<multi-mode-decision-survey.official-release-enabled>true</multi-mode-decision-survey.official-release-enabled>")
-                .doesNotContain("<name>pixiv.layout-survey.require-config</name>");
-        for (String name : List.of(
-                "package-local.ps1",
-                "package-installer-with-plugins.ps1",
-                "plugin-distribution-common.ps1",
-                "publish-plugin-releases.ps1")) {
-            assertThat(script(name)).as(name)
-                    .doesNotContain(
-                            "LayoutSurveyPublicConfigFile",
-                            "EnableLayoutSurvey",
-                            "posthog.properties",
-                            "generate-layout-survey-public-config");
-        }
-        assertThat(repoRoot().resolve("scripts/generate-layout-survey-public-config.ps1")).doesNotExist();
-        assertThat(repoRoot().resolve("scripts/properties/posthog.properties")).doesNotExist();
-        assertThat(repoRoot().resolve("scripts/properties/posthog.properties.example")).doesNotExist();
     }
 
 

@@ -187,7 +187,7 @@ public class AuthorService {
                 log.warn(message(
                         "author.log.rename.validation.failed.response",
                         authorId,
-                        root
+                        root == null ? "empty" : "upstream-error"
                 ));
                 return;
             }
@@ -208,10 +208,7 @@ public class AuthorService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(message(
-                    "author.log.rename.validation.failed.exception",
-                    authorId
-            ), e);
+            log.warn("{}: errorType={}", message("author.log.rename.validation.failed.exception", authorId), e.getClass().getSimpleName());
         }
     }
 
@@ -223,7 +220,7 @@ public class AuthorService {
                 log.warn(message(
                         "author.log.lookup.failed.response",
                         artworkId,
-                        root
+                        root == null ? "empty" : "upstream-error"
                 ));
                 return;
             }
@@ -244,10 +241,7 @@ public class AuthorService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(message(
-                    "author.log.lookup.failed.exception",
-                    artworkId
-            ), e);
+            log.warn("{}: errorType={}", message("author.log.lookup.failed.exception", artworkId), e.getClass().getSimpleName());
         }
     }
 

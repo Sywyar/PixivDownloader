@@ -282,9 +282,7 @@ class NovelPluginContributionTest {
         assertThat(plugin.uiSlots())
                 .extracting(slot -> slot.target())
                 .containsExactlyInAnyOrder(
-                        "kind-option-user", "kind-option-search", "kind-option-quick",
-                        "quick-actions-bookmarks", "quick-actions-mine",
-                        "import-hint", "search-filter", "settings-card");
+                        "import-hint", "settings-card");
     }
 
     @Test

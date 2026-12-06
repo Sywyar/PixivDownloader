@@ -1,6 +1,5 @@
 import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import assert from 'node:assert/strict';
-import {parse} from '../i18n/lib/properties-parser.mjs';
 
 const root = new URL('../../', import.meta.url);
 const variables = JSON.parse(readFileSync(new URL('work-file-variables.json', import.meta.url), 'utf8'));
@@ -89,22 +88,7 @@ const jsPath = 'pixivdownload-plugin-download-workbench/src/main/resources/stati
 const current = readFileSync(new URL(jsPath, root), 'utf8').replaceAll('\r\n', '\n');
 const marker = /\/\/ BEGIN GENERATED WORK FILE VARIABLES[\s\S]*?\/\/ END GENERATED WORK FILE VARIABLES/;
 const updated = marker.test(current) ? current.replace(marker, () => js) : current.replace("'use strict';", "'use strict';\n" + js);
-const webRoot = 'pixivdownload-plugin-download-workbench/src/main/resources/';
-const bundle = parse(readFileSync(new URL(webRoot + 'i18n/web/batch.properties', root), 'utf8'));
-assert.deepEqual(bundle.errors, []);
-const labels = new Map(bundle.entries.map(entry => [entry.key, entry.value]));
-const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-const help = variables.filter(v => v.download).map(v => {
-    const key = 'filename.var.' + v.label;
-    assert(labels.has(key), 'Missing variable label: ' + key);
-    return '                            <button type="button" data-template-variable="{' + v.token + '}"><code>{' + v.token + '}</code> <span data-i18n="' + key + '">' + escape(labels.get(key)) + '</span></button>';
-}).join('\n');
-const htmlPath = webRoot + 'static/pixiv-batch.html';
-const html = readFileSync(new URL(htmlPath, root), 'utf8').replaceAll('\r\n', '\n');
-const grid = /(<div class="filename-token-grid">\n)[\s\S]*?(\n                        <\/div>)/;
-assert(grid.test(html), 'Missing filename variable help');
-const updatedHtml = html.replace(grid, (_, open, close) => open + help + close);
-for (const [path, content] of [[javaPath, java], [jsPath, updated], [htmlPath, updatedHtml]]) {
+for (const [path, content] of [[javaPath, java], [jsPath, updated]]) {
     const url = new URL(path, root);
     if (process.argv.includes('--check')) assert.equal(readFileSync(url, 'utf8').replaceAll('\r\n', '\n'), content, path + ' is stale');
     else { mkdirSync(new URL('.', url), {recursive: true}); writeFileSync(url, content, 'utf8'); }

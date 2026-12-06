@@ -229,7 +229,7 @@ public class UgoiraService {
                     Files.copy(sourceArchive.zip(), zipPath, StandardCopyOption.REPLACE_EXISTING);
                     downloaded = true;
                 } else {
-                    downloaded = downloadZip(other.getUgoiraZipUrl(), zipPath, referer, cookie, attempt, maxAttempts,
+                    downloaded = downloadZip(artworkId, other.getUgoiraZipUrl(), zipPath, referer, cookie, attempt, maxAttempts,
                             progressListener, cancellationRequested);
                 }
                 if (!downloaded) {
@@ -321,9 +321,9 @@ public class UgoiraService {
                 break;
             } catch (java.util.zip.ZipException e) {
                 log.warn(message("ugoira.log.zip.invalid",
-                        id(artworkId), text(attempt), text(maxAttempts), e.getMessage()));
+                        id(artworkId), text(attempt), text(maxAttempts), e.getClass().getSimpleName()));
             } catch (Exception e) {
-                log.error(message("ugoira.log.processing.failed", id(artworkId), e.getMessage()), e);
+                log.error(message("ugoira.log.processing.failed", id(artworkId), e.getClass().getSimpleName()));
                 break; // 非ZIP格式异常不重试
             } finally {
                 cleanup(artworkId, zipPath, tempDir);
@@ -573,12 +573,12 @@ public class UgoiraService {
             try {
                 Files.deleteIfExists(partialOutput);
             } catch (IOException cleanupFailure) {
-                log.debug("Could not remove FFmpeg temporary output", cleanupFailure);
+                log.debug("Could not remove FFmpeg temporary output: errorType={}", cleanupFailure.getClass().getSimpleName());
             }
         }
     }
 
-    boolean downloadZip(String url, Path path, String referer, String cookie,
+    boolean downloadZip(long artworkId, String url, Path path, String referer, String cookie,
                         int outerAttempt, int outerMaxAttempts,
                         Consumer<UgoiraProgress> progressListener,
                         BooleanSupplier cancellationRequested) {
@@ -660,7 +660,7 @@ public class UgoiraService {
             } catch (CancellationException | UgoiraResourceLimitException e) {
                 throw e;
             } catch (Exception e) {
-                log.error(message("ugoira.log.zip.retry", url, e.getMessage(), attempt, maxRetries));
+                log.error(message("ugoira.log.zip.retry", "artworkId=" + artworkId, e.getClass().getSimpleName(), attempt, maxRetries));
                 if (attempt < maxRetries) {
                     sleepCancellable(2000L * attempt, cancellationRequested);
                 }
@@ -821,7 +821,7 @@ public class UgoiraService {
     void cleanup(Long artworkId, Path zipPath, Path tempDir) {
         Exception failure = null;
         int failures = 0;
-        try { deleteTemporaryPath(zipPath); } catch (IOException | SecurityException e) {
+        try { DownloadTemporaryFiles.deleteIfExists(zipPath); } catch (IOException | SecurityException e) {
             failure = e;
             failures++;
         }
@@ -829,7 +829,7 @@ public class UgoiraService {
             if (Files.exists(tempDir)) {
                 try (var paths = Files.walk(tempDir)) {
                     for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                        try { deleteTemporaryPath(path); } catch (IOException | SecurityException e) {
+                        try { DownloadTemporaryFiles.deleteIfExists(path); } catch (IOException | SecurityException e) {
                             failure = e;
                             failures++;
                         }
@@ -843,26 +843,6 @@ public class UgoiraService {
         if (failure != null) {
             log.warn("Ugoira temporary cleanup incomplete: artworkId={}, failures={}, reason={}",
                     artworkId, failures, failure.getClass().getSimpleName());
-        }
-    }
-
-    static void deleteTemporaryPath(Path path) throws IOException {
-        for (int attempt = 0; ; attempt++) {
-            try {
-                Files.deleteIfExists(path);
-                return;
-            } catch (DirectoryNotEmptyException failure) {
-                if (attempt == 9 || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
-                    throw failure;
-                }
-                // Windows 已删除的子项可能短暂可枚举；只重试目录，不重新删除后来出现的文件。
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while removing Ugoira temporary directory", interrupted);
-                }
-            }
         }
     }
 

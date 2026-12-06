@@ -42,6 +42,26 @@ class OveruseWarningServiceTest {
     }
 
     @Test
+    void packetsReuseCleanInboxUntilExpiryButAlwaysRefreshAtRiskCheckpoints() throws Exception {
+        var clean = body("{\"message_threads\":[]}");
+        var warning = body(officialWarning(NOW_SECONDS));
+        when(pixivFetchService.fetchMessageThreads("first")).thenReturn(clean, clean, warning, clean);
+        when(pixivFetchService.fetchMessageThreads("second")).thenReturn(clean);
+        top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> {
+            var start = top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint.RUN_START;
+            var batch = top.sywyar.pixivdownload.plugin.api.schedule.guard.ScheduledGuardPoint.WORK_BATCH;
+            assertThat(service.probe("first", NOW).isClean()).isTrue();
+            assertThat(service.checkPacket("first", null, NOW + 10, true, start).isClean()).isTrue();
+            assertThat(service.probe("second", NOW + 10).isClean()).isTrue();
+            assertThat(service.probe("first", NOW + 16_000).isClean()).isTrue();
+            assertThat(service.checkPacket("first", null, NOW + 16_001, true, batch).isWarned()).isTrue();
+            assertThat(service.probe("first", NOW + 16_002).isClean()).isTrue();
+        });
+        org.mockito.Mockito.verify(pixivFetchService, org.mockito.Mockito.times(4)).fetchMessageThreads("first");
+        org.mockito.Mockito.verify(pixivFetchService).fetchMessageThreads("second");
+    }
+
+    @Test
     @DisplayName("命中：官方线程 + policies.pixiv.net + 14 + 1h 窗口内 → WARNED（modifiedAt 转毫秒）")
     void warnsOnActionableWarning() throws Exception {
         when(pixivFetchService.fetchMessageThreads("ck"))

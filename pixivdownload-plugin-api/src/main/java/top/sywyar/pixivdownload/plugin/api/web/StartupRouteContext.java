@@ -6,5 +6,6 @@ public enum StartupRouteContext {
     SOLO,
 
     /** 多用户模式的默认落点上下文。 */
+    @Deprecated(forRemoval = true)
     MULTI
 }

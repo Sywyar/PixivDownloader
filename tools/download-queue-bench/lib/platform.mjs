@@ -18,7 +18,7 @@ export function browserLaunch(extra = {}) {
 
 function powershell(script) {
     // 中文系统控制台默认输出编码不是 UTF-8，先切换再输出 JSON。
-    const encoded = Buffer.from('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ' + script, 'utf16le').toString('base64');
+    const encoded = Buffer.from("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + script, 'utf16le').toString('base64');
     const output = execFileSync('powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
         {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true}).trim();
@@ -72,7 +72,8 @@ function linuxCpu(pid) {
                 threads[tid] = {name: text.slice(text.indexOf('(') + 1, text.lastIndexOf(')')), ms: parse(text)};
             } catch {}
         }
-        return {ms: parse(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')), threads};
+        const rss = fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/^VmRSS:\s+(\d+) kB/m);
+        return {ms: parse(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')), threads, rssBytes: rss ? Number(rss[1]) * 1024 : null};
     } catch {
         return null;
     }
@@ -88,9 +89,9 @@ export function cpuSnapshot(procs) {
             `$out = foreach ($id in @(${ids.join(',')})) {`
             + ` $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) {`
             + ` $t = @{}; foreach ($th in $p.Threads) { try { $t[[string]$th.Id] = $th.TotalProcessorTime.TotalMilliseconds } catch {} };`
-            + ` [pscustomobject]@{pid = $id; ms = $p.TotalProcessorTime.TotalMilliseconds; threads = $t} } };`
+            + ` [pscustomobject]@{pid = $id; ms = $p.TotalProcessorTime.TotalMilliseconds; threads = $t; rssBytes = $p.WorkingSet64} } };`
             + ` ConvertTo-Json -InputObject @($out) -Compress -Depth 4`) : [];
-        rows = raw.filter(Boolean).map(r => ({pid: r.pid, type: procs.find(p => p.pid === r.pid)?.type || '?', ms: r.ms,
+        rows = raw.filter(Boolean).map(r => ({pid: r.pid, type: procs.find(p => p.pid === r.pid)?.type || '?', ms: r.ms, rssBytes: r.rssBytes,
             threads: Object.fromEntries(Object.entries(r.threads || {}).map(([tid, ms]) => [tid, {name: '', ms}]))}));
     } else {
         rows = procs.map(p => ({...p, ...linuxCpu(p.pid)})).filter(r => r.ms != null);
@@ -114,6 +115,7 @@ export function cpuDelta(before, after) {
             if (!top || d > top.ms) top = {name: t.name, ms: d};
         }
         rows.push({pid: p.pid, type: p.type, cpuPct: pct(p.ms - q.ms),
+            rssMiB: p.rssBytes == null ? null : +(p.rssBytes / 1048576).toFixed(1),
             topThread: top ? {name: top.name, cpuPct: pct(top.ms)} : null});
     }
     return {seconds: +seconds.toFixed(2), rows};

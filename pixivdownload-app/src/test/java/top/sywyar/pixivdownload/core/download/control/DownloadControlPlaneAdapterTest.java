@@ -402,7 +402,7 @@ class DownloadControlPlaneAdapterTest {
                 owner,
                 publicationId,
                 new DownloadTypeDescriptor(
-                        DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                        DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                         type,
                         "test",
                         "type.label",

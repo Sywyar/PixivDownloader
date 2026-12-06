@@ -227,17 +227,37 @@ class DownloadExtensionRegistryTest {
     }
 
     @Test
+    @DisplayName("拒绝 v1 下载类型的发布时保留现有 Packet 类型")
+    void legacyDescriptorCannotReplacePacketSnapshot() {
+        PluginRegistry plugins = new PluginRegistry(List.of(new ExtensionPlugin("packet-owner",
+                List.of(downloadType("packet", List.of(DownloadAcquisitionMode.SEARCH))), List.of())));
+        DownloadExtensionRegistry registry = registry(plugins);
+        var before = registry.snapshot();
+        var legacy = registered(new ExtensionPlugin("legacy-owner",
+                List.of(descriptor(1, "legacy", List.of(DownloadAcquisitionMode.SEARCH), List.of(), List.of())),
+                List.of()), 2L);
+        plugins.register(legacy);
+
+        assertThatThrownBy(() -> publishWithOwnedAssets(registry, legacy))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("unsupported download type descriptor version: 1");
+        assertThat(registry.snapshot()).isSameAs(before);
+        assertThat(registry.resolveDownloadType("packet")).isPresent();
+        assertThat(registry.resolveDownloadType("legacy")).isEmpty();
+    }
+
+    @Test
     @DisplayName("descriptor 版本和集合形状非法时拒绝整 owner publication")
     void invalidDescriptorRejectsWholeOwnerPublication() {
         DownloadTypeDescriptor unsupported = descriptor(
-                2, "unsupported", List.of(DownloadAcquisitionMode.SEARCH), List.of(), List.of());
+                3, "unsupported", List.of(DownloadAcquisitionMode.SEARCH), List.of(), List.of());
         assertThatThrownBy(() -> registry(new PluginRegistry(List.of(
                 new ExtensionPlugin("unsupported-owner", List.of(unsupported), List.of())))))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unsupported download type descriptor version");
 
         DownloadTypeDescriptor duplicateModes = descriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "duplicate-modes",
                 List.of(DownloadAcquisitionMode.SEARCH, DownloadAcquisitionMode.SEARCH),
                 List.of(), List.of());
@@ -247,7 +267,7 @@ class DownloadExtensionRegistryTest {
                 .hasMessageContaining("duplicate acquisition mode");
 
         DownloadTypeDescriptor blankFilter = descriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "blank-filter", List.of(), List.of(" "), List.of());
         assertThatThrownBy(() -> registry(new PluginRegistry(List.of(
                 new ExtensionPlugin("blank-owner", List.of(blankFilter), List.of())))))
@@ -259,7 +279,7 @@ class DownloadExtensionRegistryTest {
     @DisplayName("下载类型模块必须归声明 owner 的同源静态资源")
     void moduleMustBeOwnedByDescriptorOwner() {
         DownloadTypeDescriptor foreignModule = new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "foreign-module",
                 "test",
                 "kind.foreign-module",
@@ -366,7 +386,7 @@ class DownloadExtensionRegistryTest {
     private static DownloadTypeDescriptor downloadType(
             String type, List<DownloadAcquisitionMode> modes) {
         return descriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION, type, modes, List.of(), List.of());
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION, type, modes, List.of(), List.of());
     }
 
     private static DownloadTypeDescriptor descriptor(

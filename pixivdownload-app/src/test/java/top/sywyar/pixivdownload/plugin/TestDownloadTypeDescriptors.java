@@ -16,7 +16,7 @@ public final class TestDownloadTypeDescriptors {
                                                 int order,
                                                 String moduleUrl) {
         return new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 type,
                 displayNamespace,
                 displayI18nKey,

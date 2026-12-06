@@ -12,7 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.download.InteractiveDownloadExecutionLane;
 
 // proxyTargetClass = true：强制 @Async 走 CGLIB 子类代理。否则当被代理的 @Async bean
@@ -77,11 +77,11 @@ public class AsyncConfig {
         return downloadTaskExecutor::execute;
     }
 
-    /** 配额归档打包专用线程池，并发上限由 {@code multi-mode.quota.archive-max-concurrent} 控制。 */
+    /** 管理员归档打包专用线程池，并发上限由 {@code archive.max-concurrent} 控制。 */
     @Bean("archiveTaskExecutor")
-    public TaskExecutor archiveTaskExecutor(MultiModeConfig multiModeConfig) {
+    public TaskExecutor archiveTaskExecutor(ArchiveConfig archiveConfig) {
         ThreadPoolTaskExecutor executor = fixedPool(
-                multiModeConfig.getQuota().getArchiveMaxConcurrent(), "pixiv-archive-");
+                archiveConfig.getMaxConcurrent(), "pixiv-archive-");
         executor.initialize();
         return executor;
     }

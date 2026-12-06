@@ -19,7 +19,9 @@ function mountAltDownloadProfiles(root, applied) {
             extraFilters = values.filters;
             saveSettings();
             saveSearchFilterPrefs(extraFilters);
-            if (!draft && state.isRunning) ensureWorkers();
+            if (!draft && window.PixivBatch.packets.settingsChanged(state.settings.concurrent, getIntervalMs())) {
+                await window.PixivBatch.packets.settings(state.settings.concurrent, getIntervalMs());
+            }
             await applyFiltersToCurrentMode();
             syncFilterButtonBadge();
             if (!draft) await flushServerState();

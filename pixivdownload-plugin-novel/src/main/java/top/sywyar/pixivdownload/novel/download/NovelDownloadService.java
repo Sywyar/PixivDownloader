@@ -1,8 +1,8 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.lang.Nullable;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -15,7 +15,6 @@ import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueGenerationDrain;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
 import top.sywyar.pixivdownload.plugin.runtime.download.queue.QueueStatusRetention;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.time.EpochMillisNormalizer;
 import top.sywyar.pixivdownload.core.work.WorkActionResult;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
@@ -42,7 +41,6 @@ import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 import top.sywyar.pixivdownload.core.database.DatabaseAvailability;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -91,7 +89,6 @@ public class NovelDownloadService implements NovelDownloader {
     private final WorkCollectionMembership workCollectionMembership;
     private final CollectionDownloadRootResolver collectionDownloadRootResolver;
     private final PixivBookmarkActions pixivBookmarkActions;
-    private final VisitorDownloadQuotaService visitorDownloadQuotaService;
     private final TaskScheduler statusRetentionScheduler;
     private final NovelDownloadExecutionLane downloadExecutionLane;
     private final MessageResolver messages;
@@ -114,7 +111,6 @@ public class NovelDownloadService implements NovelDownloader {
                                 WorkCollectionMembership workCollectionMembership,
                                 CollectionDownloadRootResolver collectionDownloadRootResolver,
                                 PixivBookmarkActions pixivBookmarkActions,
-                                @Nullable VisitorDownloadQuotaService visitorDownloadQuotaService,
                                 PixivImageDownloader pixivImageDownloader,
                                 @Qualifier("novelStatusTaskScheduler")
                                 TaskScheduler statusRetentionScheduler,
@@ -138,7 +134,6 @@ public class NovelDownloadService implements NovelDownloader {
         this.workCollectionMembership = workCollectionMembership;
         this.collectionDownloadRootResolver = collectionDownloadRootResolver;
         this.pixivBookmarkActions = pixivBookmarkActions;
-        this.visitorDownloadQuotaService = visitorDownloadQuotaService;
         this.statusRetentionScheduler = statusRetentionScheduler;
         this.downloadExecutionLane = downloadExecutionLane;
         this.messages = messages;
@@ -308,9 +303,11 @@ public class NovelDownloadService implements NovelDownloader {
         NovelFormat format = NovelFormat.parse(other.getFormat());
         String title = request.getTitle() == null ? String.valueOf(novelId) : request.getTitle();
         NovelDownloadStatus status = new NovelDownloadStatus(novelId, title, format.ext(), userUuid);
+        status.setScheduleRunIdentity(other.getScheduleRunIdentity());
         java.util.function.Consumer<DownloadTaskProgress> reportProgress =
                 progress -> downloadLifecycle.reportProgress(attempt, task, progress);
-        String statusKey = statusKey(novelId, userUuid);
+        String statusKey = other.getScheduleRunIdentity() == null ? statusKey(novelId, userUuid)
+                : scheduleStatusKey(novelId, other.getScheduleRunIdentity());
         AtomicLong remainingImageBytes = new AtomicLong(PixivImageTransferObserver.MAX_TASK_BYTES);
         task.onCancellation(() -> cancelTrackedStatus(status));
         if (!task.publishIfActive(() -> statusMap.put(statusKey, status))) {
@@ -429,11 +426,6 @@ public class NovelDownloadService implements NovelDownloader {
                 }
             }
 
-            // 多人模式游客配额归档
-            if (userUuid != null && visitorDownloadQuotaService != null) {
-                ensureNotCancelled(status);
-                visitorDownloadQuotaService.recordFolder(userUuid, downloadPath);
-            }
 
             // Best-effort bookmark
             if (other.isBookmark()) {
@@ -454,16 +446,13 @@ public class NovelDownloadService implements NovelDownloader {
                             : WorkActionResult.exists(messages.get("collection.result.exists")));
                 } catch (Exception e) {
                     log.warn("novel collection add failed: novel={}, collection={}: {}",
-                            novelId, other.getCollectionId(), e.getMessage(), e);
+                            novelId, other.getCollectionId(), e.getClass().getSimpleName());
                     status.setCollectionResult(WorkActionResult.failed(
                             messages.get("collection.result.failed")));
                 }
             }
 
             ensureNotCancelled(status);
-            status.complete();
-            log.info("novel download completed: id={}, format={}, path={}", novelId, ext, downloadPath);
-            succeeded = true;
             recorded = true;
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
 
@@ -482,13 +471,16 @@ public class NovelDownloadService implements NovelDownloader {
                             other.getAutoTranslateSegmentSize() == null ? 0 : other.getAutoTranslateSegmentSize(),
                             other.isAutoTranslateMerge(), other.getAutoTranslateMergeFormat());
                 } catch (Exception e) {
-                    log.warn("submit auto-translate failed: novel={}: {}", novelId, e.getMessage());
+                    log.warn("Novel auto-translate submission failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
                 }
             }
+            status.complete();
+            succeeded = true;
         } catch (CancellationException e) {
             cancelTrackedStatus(status);
+            log.info("Novel download stopped novelId={} attempt={} reason=cancelled", novelId, attempt.attemptId());
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
-            succeeded = false;
+            log.error("Novel download failed novelId={} attempt={} reason=database-unavailable", novelId, attempt.attemptId());
             status.fail(messages.get("plugin.recovery.database-unavailable"));
             throw unavailable;
         } catch (top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {
@@ -497,7 +489,7 @@ public class NovelDownloadService implements NovelDownloader {
             log.warn("Novel download paused: id={}, reason=ACQUISITION_CREDENTIALS_UNAVAILABLE", novelId);
             throw unavailable;
         } catch (Exception e) {
-            log.error("novel download failed: id={}", novelId, e);
+            log.error("Novel download failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
             if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
                 status.setErrorCode("directory-template." + directory.reason());
                 status.setErrorMessageKey(status.getErrorCode());
@@ -518,7 +510,7 @@ public class NovelDownloadService implements NovelDownloader {
                     }
                     Files.delete(stagedDirectory);
                 } catch (java.io.IOException failure) {
-                    log.warn("novel download staging cleanup failed: {}", stagedDirectory, failure);
+                    log.warn("Novel staging cleanup failed: novelId={}, errorType={}", novelId, failure.getClass().getSimpleName());
                 }
             }
             if (statusMap.get(statusKey) == status) {
@@ -530,6 +522,7 @@ public class NovelDownloadService implements NovelDownloader {
                         () -> statusMap.remove(statusKey, status));
             }
         }
+        if (succeeded) log.info("Novel download completed: novelId={}, format={}, attempt={}", novelId, format.ext(), attempt.attemptId());
         return succeeded;
     }
 
@@ -547,7 +540,7 @@ public class NovelDownloadService implements NovelDownloader {
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (RuntimeException e) {
-            log.warn("Failed to capture forwarded novel meta for {}: {}", novelId, e.getMessage());
+            log.warn("Forwarded novel metadata capture failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
         }
     }
 
@@ -557,6 +550,15 @@ public class NovelDownloadService implements NovelDownloader {
 
     public NovelDownloadStatus getStatus(Long novelId) {
         return findAnyStatus(novelId);
+    }
+
+    @Override
+    public NovelDownloadStatus getScheduleStatus(Long novelId, String runIdentity) {
+        return statusMap.get(scheduleStatusKey(novelId, runIdentity));
+    }
+
+    private String scheduleStatusKey(Long novelId, String runIdentity) {
+        return "scheduler:" + novelId + ":" + runIdentity;
     }
 
     public NovelDownloadStatus getStatus(Long novelId, String ownerUuid) {
@@ -680,7 +682,7 @@ public class NovelDownloadService implements NovelDownloader {
 
     /**
      * 在所有 owner 中查找首个匹配 novelId 的下载状态。
-     * 仅用于 admin / solo 路径——multi 模式下两个用户并发下载同一小说时返回任意一方，不保证稳定性。
+     * 多个 owner 同时下载同一小说时可返回其中任意一个，不能据此判断特定 owner 的状态。
      */
     private NovelDownloadStatus findAnyStatus(Long novelId) {
         if (novelId == null) {
@@ -700,7 +702,7 @@ public class NovelDownloadService implements NovelDownloader {
 
     private void ensureNotCancelled(NovelDownloadStatus status) {
         database.requireAvailable();
-        if (status != null && status.isCancelled()) {
+        if (DownloadCancellation.requested() || status != null && status.isCancelled()) {
             throw new CancellationException(messages.get("download.cancelled"));
         }
     }

@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.download;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -34,7 +38,6 @@ import top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkAuthorLookup;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadHistory;
@@ -47,7 +50,6 @@ import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
 import top.sywyar.pixivdownload.core.work.service.AuthorObservationService;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
-import top.sywyar.pixivdownload.core.work.service.DownloadPathRejectedException;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataCapture;
 import top.sywyar.pixivdownload.download.request.DownloadRequest;
 import top.sywyar.pixivdownload.download.web.LocalizedException;
@@ -95,8 +97,6 @@ class ArtworkDownloadExecutorTest {
     private ArtworkDownloadLookup artworkDownloadLookup;
     @Mock
     private ArtworkDownloadStatistics artworkDownloadStatistics;
-    @Mock
-    private VisitorDownloadQuotaService visitorDownloadQuotaService;
     @Mock
     private PixivImageDownloader pixivImageDownloader;
     @Mock
@@ -155,8 +155,7 @@ class ArtworkDownloadExecutorTest {
 
     private ArtworkDownloadExecutor newExecutor(InteractiveDownloadExecutionLane taskExecutor) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
-                artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
-                visitorDownloadQuotaService, pixivImageDownloader, taskScheduler, taskExecutor,
+                artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics, pixivImageDownloader, taskScheduler, taskExecutor,
                 pixivBookmarkActions, ugoiraService,
                 new top.sywyar.pixivdownload.download.media.ImageOutputService(
                         mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.builderWithJackson2Defaults().build(), mediaStore, new TestMediaTransactions()),
@@ -1168,15 +1167,27 @@ class ArtworkDownloadExecutorTest {
         @Test
         @DisplayName("元数据写入明确缺库时同步下载不返回成功且保留已写历史")
         void shouldPropagateUnavailableMetadataAfterDownload() {
-            DownloadRequest.Other other = ugoiraOther();
-            other.setRawMetaJson("{\"illustTitle\":\"fixture\"}");
-            doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
-                    .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
+            var logger = (Logger) LoggerFactory.getLogger(ArtworkDownloadExecutor.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                DownloadRequest.Other other = ugoiraOther();
+                other.setRawMetaJson("{\"illustTitle\":\"fixture\"}");
+                doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
+                        .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
 
-            assertThatThrownBy(() -> artworkDownloadExecutor.downloadImagesBlocking(12345L, "title",
-                    List.of("https://public-img-zip.pximg.net/test.zip"), "https://www.pixiv.net/", other, null, null))
-                    .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-            assertThat(capturedDownloadCompletion().artworkId()).isEqualTo(12345L);
+                assertThatThrownBy(() -> artworkDownloadExecutor.downloadImagesBlocking(12345L, "title",
+                        List.of("https://public-img-zip.pximg.net/test.zip"), "https://www.pixiv.net/", other, null, null))
+                        .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
+                assertThat(capturedDownloadCompletion().artworkId()).isEqualTo(12345L);
+                assertThat(events.list).anyMatch(event -> event.getLevel() == ch.qos.logback.classic.Level.ERROR
+                        && event.getFormattedMessage().contains("reason=database-unavailable"));
+                assertThat(events.list).noneMatch(event -> event.getFormattedMessage().contains("Download completed:"));
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
         }
     }
 
@@ -1514,10 +1525,12 @@ class ArtworkDownloadExecutorTest {
         @Test
         @DisplayName("图片端口返回失败后应退避并重试")
         void shouldRetryWhenImagePortReturnsFalse() throws Exception {
+            LocaleContextHolder.setLocale(Locale.SIMPLIFIED_CHINESE);
+            String url = IMAGE_URL + "?signed=fixture-query";
             byte[] payload = {9, 10};
             AtomicInteger attempts = new AtomicInteger();
             when(pixivImageDownloader.downloadImage(
-                    eq(URI.create(IMAGE_URL)), any(URI.class), any(Path.class),
+                    eq(URI.create(url)), any(URI.class), any(Path.class),
                     nullable(String.class), any()))
                     .thenAnswer(invocation -> {
                         if (attempts.incrementAndGet() == 1) {
@@ -1528,12 +1541,27 @@ class ArtworkDownloadExecutorTest {
                         return "jpg";
                     });
 
-            boolean succeeded = artworkDownloadExecutor.downloadImagesBlocking(
-                    32345L, "title", List.of(IMAGE_URL), "https://www.pixiv.net/",
-                    new DownloadRequest.Other(), null, null);
-
-            assertThat(succeeded).isTrue();
-            assertThat(attempts).hasValue(2);
+            var logger = (Logger) LoggerFactory.getLogger(ArtworkDownloadExecutor.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                boolean succeeded = artworkDownloadExecutor.downloadImagesBlocking(
+                        32345L, "title", List.of(url), "https://www.pixiv.net/",
+                        new DownloadRequest.Other(), null, null);
+                assertThat(succeeded).isTrue();
+                assertThat(attempts).hasValue(2);
+                var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+                assertThat(messages).anyMatch(message -> message.contains("artworkId=32345 page=1")
+                        && message.contains("Image transfer did not complete successfully"));
+                assertThat(messages).anyMatch(message -> message.contains("Download completed"));
+                assertThat(messages).noneMatch(message -> message.contains("fixture-query") || message.contains(tempDir.toString()));
+                var status = artworkDownloadExecutor.getDownloadStatus(32345L);
+                assertThat(MESSAGES.get(status.getStatusMessageCode(), status.getStatusMessageArgs())).contains("已完成");
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
         }
 
         @Test
@@ -1904,8 +1932,8 @@ class ArtworkDownloadExecutorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void explicitSelectionOfEveryPageCannotOverwriteRegisteredArtwork(int pageCount) throws Exception {
+    @CsvSource({"1,1", "2,2", "2,1"})
+    void explicitPageSelectionCannotOverwriteRegisteredArtwork(int pageCount, int selectedCount) throws Exception {
         long id = 67890L;
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
         var urls = List.of("https://i.pximg.net/0.jpg", "https://i.pximg.net/1.jpg").subList(0, pageCount);
@@ -1913,11 +1941,15 @@ class ArtworkDownloadExecutorTest {
         assertThat(download(id, urls, new DownloadRequest.Other())).isTrue();
         var complete = capturedDownloadCompletion();
         var options = new DownloadRequest.Other();
-        options.setSelectedPages(pageCount == 1 ? Set.of(0) : Set.of(0, 1));
+        options.setSelectedPages(selectedCount == 1 ? Set.of(0) : Set.of(0, 1));
+        options.setScheduleRunIdentity("42");
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/other/{artwork_id}");
         when(artworkDownloadHistory.startPartial(any())).thenReturn(false);
-        assertThat(download(id, urls, options)).isFalse();
+        var scheduled = newExecutor(Runnable::run);
+        assertThat(scheduled.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/", options, null, null)).isFalse();
         assertThat(tempDir.resolve("other")).doesNotExist();
+        assertThat(scheduled.getScheduleStatus(id, "42").getErrorCode())
+                .isEqualTo("download.selection.library-registered");
         verify(downloadLifecycle).publish(argThat(event -> event != null
                 && event.failureReason() == top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent.FailureReason.OUTPUT_ALREADY_REGISTERED));
         for (var url : urls)

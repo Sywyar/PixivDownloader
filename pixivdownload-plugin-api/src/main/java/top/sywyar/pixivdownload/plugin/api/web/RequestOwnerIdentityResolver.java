@@ -29,6 +29,7 @@ public interface RequestOwnerIdentityResolver {
      * @param request 请求
      * @return 匹配的可选值
      */
+    @Deprecated(forRemoval = true)
     default Optional<String> resolveExistingOwnerUuid(HttpServletRequest request) {
         Objects.requireNonNull(request, "request");
         return Optional.empty();

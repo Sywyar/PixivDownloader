@@ -18,11 +18,12 @@ import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWork;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkPresentation;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Credential-free source that discovers exactly one deterministic work item. */
+/** Credential-free source that discovers an ordered list of explicit work IDs. */
 @PluginManagedBean
 public final class ExampleScheduledSourceExecutor implements ScheduledSourceExecutor {
 
@@ -59,8 +60,12 @@ public final class ExampleScheduledSourceExecutor implements ScheduledSourceExec
                         ScheduledSourceFrontendContribution.CURRENT_CONTRACT_VERSION,
                         FRONTEND_MODULE_URL),
                 """
-                {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["id"],
-                 "properties":{"id":{"type":"string","pattern":"^[0-9]{1,18}$"}},"examples":[{"id":"42"}]}
+                {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,
+                 "x-packet-items":{"array":"/ids","workType":"example-download","id":""},
+                 "$defs":{"id":{"type":"string","pattern":"^[0-9]{1,18}$"}},
+                 "properties":{"id":{"$ref":"#/$defs/id"},"ids":{"type":"array","minItems":1,
+                 "uniqueItems":true,"items":{"$ref":"#/$defs/id"}}},
+                 "oneOf":[{"required":["id"]},{"required":["ids"]}],"examples":[{"ids":["42","43"]}]}
                 """);
     }
 
@@ -80,7 +85,14 @@ public final class ExampleScheduledSourceExecutor implements ScheduledSourceExec
     public ScheduledDiscoveryResult discover(ScheduledSourceContext context)
             throws ScheduledExecutionException {
         validateTaskEnvelope(context.task());
-        Definition definition = readDefinition(context.task().definitionJson());
+        for (String id : readDefinition(context.task().definitionJson())) {
+            context.cancellation().throwIfCancellationRequested();
+            submit(context, new Definition(id));
+        }
+        return ScheduledDiscoveryResult.withoutCheckpoint();
+    }
+
+    private void submit(ScheduledSourceContext context, Definition definition) throws ScheduledExecutionException {
         String payload;
         try {
             payload = objectMapper.writeValueAsString(definition);
@@ -98,19 +110,30 @@ public final class ExampleScheduledSourceExecutor implements ScheduledSourceExec
                         null,
                         Map.of("source", SOURCE_TYPE)),
                 List.of()));
-        return ScheduledDiscoveryResult.withoutCheckpoint();
     }
 
-    private Definition readDefinition(String json) throws ScheduledExecutionException {
+    private List<String> readDefinition(String json) throws ScheduledExecutionException {
         try {
-            Definition definition = objectMapper.readValue(json, Definition.class);
-            if (definition == null || definition.id() == null || !definition.id().matches("[0-9]{1,18}")) {
-                throw invalidDefinition("example.definition-id-invalid");
+            var root = objectMapper.readTree(json);
+            if (root == null || !root.isObject() || root.size() != 1) throw invalidDefinition("example.definition-id-invalid");
+            if (root.has("id")) return List.of(workId(root.get("id")));
+            var ids = root.path("ids");
+            if (!ids.isArray() || ids.isEmpty()) throw invalidDefinition("example.definition-id-invalid");
+            var ordered = new LinkedHashSet<String>();
+            for (var value : ids) {
+                if (!ordered.add(workId(value))) throw invalidDefinition("example.definition-id-invalid");
             }
-            return definition;
+            return List.copyOf(ordered);
         } catch (JacksonException failure) {
             throw invalidDefinition("example.definition-json-invalid");
         }
+    }
+
+    private static String workId(tools.jackson.databind.JsonNode value) throws ScheduledExecutionException {
+        if (!value.isString() || !value.stringValue().matches("[0-9]{1,18}")) {
+            throw invalidDefinition("example.definition-id-invalid");
+        }
+        return value.stringValue();
     }
 
     private static void validateTaskEnvelope(ScheduledTaskDefinition task)

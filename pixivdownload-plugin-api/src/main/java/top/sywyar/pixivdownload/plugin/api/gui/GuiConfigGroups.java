@@ -14,6 +14,7 @@ public final class GuiConfigGroups {
     /** 代理配置分组。 */
     public static final String PROXY = "proxy";
     /** 多人模式配置分组。 */
+    @Deprecated(forRemoval = true)
     public static final String MULTI_MODE = "multi-mode";
     /** 受邀访客配置分组。 */
     public static final String GUEST_INVITE = "guest-invite";

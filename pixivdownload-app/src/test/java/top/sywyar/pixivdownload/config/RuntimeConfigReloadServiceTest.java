@@ -18,7 +18,7 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import top.sywyar.pixivdownload.config.credential.PluginCredentialPropertySourceService;
 import top.sywyar.pixivdownload.config.credential.PluginCredentialStore;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.narration.NarrationTtsConfig;
 import top.sywyar.pixivdownload.core.notification.NotificationConfig;
 import top.sywyar.pixivdownload.maintenance.MaintenanceProperties;
@@ -511,7 +511,7 @@ class RuntimeConfigReloadServiceTest {
                                                   ConfigurableEnvironment environment, ProxyConfig proxyConfig,
                                                   SslConfig sslConfig, PluginCredentialPropertySourceService credentials) {
         return new RuntimeConfigReloadService(
-                new MultiModeConfig(),
+                new ArchiveConfig(),
                 new GuestInviteConfig(),
                 new SetupProperties(),
                 sslConfig,

@@ -3,7 +3,6 @@ package top.sywyar.pixivdownload.download;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
-import org.springframework.util.FileSystemUtils;
 import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork.PageRepair;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
@@ -48,7 +47,7 @@ final class ArtworkRebuild implements AutoCloseable {
         Files.createDirectories(root);
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork staging root");
         Path target = root.resolve(Long.toString(artworkId));
-        FileSystemUtils.deleteRecursively(target);
+        DownloadTemporaryFiles.deleteTree(target);
         directory = Files.createDirectory(target);
         return directory;
     }
@@ -321,7 +320,7 @@ final class ArtworkRebuild implements AutoCloseable {
 
     static boolean discard(Path stage) {
         try {
-            FileSystemUtils.deleteRecursively(stage);
+            DownloadTemporaryFiles.deleteTree(stage);
             return true;
         } catch (IOException failure) {
             LOG.warn("Could not remove artwork staging directory {}", stage, failure);

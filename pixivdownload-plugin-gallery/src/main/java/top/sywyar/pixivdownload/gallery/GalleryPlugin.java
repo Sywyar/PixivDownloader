@@ -28,10 +28,7 @@ import java.util.Set;
  * 画廊插件：画廊 / 作品详情 / 精选集 / 系列四个页面，以及 {@code /api/gallery} 下插画作品 /
  * 标签子面（{@code /api/gallery/artwork(s)} 与 {@code /api/gallery/tags}）与批量管理入口。
  * <p>
- * 与 stats / duplicate 两个管理员专属插件不同，画廊全部路由是 {@code INVITED_GUEST}：
- * 按 monitor 语义保护（solo 会话用户或 multi 登录管理员全量可用），同时受邀访客可只读访问
- * （仅 GET/HEAD，仍需经 invite session 校验，落在 AuthFilter 的 GUEST_ALLOWED 清单）——
- * 该双重语义由路由镜像测试逐条守护。无私有表（artworks 系按卸载投影测试归 core）。
+ * 画廊通过 {@code INVITED_GUEST} 向受邀访客提供只读访问。作品数据使用核心作品表。
  */
 public class GalleryPlugin implements PixivFeaturePlugin {
 
@@ -226,7 +223,7 @@ public class GalleryPlugin implements PixivFeaturePlugin {
 
     @Override
     public List<StartupRouteContribution> startupRoutes() {
-        // solo 模式默认落点：画廊页；也是 multi 模式下禁用下载工作台后按 order 回退的下一落点。
+        // 优先将已登录浏览器导向画廊。
         return List.of(new StartupRouteContribution("/pixiv-gallery.html", 20, Set.of(StartupRouteContext.SOLO)));
     }
 

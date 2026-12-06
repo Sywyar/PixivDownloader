@@ -26,6 +26,47 @@ public final class ScheduleSchemaContribution {
 
     private static SchemaContribution createContribution() {
         List<TableSpec> tables = List.of(
+                new TableSpec("download_queue_settings", List.of(
+                        column("id", "INTEGER", true, null, 1),
+                        column("concurrency", "INTEGER", true, null, 0),
+                        column("interval_ms", "INTEGER", true, null, 0),
+                        column("next_run", "INTEGER", true, null, 0)), List.of()),
+                new TableSpec("download_packets", List.of(
+                        autoIncrementPrimaryKey("position"),
+                        column("packet_id", "TEXT", true, null, 0),
+                        column("presentation_json", "TEXT", true, null, 0),
+                        column("definition_json", "TEXT", true, null, 0),
+                        column("state_json", "TEXT", true, null, 0)),
+                        List.of(explicitIndex("idx_download_packets_id", true, "packet_id"))),
+                new TableSpec("download_packet_receipts", List.of(
+                        column("principal", "TEXT", true, null, 1),
+                        column("request_id", "TEXT", true, null, 2),
+                        column("packet_id", "TEXT", true, null, 0),
+                        column("added", "INTEGER", true, null, 0),
+                        column("request_hash", "TEXT", true, null, 0)),
+                        List.of(explicitIndex("idx_packet_receipt_packet", false, "packet_id"))),
+                new TableSpec("download_packet_selection", List.of(
+                        column("packet_id", "TEXT", true, null, 1),
+                        column("work_type", "TEXT", true, null, 2),
+                        column("work_id", "TEXT", true, null, 3),
+                        column("signature", "TEXT", true, null, 0),
+                        column("initial_status", "TEXT", false, null, 0)),
+                        List.of(explicitIndex("idx_packet_selection_work", false, "work_id", "work_type"))),
+                new TableSpec("download_packet_items", List.of(
+                        column("packet_id", "TEXT", true, null, 1),
+                        column("work_type", "TEXT", true, null, 2),
+                        column("work_id", "TEXT", true, null, 3),
+                        column("ordinal", "INTEGER", true, null, 0),
+                        column("work_json", "TEXT", true, null, 0),
+                        column("selected", "INTEGER", true, "0", 0),
+                        column("item_json", "TEXT", true, null, 0),
+                        column("success_time", "INTEGER", true, "0", 0),
+                        column("success_signature", "TEXT", false, null, 0),
+                        column("success_result_json", "TEXT", false, null, 0),
+                        column("status", "TEXT", true, null, 0),
+                        column("pending_json", "TEXT", false, null, 0)),
+                        List.of(explicitIndex("idx_packet_item_order", true, "packet_id", "ordinal"),
+                                explicitIndex("idx_packet_item_work", false, "work_id", "work_type"))),
                 new TableSpec(
                         "scheduled_tasks",
                         List.of(

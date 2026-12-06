@@ -79,7 +79,7 @@ class SetupServiceTest {
     @DisplayName("初始状态应为未完成配置")
     void shouldBeNotSetupInitially() {
         assertThat(setupService.isSetupComplete()).isFalse();
-        assertThat(setupService.getMode()).isNull();
+        assertThat(setupService.getMode()).isEqualTo("solo");
     }
 
     // ========== introMode ==========
@@ -144,14 +144,20 @@ class SetupServiceTest {
         @Test
         @DisplayName("初始化后配置应持久化并可重新加载")
         void shouldPersistConfig() throws IOException {
-            setupService.init("admin", "password1234", "multi");
-            assertThat(stateDir.resolve(RuntimeFiles.SETUP_CONFIG_JSON)).exists();
+            setupService.init("admin", "password1234", "solo");
+            Path path = stateDir.resolve(RuntimeFiles.SETUP_CONFIG_JSON);
+            var mapper = JsonMapper.builderWithJackson2Defaults().build();
+            var config = SetupConfigFile.read(path, mapper);
+            config.setMode("multi");
+            SetupConfigFile.write(path, config, mapper);
 
             // 创建新的 SetupService 实例，模拟重启
             SetupService reloaded = createSetupService();
 
             assertThat(reloaded.isSetupComplete()).isTrue();
-            assertThat(reloaded.getMode()).isEqualTo("multi");
+            assertThat(reloaded.getMode()).isEqualTo("solo");
+            assertThat(SetupConfigFile.read(path, mapper).getMode()).isEqualTo("solo");
+            assertThat(reloaded.checkLogin("admin", "password1234")).isTrue();
         }
     }
 
@@ -479,7 +485,7 @@ class SetupServiceTest {
         SetupService service = createSetupService(mapper);
         ExecutorService executor = Executors.newFixedThreadPool(4);
         Future<Void> write = executor.submit(() -> {
-            service.init("admin", "password1234", "multi");
+            service.init("admin", "password1234", "solo");
             return null;
         });
         try {
@@ -500,7 +506,7 @@ class SetupServiceTest {
                     .isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(IOException.class);
             assertThat(setupCompleteRead.get(5, TimeUnit.SECONDS)).isFalse();
-            assertThat(modeRead.get(5, TimeUnit.SECONDS)).isNull();
+            assertThat(modeRead.get(5, TimeUnit.SECONDS)).isEqualTo("solo");
             assertThat(displayNameRead.get(5, TimeUnit.SECONDS)).isNull();
         } finally {
             mapper.releaseWrite.countDown();
@@ -545,7 +551,7 @@ class SetupServiceTest {
 
         @BeforeEach
         void initSetup() throws IOException {
-            setupService.init("admin", "password1234", "multi");
+            setupService.init("admin", "password1234", "solo");
         }
 
         @Test

@@ -2,7 +2,7 @@
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 class Element extends MiniElement {
     remove() { this.parentNode?.removeChild(this); }
@@ -100,4 +100,21 @@ function setup(overrides={}) {
             await root.querySelector('.ab-btn--primary').listeners.get('click')[0]();}};
 }
 
-module.exports = {setup};
+function packetSession(t) {
+    const h = setup();
+    h.load('../pixiv-batch/packet-queue.js');
+    t.after(() => h.context.PixivBatch.packets.close());
+    const posts = [], errors = [], headers = [];
+    Object.assign(h.context, {structuredClone, pixivHeader: () => ({}),
+        setDockStatus: message => errors.push(message), queueDownloadMode: source => source,
+        fetch: async (url, request) => {
+            if (!url.endsWith('/api/download/batches') || request.method !== 'POST') throw new Error('Unexpected request ' + url);
+            headers.push({...request.headers});
+            posts.push(JSON.parse(request.body));
+            return {ok: true, status: 201, headers: {get: () => null}, text: async () => JSON.stringify({id: 'submitted-packet'})};
+        }
+    });
+    return {...h, posts, errors, headers};
+}
+
+module.exports = {setup, packetSession};

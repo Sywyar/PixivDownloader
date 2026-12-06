@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 const shared = path.resolve(__dirname, '../../../../scripts/shared');
 
 function runtime() {
@@ -32,7 +32,7 @@ function runtime() {
         setTimeout: fn => { timers.set(++timerId, fn); return timerId; },
         clearTimeout: id => timers.delete(id)
     });
-    for (const name of ['download-options-i18n', 'download-options', 'novel-translate-monitor', 'download-queue-runner']) {
+    for (const name of ['download-options-i18n', 'download-options', 'novel-translate-monitor']) {
         vm.runInContext(fs.readFileSync(path.join(shared, name + '.js'), 'utf8'), context);
     }
     vm.runInContext('globalThis.options = UserscriptDownloadOptions; globalThis.translation = UserscriptNovelTranslation;', context);
@@ -182,52 +182,17 @@ test('下载参数重验收藏夹和管理员身份，切换后端不复用选�
     await assert.rejects(options.other('novel'));
 });
 
-test('运行中并发和间隔变化用于后续领取，暂停保留队列且不重复领取', async () => {
-    const r = runtime(), started = [], releases = [];
-    let limit = 1, interval = 100000;
-    let observedPause = false;
-    const manager = {
-        queue: Array.from({length: 5}, (_, id) => ({id, status: 'pending'})),
-        isRunning: true, isPaused: false, stopRequested: false,
-        getIntervalMs: () => interval,
-        _sleep() {
-            if (this.isPaused) observedPause = true;
-            return new Promise(resolve => setTimeout(resolve, 1));
-        },
-        _getNextPending() {
-            const item = this.queue.find(item => item.status === 'pending');
-            if (item) item.status = 'downloading';
-            return item;
-        },
-        _processSingle(item) {
-            started.push(item.id);
-            return new Promise(resolve => releases.push(() => { item.status = 'completed'; resolve(); }));
-        }
-    };
-    const until = async fn => {
-        for (let i = 0; i < 1000 && !fn(); i++) await new Promise(resolve => setTimeout(resolve, 1));
-        assert.ok(fn(), 'queue reached expected state');
-    };
-    const run = r.context.runUserscriptDownloadQueue(manager, () => limit);
-    await until(() => started.length === 1);
-    limit = 3;
-    await until(() => started.length === 3);
-    limit = 1;
-    releases.shift()(); releases.shift()(); releases.shift()();
-    await new Promise(resolve => setTimeout(resolve, 15));
-    assert.equal(started.length, 3);
-    manager.isPaused = true;
-    interval = 0;
-    await until(() => observedPause);
-    assert.equal(started.length, 3);
-    manager.isPaused = false;
-    await until(() => started.length === 4);
-    releases.shift()();
-    await until(() => started.length === 5);
-    releases.shift()();
-    await run;
-    assert.deepEqual(started, [0, 1, 2, 3, 4]);
-    assert.ok(manager.queue.every(item => item.status === 'completed'));
+test('运行中修改后端队列并发和间隔，暂停与恢复只发送控制命令', async () => {
+    const {packetHarness} = require('./userscript-packet-fixture');
+    const {manager, requests} = packetHarness();
+    await manager.savePacing(3, 500);
+    await manager.pause();
+    await manager.resume();
+    const changes = requests.filter(req => req.method !== 'GET');
+    assert.deepEqual(changes.map(req => [req.method, new URL(req.url).pathname]), [
+        ['PUT', '/api/download/batches/queue/settings'], ['POST', '/api/download/batches/queue/pause'],
+        ['POST', '/api/download/batches/queue/start']]);
+    assert.deepEqual(JSON.parse(changes[0].data), {concurrency: 3, intervalMs: 500});
 });
 
 test('小说翻译独立观察原始状态，隐藏上游错误，页面离开和失效条目释放观察', async () => {

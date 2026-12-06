@@ -87,9 +87,7 @@ public record ScheduledTask(
      * 旧版兼容值。
      */
     public static final int LEGACY_STORAGE_VERSION = 0;
-    /**
-     * 当前使用的值。
-     */
+    /** 当前任务记录的存储版本。 */
     public static final int CURRENT_STORAGE_VERSION = 1;
 
     /**

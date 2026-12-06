@@ -39,21 +39,19 @@ window.PixivMediaSettings = (() => {
             node.textContent = translate(key);
             return node;
         }
-        const classic = !!container.closest('#download-settings-card');
-        const rowClass = classic ? 'setting-item' : 'media-format-row';
         if (container.closest('.ab-settings')) {
             const title = translated('h3', 'media.settings.title');
             title.className = 'media-settings-title';
             container.append(title);
-        } else if (!classic && !container.closest('[data-schedule-settings]')) {
+        } else if (!container.closest('[data-schedule-settings]')) {
             const scope = translated('p', 'media.settings.scope');
             scope.className = 'media-settings-scope';
             container.append(scope);
         }
         for (const field of fields) {
             const row = document.createElement('div');
-            row.className = rowClass;
-            const label = translated(classic ? 'label' : 'span', 'media.' + field.name + '.label');
+            row.className = 'media-format-row';
+            const label = translated('span', 'media.' + field.name + '.label');
             const dropdown = document.createElement('details');
             dropdown.className = 'media-format-select';
             const summary = document.createElement('summary');
@@ -108,17 +106,15 @@ window.PixivMediaSettings = (() => {
             });
             dropdown.append(summary, options);
             row.append(label, dropdown);
-            if (!classic) {
-                const help = translated('small', 'media.' + field.name + '.help');
-                row.append(help);
-                if (container.closest('.ab-settings')) window.PixivBatch.settings.attachHint(label, help);
-            }
+            const help = translated('small', 'media.' + field.name + '.help');
+            row.append(help);
+            if (container.closest('.ab-settings')) window.PixivBatch.settings.attachHint(label, help);
             container.append(row);
             refresh();
         }
         for (const field of encodingFields) {
             const row = document.createElement('div');
-            row.className = rowClass + ' media-encoding-row';
+            row.className = 'media-format-row media-encoding-row';
             const label = translated('label', 'media.' + field.name + '.label');
             label.htmlFor = 'media-setting-' + field.key;
             const input = document.createElement('input');
@@ -128,7 +124,7 @@ window.PixivMediaSettings = (() => {
             input.type = checkbox ? 'checkbox' : 'number';
             if (checkbox) input.checked = snapshot(settings)[field.key];
             else {
-                if (!classic) input.className = 'ab-input';
+                input.className = 'ab-input';
                 input.min = String(field.min);
                 input.max = String(field.max);
                 input.step = '1';
@@ -149,15 +145,12 @@ window.PixivMediaSettings = (() => {
                 icon.className = 'toggle-icon';
                 control.append(input, icon);
             }
-            if (classic && checkbox) row.append(control, label);
-            else row.append(label, control);
-            if (!classic) {
-                const help = translated('small', 'media.' + field.name + '.help');
-                help.id = input.id + '-help';
-                input.setAttribute('aria-describedby', help.id);
-                row.append(help);
-                if (container.closest('.ab-settings')) window.PixivBatch.settings.attachHint(label, help);
-            }
+            row.append(label, control);
+            const help = translated('small', 'media.' + field.name + '.help');
+            help.id = input.id + '-help';
+            input.setAttribute('aria-describedby', help.id);
+            row.append(help);
+            if (container.closest('.ab-settings')) window.PixivBatch.settings.attachHint(label, help);
             container.append(row);
         }
     }

@@ -105,7 +105,8 @@ class PixivScheduledSourceExecutorTest {
         var executor = new PixivExplicitListScheduledSourceExecutor(support);
         String input = """
                 {"kind":"mixed","source":{"acquisitionMode":"single-import","works":[
-                {"kind":"illust","id":"12"},{"kind":"novel","id":"12"},{"kind":"illust","id":"13"}]}}
+                {"kind":"illust","id":"12","pages":[2,0],"acquisitionMode":"user","username":"reader"},
+                 {"kind":"novel","id":"12","mergeAfterSeriesId":"99"},{"kind":"illust","id":"13"}]}}
                 """;
         var task = definition("explicit-list", input);
         assertThat(executor.plan(task).requiredWorkTypes()).containsExactlyInAnyOrder("illust", "novel");
@@ -114,6 +115,10 @@ class PixivScheduledSourceExecutorTest {
         executor.discover(context);
         assertThat(context.sink.submitted).extracting(ScheduledWork::key)
                 .containsExactly(new ScheduledWorkKey("illust", "12"), new ScheduledWorkKey("novel", "12"));
+        for (String pages : List.of("[]", "[-1]", "[2,2]", "[0.5]", "[2147483648]")) {
+            assertThatThrownBy(() -> executor.plan(definition("explicit-list", input.replace("[2,0]", pages))))
+                    .isInstanceOf(ScheduledExecutionException.class);
+        }
         assertThat(context.sink.local).extracting(ScheduledWork::key).containsExactly(new ScheduledWorkKey("illust", "13"));
         verifyNoInteractions(fetchService);
         assertThatThrownBy(() -> executor.plan(definition("explicit-list", input.replace("\"13\"", "\"12\""))))
@@ -562,6 +567,21 @@ class PixivScheduledSourceExecutorTest {
     }
 
     @Test
+    void manualRangeStartsAtRequestedPageAndCanRedownloadExistingWork() throws Exception {
+        var task = definition("search", """
+                {"kind":"illust","source":{"word":"range","startPage":7,"maxPages":1},
+                 "download":{"skipHistory":false},"fetchLimit":0}
+                """);
+        when(fetchService.fetchSearchPage(eq(false), eq("range"), any(), any(), any(), eq(7), any()))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("31"), 0));
+        completeLocally("illust:31");
+        var context = context(task, null);
+        new PixivSearchScheduledSourceExecutor(support).discover(context);
+        assertThat(context.sink.submittedKeys()).containsExactly("illust:31");
+        assertThat(context.sink.localKeys()).isEmpty();
+    }
+
+    @Test
     @DisplayName("固定页搜索每轮只提交限额内的未下载作品并支持零值不限量")
     void limitsFixedPageSearchPerRun() throws Exception {
         List<String> ids = java.util.stream.IntStream.range(0, 60)
@@ -641,6 +661,22 @@ class PixivScheduledSourceExecutorTest {
             assertThat(ctx.sink.submittedKeys()).hasSize(limit == 0 ? 2 : 1);
         }
         verify(fetchService, never()).fetchSearchPage(eq(false), any(), any(), any(), any(), eq(2), any());
+    }
+
+    @Test
+    void manualFixedSearchContinuesToTheNextPageAfterAPendingDownload() throws Exception {
+        var context = searchContext("illust", 0);
+        context.sink.onDrain = () -> context.pending.add(context.sink.submitted.getFirst().key());
+        when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 1, "PHPSESSID=8_secret"))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("1"), 2));
+        when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 2, "PHPSESSID=8_secret"))
+                .thenReturn(new PixivFetchService.SearchPage(List.of("2"), 2));
+
+        top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> support.discoverSearch(context));
+
+        assertThat(context.sink.submittedKeys()).containsExactly("illust:1", "illust:2");
+        assertThat(context.isPending(new ScheduledWorkKey("illust", "1"))).isTrue();
+        verify(fetchService).fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 2, "PHPSESSID=8_secret");
     }
 
     @Test

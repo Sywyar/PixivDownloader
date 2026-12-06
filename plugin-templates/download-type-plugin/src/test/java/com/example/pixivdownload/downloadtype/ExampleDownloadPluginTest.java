@@ -94,7 +94,7 @@ class ExampleDownloadPluginTest {
         var descriptor = plugin.downloadTypes().get(0);
 
         assertEquals(ExampleDownloadPlugin.TYPE, descriptor.type());
-        assertEquals(1, descriptor.contractVersion());
+        assertEquals(2, descriptor.contractVersion());
         assertEquals(java.util.List.of(
                 DownloadAcquisitionMode.SINGLE_IMPORT,
                 DownloadAcquisitionMode.USER_PROFILE,

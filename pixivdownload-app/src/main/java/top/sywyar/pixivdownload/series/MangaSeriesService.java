@@ -261,7 +261,7 @@ public class MangaSeriesService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(messages.getForLog("series.log.refresh.failed.exception", seriesId), e);
+            log.warn("{}: errorType={}", messages.getForLog("series.log.refresh.failed.exception", seriesId), e.getClass().getSimpleName());
         }
     }
 
@@ -284,7 +284,7 @@ public class MangaSeriesService {
         try {
             JsonNode root = fetchJson("https://www.pixiv.net/ajax/illust/" + artworkId, cookie);
             if (root == null || root.path("error").asBoolean(false)) {
-                log.warn(messages.getForLog("series.log.lookup.failed.response", artworkId, root));
+                log.warn(messages.getForLog("series.log.lookup.failed.response", artworkId, root == null ? "empty" : "upstream-error"));
                 return;
             }
             JsonNode body = root.path("body");
@@ -306,7 +306,7 @@ public class MangaSeriesService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(messages.getForLog("series.log.lookup.failed.exception", artworkId), e);
+            log.warn("{}: errorType={}", messages.getForLog("series.log.lookup.failed.exception", artworkId), e.getClass().getSimpleName());
         }
     }
 

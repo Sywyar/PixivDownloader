@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import org.springframework.core.task.TaskExecutor;
 import top.sywyar.pixivdownload.config.OutboundProxyEndpoint;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
@@ -36,7 +37,7 @@ public final class NovelDownloadExecutionLane {
     public void execute(Runnable task) {
         Objects.requireNonNull(task, "task");
         ProxyScope proxyScope = ProxyScope.capture();
-        taskExecutor.execute(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials.capture(() -> runInLane(proxyScope, task)));
+        taskExecutor.execute(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials.capture(DownloadCancellation.capture(() -> runInLane(proxyScope, task))));
     }
 
     public <T> T executeAndWait(Callable<T> task) throws Exception {
@@ -47,7 +48,7 @@ public final class NovelDownloadExecutionLane {
 
         ProxyScope proxyScope = ProxyScope.capture();
         FutureTask<T> future = new FutureTask<>(task);
-        taskExecutor.execute(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials.capture(() -> runInLane(proxyScope, future)));
+        taskExecutor.execute(top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials.capture(DownloadCancellation.capture(() -> runInLane(proxyScope, future))));
         try {
             return future.get();
         } catch (InterruptedException e) {

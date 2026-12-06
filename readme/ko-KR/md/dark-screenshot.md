@@ -42,10 +42,6 @@
 
 ![작품 상세 (pixiv-artwork.html) (다크 모드)](../../image/en-US/en-US-dark-pixiv-artwork.png)
 
-## 기존 다운로드 화면 (pixiv-batch.html)
-
-![기존 다운로드 화면 (pixiv-batch.html) (다크 모드)](../../image/en-US/en-US-dark-pixiv-batch.png)
-
 ## 유저스크립트
 
 아래 두 스크린샷은 Pixiv에서 실행되는 유저스크립트 화면이며, 중국어 간체와 라이트 모드로 표시되어 있습니다.

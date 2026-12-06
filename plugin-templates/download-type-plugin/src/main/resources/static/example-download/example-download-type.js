@@ -64,54 +64,6 @@
         return body;
     }
 
-    async function processItem(item, context) {
-        context.assertActive();
-        var id = workId(item);
-        if (!id) throw new Error('example.invalid-input');
-        context.updateItem({
-            status: 'downloading',
-            rawStatus: 'processing',
-            failureCode: null,
-            statusMessageKey: null,
-            endTime: null
-        });
-        try {
-            var response = await fetch(API + '/queue', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
-                signal: context.signal,
-                body: JSON.stringify({
-                    id: id,
-                    title: item.rawTitle || item.title || null
-                })
-            });
-            var result = await readJson(response);
-            context.assertActive();
-            context.updateItem({
-                status: 'completed',
-                rawStatus: result.code || 'example.completed',
-                downloadedCount: 1,
-                failureCode: null,
-                statusMessageKey: null,
-                endTime: new Date().toISOString()
-            });
-            return result;
-        } catch (failure) {
-            context.assertActive();
-            var messageKey = String(failure && failure.messageKey || '');
-            context.updateItem({
-                status: 'failed',
-                rawStatus: 'failed',
-                failureCode: failure.code || 'example.queue-failed',
-                statusMessageKey: messageKey.indexOf(TYPE + ':') === 0
-                    ? messageKey : TYPE + ':error.queue',
-                endTime: new Date().toISOString()
-            });
-            throw failure;
-        }
-    }
-
     function fetchPage(url, signal) {
         return fetch(url, {credentials: 'same-origin', signal: signal})
             .then(readJson);
@@ -208,8 +160,13 @@
     }
 
     var descriptor = {
-        contractVersion: 1,
-        process: processItem,
+        contractVersion: 2,
+        packetSource: 'example-download.ids',
+        packetDefinition: function (items) {
+            var ids = items.map(workId);
+            if (ids.some(id => !id)) throw new Error('example.invalid-input');
+            return {ids: ids};
+        },
         import: {
             dataSource: DATA_SOURCE,
             sectionType: TYPE,

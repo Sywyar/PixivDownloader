@@ -37,6 +37,7 @@ window.PixivBatch.pixivScheduleDefaults = Object.freeze({
         "intervalMs": 0,
         "imageDelayMs": 0,
         "verifyFiles": false,
+        "skipHistory": true,
         "redownloadDeleted": false,
         "novelFormat": "txt",
         "novelMerge": false,

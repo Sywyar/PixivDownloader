@@ -40,10 +40,14 @@ import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkRunContext;
 import top.sywyar.pixivdownload.download.schedule.persistence.PixivSchedulePersistenceCodec;
 
+import top.sywyar.pixivdownload.download.DownloadStatus;
+import top.sywyar.pixivdownload.core.work.WorkActionResult;
+
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -73,6 +77,8 @@ class PixivScheduledIllustWorkExecutorTest {
     private ArtworkDownloader artworkDownloader;
     @Mock
     private PixivScheduledLocalWorkLookup localWorkLookup;
+    @Mock
+    private top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill backfill;
     @Mock
     private WorkMetadataCapture workMetadataCapture;
 
@@ -279,6 +285,41 @@ class PixivScheduledIllustWorkExecutorTest {
                 .fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret");
     }
 
+    @Test
+    void concurrentSeriesLookupsShareOneRequestAndRetryMissingDetailsOnTheNextRun() throws Exception {
+        stubSeriesArtwork();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(fetchService.fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret"))
+                .thenAnswer(invocation -> {
+                    entered.countDown();
+                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Series lookup timed out");
+                    throw new IllegalStateException("Series unavailable");
+                }).thenReturn(new PixivFetchService.IllustSeriesMeta("restored", ""));
+        when(artworkDownloader.downloadImagesBlocking(anyLong(), anyString(), anyList(), anyString(),
+                any(DownloadRequest.Other.class), anyString(), isNull())).thenReturn(true);
+        var task = task();
+        var executor = executor();
+        var first = context(task, ScheduledNetworkRoute.direct()).context();
+        var second = context(task, ScheduledNetworkRoute.direct()).context();
+        try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var firstResult = threads.submit(() -> executor.execute(work("123"), first));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var secondResult = threads.submit(() -> executor.execute(work("124"), second));
+            release.countDown();
+            assertThat(firstResult.get().outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
+            assertThat(secondResult.get().outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
+        }
+        verify(fetchService).fetchIllustSeriesMeta(42L, "PHPSESSID=8_secret");
+        executor.finishRun(runContext(task));
+        executor.execute(work("125"), context(task, ScheduledNetworkRoute.direct()).context());
+        var requests = ArgumentCaptor.forClass(DownloadRequest.Other.class);
+        verify(artworkDownloader, times(3)).downloadImagesBlocking(anyLong(), anyString(), anyList(), anyString(),
+                requests.capture(), anyString(), isNull());
+        assertThat(requests.getAllValues()).extracting(DownloadRequest.Other::getSeriesDescription)
+                .containsExactly(null, null, "restored");
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @DisplayName("结束一轮后重新抓取系列信息且保留其它任务的缓存")
@@ -344,12 +385,20 @@ class PixivScheduledIllustWorkExecutorTest {
                     return true;
                 });
 
+        var downloadStatus = new DownloadStatus(123L, "title", 6);
+        downloadStatus.setDownloadedCount(3);
+        downloadStatus.setBookmarkResult(WorkActionResult.failed("private account detail"));
+        downloadStatus.setCollectionResult(WorkActionResult.exists("private collection title"));
+        when(artworkDownloader.getScheduleStatus(123L, "7")).thenReturn(downloadStatus);
+
         ScheduledWorkResult result = executor().execute(work("123"), fixture.context());
 
         assertThat(result.outcome()).isEqualTo(ScheduledWorkResult.Outcome.COMPLETED);
         assertThat(result.attributes()).containsEntry("title", "标题")
                 .containsEntry("xRestrict", "0").containsEntry("ai", "false")
-                .containsEntry("illustType", "0");
+                .containsEntry("illustType", "0").containsEntry("downloadedCount", "3")
+                .containsEntry("totalImages", "6").containsEntry("bookmarkStatus", "failed")
+                .containsEntry("collectionStatus", "exists").doesNotContainValue("private account detail");
         assertThat(fixture.credential().lastCopy()).containsOnly('\0');
         assertThat(OutboundProxyOverride.isActive()).isFalse();
         assertThat(OutboundProxyOverride.current()).isNull();
@@ -579,9 +628,80 @@ class PixivScheduledIllustWorkExecutorTest {
         doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException()).when(workMetadataCapture)
                 .capture(WorkType.ARTWORK, 123L, body.toString(), body.toString(), "schedule");
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor().execute(work("123"),
+        assertThatThrownBy(() -> executor().execute(work("123"),
                 context(task(), ScheduledNetworkRoute.direct()).context()))
                 .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
+    }
+
+
+    @Test
+    void explicitArtworkUsesOnlyItsOwnPagesAndSourceIdentity() throws Exception {
+        stubSingleArtwork();
+        when(artworkDownloader.downloadImagesBlocking(anyLong(), anyString(), anyList(), anyString(), any(), anyString(), isNull())).thenReturn(true);
+        var task = task("""
+                {"kind":"mixed","source":{"acquisitionMode":"single-import","works":[
+                  {"kind":"novel","id":"123","username":"other"},
+                  {"kind":"illust","id":"123","pages":[0],"acquisitionMode":"user","username":"reader"}]}}
+                """);
+        executor().execute(work("123"), context(task, ScheduledNetworkRoute.direct()).context());
+        var other = ArgumentCaptor.forClass(DownloadRequest.Other.class);
+        verify(artworkDownloader).downloadImagesBlocking(eq(123L), anyString(), anyList(), anyString(),
+                other.capture(), anyString(), isNull());
+        assertThat(other.getValue().getSelectedPages()).containsExactly(0);
+        assertThat(other.getValue().directoryMode()).isEqualTo("user");
+        assertThat(other.getValue().getUsername()).isEqualTo("reader");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"download.selection.layout-changed", "download.selection.library-registered",
+            "download.rebuild.target-exists", "download.rebuild.output-in-use", ""})
+    void localOutputConflictsUseTheAttemptCodeAndNetworkFailuresRemainRetryable(String code) throws Exception {
+        stubSingleArtwork();
+        var task = task("""
+                {"kind":"mixed","source":{"acquisitionMode":"single-import",
+                  "works":[{"kind":"illust","id":"123","pages":[0]}]}}
+                """);
+        var status = mock(top.sywyar.pixivdownload.download.DownloadStatus.class);
+        when(status.getErrorCode()).thenReturn(code.isEmpty() ? null : code);
+        when(artworkDownloader.getScheduleStatus(123L, Long.toString(task.taskId()))).thenReturn(status);
+
+        assertThatThrownBy(() -> executor().execute(work("123"), context(task, ScheduledNetworkRoute.direct()).context()))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(code.isEmpty() ? ScheduledFailure.Category.RETRYABLE_NETWORK
+                            : ScheduledFailure.Category.OUTPUT_CONFLICT);
+                    assertThat(failure.code()).isEqualTo(code.isEmpty() ? "pixiv.illust.download-failed" : code);
+                });
+    }
+
+    @Test
+    void selectedPageMissingFromCurrentArtworkFailsOnlyThisWork() throws Exception {
+        stubSingleArtwork();
+        var task = task("""
+                {"kind":"mixed","source":{"acquisitionMode":"single-import",
+                  "works":[{"kind":"illust","id":"123","pages":[1]}]}}
+                """);
+        assertThatThrownBy(() -> executor().execute(work("123"), context(task, ScheduledNetworkRoute.direct()).context()))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(ScheduledFailure.Category.NOT_FOUND);
+                    assertThat(failure.code()).isEqualTo("pixiv.illust.page-selection-invalid");
+                });
+        verifyNoInteractions(artworkDownloader);
+    }
+
+    @Test
+    void downloadedArtworkFillsMissingMetadataWithoutRequestingMedia() throws Exception {
+        when(localWorkLookup.isAlreadyCompleted(eq(work("123").key()), any())).thenReturn(true);
+        when(backfill.needsMetadata(123L)).thenReturn(true);
+        when(fetchService.fetchArtworkMetaCapture("123", "PHPSESSID=8_secret"))
+                .thenReturn(new PixivFetchService.ArtworkMetaCapture(meta(null), objectMapper.createObjectNode()));
+        var task = task("""
+                {"kind":"illust","source":{"seriesId":"42"},"download":{"verifyFiles":true}}
+                """);
+        var result = executor().execute(work("123"), context(task, ScheduledNetworkRoute.direct()).context());
+        assertThat(result.outcome()).isEqualTo(ScheduledWorkResult.Outcome.ALREADY_COMPLETED);
+        verify(backfill).fill(123L, "标题", 9L, "作者", 0, false, "简介", 1);
+        verify(fetchService, never()).resolveArtworkPages(anyString(), anyString());
+        verifyNoInteractions(artworkDownloader);
     }
 
     private JsonNode stubSingleArtwork() throws Exception {
@@ -610,6 +730,7 @@ class PixivScheduledIllustWorkExecutorTest {
                 fetchService,
                 artworkDownloader,
                 localWorkLookup,
+                backfill,
                 workMetadataCapture,
                 new PixivSchedulePersistenceCodec(objectMapper),
                 objectMapper,

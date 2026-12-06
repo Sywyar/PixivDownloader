@@ -4,7 +4,6 @@ import java.util.Map;
 import top.sywyar.pixivdownload.plugin.api.web.ProgramPermission;
 import top.sywyar.pixivdownload.plugin.api.download.type.DownloadAcquisitionMode;
 import top.sywyar.pixivdownload.plugin.api.download.type.DownloadTypeDescriptor;
-import top.sywyar.pixivdownload.plugin.api.notification.SurveyInboxMessage;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigContribution;
@@ -21,21 +20,16 @@ import top.sywyar.pixivdownload.plugin.api.web.NavigationContribution;
 import top.sywyar.pixivdownload.plugin.api.web.NavigationMarkers;
 import top.sywyar.pixivdownload.plugin.api.web.NavigationPlacements;
 import top.sywyar.pixivdownload.plugin.api.web.StartupRouteContribution;
-import top.sywyar.pixivdownload.plugin.api.web.StartupRouteContext;
 import top.sywyar.pixivdownload.plugin.api.web.StaticResourceContribution;
 import top.sywyar.pixivdownload.plugin.api.web.UserscriptContribution;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
-import top.sywyar.pixivdownload.plugin.api.web.WebUiSlotContribution;
 import top.sywyar.pixivdownload.download.schedule.source.descriptor.PixivScheduledSourceDescriptors;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
-import java.util.Properties;
 import java.util.Set;
 
 /**
- * 下载工作台拥有两版下载页面、插画提交与状态、SSE、Pixiv 来源和自有油猴脚本资源。
+ * 下载工作台拥有下载页面、插画提交与状态、SSE、Pixiv 来源和自有油猴脚本资源。
  * 通用计划编排、队列控制与脚本分发由宿主提供；本插件经稳定契约贡献 Pixiv 来源、
  * 插画执行器、凭证策略和 Guard，停用时只撤回自己的能力。
  */
@@ -47,26 +41,6 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
 
     /** 下载工作台插件 id：下载进度 SSE 推流随该插件运行期归属（停用 / 卸载时其推流被统一关闭）。 */
     public static final String ID = "download-workbench";
-    private static final String SURVEY_PUBLICATION_RESOURCE =
-            "static/pixiv-layout-feedback/release-publication.properties";
-    private static final String SURVEY_EMBED_URL = "/pixiv-layout-feedback/embed.html"
-            + "?pixivBridgeGet=/api/i18n/meta"
-            + "&pixivBridgeGet=/api/i18n/messages/posthog"
-            + "&pixivBridgeGet=/api/i18n/messages/layout-feedback"
-            + "&pixivBridgeGet=/api/app/info"
-            + "&pixivBridgeGet=/api/layout-feedback/state"
-            + "&pixivBridgePost=/api/layout-feedback/state"
-            + "&pixivBridgeRead=pixiv_theme"
-            + "&pixivBridgeRead=pixiv:batch-layout:v1"
-            + "&pixivBridgeRead=pixiv:layout-feedback:state:v1"
-            + "&pixivBridgeRead=pixiv:layout-feedback:seen:v1"
-            + "&pixivBridgeRead=pixivdownload.posthog.survey-id.%5B%22download-workbench.layout-feedback"
-            + "%22%2C%22019fc406-66b3-0000-d2c8-f7cca8560cb7%22%5D"
-            + "&pixivBridgeWrite=pixiv:layout-feedback:state:v1"
-            + "&pixivBridgeWrite=pixiv:layout-feedback:seen:v1"
-            + "&pixivBridgeWrite=pixivdownload.posthog.survey-id.%5B%22download-workbench.layout-feedback"
-            + "%22%2C%22019fc406-66b3-0000-d2c8-f7cca8560cb7%22%5D";
-
     @Override
     public String id() {
         return ID;
@@ -135,53 +109,38 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         return PluginKind.FEATURE;
     }
 
-    // VISITOR 允许 multi 匿名游客与管理员访问，solo 仍需会话，不放行邀请访客。
     // 管理、只读分享与本地端点分别声明更具体的访问策略。
     private static final List<WebRouteContribution> ROUTES = List.of(
-                WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/artwork/*/meta").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/artwork/*/pages").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/artwork/*/ugoira").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitor("/api/pixiv/search").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitor("/api/pixiv/search/range").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitor("/api/pixiv/series/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-                WebRouteContribution.visitor("/api/batch/state").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.POST, new ProgramPermission("state.write", "permission.state.write"))),
-        WebRouteContribution.visitor("/pixiv-batch.html"),
-        WebRouteContribution.visitor("/pixiv-batch/**"),
-        WebRouteContribution.visitor("/pixiv-batch-alt.html"),
-        WebRouteContribution.visitor("/pixiv-batch-alt/**"),
-        WebRouteContribution.admin("/api/batch/page").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("page.write", "permission.page.write"))),
+                WebRouteContribution.invitedGuest("/api/pixiv/artwork/*/meta").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.invitedGuest("/api/pixiv/artwork/*/pages").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.invitedGuest("/api/pixiv/artwork/*/ugoira").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/pixiv/search").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/pixiv/search/range").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/pixiv/series/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/batch/state").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.POST, new ProgramPermission("state.write", "permission.state.write"))),
+        WebRouteContribution.admin("/pixiv-batch.html"),
+        WebRouteContribution.admin("/pixiv-batch/**"),
+        WebRouteContribution.admin("/pixiv-batch-alt.html"),
+        WebRouteContribution.admin("/pixiv-batch-alt/**"),
         WebRouteContribution.admin("/api/batch/profiles").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("profiles.read", "permission.profiles.read"), HttpMethod.PUT, new ProgramPermission("profiles.write", "permission.profiles.write"))),
-        WebRouteContribution.admin("/pixiv-layout-feedback/embed.html"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback.css"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/release-activation.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/posthog-config.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-core.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-server.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-state.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-survey.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback-dialog.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/pixiv-layout-feedback.js"),
-        WebRouteContribution.publicRoute("/pixiv-layout-feedback/embed.js"),
-        new WebRouteContribution("/api/layout-feedback/state", AccessPolicy.VISITOR,
-                Set.of(HttpMethod.GET, HttpMethod.POST), false),
         WebRouteContribution.invitedGuest("/api/download/status/active"),
-        WebRouteContribution.visitorAndInvitedGuest("/api/download/status/**"),
-        WebRouteContribution.visitorAndInvitedGuest("/api/pixiv/artwork/**"),
+        WebRouteContribution.invitedGuest("/api/download/status/**"),
+        WebRouteContribution.invitedGuest("/api/pixiv/artwork/**"),
         new WebRouteContribution("/api/pixiv/user/*/downloads", AccessPolicy.ADMIN, Set.of(HttpMethod.POST), false)
                 .withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("batches.execute", "permission.batches.execute"))),
-        WebRouteContribution.visitor("/api/pixiv/user/*/artworks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/user/*/request-artworks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/user/*/illust-cards").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/search**"),
-        WebRouteContribution.visitor("/api/pixiv/series/**"),
-        WebRouteContribution.visitor("/api/pixiv/me/illust-bookmarks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/me/following").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/me/follow-latest").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/me/collections").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/pixiv/me/collection/*/works").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
-        WebRouteContribution.visitor("/api/sse/**"),
-        WebRouteContribution.visitor("/api/download/pixiv"),
-        WebRouteContribution.visitor("/api/batch/**"));
+        WebRouteContribution.admin("/api/pixiv/user/*/artworks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/user/*/request-artworks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/user/*/illust-cards").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/search**"),
+        WebRouteContribution.admin("/api/pixiv/series/**"),
+        WebRouteContribution.admin("/api/pixiv/me/illust-bookmarks").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/me/following").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/me/follow-latest").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/me/collections").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/pixiv/me/collection/*/works").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+        WebRouteContribution.admin("/api/sse/**"),
+        WebRouteContribution.admin("/api/download/pixiv"),
+        WebRouteContribution.admin("/api/batch/**"));
 
     @Override
     public List<WebRouteContribution> routes() {
@@ -191,20 +150,17 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
     @Override
     public List<StaticResourceContribution> staticResources() {
         return List.of(
-                new StaticResourceContribution("classpath:/static/", "/pixiv-batch.html", true),
                 new StaticResourceContribution("classpath:/static/pixiv-batch/", "/pixiv-batch/"),
                 new StaticResourceContribution("classpath:/static/", "/pixiv-batch-alt.html", true),
-                new StaticResourceContribution("classpath:/static/pixiv-batch-alt/", "/pixiv-batch-alt/"),
-                new StaticResourceContribution("classpath:/static/pixiv-layout-feedback/", "/pixiv-layout-feedback/"));
+                new StaticResourceContribution("classpath:/static/pixiv-batch-alt/", "/pixiv-batch-alt/"));
     }
 
     @Override
     public List<StartupRouteContribution> startupRoutes() {
-        // multi 模式默认落点：下载工作台页。
-        return List.of(new StartupRouteContribution("/pixiv-batch.html", 10, Set.of(StartupRouteContext.MULTI)));
+        // 未找到适用的首选页面时，按 order 参与启动页选择。
+        return List.of(new StartupRouteContribution("/pixiv-batch.html", 10));
     }
 
-    // 下载页拒绝邀请访客，因此导航也只对 multi 匿名游客与管理员可见。
     private static final List<NavigationContribution> NAVIGATION = List.of(new NavigationContribution(
         ID,
         Set.of(NavigationPlacements.APP_TOP, NavigationPlacements.APP_SIDEBAR,
@@ -212,7 +168,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
                 NavigationPlacements.DESKTOP_QUICK_START,
                 NavigationPlacements.DESKTOP_SCHEDULE_MANAGE,
                 NavigationPlacements.GUI_STATUS_ACTIONS, NavigationPlacements.GUI_TRAY_ACTIONS),
-        "batch", "nav.label", "/pixiv-batch.html", "download", AccessPolicy.VISITOR, 10,
+        "batch", "nav.label", "/pixiv-batch.html", "download", AccessPolicy.ADMIN, 10,
         Set.of(NavigationMarkers.PREFERRED_DOWNLOAD_WORKBENCH), "nav.description"));
 
     @Override
@@ -227,23 +183,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         return List.of(
                 new I18nContribution("batch", "i18n.web.batch", 5),
                 new I18nContribution("batch-alt", "i18n.web.batch-alt", 6),
-                new I18nContribution("userscript", "i18n.web.userscript", 16),
-                new I18nContribution("layout-feedback", "i18n.web.layout-feedback", 15));
-    }
-
-    @Override
-    public List<WebUiSlotContribution> uiSlots() {
-        if (!officialSurveyRelease()) {
-            return List.of();
-        }
-        return List.of(new SurveyInboxMessage(
-                "download-workbench.layout-survey",
-                LayoutFeedbackIdentityDeriver.CAMPAIGN_VERSION,
-                SURVEY_EMBED_URL,
-                "layout-feedback",
-                "layout-feedback.inbox-title",
-                "layout-feedback.inbox-body",
-                10).toUiSlotContribution());
+                new I18nContribution("userscript", "i18n.web.userscript", 16));
     }
 
     @Override
@@ -264,27 +204,13 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
         return new UserscriptContribution(id, "classpath:/static/userscripts/" + fileName, "userscript");
     }
 
-    private static boolean officialSurveyRelease() {
-        Properties properties = new Properties();
-        try (InputStream input = DownloadWorkbenchPlugin.class.getClassLoader()
-                .getResourceAsStream(SURVEY_PUBLICATION_RESOURCE)) {
-            if (input == null) {
-                return false;
-            }
-            properties.load(input);
-            return "true".equalsIgnoreCase(properties.getProperty("officialReleaseEnabled"));
-        } catch (IOException ignored) {
-            return false;
-        }
-    }
-
     @Override
     public List<DownloadTypeDescriptor> downloadTypes() {
         // 插画作品类型：下载工作台自有行为模块按与其它类型相同的版本化前端契约注册。
         // 小说等其它类型由各自插件经 downloadTypes() 贡献、附带 moduleUrl 指向其行为模块。
         // 插画子模式是下载工作台的基础能力，展示文案由本插件的 batch namespace 提供。
         return List.of(new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 "illust",
                 "batch",
                 "batch.user.kind-illust",

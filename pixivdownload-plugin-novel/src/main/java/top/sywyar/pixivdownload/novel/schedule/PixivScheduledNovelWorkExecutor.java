@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure;
@@ -37,6 +38,7 @@ import top.sywyar.pixivdownload.core.work.service.WorkQueryService;
 
 import java.net.URI;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -53,6 +55,9 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
     static final int WORK_PAYLOAD_VERSION = 1;
     static final String ENGLISH_TRANSLATION_KEY = "en";
     private static final String SERIES_SOURCE_TYPE = "series";
+    private static final String MERGE_SERIES_ID = "mergeSeriesId";
+    private static final String SERIES_MERGED = "pixiv.novel.series-merged";
+    private static final String SERIES_MERGE_FAILED = "pixiv.novel.series-merge-failed";
 
     private static final Logger log = LoggerFactory.getLogger(PixivScheduledNovelWorkExecutor.class);
 
@@ -138,7 +143,8 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
             return executePrepared(novelId, context);
         } catch (ScheduledExecutionException | RuntimeException | Error e) {
             if (task != null) {
-                clearRunCache(task);
+                SeriesRunCache run = seriesCacheRuns.get(task.taskId());
+                if (run != null && run.task() == task) run.series().clear();
             }
             throw e;
         }
@@ -148,12 +154,12 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
             throws ScheduledExecutionException {
         PixivScheduledNovelDefinition definition = parseDefinition(context);
         context.cancellation().throwIfCancellationRequested();
-        boolean alreadyDownloaded = definition.download().redownloadDeleted()
-                ? workQueryService.hasActiveWork(WorkType.NOVEL, novelId)
-                : workQueryService.hasWork(WorkType.NOVEL, novelId);
-        if (alreadyDownloaded && (!workQueryService.hasActiveWork(WorkType.NOVEL, novelId)
-                || workAssets.hasCompleteFiles(WorkType.NOVEL, novelId))) {
-            return ScheduledWorkResult.alreadyCompleted();
+        if (definition.download().skipHistory()) {
+            boolean active = workQueryService.hasActiveWork(WorkType.NOVEL, novelId);
+            if (active ? workAssets.hasCompleteFiles(WorkType.NOVEL, novelId)
+                    : !definition.download().redownloadDeleted() && workQueryService.hasWork(WorkType.NOVEL, novelId)) {
+                return ScheduledWorkResult.alreadyCompleted();
+            }
         }
 
         ScheduledCredentialHandle credential = Objects.requireNonNull(context.credential(), "credential");
@@ -231,8 +237,10 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         PixivNovelMetadata.SeriesMetadata series = fetchSeriesBestEffort(
                 context.task(), metadata.seriesId(), cookie);
         NovelDownloadRequest request = createRequest(metadata, series, definition.download(), cookie);
-        request.getOther().setAcquisitionMode(definition.source().path("acquisitionMode").asString(null));
-        request.getOther().setUsername(definition.source().path("username").asString(null));
+        JsonNode item = definition.explicitItems().getOrDefault(Long.toString(novelId), definition.source());
+        request.getOther().setScheduleRunIdentity(Long.toString(context.task().taskId()));
+        request.getOther().setAcquisitionMode(item.path("acquisitionMode").asString(definition.source().path("acquisitionMode").asString(null)));
+        request.getOther().setUsername(item.path("username").asString(definition.source().path("username").asString(null)));
         request.getOther().setPathOverflowAction(context.userAction("DOWNLOAD_PATH_ACTION_REQUIRED")
                 .orElse(definition.download().pathOverflowAction().name()));
         context.cancellation().throwIfCancellationRequested();
@@ -256,7 +264,24 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         if (!downloaded) {
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.novel.download-incomplete");
         }
-        boolean liveStatusAvailable = submitAutoTranslate(novelId, metadata, definition);
+        var attributes = new LinkedHashMap<>(resultAttributes(metadata));
+        if (definition.download().novelMerge()) {
+            if (metadata.seriesId() != null && (definition.download().novelMergeDiscoveredSeries()
+                    || metadata.seriesId() == item.path("mergeAfterSeriesId").asLong(0))) {
+                runCache(context.task()).mergeSeries().add(metadata.seriesId());
+                attributes.put(MERGE_SERIES_ID, Long.toString(metadata.seriesId()));
+            }
+            if (SERIES_SOURCE_TYPE.equals(context.task().sourceType()) && definition.seriesId() > 0L) {
+                attributes.put(MERGE_SERIES_ID, Long.toString(definition.seriesId()));
+            }
+        }
+        attributes.put("downloadedCount", "1");
+        var status = novelDownloader.getScheduleStatus(novelId, request.getOther().getScheduleRunIdentity());
+        if (status != null) {
+            if (status.getBookmarkResult() != null) attributes.put("bookmarkStatus", status.getBookmarkResult().getStatus());
+            if (status.getCollectionResult() != null) attributes.put("collectionStatus", status.getCollectionResult().getStatus());
+        }
+        boolean liveStatusAvailable = submitAutoTranslate(novelId, metadata, definition, attributes);
         try {
             workMetadataCapture.capture(WorkType.NOVEL, novelId, body.toString(), "schedule");
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
@@ -265,11 +290,10 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
             log.warn("Scheduled novel metadata capture failed: novelId={}, errorType={}",
                     novelId, e.getClass().getSimpleName());
         }
-        context.cancellation().throwIfCancellationRequested();
         return new ScheduledWorkResult(
                 ScheduledWorkResult.Outcome.COMPLETED,
                 "work.completed",
-                resultAttributes(metadata),
+                attributes,
                 liveStatusAvailable);
     }
 
@@ -280,9 +304,7 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         if (seriesId == null || seriesId <= 0L) {
             return null;
         }
-        SeriesRunCache run = seriesCacheRuns.compute(task.taskId(), (taskId, current) ->
-                current != null && current.task() == task
-                        ? current : new SeriesRunCache(task, new ConcurrentHashMap<>()));
+        SeriesRunCache run = runCache(task);
         return run.series().computeIfAbsent(
                 seriesId,
                 ignored -> Optional.ofNullable(fetchSeriesUncached(seriesId, cookie)))
@@ -327,21 +349,23 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
     private boolean submitAutoTranslate(
             long novelId,
             PixivNovelMetadata metadata,
-            PixivScheduledNovelDefinition definition) {
+            PixivScheduledNovelDefinition definition,
+            Map<String, String> result) {
         PixivScheduledNovelDefinition.Download download = definition.download();
         if (!download.novelAutoTranslate()) {
             return false;
         }
         try {
-            novelAutoTranslateService.submit(
+            var jobId = novelAutoTranslateService.submitTracked(
                     novelId,
                     metadata.seriesId(),
                     download.novelTranslateLanguage(),
                     download.novelTranslateSegmentSize() == null
                             ? PixivScheduleDefaults.DOWNLOAD_NOVEL_TRANSLATE_SEGMENT_SIZE
                             : download.novelTranslateSegmentSize(),
-                    download.novelMerge(),
-                    download.novelMergeFormat());
+                    download.novelTranslateMerge(),
+                    download.novelTranslateMergeFormat());
+            if (jobId != null) result.put("translationJobId", jobId.toString());
             return true;
         } catch (RuntimeException failure) {
             log.warn(
@@ -356,29 +380,61 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
     public void finishRun(ScheduledWorkRunContext context) throws ScheduledExecutionException {
         Objects.requireNonNull(context, "context");
         ScheduledTaskDefinition task = Objects.requireNonNull(context.task(), "task");
+        SeriesRunCache run = seriesCacheRuns.get(task.taskId());
         clearRunCache(task);
-        if (!WORK_TYPE.equals(context.workType()) || context.statistics().completedWorkCount() <= 0L) {
+        if (!WORK_TYPE.equals(context.workType())) return;
+        boolean packet = ManualPacketExecution.active();
+        if (!packet && context.statistics().completedWorkCount() <= 0L) return;
+        PixivScheduledNovelDefinition definition = run != null && run.task() == task
+                ? run.definition() : readDefinition(task);
+        if (!definition.download().novelMerge()) return;
+        var format = NovelDownloadService.NovelFormat.parse(definition.download().novelMergeFormat());
+        if (packet) {
+            mergePacketSeries(context, format);
             return;
         }
-        if (!SERIES_SOURCE_TYPE.equals(task.sourceType())) {
-            return;
+        var seriesIds = new java.util.TreeSet<Long>();
+        if (SERIES_SOURCE_TYPE.equals(task.sourceType()) && definition.seriesId() > 0L) seriesIds.add(definition.seriesId());
+        if (run != null && run.task() == task) seriesIds.addAll(run.mergeSeries());
+        for (long seriesId : seriesIds) {
+            if (context.cancellation().isCancellationRequested()) return;
+            try {
+                novelMergeService.merge(seriesId, format);
+            } catch (Exception failure) {
+                log.warn("Scheduled novel series merge failed: taskId={}, seriesId={}, errorType={}",
+                        task.taskId(), seriesId, failure.getClass().getSimpleName());
+            }
         }
-        PixivScheduledNovelDefinition definition = parseDefinition(context);
-        long seriesId = definition.seriesId();
-        if (!definition.download().novelMerge() || seriesId <= 0L) {
-            return;
+    }
+
+    private void mergePacketSeries(ScheduledWorkRunContext context,
+                                   NovelDownloadService.NovelFormat format) throws ScheduledExecutionException {
+        var bySeries = new java.util.TreeMap<Long, java.util.List<Map.Entry<ScheduledWorkKey, ScheduledWorkResult>>>();
+        for (var work : context.completedPacketWorks().entrySet()) {
+            String seriesId = work.getValue().attributes().get(MERGE_SERIES_ID);
+            if (seriesId == null) continue;
+            bySeries.computeIfAbsent(canonicalPositiveLong(seriesId), ignored -> new java.util.ArrayList<>()).add(work);
         }
-        if (context.cancellation().isCancellationRequested()) {
-            return;
+        boolean failed = false;
+        for (var series : bySeries.entrySet()) {
+            if (series.getValue().stream().allMatch(work -> SERIES_MERGED.equals(work.getValue().resultCode()))) continue;
+            context.cancellation().throwIfCancellationRequested();
+            String failureType = null;
+            try {
+                if (!novelMergeService.merge(series.getKey(), format).success()) failureType = "UnsuccessfulResult";
+            } catch (Exception failure) {
+                context.cancellation().throwIfCancellationRequested();
+                failureType = failure.getClass().getSimpleName();
+            }
+            if (failureType != null) {
+                failed = true;
+                log.warn("Manual packet novel series merge failed: taskId={}, seriesId={}, errorType={}",
+                        context.task().taskId(), series.getKey(), failureType);
+            }
+            String code = failureType == null ? SERIES_MERGED : SERIES_MERGE_FAILED;
+            for (var work : series.getValue()) context.reportPacketWorkResult(work.getKey(), code);
         }
-        try {
-            novelMergeService.merge(
-                    seriesId,
-                    NovelDownloadService.NovelFormat.parse(definition.download().novelMergeFormat()));
-        } catch (Exception e) {
-            log.warn("Scheduled novel series merge failed: taskId={}, seriesId={}, errorType={}",
-                    context.task().taskId(), seriesId, e.getClass().getSimpleName());
-        }
+        if (failed) throw failure(ScheduledFailure.Category.INTERNAL, "schedule.work.finalizer-failed");
     }
 
     @Override
@@ -415,7 +471,21 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
     private PixivScheduledNovelDefinition parseDefinition(ScheduledExecutionContext context)
             throws ScheduledExecutionException {
         try {
-            return PixivScheduledNovelDefinition.parse(objectMapper, context.task());
+            return runCache(context.task()).definition();
+        } catch (IllegalArgumentException invalid) {
+            throw failure(ScheduledFailure.Category.INVALID_DEFINITION, "pixiv.schedule.definition-invalid");
+        }
+    }
+
+    private SeriesRunCache runCache(ScheduledTaskDefinition task) {
+        return seriesCacheRuns.compute(task.taskId(), (id, current) -> current != null && current.task() == task
+                ? current : new SeriesRunCache(task, PixivScheduledNovelDefinition.parse(objectMapper, task),
+                        new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
+    }
+
+    private PixivScheduledNovelDefinition readDefinition(ScheduledTaskDefinition task) throws ScheduledExecutionException {
+        try {
+            return PixivScheduledNovelDefinition.parse(objectMapper, task);
         } catch (IllegalArgumentException e) {
             throw failure(ScheduledFailure.Category.INVALID_DEFINITION, "pixiv.schedule.definition-invalid");
         }
@@ -572,6 +642,8 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
 
     private record SeriesRunCache(
             ScheduledTaskDefinition task,
-            ConcurrentHashMap<Long, Optional<PixivNovelMetadata.SeriesMetadata>> series) {
+            PixivScheduledNovelDefinition definition,
+            ConcurrentHashMap<Long, Optional<PixivNovelMetadata.SeriesMetadata>> series,
+            java.util.Set<Long> mergeSeries) {
     }
 }

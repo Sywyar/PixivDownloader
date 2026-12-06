@@ -16,7 +16,6 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFetchException;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFailure;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFetcher;
@@ -54,8 +53,6 @@ class PixivThumbnailProxyControllerTest {
     @Mock
     private PixivAjaxClient pixivAjaxClient;
     @Mock
-    private PixivProxyAccessPolicy pixivProxyAccessPolicy;
-    @Mock
     private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
 
     @BeforeEach
@@ -66,7 +63,6 @@ class PixivThumbnailProxyControllerTest {
                 objectMapper,
                 pixivAjaxClient,
                 pixivThumbnailFetcher,
-                pixivProxyAccessPolicy,
                 requestOwnerIdentityResolver,
                 MESSAGES,
                 org.mockito.Mockito.mock(top.sywyar.pixivdownload.schedule.ScheduleRequestScope.class)

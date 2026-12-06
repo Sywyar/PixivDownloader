@@ -100,7 +100,7 @@ public class NovelSeriesService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(messages.getForLog("novel.series.log.refresh.failed.exception", seriesId), e);
+            log.warn("{}: errorType={}", messages.getForLog("novel.series.log.refresh.failed.exception", seriesId), e.getClass().getSimpleName());
         }
     }
 
@@ -139,7 +139,7 @@ public class NovelSeriesService {
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception e) {
-            log.warn(messages.getForLog("novel.series.log.refresh.failed.exception", seriesId), e);
+            log.warn("{}: errorType={}", messages.getForLog("novel.series.log.refresh.failed.exception", seriesId), e.getClass().getSimpleName());
             return null;
         }
     }

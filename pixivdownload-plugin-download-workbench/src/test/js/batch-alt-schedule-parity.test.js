@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 const rootPath = resolve(__dirname, '../../main/resources/static/pixiv-batch-alt');
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
@@ -171,11 +171,14 @@ test('同轮刷新保留已识别的进度位置，持久缓存不保存展示�
 
 test('普通队列保留操作，计划行禁止触发普通队列的取消和移除', () => {
     const h = setup();
-    const item = {id: '42', kind: 'image', status: 'pending', title: 'Work'};
-    assert.equal(h.c.queueItemRow(item).querySelectorAll('button').length, 1);
+    const actions = row => row.querySelectorAll('button').map(button => button.dataset.action).join();
+    h.c.PixivBatch.packets = {selectedPacket: () => ({id: 'p', state: 'RUNNING'}), workMessage: () => ''};
+    const item = {id: '42', kind: 'image', status: 'pending', rawStatus: 'pending', title: 'Work', packetId: 'p'};
+    assert.equal(actions(h.c.queueItemRow(item)), 'pause,cancel');
     assert.equal(h.c.queueItemRow(item, {readOnly: true}).querySelectorAll('button').length, 0);
-    item.status = 'downloading';
-    assert.equal(h.c.queueItemRow(item).querySelectorAll('button').length, 1);
+    // 已开始的作品只能取消；暂停只对尚未开始的作品提供。
+    Object.assign(item, {status: 'downloading', rawStatus: 'running'});
+    assert.equal(actions(h.c.queueItemRow(item)), 'cancel');
     assert.equal(h.c.queueItemRow(item, {readOnly: true}).querySelectorAll('button').length, 0);
 });
 
@@ -397,5 +400,42 @@ test('恢复缓存后以队列轮次确认继承，完成时间变化不丢失�
         assert.equal(item.rawTitle, startedTime === 100 ? 'cached title' : null);
         assert.equal(item.xRestrict, startedTime === 100 ? 1 : null);
         assert.equal(item.downloadedCount, startedTime === 100 ? 2 : 0);
+    }
+});
+
+test('下载包失败行按作品类型读取当前语言，未知原因不显示机器码', () => {
+    const h = setup();
+    h.c.addEventListener = () => {};
+    vm.runInContext(readFileSync(resolve(rootPath, '../pixiv-batch/packet-queue.js'), 'utf8'), h.c);
+    h.runtime.manifestDescriptor = kind => ({i18nNamespace: kind === 'novel' ? 'novel' : 'batch'});
+    for (const suffix of ['', '_en', '_ja', '_ko', '_zh-Hant']) {
+        const dictionaries = new Map();
+        for (const [ns, module] of [['batch', 'download-workbench'], ['novel', 'novel']]) {
+            const path = resolve(__dirname, '../../../../pixivdownload-plugin-' + module,
+                'src/main/resources/i18n/web/' + ns + suffix + '.properties');
+            for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+                const index = line.indexOf('=');
+                if (index > 0) dictionaries.set(ns + ':' + line.slice(0, index), line.slice(index + 1));
+            }
+        }
+        h.c.pageI18n = {t: (key, fallback, args) =>
+            dictionaries.get(key)?.replace('{status}', args?.status) || fallback};
+        for (const [kind, code] of [['illust', 'pixiv.illust.fetch-failed'], ['illust', 'pixiv.illust.download-failed'],
+            ['illust', 'download.selection.layout-changed'], ['illust', 'download.selection.library-registered'],
+            ['illust', 'download.rebuild.target-exists'], ['illust', 'download.rebuild.output-in-use'],
+            ['novel', 'pixiv.novel.fetch-retryable']]) {
+            const text = h.c.queueItemMessage({packetId: 'p', status: 'failed', rawStatus: 'failed', kind, failureCode: code});
+            assert.equal(text, dictionaries.get((kind === 'illust' ? 'batch' : 'novel') + ':' + code));
+            assert.ok(text && !text.includes(code));
+        }
+        for (const code of ['pixiv.novel.series-merged', 'pixiv.novel.series-merge-failed']) {
+            const text = h.c.queueItemMessage({packetId: 'p', status: 'completed', rawStatus: 'downloaded',
+                kind: 'novel', failureCode: code, statusMessageKey: 'queue.message.completed'});
+            assert.ok(text.includes(dictionaries.get('novel:' + code)));
+        }
+        assert.match(h.c.PixivBatch.packets.workMessage({kind: 'illust', rawStatus: 'failed',
+            failureCode: 'pixiv.illust.http-429'}), /429/);
+        assert.equal(h.c.PixivBatch.packets.workMessage({kind: 'other', rawStatus: 'failed',
+            failureCode: 'unknown.plugin.reason'}), 'queue.status.failed');
     }
 });

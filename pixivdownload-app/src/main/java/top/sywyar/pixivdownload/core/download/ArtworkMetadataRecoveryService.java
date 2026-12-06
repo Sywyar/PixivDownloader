@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.artwork.download.ArtworkMetadataBackfill;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -31,7 +32,7 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
-public class ArtworkMetadataRecoveryService {
+public class ArtworkMetadataRecoveryService implements ArtworkMetadataBackfill {
 
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp");
 
@@ -51,6 +52,24 @@ public class ArtworkMetadataRecoveryService {
         this.downloadConfig = downloadConfig;
         this.messages = messages;
         this.directories = directories;
+    }
+
+    @Override
+    public boolean needsMetadata(long artworkId) {
+        ArtworkRecord record = pixivDatabase.getArtwork(artworkId);
+        return record != null && !record.deleted() && !StringUtils.hasText(record.title());
+    }
+
+    @Override
+    public void fill(long artworkId, String title, Long authorId, String authorName,
+                     int xRestrict, boolean ai, String description, int pageCount) {
+        try (var lock = top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquire(
+                top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, artworkId)) {
+            if (needsMetadata(artworkId)) {
+                recoverMetadata(artworkId, new RecoverMetadataRequest(title, authorId, authorName,
+                        xRestrict, ai, description, pageCount));
+            }
+        }
     }
 
     /**

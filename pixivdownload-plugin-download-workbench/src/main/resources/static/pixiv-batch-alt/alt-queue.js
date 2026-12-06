@@ -15,18 +15,43 @@ function renderDockStatus() {
     const message = dockState.statusMessage;
     node.textContent = message && typeof message === 'object'
         ? bt(message.key, message.fallback, message.args)
-        : message || bt('status.ready', '准备就绪');
+        : message || '';
+    node.hidden = !node.textContent;
     node.dataset.tone = dockState.statusTone;
 }
 
-function statCard(id, icon, labelKey, labelFallback) {
-    const card = el('div', 'ab-stat stat-card');
+// 所选下载包的七项计数，每个作品状态只属于一项；顺序与颜色对应详情进度条的分段。
+// 每项同时是作品列表的筛选按钮（类别名与后端计数字段一致），再点一次取消筛选。
+// [数值节点 id, state.stats 字段, 筛选类别, 图标, 文案键, 回退文案]
+const DOCK_STAT_CARDS = [
+    ['abStatSuccess', 'success', 'completed', 'check', 'stats.success', '成功'],
+    ['abStatSkipped', 'skipped', 'skipped', 'chevron-right', 'stats.skipped', '跳过'],
+    ['abStatFailed', 'failed', 'failed', 'x', 'stats.failed', '失败'],
+    ['abStatCancelled', 'cancelled', 'cancelled', 'stop', 'stats.cancelled', '取消'],
+    ['abStatPaused', 'paused', 'paused', 'pause', 'stats.paused', '暂停'],
+    ['abStatActive', 'active', 'active', 'download', 'stats.active', '进行中'],
+    ['abStatPending', 'pending', 'pending', 'clock', 'queue.status.waiting', '等待中']
+];
+const DOCK_STAT_KEYS = DOCK_STAT_CARDS.map(card => card[1]);
+
+function statCard(id, key, category, icon, labelKey, labelFallback) {
+    // 统计项是紧凑的筛选开关，不套用 Framework7 按钮外观。
+    const card = document.createElement('button');
+    card.className = 'ab-stat stat-card ab-stat--' + key;
+    card.type = 'button';
+    card.dataset.category = category;
+    card.setAttribute('aria-pressed', 'false');
     card.appendChild(abIconEl(icon, 'ab-stat-icon'));
     const value = el('strong', 'ab-stat-value', '0');
     value.id = id;
     card.appendChild(value);
     card.appendChild(el('span', 'ab-stat-label', () => bt(labelKey, labelFallback)));
+    card.addEventListener('click', () => window.PixivBatch.packets.filter(category));
     return card;
+}
+
+function dockStatFilter() {
+    return typeof packetModel !== 'undefined' && packetModel ? packetModel.filter || null : null;
 }
 
 /* ============================================================
@@ -49,48 +74,36 @@ function ensureDockVue() {
 }
 
 function updateStats() {
-    state.stats.success = state.stats.failed = state.stats.active = state.stats.skipped = 0;
-    let pending = 0;
-    let hasPackableArtwork = false;
-    for (const item of state.queue) {
-        switch (item.status) {
-            case 'completed':
-                state.stats.success++;
-                if (item.kind === 'illust') hasPackableArtwork = true;
-                break;
-            case 'failed': state.stats.failed++; break;
-            case 'downloading': state.stats.active++; break;
-            case 'skipped': state.stats.skipped++; break;
-            case 'idle':
-            case 'pending':
-            case 'paused': pending++; break;
-        }
+    DOCK_STAT_KEYS.forEach(key => { state.stats[key] = 0; });
+    const packet = window.PixivBatch?.packets?.selectedPacket?.();
+    if (packet) {
+        Object.assign(state.stats, {success: packet.completed, skipped: packet.skipped, failed: packet.failed,
+            cancelled: packet.cancelled || 0, paused: packet.paused || 0, active: packet.active, pending: packet.pending});
+    } else for (const item of state.queue) {
+        const key = {completed: 'success', failed: 'failed', downloading: 'active', skipped: 'skipped',
+            cancelled: 'cancelled', paused: 'paused', idle: 'pending', pending: 'pending'}[item.status];
+        if (key) state.stats[key]++;
     }
+    const filter = dockStatFilter();
     if (altQueueVueActive('stats')) {
-        altQueueVue().syncStats({
-            pending,
-            success: state.stats.success,
-            failed: state.stats.failed,
-            active: state.stats.active,
-            skipped: state.stats.skipped
-        });
+        altQueueVue().syncStats(Object.assign(Object.fromEntries(DOCK_STAT_KEYS.map(key => [key, state.stats[key]])), {filter}));
     } else {
-        const set = (id, value) => {
+        DOCK_STAT_CARDS.forEach(([id, key, category]) => {
             const node = document.getElementById(id);
-            if (node) animateCount(node, value);
-        };
-        set('abStatPending', pending);
-        set('abStatSuccess', state.stats.success);
-        set('abStatFailed', state.stats.failed);
-        set('abStatActive', state.stats.active);
-        set('abStatSkipped', state.stats.skipped);
+            if (!node) return;
+            animateCount(node, state.stats[key]);
+            if (node.parentElement) syncStatChip(node.parentElement, category, state.stats[key], filter);
+        });
     }
-    const badge = document.getElementById('abDockBadge');
-    if (badge) {
-        badge.textContent = String(pending);
-        badge.hidden = pending === 0;
-    }
-    updateButtonsState(state.stats, hasPackableArtwork);
+    updateButtonsState();
+    if (typeof syncPacketLine === 'function') syncPacketLine();
+}
+
+// 计数为零且未选中的类别没有可显示的作品，禁用以免点击后得到空列表；已选中的类别保持可取消。
+function syncStatChip(chip, category, count, filter) {
+    const pressed = filter === category;
+    if (chip.getAttribute('aria-pressed') !== String(pressed)) chip.setAttribute('aria-pressed', String(pressed));
+    chip.disabled = !pressed && !(count > 0);
 }
 
 function renderDownloadSpeed(bytesPerSec) {
@@ -106,33 +119,10 @@ function renderDownloadSpeed(bytesPerSec) {
     if (unitEl) unitEl.textContent = unit;
 }
 
-function updateButtonsState(stats, hasPackableArtwork) {
-    const startBtn = document.getElementById('abBtnStart');
-    const pauseBtn = document.getElementById('abBtnPause');
-    if (startBtn) {
-        startBtn.disabled = state.isRunning;
-        startBtn.classList.toggle('is-loading', state.isRunning);
-    }
-    if (pauseBtn) {
-        pauseBtn.disabled = !state.isRunning;
-        const action = state.isPaused ? 'play' : 'pause';
-        if (pauseBtn.dataset.action !== action) {
-            pauseBtn.replaceChildren(abIconEl(action), el('span'));
-            pauseBtn.dataset.action = action;
-        }
-        const label = pauseBtn.lastElementChild;
-        const text = state.isPaused
-            ? bt('button.resume', '继续')
-            : bt('button.pause', '暂停');
-        if (label.textContent !== text) label.textContent = text;
-    }
-    const packBtn = document.getElementById('abBtnPack');
-    if (packBtn) {
-        packBtn.hidden = !isAdmin;
-        packBtn.disabled = !(hasPackableArtwork ?? state.queue.some(q => q.status === 'completed' && q.kind === 'illust'));
-    }
-    const retryBtn = document.getElementById('abBtnRetry');
-    if (retryBtn) retryBtn.disabled = stats ? stats.failed === 0 : !state.queue.some(q => q.status === 'failed');
+// 队列条与下载包详情的按钮都只显示当前能产生效果的操作。
+function updateButtonsState() {
+    syncQueueBar();
+    syncPacketActions();
 }
 
 function renderDock() {
@@ -140,13 +130,10 @@ function renderDock() {
     if (!body) return;
     body.innerHTML = '';
 
-    // 统计卡（队列 / 成功 / 失败 / 进行中 / 跳过 + 速度）
     const stats = el('div', 'ab-dock-stats');
-    stats.appendChild(statCard('abStatPending', 'clock', 'stats.queued', '队列'));
-    stats.appendChild(statCard('abStatSuccess', 'check', 'stats.success', '成功'));
-    stats.appendChild(statCard('abStatFailed', 'x', 'stats.failed', '失败'));
-    stats.appendChild(statCard('abStatActive', 'download', 'stats.active', '进行中'));
-    stats.appendChild(statCard('abStatSkipped', 'chevron-right', 'stats.skipped', '跳过'));
+    bindAltText(stats, () => bt('stats.group', '按状态筛选'), 'aria-label');
+    stats.setAttribute('role', 'group');
+    DOCK_STAT_CARDS.forEach(card => stats.appendChild(statCard(...card)));
     const speedCard = el('div', 'ab-stat stat-card ab-stat--speed');
     speedCard.appendChild(abIconEl('gauge', 'ab-stat-icon'));
     const speedValue = el('strong', 'ab-stat-value', '0');
@@ -156,119 +143,29 @@ function renderDock() {
     speedUnit.id = 'abStatSpeedUnit';
     speedCard.appendChild(speedUnit);
     stats.appendChild(speedCard);
-    body.appendChild(stats);
 
-    // 状态行 + 开始 / 暂停
-    const controls = el('div', 'ab-dock-controls card');
-    const statusLine = el('p', 'ab-dock-status');
-    statusLine.id = 'abDockStatus';
-    controls.appendChild(statusLine);
-    const btnRow = el('div', 'ab-dock-btns');
-    const startBtn = el('button', 'ab-btn ab-btn--primary');
-    startBtn.id = 'abBtnStart';
-    startBtn.type = 'button';
-    startBtn.appendChild(abIconEl('play'));
-    startBtn.appendChild(el('span', '', () => bt('dock.start', '开始下载')));
-    startBtn.addEventListener('click', handleStart);
-    const pauseBtn = el('button', 'ab-btn ab-btn--ghost');
-    pauseBtn.id = 'abBtnPause';
-    pauseBtn.type = 'button';
-    pauseBtn.addEventListener('click', handlePause);
-    btnRow.appendChild(startBtn);
-    btnRow.appendChild(pauseBtn);
-    controls.appendChild(btnRow);
-    body.appendChild(controls);
-    const recovery = el('div');
-    recovery.id = 'queue-recovery';
-    recovery.dataset.buttonClass = 'ab-btn ab-btn--ghost ab-btn--sm';
-    body.appendChild(recovery);
-
-    // 配额（multi 模式启用配额时）
-    const quotaBox = el('div', 'ab-quota card');
-    quotaBox.id = 'abQuotaBox';
-    quotaBox.hidden = true;
-    body.appendChild(quotaBox);
-
-    // 归档
     const archiveBox = el('div', 'ab-archive card');
     archiveBox.id = 'abArchiveBox';
     archiveBox.hidden = true;
-    body.appendChild(archiveBox);
-    renderArchiveCard();
-
-    // 当前下载
-    const current = el('div', 'ab-current card');
-    current.id = 'abCurrentCard';
-    body.appendChild(current);
-
-    // 队列操作
-    const ops = el('div', 'ab-queue-ops');
-    const retryBtn = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('queue.retry-failed', '重试失败'));
-    retryBtn.id = 'abBtnRetry';
-    retryBtn.type = 'button';
-    retryBtn.addEventListener('click', handleRetry);
-    const exportAllBtn = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('queue.export-all', '导出全部'));
-    exportAllBtn.type = 'button';
-    exportAllBtn.addEventListener('click', handleExport);
-    const exportUndlBtn = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('queue.export-undownloaded', '导出未下载'));
-    exportUndlBtn.type = 'button';
-    exportUndlBtn.addEventListener('click', handleExportFailed);
-    const packBtn = el('button', 'ab-btn ab-btn--ghost ab-btn--sm', () => bt('queue.pack-done', '打包已完成'));
-    packBtn.id = 'abBtnPack';
-    packBtn.type = 'button';
-    packBtn.addEventListener('click', triggerAdminPack);
-    const clearBtn = el('button', 'ab-btn ab-btn--danger-ghost ab-btn--sm', () => bt('queue.clear', '清除队列'));
-    clearBtn.type = 'button';
-    clearBtn.addEventListener('click', handleClear);
-    ops.appendChild(retryBtn);
-    ops.appendChild(exportAllBtn);
-    ops.appendChild(exportUndlBtn);
-    ops.appendChild(packBtn);
-    ops.appendChild(clearBtn);
-    body.appendChild(ops);
-
-    // 队列列表
     const list = el('div', 'ab-queue-list');
     list.id = 'abQueueList';
-    body.appendChild(list);
+    body.append(buildQueueBar(), archiveBox, buildPacketWorkspace(stats, list));
+    renderArchiveCard();
 
     renderDockStatus();
-    renderCurrent(null);
     renderQueue();
     updateStats();
     updateButtonsState();
-    // 首屏已由上方命令式渲染即时出图；随后尝试把统计 / 当前卡 / 队列列表升级为 Vue 主渲染
+    // 首屏已由上方命令式渲染即时出图；随后尝试把统计与作品列表升级为 Vue 主渲染
     //（异步懒加载运行时，失败即保持命令式，不影响本函数返回）。
     ensureDockVue();
+    window.PixivBatch.packets.renderPanel();
 }
 
-// 当前下载卡：进度环 + 字节进度 + 动图阶段
+// 当前作品由所选下载包的固定状态行展示；门面保留给既有调用点（下载引擎、语言刷新）。
 function renderCurrent(item) {
-    // 当前下载卡现由队列派生（队首未完成项 + 剩余计数），不再跟随事件到达顺序在不同作品间跳变；
-    // item 参数仅为兼容既有调用点（SSE 进度事件 / worker 启停 / 语言切换）与 currentItemId 语义。
     state.currentItemId = item ? String(item.id) : null;
-    if (altQueueProgressRows.size) return;
-    // 清除当前项不改变任何行：Vue 当前卡从队列镜像派生，变动行已由调用方按行同步，这里只同步暂停标志。
-    // 不得借此请求完整同步，否则长队列每结束一个作品都会重建全部行。
-    if (!item && altQueueVueActive() && altQueueVue().isCurrentActive()) {
-        altQueueVue().syncPaused(state.isPaused);
-        return;
-    }
-    refreshCurrentCard(item);
-}
-
-// 当前卡刷新门面：Vue 已接管**且当前卡已由 Vue 渲染**（isCurrentActive）→ 同步最新队列镜像 + 暂停标志
-//（当前卡内容由响应式从镜像派生，Vue 只 patch 单卡）；否则命令式重建整卡（renderCurrentImperative）。
-// 每次刷新都同步队列镜像，保证任意进度 / 状态事件（renderCurrent / renderQueue / pause / resume）都让当前卡
-// 实时重算；镜像同步与 renderQueue 的列表同步同 key 合批去重。按当前卡挂载点单独判定，避免「统计 / 列表岛
-// 激活但当前卡挂载失败」时当前卡永久停留在初始「无」。
-function refreshCurrentCard(changedItem) {
-    if (altQueueVueActive() && altQueueVue().isCurrentActive()) {
-        altQueueVue().syncList(changedItem);
-        altQueueVue().syncPaused(state.isPaused);
-        return;
-    }
-    renderCurrentImperative(currentFrontItem(state.queue, state.isPaused));
+    if (typeof syncPacketLine === 'function') syncPacketLine();
 }
 
 function queueItemTags(q) {
@@ -280,11 +177,8 @@ function queueItemTags(q) {
     else if (xr === null || !Number.isFinite(xr)) {
         xrTag = {key: 'xr', cls: 'ab-queue-tag--unknown', text: bt('queue.unknown', '未知')};
     } else xrTag = {key: 'xr', cls: 'ab-queue-tag--sfw', text: 'SFW'};
-    const tags = [
-        {key: 'source', cls: 'ab-queue-tag--source', text: queueDataSourceText(q)},
-        {key: 'mode', cls: 'ab-queue-tag--mode', text: queueSourceText(q.source)},
-        xrTag
-    ];
+    // 来源与获取方式由所属下载包统一说明，行内只保留作品自身的分级与插件标签。
+    const tags = [xrTag];
     const contributed = runtime && typeof runtime.queueTags === 'function' ? runtime.queueTags(q) : [];
     contributed.forEach(tag => {
         if (!tag || !tag.label) return;
@@ -293,14 +187,67 @@ function queueItemTags(q) {
     return tags;
 }
 
+function packetActive(packet) {
+    return !!packet && ['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state);
+}
+
+// 作品行状态图标；路径待处理与用户暂停共用前端 paused，按原始状态区分。
+function queueRowState(q) {
+    const raw = q.rawStatus || q.status;
+    if (q.rawStatus === 'paused' && q.failureCode === 'DOWNLOAD_PATH_ACTION_REQUIRED') return {icon: 'alert', tone: 'warn'};
+    const [icon, tone] = {
+        completed: ['check', 'ok'], downloaded: ['check', 'ok'], failed: ['x', 'danger'],
+        downloading: ['download', 'run'], running: ['download', 'run'],
+        paused: ['pause', 'muted'], held: ['pause', 'muted'], pausing: ['pause', 'muted'],
+        cancelled: ['stop', 'muted'], cancelling: ['stop', 'muted'], skipped: ['chevron-right', 'muted'],
+        'skipped-downloaded': ['chevron-right', 'muted'], 'skipped-filter': ['chevron-right', 'muted']
+    }[raw] || ['clock', 'faint'];
+    return {icon, tone};
+}
+
+// 作品行只列出后端在当前状态会接受的操作，图标与下载包、队列的同名操作一致：
+// 已开始的作品只能取消，暂停只对尚未开始的作品提供；恢复、重试、处理路径与移除要求所属下载包空闲；
+// 已取消的下载包是终态，只能移除作品记录。
+function queueRowActions(q) {
+    if (!q.packetId) return [];
+    const action = (name, icon, key, fallback) => ({action: name, icon, key, fallback});
+    const pause = action('pause', 'pause', 'button.pause', '暂停');
+    const cancel = action('cancel', 'stop', 'queue.cancel', '取消下载');
+    const resume = action('resume', 'play', 'button.resume', '继续');
+    const remove = action('delete', 'trash', 'queue.remove', '移除');
+    const packet = window.PixivBatch.packets.selectedPacket();
+    const idle = !!packet && packet.id === q.packetId && !packetActive(packet);
+    if (packet?.state === 'CANDIDATE') return [remove];
+    if (packet?.state === 'CANCELLED') return idle ? [remove] : [];
+    const actions = {
+        running: [cancel],
+        pending: [pause, cancel],
+        held: [resume, cancel],
+        paused: q.failureCode === 'DOWNLOAD_PATH_ACTION_REQUIRED'
+            ? [action('resolve', 'folder', 'packet.resolve', '确认保存路径'), cancel] : [resume, cancel],
+        failed: [action('retry', 'refresh', 'queue.retry', '重试')],
+        cancelled: [resume]
+    }[q.rawStatus] || [];
+    return actions.filter(entry => idle || !['resume', 'retry', 'resolve'].includes(entry.action))
+        .concat(idle ? [remove] : []);
+}
+
+// 没有真实标题时标题行已显示作品 ID，元信息不再重复。
+function queueItemIdText(q) {
+    if (q.packetId && !q.rawTitle) return '';
+    return q.kind === 'novel'
+        ? 'ID: ' + (q.novelId || String(q.id).replace(/^n/, '')) + ' · ' + bt('schedule.kind.novel', '小说')
+        : 'ID: ' + q.id;
+}
+
 function renderQueueTags(item) {
     const tags = el('div', 'ab-queue-tags');
     queueItemTags(item).forEach(tag => tags.appendChild(el('span', 'ab-queue-tag ' + tag.cls, tag.text)));
     return tags;
 }
 
-// 当前卡内容节点构建（命令式回退与 Vue 主路径共用同一外观）：head + 队首进度信息（进度环 + 标题 + 详情 +
-// 流式图片进度条 + 附加进度）；item 为 null（空闲 / 暂停且无收尾任务）时仅 head + idle「无」。
+// 计划任务详情的当前卡内容节点（命令式回退与 Vue 主路径共用同一外观）：head + 队首进度信息（进度环 + 标题 +
+// 详情 + 流式图片进度条 + 附加进度）；item 为 null 时仅 head + idle「无」。
 function buildCurrentCardContent(item) {
     const model = currentCardModel(item);
     const card = el('div', '');
@@ -357,20 +304,6 @@ function computeCurrentCardHtml(queue, isPaused) {
     return card.innerHTML;
 }
 
-function renderCurrentImperative(item) {
-    const card = document.getElementById('abCurrentCard');
-    if (!card) return;
-    const content = buildCurrentCardContent(item);
-    card.innerHTML = '';
-    while (content.firstChild) card.appendChild(content.firstChild);
-    // 剩余计数行：仅队首存在时追加（空闲 / 暂停且无收尾任务时 item 为 null 已提前返回）。
-    if (item) {
-        const counts = currentRemainingCounts(state.queue, item);
-        const line = currentRemainingLineText(counts.downloading, counts.queued);
-        if (line) card.appendChild(el('p', 'ab-current-remaining', line));
-    }
-}
-
 function progressRing(percent) {
     const wrap = el('span', 'ab-ring');
     const radius = 26;
@@ -412,14 +345,15 @@ function miniProgress(label, valueText, progress, cls, active = true) {
     bar.setAttribute('aria-busy', String(pctValue == null && active));
     if (pctValue != null) bar.setAttribute('aria-valuenow', String(pctValue));
     const fill = el('div', 'ab-mini-prog-fill' + (cls ? ' ' + cls : ''));
-    fill.style.width = (pctValue == null ? (active ? 35 : 0) : pctValue) + '%';
+    if (pctValue != null || !active) fill.style.transform = 'translateX(' + ((pctValue || 0) - 100) + '%)';
     if (pctValue == null && active) fill.classList.add('is-indeterminate');
+    if (pctValue == null && !active) fill.classList.add('is-inactive');
     bar.appendChild(fill);
     wrap.appendChild(bar);
     return wrap;
 }
 
-// 图片 / 动图 / 小说附加进度（队列项与当前卡共用）
+// 图片 / 动图 / 小说附加进度（计划任务详情的当前卡使用；作品行只取总进度与当前步骤两条轨道）
 function progressExtras(q) {
     const entries = progressExtrasModel(q);
     if (!entries.length) return null;
@@ -620,7 +554,8 @@ function progressExtrasModel(q) {
             value: '', progress: retainOverallProgress(q, overall), cls: 'is-' + q.status, active: running && !step?.failed});
         if (q.progressStarting ?? altProgressSlots.get(q)?.starting) step = null;
         parts.push({key: 'current', kind: 'progress',
-            label: step?.failed ? bt('queue.media.failed', null) : step?.label || bt('queue.progress.current', '当前步骤'),
+            label: step?.failed ? bt('queue.media.failed', null) : q.status === 'failed' ? bt('queue.status.failed', '失败')
+                : step?.label || bt('queue.progress.current', '当前步骤'),
             value: step ? step.value || '' : bt('queue.progress.inactive', '暂无当前进度'),
             progress: step?.progress ?? null, cls: step?.failed || q.status === 'failed' ? 'is-failed' : step?.cls,
             active: running && !step?.failed});
@@ -666,16 +601,18 @@ function novelTranslateMessage(q) {
 const altQueueProgressRows = new Set();
 let altQueueProgressScheduled = false;
 
-function renderQueue(changedItem, statusChanged = false) {
-    const orderChanged = queueOrderChanged;
-    queueOrderChanged = false;
+function renderQueue(changedItem, statusChanged = false, orderChanged = false) {
+    // 不在当前页的队首只由状态行展示标题，它的进度不改变列表。
+    if (changedItem && changedItem === window.PixivBatch?.packets?.offPageCurrent?.()) return;
     // 完成项沉底只改变顺序：Vue 列表按复合键保留未变化的行，只需结构同步；
     // 命令式列表按位置替换行，顺序变化后仍须整列表重建。
     if (orderChanged) {
-        if (altQueueVueActive('list')) altQueueVue().syncOrder();
-        else changedItem = null;
+        if (altQueueVueActive('list')) {
+            altQueueVue().syncOrder();
+            return;
+        }
+        changedItem = null;
     }
-    if (!changedItem || statusChanged || orderChanged) renderQueueRecovery();
     if (changedItem && !altQueueVueActive('list')) {
         altQueueProgressRows.add(changedItem);
         if (!altQueueProgressScheduled) {
@@ -692,7 +629,6 @@ function renderQueue(changedItem, statusChanged = false) {
                         const index = state.queue.indexOf(item);
                         if (index >= 0) list.replaceChild(queueItemRow(item), list.children[index]);
                     });
-                    refreshCurrentCard();
                 } else {
                     renderQueue();
                 }
@@ -701,8 +637,6 @@ function renderQueue(changedItem, statusChanged = false) {
         return;
     }
     altQueueProgressRows.clear();
-    // 当前下载卡由 state.queue 派生：随队列每次变化一并刷新（Vue 接管后只合批同步 store，命令式回退时重建单卡）。
-    refreshCurrentCard(changedItem);
     if (altQueueVueActive('list')) {
         altQueueVue().syncList(changedItem);
         return;
@@ -722,112 +656,128 @@ function renderQueue(changedItem, statusChanged = false) {
     });
 }
 
+// 行内操作按作品身份找回当前页的队列项；Vue 行持有的是快照副本。
+async function queueRowAct(action, q) {
+    const row = state.queue.find(item => item.packetId === q.packetId
+        && item.workKey?.workType === q.workKey?.workType && item.workKey?.id === q.workKey?.id);
+    if (row && await window.PixivBatch.packets.command(action, row) && action === 'delete') {
+        abToast('info', bt('queue.toast.removed', '已从队列移除'));
+    }
+}
+
+// 作品行的展示模型（命令式与 Vue 共用）：固定为标题行、元信息行与两条细进度轨道，所有状态都占同样的位置；
+// 当前步骤、张数与字节写进元信息行，附加说明（插件状态、翻译、动图失败）也收在这一行。
+function queueRowView(q) {
+    const entries = progressExtrasModel(q);
+    const overall = entries.find(entry => entry.key === 'overall');
+    const current = entries.find(entry => entry.key === 'current');
+    const running = q.status === 'downloading';
+    const imagePercent = !overall && q.totalImages > 0 ? pct(q) : null;
+    const step = running && current ? [current.label, current.value].filter(Boolean).join(' · ') : '';
+    const overallValue = overall ? overall.progress : imagePercent;
+    return {
+        message: step || queueItemMessage(q),
+        notes: entries.filter(entry => entry.kind !== 'progress'),
+        percent: running && overallValue != null ? Math.round(overallValue) + '%' : '',
+        tracks: [
+            {key: 'overall', label: bt('queue.progress.overall', '总进度'), text: '', value: overallValue,
+                cls: overall ? overall.cls : 'is-' + q.status, active: overall ? overall.active : false},
+            {key: 'current', label: current?.label || bt('queue.progress.current', '当前步骤'),
+                text: current?.value || '', value: current ? current.progress : null,
+                cls: current?.cls || '', active: current ? current.active : false}
+        ]
+    };
+}
+
+function queueTrackPercent(value) {
+    return value == null || !Number.isFinite(Number(value)) ? null : Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function queueRowTrack(track) {
+    const percent = queueTrackPercent(track.value);
+    const bar = el('div', 'ab-queue-track ab-queue-track--' + track.key);
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-label', [track.label, track.text].filter(Boolean).join(' · '));
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-busy', String(percent == null && track.active));
+    if (percent != null) bar.setAttribute('aria-valuenow', String(percent));
+    const fill = el('div', 'ab-mini-prog-fill' + (track.cls ? ' ' + track.cls : ''));
+    if (percent != null || !track.active) fill.style.transform = 'translateX(' + ((percent || 0) - 100) + '%)';
+    if (percent == null && track.active) fill.classList.add('is-indeterminate');
+    if (percent == null && !track.active) fill.classList.add('is-inactive');
+    bar.appendChild(fill);
+    return bar;
+}
+
+function queueRowNote(entry) {
+    const note = el('span', 'ab-queue-note' + (entry.tone ? ' ab-queue-note--' + entry.tone : ''));
+    if (entry.badge) note.appendChild(el('span', 'ab-mini-badge' + (entry.ai ? ' ab-mini-badge--ai' : ''), entry.badge));
+    note.appendChild(document.createTextNode((entry.badge ? ' ' : '') + entry.text));
+    return note;
+}
+
 function queueItemRow(q, options = {}) {
+    const view = queueRowView(q);
     const row = el('div', 'ab-queue-item');
     row.dataset.queueId = String(q.id);
     row.dataset.status = q.status;
 
     const titleRow = el('div', 'ab-queue-title');
-    titleRow.appendChild(el('span', 'ab-queue-name', queueItemDisplayTitle(q)));
+    const rowState = queueRowState(q);
+    const mark = abIconEl(rowState.icon, 'ab-queue-state');
+    mark.dataset.tone = rowState.tone;
+    titleRow.appendChild(mark);
+    const title = queueItemDisplayTitle(q);
+    const name = el('span', 'ab-queue-name', title);
+    name.title = title;
+    titleRow.appendChild(name);
+    const actions = el('span', 'ab-queue-actions');
+    if (!options.readOnly) queueRowActions(q).forEach(entry => {
+        const button = el('button', 'ab-iconbtn ab-iconbtn--xs');
+        button.type = 'button';
+        button.dataset.action = entry.action;
+        button.title = bt(entry.key, entry.fallback);
+        button.setAttribute('aria-label', button.title);
+        button.appendChild(abIconEl(entry.icon));
+        button.addEventListener('click', e => {
+            e.stopPropagation();
+            queueRowAct(entry.action, q);
+        });
+        actions.appendChild(button);
+    });
     const link = el('a', 'ab-iconbtn ab-iconbtn--xs');
     link.href = queueItemCanonicalUrl(q);
     link.target = '_blank';
     link.rel = 'noopener';
     link.title = bt('queue.open-artwork', '打开作品页面');
+    link.setAttribute('aria-label', link.title);
     link.appendChild(abIconEl('external'));
     link.addEventListener('click', e => e.stopPropagation());
-    titleRow.appendChild(link);
-    const queueRuntime = window.PixivBatch && window.PixivBatch.queueTypes;
-    if (!options.readOnly && q.status === 'downloading' && queueRuntime && queueRuntime.canCancel(q)) {
-        const cancel = el('button', 'ab-iconbtn ab-iconbtn--xs');
-        cancel.type = 'button';
-        cancel.title = bt('queue.cancel', '取消下载');
-        cancel.appendChild(abIconEl('stop'));
-        cancel.addEventListener('click', e => {
-            e.stopPropagation();
-            requestQueueItemCancel(q.id);
-        });
-        titleRow.appendChild(cancel);
-    }
-    if (!options.readOnly && q.status !== 'downloading') {
-        const remove = el('button', 'ab-iconbtn ab-iconbtn--xs');
-        remove.type = 'button';
-        remove.title = bt('queue.remove', '移除');
-        remove.appendChild(abIconEl('x'));
-        remove.addEventListener('click', e => {
-            e.stopPropagation();
-            if (removeFromQueue(q.id)) {
-                abToast('info', bt('queue.toast.removed', '已从队列移除'));
-            } else {
-                abToast('warning', bt('queue.toast.remove-blocked', '无法移除：正在下载中'));
-            }
-        });
-        titleRow.appendChild(remove);
-    }
+    actions.appendChild(link);
+    titleRow.appendChild(actions);
     row.appendChild(titleRow);
 
-    row.appendChild(renderQueueTags(q));
-
     const metaLine = el('div', 'ab-queue-meta');
-    metaLine.appendChild(document.createTextNode('ID: ' + (q.kind === 'novel'
-        ? (q.novelId || String(q.id).replace(/^n/, '')) + ' (Novel)'
-        : q.id) + ' | '));
     const statusLine = el('span', 'ab-queue-status');
     statusLine.dataset.status = q.status;
-    statusLine.textContent = queueItemMessage(q);
+    statusLine.textContent = view.message;
     metaLine.appendChild(statusLine);
+    view.notes.forEach(entry => metaLine.appendChild(queueRowNote(entry)));
+    const idText = queueItemIdText(q);
+    if (idText) metaLine.appendChild(el('span', 'ab-queue-id', idText));
+    metaLine.append(renderQueueTags(q), el('span', 'ab-queue-percent', view.percent));
     row.appendChild(metaLine);
 
-    if (!progressSlotsFor(q).length && q.totalImages > 0) {
-        row.appendChild(miniProgress(
-            q.totalImages > 0 ? bt('status.image-progress', '{downloaded} / {total} 张',
-                {downloaded: q.downloadedCount || 0, total: q.totalImages}) : bt('queue.progress.inactive', null),
-            null, q.totalImages > 0 ? pct(q) : null, 'is-' + q.status, false));
-    }
-    const extras = progressExtras(q);
-    if (extras) row.appendChild(extras);
+    const tracks = el('div', 'ab-queue-tracks');
+    view.tracks.forEach(track => tracks.appendChild(queueRowTrack(track)));
+    row.appendChild(tracks);
     return row;
 }
 
 /* ============================================================
-   配额条 / 归档卡（multi 模式；引擎与 init 均会调用）
+   管理员归档卡
    ============================================================ */
-function renderQuotaBar() {
-    const box = document.getElementById('abQuotaBox');
-    if (!box) return;
-    const quota = dockState.quota;
-    if (!quota.enabled) {
-        box.hidden = true;
-        return;
-    }
-    box.hidden = false;
-    if (!box.firstElementChild) {
-        const head = el('div', 'ab-quota-head');
-        head.appendChild(abIconEl('gauge'));
-        head.appendChild(el('strong'));
-        const bar = el('div', 'ab-mini-prog-bar');
-        bar.appendChild(el('div', 'ab-mini-prog-fill'));
-        box.append(head, el('div', 'ab-quota-line'), bar, el('p', 'ab-field-note'));
-    }
-    box.querySelector('strong').textContent = bt('quota.title', '下载配额');
-    const line = box.querySelector('.ab-quota-line');
-    line.textContent = bt('quota.used', '已用 {used} / {max} 个作品',
-        {used: quota.artworksUsed, max: quota.maxArtworks});
-    const pctValue = Math.min(100, Math.round(quota.artworksUsed / Math.max(1, quota.maxArtworks) * 100));
-    const bar = box.querySelector('.ab-mini-prog-bar');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', bt('quota.title', '下载配额'));
-    bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', '100');
-    bar.setAttribute('aria-valuenow', String(pctValue));
-    const fill = box.querySelector('.ab-mini-prog-fill');
-    fill.className = 'ab-mini-prog-fill' + (pctValue >= 90 ? ' is-danger' : pctValue >= 70 ? ' is-warn' : '');
-    fill.style.width = pctValue + '%';
-    const reset = box.querySelector('.ab-field-note');
-    reset.hidden = !(quota.resetSeconds > 0);
-    reset.textContent = reset.hidden ? '' : bt('status.quota-reset', '配额重置剩余：{time}',
-        {time: formatSeconds(quota.resetSeconds)});
-}
 
 function renderArchiveCard() {
     const box = document.getElementById('abArchiveBox');
@@ -879,10 +829,10 @@ function updateArchiveCountdown() {
 window.PixivBatchAlt.queue = Object.assign(window.PixivBatchAlt.queue, {
     queueHas, pct, queueStatusText, queueSourceText, queueAcquisitionMode,
     queueItemDisplayTitle, queueItemCanonicalUrl, dedupeQueueItems,
-    addItemsToQueue, removeFromQueue, buildQueueExportLines, commitQueueItemPatch,
-    handleExport, handleExportFailed, saveQueue, loadQueueForMode, clearSavedQueue,
-    setDockStatus, updateStats, renderDownloadSpeed, updateButtonsState,
+    buildQueueExportLines,
+    handleExport, handleExportFailed,
+    setDockStatus, updateStats, renderDownloadSpeed, updateButtonsState, queueRowActions, queueRowState, queueRowView,
     renderDock, renderQueue, renderCurrent, progressExtras, miniProgress,
-    renderQuotaBar, renderArchiveCard, updateArchiveCountdown, queueItemCard: queueItemRow,
+     renderArchiveCard, updateArchiveCountdown, queueItemCard: queueItemRow,
     novelTranslateMessage, ensureDockVue, altQueueVueActive
 });

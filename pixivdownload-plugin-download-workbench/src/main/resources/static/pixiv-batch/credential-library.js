@@ -276,7 +276,6 @@ window.PixivCredentials = (() => {
             await reload();
             const legacy = getCookie();
             if (legacy.trim()) await savePrimary(legacy, 'header');
-            // 多人模式的首选项只在当前浏览器，升级时由管理员页面补交给宿主。
             const preferred = selection()[0];
             if (catalog.defaultInitialized === false && catalog.entries.some(entry => entry.enabled && entry.id === preferred)) {
                 try { await save(catalog.entries, preferred); }
@@ -699,7 +698,7 @@ window.PixivCredentials = (() => {
                         || index + (i === 0 ? -1 : 1) >= ids.length;
                 });
             }
-            if (options.importButton) options.importButton.disabled = busy || appMode !== 'solo';
+            if (options.importButton) options.importButton.disabled = busy;
             if (statusKey) status.textContent = editorStatus.textContent = t(statusKey);
         }
         editor.addEventListener('submit', event => {

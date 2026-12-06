@@ -19,6 +19,7 @@ import static top.sywyar.pixivdownload.download.schedule.snapshot.PixivScheduleD
 public record ScheduleTaskSnapshot(
         boolean novel,
         JsonNode source,
+        java.util.Map<String, JsonNode> explicitItems,
         Filters filters,
         Download download,
         int fetchLimit,
@@ -38,10 +39,19 @@ public record ScheduleTaskSnapshot(
         return new ScheduleTaskSnapshot(
                 KIND_NOVEL.equalsIgnoreCase(root.path("kind").asString(KIND)),
                 root.path("source"),
+                indexItems(root.path("source").path("works")),
                 parseFilters(root.path("filters")),
                 parseDownload(root.path("download")),
                 Math.max(0, root.path("fetchLimit").asInt(FETCH_LIMIT)),
                 isCookieDependent(root));
+    }
+
+    private static java.util.Map<String, JsonNode> indexItems(JsonNode works) {
+        var items = new java.util.HashMap<String, JsonNode>();
+        for (JsonNode item : works) {
+            if ("illust".equals(item.path("kind").asString())) items.put(item.path("id").asString(), item);
+        }
+        return java.util.Map.copyOf(items);
     }
 
     /** 解析任务快照中的服务端筛选条件。 */
@@ -70,6 +80,7 @@ public record ScheduleTaskSnapshot(
                 intOrNull(download.path("imageDelayMs")),
                 intOrNull(download.path("pageDelayMs")),
                 download.path("verifyFiles").asBoolean(DOWNLOAD_VERIFY_FILES),
+                download.path("skipHistory").asBoolean(DOWNLOAD_SKIP_HISTORY),
                 download.path("redownloadDeleted").asBoolean(DOWNLOAD_REDOWNLOAD_DELETED),
                 download.path("novelFormat").asString(DOWNLOAD_NOVEL_FORMAT),
                 download.path("novelMerge").asBoolean(DOWNLOAD_NOVEL_MERGE),
@@ -156,7 +167,7 @@ public record ScheduleTaskSnapshot(
      */
     public record Download(String fileNameTemplate, boolean bookmark, Long collectionId,
                            int concurrent, Long intervalMs, Integer imageDelayMs, Integer pageDelayMs, boolean verifyFiles,
-                           boolean redownloadDeleted,
+                           boolean skipHistory, boolean redownloadDeleted,
                            String novelFormat, boolean novelMerge, String novelMergeFormat,
                            boolean novelAutoTranslate, String novelTranslateLanguage,
                            Integer novelTranslateSegmentSize, DownloadPathAction pathOverflowAction,

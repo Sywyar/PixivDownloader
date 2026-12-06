@@ -1,7 +1,6 @@
 package top.sywyar.pixivdownload.plugin;
 
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
@@ -9,17 +8,15 @@ import top.sywyar.pixivdownload.plugin.api.plugin.PluginKind;
 import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.NavigationContribution;
 import top.sywyar.pixivdownload.setup.SetupService;
-import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.adminRequest;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.assertSessionRequired;
+import static top.sywyar.pixivdownload.plugin.PluginPageRequests.withInvite;
 import top.sywyar.pixivdownload.plugin.registry.web.NavigationRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.web.controller.NavigationController;
@@ -27,40 +24,24 @@ import top.sywyar.pixivdownload.plugin.web.controller.NavigationController;
 @DisplayName("NavigationController /api/navigation 可见性过滤与排序")
 class NavigationControllerTest {
 
-    private final SetupService setupService = mock(SetupService.class);
+    private final SetupService setupService = PluginPageRequests.setupService();
     private final NavigationRegistry registry = seededRegistry();
     private final NavigationController controller = new NavigationController(registry, setupService);
 
-    @BeforeEach
-    void useRequestAudience() {
-        when(setupService.resolveAudience(any())).thenCallRealMethod();
-    }
-
-    /** 注册顺序刻意与 priority 不一致，以便验证响应按 priority 排序而非注册顺序。含一条 VISITOR 项验证身份模型。 */
+    /** 注册顺序刻意与 priority 不一致，以便验证响应按 priority 排序而非注册顺序。 */
     private static NavigationRegistry seededRegistry() {
         NavigationRegistry registry = new NavigationRegistry(new PluginRegistry(List.of()));
         registry.register("plug", List.of(
                 new NavigationContribution("p3", "app.top", "ns", "nav.p3", "/p3.html", "i", AccessPolicy.PUBLIC, 30),
                 new NavigationContribution("p1", "app.top", "ns", "nav.p1", "/p1.html", "i", AccessPolicy.PUBLIC, 10),
                 new NavigationContribution("g2", "app.top", "ns", "nav.g2", "/g2.html", "i", AccessPolicy.INVITED_GUEST, 20),
-                // VISITOR 项（如下载工作台）：访客 + 管理员可见，受邀访客不可见（点开本会 403）。
-                new NavigationContribution("v1", "app.top", "ns", "nav.v1", "/v1.html", "i", AccessPolicy.VISITOR, 15),
+                new NavigationContribution("a2", "app.top", "ns", "nav.a2", "/a2.html", "i", AccessPolicy.ADMIN, 15),
                 new NavigationContribution("a1", "app.top", "ns", "nav.a1", "/a1.html", "i", AccessPolicy.ADMIN, 5)));
         return registry;
     }
 
     private NavigationController controllerFor(NavigationRegistry registry) {
         return new NavigationController(registry, setupService);
-    }
-
-    private MockHttpServletRequest adminRequest() {
-        when(setupService.hasAdminScope(any())).thenReturn(true);
-        return new MockHttpServletRequest();
-    }
-
-    private static GuestInviteSession guestSession() {
-        return new GuestInviteSession(1L, "code", true, false, false,
-                true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of());
     }
 
     private static PluginToggleProperties disabling(String... ids) {
@@ -81,41 +62,31 @@ class NavigationControllerTest {
     }
 
     @Test
-    @DisplayName("管理员范围可见全部导航项（含 VISITOR 项）并按 priority 升序排序")
+    @DisplayName("管理员可见全部导航项，按 priority 升序排序")
     void adminSeesAllSortedByPriority() {
         MockHttpServletRequest request = adminRequest();
 
         List<NavigationController.NavigationView> result = controller.navigation(request);
 
         assertThat(result).extracting(NavigationController.NavigationView::id)
-                .containsExactly("a1", "p1", "v1", "g2", "p3");
+                .containsExactly("a1", "p1", "a2", "g2", "p3");
     }
 
     @Test
-    @DisplayName("访客邀请会话仅可见 PUBLIC 与 INVITED_GUEST（不含 VISITOR / ADMIN 项；访客判定优先于管理员范围）")
+    @DisplayName("同时携带管理员凭证和邀请会话时，仅可见 PUBLIC 与 INVITED_GUEST 导航")
     void guestSeesPublicAndGuestRead() {
-        // 即使管理员范围为真，已解析的邀请会话仍必须优先。
-        MockHttpServletRequest request = adminRequest();
-        request.setAttribute(GuestInviteSession.REQUEST_ATTR, guestSession());
+        MockHttpServletRequest request = withInvite(adminRequest());
 
         List<NavigationController.NavigationView> result = controller.navigation(request);
 
-        // v1（VISITOR，如下载页）对受邀访客不可见：点开本会 403，故不进其导航栏。
         assertThat(result).extracting(NavigationController.NavigationView::id)
                 .containsExactly("p1", "g2", "p3");
     }
 
     @Test
-    @DisplayName("匿名请求（multi 访客）可见 PUBLIC 与 VISITOR 项（如下载页），不可见 INVITED_GUEST / ADMIN 项")
-    void anonymousSeesPublicAndVisitor() {
-        when(setupService.hasAdminScope(any())).thenReturn(false);
-        MockHttpServletRequest request = new MockHttpServletRequest();
-
-        List<NavigationController.NavigationView> result = controller.navigation(request);
-
-        // multi 匿名访客能访问下载页（VISITOR）→ v1 可见；g2（INVITED_GUEST）/ a1（ADMIN）不可见。
-        assertThat(result).extracting(NavigationController.NavigationView::id)
-                .containsExactly("p1", "v1", "p3");
+    @DisplayName("无会话请求无法取得导航清单")
+    void anonymousRequestIsRejected() {
+        assertSessionRequired(() -> controller.navigation(new MockHttpServletRequest()));
     }
 
     @Test
@@ -266,13 +237,12 @@ class NavigationControllerTest {
     void invitedGuestSeesNoAdminItems() {
         NavigationController controller = controllerFor(
                 new NavigationRegistry(new PluginRegistry(builtInWithGalleryAndNovelGallery())));
-        MockHttpServletRequest request = adminRequest();
-        request.setAttribute(GuestInviteSession.REQUEST_ATTR, guestSession());
+        MockHttpServletRequest request = withInvite(adminRequest());
 
         List<String> ids = controller.navigation(request).stream()
                 .map(NavigationController.NavigationView::id).toList();
 
-        // 受邀访客可见画廊 / 小说画廊（INVITED_GUEST）；不可见 ADMIN 项（疑似重复 / 邀请码管理 / 插件 / 插件市场）与 VISITOR 下载页。
+        // 受邀访客可见画廊 / 小说画廊（INVITED_GUEST）；不可见 ADMIN 项（疑似重复 / 邀请码管理 / 插件 / 插件市场）与下载工作台。
         assertThat(ids).contains("gallery", "novel-gallery")
                 .doesNotContain("monitor", "duplicate", "invite-manage", "plugin-manage", "plugin-market", "download-workbench");
     }

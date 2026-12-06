@@ -12,11 +12,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.beans.factory.ObjectProvider;
@@ -24,7 +22,6 @@ import top.sywyar.pixivdownload.config.InstanceCookies;
 import top.sywyar.pixivdownload.common.GuiTokenProvider;
 import top.sywyar.pixivdownload.common.NetworkUtils;
 import top.sywyar.pixivdownload.common.SessionUtils;
-import top.sywyar.pixivdownload.common.UuidUtils;
 import top.sywyar.pixivdownload.web.ApiErrorWriter;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiActionInvocationHeaders;
 import top.sywyar.pixivdownload.common.web.SafeRequestPath;
@@ -51,7 +48,6 @@ import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -95,9 +91,6 @@ public class AuthFilter extends OncePerRequestFilter {
 
     /** 最近一次派生结果（含其来源快照引用）；仅当 registry 快照引用变化时按需重算，避免每个请求重复派生。 */
     private volatile DerivedRouteAccess derivedRouteAccess;
-
-    @Value("${server.ssl.enabled:false}")
-    private boolean sslEnabled;
 
     /**
      * 运行期构造：注入 Spring 管理的 {@link RouteAccessRegistry}（反映已启用插件，请求侧读取其不可变快照）、
@@ -186,14 +179,9 @@ public class AuthFilter extends OncePerRequestFilter {
                 new RouteAccessRegistry(new PluginRegistry(BuiltInPlugins.createAll())));
     }
 
-    /** monitor 受保护 ← 阻挡匿名访客的策略（管理员专属 + 受邀访客只读）。 */
-    private static boolean isMonitorPolicy(AccessPolicy policy) {
-        return policy == AccessPolicy.ADMIN || policy == AccessPolicy.INVITED_GUEST;
-    }
-
     /** 访客邀请白名单 ← 放行受邀访客只读的策略。 */
     private static boolean isGuestPolicy(AccessPolicy policy) {
-        return policy == AccessPolicy.INVITED_GUEST || policy == AccessPolicy.VISITOR_AND_INVITED_GUEST;
+        return policy == AccessPolicy.INVITED_GUEST;
     }
 
     /**
@@ -416,7 +404,7 @@ public class AuthFilter extends OncePerRequestFilter {
         if (guestSession != null) {
             req.setAttribute(GuestInviteSession.REQUEST_ATTR, guestSession);
         }
-        if (GuestInviteSession.isGuestRequest(req) && !isPublic(path, policy)
+        if (GuestInviteSession.isGuestRequest(req) && !isPublic(path, toHttpMethod(method), resolvedRoute)
                 && !path.equals("/invite") && !path.equals("/redirect")
                 && (guestSession == null || !isAllowedForGuestInvite(resolvedRoute, method))) {
             sendJsonError(req, res, 403, "guest.invite.forbidden", "该资源不在你的可见范围内");
@@ -444,9 +432,7 @@ public class AuthFilter extends OncePerRequestFilter {
             } else if (setupService.isIntroMode()) {
                 res.sendRedirect("/intro.html");
             } else {
-                StartupRouteContext startupContext = "multi".equals(setupService.getMode())
-                        ? StartupRouteContext.MULTI : StartupRouteContext.SOLO;
-                res.sendRedirect(startupRouteRegistry.resolvePath(startupContext).orElse("/login.html"));
+                res.sendRedirect(startupRouteRegistry.resolvePath(StartupRouteContext.SOLO).orElse("/login.html"));
             }
             return;
         }
@@ -462,16 +448,11 @@ public class AuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (shouldApplyStaticResourceRateLimit(req, path)) {
-            // 邀请访客按邀请码限流（两种模式均生效）；其余未登录流量按客户端 IP 限流。
-            boolean allowed = guestSession != null
-                    ? staticResourceRateLimitService.isAllowedForInvite("invite:" + guestSession.code())
-                    : staticResourceRateLimitService.isAllowed(req.getRemoteAddr());
-            if (!allowed) {
-                log.warn(messages.getForLog("static-resource.log.rate-limit.exceeded", req.getRemoteAddr(), path));
-                sendTextError(req, res, 429, "auth.too-many-requests", "Too Many Requests");
-                return;
-            }
+        if (guestSession != null && shouldApplyStaticResourceRateLimit(req, path)
+                && !staticResourceRateLimitService.isAllowedForInvite("invite:" + guestSession.code())) {
+            log.warn(messages.getForLog("static-resource.log.rate-limit.exceeded", req.getRemoteAddr(), path));
+            sendTextError(req, res, 429, "auth.too-many-requests", "Too Many Requests");
+            return;
         }
 
         if (isSetupOnlyStaticResource(path)
@@ -487,7 +468,7 @@ public class AuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (isPublic(path, policy)) {
+        if (isPublic(path, toHttpMethod(method), resolvedRoute)) {
             chain.doFilter(req, res);
             return;
         }
@@ -523,20 +504,6 @@ public class AuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (isMonitorPolicy(policy)) {
-            String token = SessionUtils.extractToken(req);
-            boolean adminValid = setupService.isValidSession(token);
-            if (!adminValid) {
-                rejectUnauthenticated(req, res, path, resolvedRoute);
-                return;
-            }
-            if ("multi".equals(setupService.getMode())) {
-                ensureUserUuidCookie(req, res);
-            }
-            chain.doFilter(req, res);
-            return;
-        }
-
         if (policy == AccessPolicy.LOCAL) {
             if (isLocalOnlyMove(path, toHttpMethod(method))) {
                 if (!NetworkUtils.isLocalRequest(req)) {
@@ -552,29 +519,10 @@ public class AuthFilter extends OncePerRequestFilter {
             }
         }
 
-        // 全 URL 声明守卫：命中不了任何「path + method」已声明路由的请求统一 404（不再回落到访客默认放行）。
-        // 真正流程性分支（actuator / 维护窗口 / GUI / proxy.pac / setup / /redirect / invite / 公开路径）已在前面
-        // 各自返回；走到这里要么命中某条 VISITOR / LOCAL 等已声明路由（落默认会话 / 访客分支、保持旧可观察行为），
-        // 要么是未声明伪路径（404）。method-aware：仅声明某方法的 URL 用别的方法访问视为未声明（除非另有更宽的
-        // 全方法声明覆盖）。真实 controller 方法 / 静态资源由 RouteDeclarationCoverageTest 守卫均已声明、不会误伤。
+        // 只有被声明的路由才能进入会话鉴权；未声明的方法和路径统一返回 404。
         if (resolvedRoute.isEmpty()) {
             sendJsonError(req, res, HttpServletResponse.SC_NOT_FOUND,
                     "error.request.not-found", "Requested resource not found");
-            return;
-        }
-
-        if ("multi".equals(setupService.getMode())) {
-            boolean isAdmin = setupService.isAdminLoggedIn(req);
-            if (!isAdmin && isApi(path)) {
-                String uuid = UuidUtils.extractOrGenerateUuid(req);
-                if (!rateLimitService.isAllowed(uuid)) {
-                    res.setHeader(HttpHeaders.RETRY_AFTER, "60");
-                    sendJsonError(req, res, 429, "auth.too-many-requests", "Too Many Requests");
-                    return;
-                }
-            }
-            ensureUserUuidCookie(req, res);
-            chain.doFilter(req, res);
             return;
         }
 
@@ -593,7 +541,8 @@ public class AuthFilter extends OncePerRequestFilter {
     private void rejectUnauthenticated(HttpServletRequest req, HttpServletResponse res, String path,
                                        Optional<RouteAccessRegistry.RegisteredRoute> resolvedRoute) throws IOException {
         if (!isApi(path)) {
-            String redirect = URLEncoder.encode(path, StandardCharsets.UTF_8);
+            String query = req.getQueryString();
+            String redirect = URLEncoder.encode(query == null ? path : path + "?" + query, StandardCharsets.UTF_8);
             res.sendRedirect("/login.html?redirect=" + redirect);
             return;
         }
@@ -636,14 +585,17 @@ public class AuthFilter extends OncePerRequestFilter {
         }
     }
 
-    private boolean isPublic(String path, AccessPolicy policy) {
-        boolean completedSolo = setupService.isSetupComplete() && "solo".equals(setupService.getMode());
-        if (policy == AccessPolicy.PUBLIC) {
-            return true;
-        }
-        // setup API 保留初始化及 multi 模式的引导语义，不能覆盖更具体的权限声明。
-        return policy == AccessPolicy.VISITOR && path.startsWith("/api/setup/")
-                && !completedSolo;
+    private boolean isPublic(String path, HttpMethod method, Optional<RouteAccessRegistry.RegisteredRoute> route) {
+        return route.filter(r -> r.route().accessPolicy() == AccessPolicy.PUBLIC
+                || ("core".equals(r.pluginId()) && isSetupBootstrap(r.route(), path, method)
+                    && !setupService.isSetupComplete())).isPresent();
+    }
+
+    /** 只对宿主初始化端点开放引导，插件更具体的路由声明仍执行自己的策略。 */
+    public static boolean isSetupBootstrap(WebRouteContribution route, String path, HttpMethod method) {
+        return route.pathPattern().equals("/api/setup/**")
+                && ((method == HttpMethod.GET && path.equals("/api/setup/status"))
+                    || (method == HttpMethod.POST && path.equals("/api/setup/init")));
     }
 
     /**
@@ -748,14 +700,7 @@ public class AuthFilter extends OncePerRequestFilter {
         if (!setupService.isSetupComplete() || setupService.isAdminLoggedIn(req)) {
             return false;
         }
-        String mode = setupService.getMode();
-        if ("multi".equals(mode)) {
-            return isStaticResource(path);
-        }
-        if ("solo".equals(mode)) {
-            return isSoloRateLimitedPublicResource(path);
-        }
-        return false;
+        return isSoloRateLimitedPublicResource(path);
     }
 
     private boolean isSoloRateLimitedPublicResource(String path) {
@@ -869,25 +814,5 @@ public class AuthFilter extends OncePerRequestFilter {
         res.sendRedirect("/login.html#invite=" + code.trim().toUpperCase(java.util.Locale.ROOT));
     }
 
-    private void ensureUserUuidCookie(HttpServletRequest req, HttpServletResponse res) {
-        Cookie[] cookies = req.getCookies();
-        if (cookies != null) {
-            for (Cookie c : cookies) {
-                if (InstanceCookies.name(req, "pixiv_user_id").equals(c.getName())
-                        && UuidUtils.parseUuidV4(c.getValue()) != null) {
-                    return;
-                }
-            }
-        }
 
-        String uuid = UuidUtils.extractOrGenerateUuid(req);
-        ResponseCookie cookie = ResponseCookie.from(InstanceCookies.name(req, "pixiv_user_id"), uuid)
-                .path("/")
-                .maxAge(Duration.ofDays(30))
-                .sameSite("Strict")
-                .httpOnly(true)
-                .secure(sslEnabled)
-                .build();
-        res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
-    }
 }

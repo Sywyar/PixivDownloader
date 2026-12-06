@@ -2,9 +2,6 @@
 /* Reuse the production extension registries without importing the legacy page DOM. */
 window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.queue = Object.assign(window.PixivBatch.queue || {}, {
-    commitQueueItemPatch,
-    addItemsToQueue,
-    removeFromQueue,
     renderQueue,
     updateStats,
     syncAllResultsQueueState
@@ -19,16 +16,9 @@ window.PixivBatch.cookie = Object.assign(window.PixivBatch.cookie || {}, {
     getCookieHeaderStringFor
 });
 
-// The built-in Pixiv descriptor names legacy render callbacks while registering.
-// Alt renders every contribution through its own cards, so these callbacks stay inert.
 var QUICK_PAGE_SIZE_ILLUST = 30;
 var QUICK_PAGE_SIZE_NOVEL = 24;
 var SINGLE_IMPORT_NOVEL_SOURCE = 'single-import-novel';
-function renderPixivUserResults() {}
-function renderPixivSearchResults() {}
-function renderPixivSeriesResults() {}
-function renderQuickIllustGrid() {}
-function pixivQuickInnerCard() { return ''; }
 function setCurrent(item) { renderCurrent(item); }
 function setStatus(message, tone) { setDockStatus(message, tone); }
 function updateAuthButtons() { renderAuthButton(); }
@@ -48,7 +38,7 @@ function altScheduleSources() {
 async function altI18nNamespaces() {
     const queue = altQueueTypes();
     const schedule = altScheduleSources();
-    return ['batch-alt', 'batch', 'common', 'tour', 'layout-feedback']
+    return ['batch-alt', 'batch', 'common', 'tour']
         .concat(queue ? await queue.i18nNamespaces() : [])
         .concat(schedule ? await schedule.i18nNamespaces() : [])
         .filter((value, index, all) => value && all.indexOf(value) === index);
@@ -75,13 +65,6 @@ async function refreshAltI18n() {
     pageI18n = client;
     pageI18n.apply();
     document.title = bt('page.title', '下载工作台 · Pixiv 下载助手');
-    if (window.PixivLayoutFeedback && typeof window.PixivLayoutFeedback.refreshLanguage === 'function') {
-        try {
-            window.PixivLayoutFeedback.refreshLanguage(pageI18n);
-        } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查语言刷新失败：', e);
-        }
-    }
 }
 
 async function bootstrapAltExtensions() {
@@ -230,7 +213,7 @@ function altQuickScheduleSource() {
     });
 }
 
-function altScheduleSourceContext(fetchLimit) {
+function altScheduleSourceContext(fetchLimit, manual = false) {
     state.settings.userKind = userState.kind;
     state.settings.searchKind = searchState.kind;
     if (seriesState.info && seriesState.info.seriesId != null) {
@@ -252,7 +235,7 @@ function altScheduleSourceContext(fetchLimit) {
 
     const mode = state.mode;
     const quickSource = mode === QUICK_FETCH_MODE
-        ? altQuickScheduleSource() || scheduleState.editing?.quickSource : null;
+        ? altQuickScheduleSource() || (!manual && scheduleState.editing?.quickSource) : null;
     let workType = null;
     if (mode === 'user') {
         const acquisition = altAcquisition('user', userState.source, userState.kind);
@@ -269,7 +252,7 @@ function altScheduleSourceContext(fetchLimit) {
         : workType ? [workType] : [];
     return Object.freeze({
         mode,
-        editingTask: scheduleState.editing?.task || null,
+        editingTask: manual ? null : scheduleState.editing?.task || null,
         quickSource,
         workType: workTypes[0] || null,
         workTypes: Object.freeze(workTypes)
@@ -352,10 +335,10 @@ function refreshAltSlots() {
     try {
         const pending = runtime.renderSlots();
         if (pending && typeof pending.catch === 'function') {
-            pending.catch(e => console.warn('[batch-alt] 槽位重渲染失败：', e));
+            pending.catch(e => console.warn('[batch-alt] Slot render failed:', e));
         }
     } catch (e) {
-        console.warn('[batch-alt] 槽位重渲染失败：', e);
+        console.warn('[batch-alt] Slot render failed:', e);
     }
 }
 
@@ -389,21 +372,24 @@ function altParseImportText(text) {
     const items = [];
     const lines = String(text || '').split('\n').map(line => line.trim()).filter(Boolean);
     for (const line of lines) {
-        const header = line.match(/^([A-Za-z]+)\s*[:：]\s*$/);
+        const header = line.match(/^([^\s:：|]+)\s*[:：]$/);
         if (header) {
             section = sectionFor(header[1]) || unavailable;
             explicit = true;
             continue;
         }
-        const bare = line.match(/^(\d+)\s*(?:\|\s*(.*))?$/);
+        const [value, ...titleParts] = line.split('|');
+        const input = value.trim();
+        const title = titleParts.join('|').trim();
+        const bare = /^\d+$/.test(input);
         const matches = [];
         if (!bare) {
             contributions.forEach(contribution => {
                 try {
-                    const match = contribution.matchUrl && contribution.matchUrl(line);
+                    const match = contribution.matchUrl && contribution.matchUrl(input);
                     if (match != null) matches.push({contribution, match});
                 } catch (e) {
-                    console.warn('[batch-alt] 单作品解析钩子失败：', contribution.type, e);
+                    console.warn('[batch-alt] Single-work parser failed:', contribution.type, e);
                 }
             });
         }
@@ -411,7 +397,6 @@ function altParseImportText(text) {
             rejected.push(line);
             continue;
         }
-        const title = (line.split('|')[1] || '').trim();
         if (matches.length === 1) {
             const match = matches[0];
             const item = buildItem(match.contribution, match.match, title, line);
@@ -426,7 +411,7 @@ function altParseImportText(text) {
             if (explicit || bareDefaults.length !== 1) skippedUnavailable++;
             continue;
         }
-        const item = buildItem(section, bare[1], (bare[2] || '').trim(), line);
+        const item = buildItem(section, input, title, line);
         if (item) items.push(Object.assign({source: section.source}, item));
     }
     const seen = new Set();

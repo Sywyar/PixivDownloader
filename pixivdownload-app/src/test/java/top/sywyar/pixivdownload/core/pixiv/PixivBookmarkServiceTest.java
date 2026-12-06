@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.core.pixiv;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -145,10 +149,22 @@ class PixivBookmarkServiceTest {
         @DisplayName("页面中不含 token 时 bookmarkArtwork 应吞掉异常")
         void shouldSwallowExceptionWhenTokenMissing() {
             when(restTemplate.exchange(eq("https://www.pixiv.net/"), eq(HttpMethod.GET), any(), eq(byte[].class)))
-                    .thenReturn(ResponseEntity.ok("<html>no token here</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                    .thenReturn(ResponseEntity.ok("<html>private-homepage-fixture</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 
-            WorkActionResult result = service.bookmarkArtwork(12345L, "PHPSESSID=test");
-            assertThat(result.getStatus()).isEqualTo(WorkActionResult.FAILED);
+            var logger = (Logger) LoggerFactory.getLogger(PixivBookmarkService.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                WorkActionResult result = service.bookmarkArtwork(12345L, "PHPSESSID=test");
+                assertThat(result.getStatus()).isEqualTo(WorkActionResult.FAILED);
+                assertThat(events.list).anyMatch(event -> event.getFormattedMessage().contains("Unable to extract the CSRF token"));
+                assertThat(events.list).noneMatch(event -> event.getFormattedMessage().contains("private-homepage-fixture")
+                        || event.getThrowableProxy() != null);
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
             verify(restTemplate, never()).exchange(
                     eq("https://www.pixiv.net/ajax/illusts/bookmarks/add"), any(), any(), eq(byte[].class));
         }

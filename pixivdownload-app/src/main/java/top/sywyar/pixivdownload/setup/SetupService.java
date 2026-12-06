@@ -46,7 +46,6 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
     public static final int RECOMMENDED_PASSWORD_LENGTH = 12;
 
     private volatile boolean setupComplete = false;
-    private volatile String mode     = null;  // "solo" | "multi"
     @Getter
     private final boolean introMode;  // --intro 启动参数
     private volatile String username = null;
@@ -105,7 +104,6 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
         try {
             SetupConfig config = SetupConfigFile.read(configFile, objectMapper);
             this.setupComplete = config.isSetupComplete();
-            this.mode          = config.getMode();
             this.username      = config.getUsername();
             this.displayName   = config.getDisplayName();
             this.passwordHash  = config.getPasswordHash();
@@ -127,11 +125,19 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
                 });
                 log.info(message(
                         "setup.log.config.loaded.restored",
-                        this.mode,
+                        getMode(),
                         persistentSessions.size()
                 ));
             } else {
-                log.info(message("setup.log.config.loaded", this.mode));
+                log.info(message("setup.log.config.loaded", getMode()));
+            }
+            if ("multi".equals(config.getMode())) {
+                try {
+                    save();
+                } catch (IOException failure) {
+                    throw new java.io.UncheckedIOException("Failed to persist single-user setup configuration", failure);
+                }
+                log.info("Migrated setup mode from multi to solo");
             }
         } catch (IOException e) {
             this.configurationCorrupted = true;
@@ -146,7 +152,7 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
     private synchronized void save(boolean backupCurrent) throws IOException {
         SetupConfig config = new SetupConfig();
         config.setSetupComplete(setupComplete);
-        config.setMode(mode);
+        config.setMode("solo");
         config.setUsername(username);
         config.setDisplayName(displayName);
         config.setPasswordHash(passwordHash);
@@ -172,7 +178,7 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
 
     @Override
     public synchronized String getMode() {
-        return mode;
+        return "solo";
     }
 
     @Override
@@ -192,11 +198,13 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
         if (pwd == null || pwd.length() < MIN_PASSWORD_LENGTH) {
             throw new IllegalArgumentException("Password must be at least " + MIN_PASSWORD_LENGTH + " characters");
         }
+        if (!"solo".equals(usageMode)) {
+            throw new IllegalArgumentException("Only solo mode is supported");
+        }
         SetupState before = snapshot();
         this.salt = null;  // BCrypt 不需要单独的 salt 字段
         this.passwordHash = BCRYPT.encode(pwd);
         this.username = uname;
-        this.mode = usageMode;
         this.setupComplete = true;
         saveOrRestore(before);
         log.info(message("setup.log.completed", usageMode));
@@ -325,13 +333,12 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
     }
 
     /**
-     * 是否拥有全局可见权限：邀请访客没有；其余 solo 请求拥有，multi 仅登录管理员拥有。
-     * 用于下载状态、聚合 SSE 等需要在多用户场景下区分访问范围的端点。
+     * 普通浏览器在已放行路由的默认可见范围；程序和邀请会话有各自的范围。
+     * 管理写入须独立验证管理员会话。
      */
     public boolean hasAdminScope(HttpServletRequest request) {
         return ProgramAccess.identity(request).isEmpty()
-                && !GuestInviteSession.isGuestRequest(request)
-                && (!"multi".equals(getMode()) || isAdminLoggedIn(request));
+                && !GuestInviteSession.isGuestRequest(request);
     }
 
     /** 将已通过路由鉴权的请求投影为页面身份；已解析的邀请会话优先。 */
@@ -339,7 +346,9 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
         if (request.getAttribute(GuestInviteSession.REQUEST_ATTR) instanceof GuestInviteSession) {
             return Audience.INVITED_GUEST;
         }
-        return hasAdminScope(request) ? Audience.ADMIN : Audience.VISITOR;
+        if (isAdminLoggedIn(request)) return Audience.ADMIN;
+        throw new top.sywyar.pixivdownload.i18n.LocalizedException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "auth.unauthorized", "Administrator session required");
     }
 
     public synchronized void removeSession(String token) throws IOException {
@@ -387,7 +396,7 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
     }
 
     private SetupState snapshot() {
-        return new SetupState(setupComplete, mode, username, displayName, passwordHash, salt,
+        return new SetupState(setupComplete, username, displayName, passwordHash, salt,
                 new LinkedHashMap<>(sessions), new LinkedHashMap<>(persistentSessions));
     }
 
@@ -402,7 +411,6 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
 
     private void restore(SetupState state) {
         setupComplete = state.setupComplete();
-        mode = state.mode();
         username = state.username();
         displayName = state.displayName();
         passwordHash = state.passwordHash();
@@ -413,7 +421,7 @@ public class SetupService implements ServerStateProvider, ApplicationModeProvide
         persistentSessions.putAll(state.persistentSessions());
     }
 
-    private record SetupState(boolean setupComplete, String mode, String username, String displayName,
+    private record SetupState(boolean setupComplete, String username, String displayName,
                               String passwordHash, String salt, Map<String, Long> sessions,
                               Map<String, Long> persistentSessions) {
     }

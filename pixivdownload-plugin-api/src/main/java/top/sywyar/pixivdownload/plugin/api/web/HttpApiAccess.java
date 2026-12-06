@@ -16,7 +16,7 @@ public @interface HttpApiAccess {
     enum Condition {
         /** 需要已认证的管理员会话。 */
         ADMIN_SESSION,
-        /** solo 接受无邀请的调用方，multi 要求管理员会话。 */
+        /** 接受未登录的普通浏览器请求与管理员会话，拒绝邀请会话。 */
         SOLO_OR_ADMIN,
         /** 通过路由检查后还须使用本机连接。 */
         LOCAL_ONLY,

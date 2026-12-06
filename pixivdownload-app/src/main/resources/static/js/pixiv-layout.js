@@ -60,7 +60,7 @@ function initLayoutHeader(header) {
 
     function show() {
         header.classList.remove('layout-header-hidden');
-        previous = position();
+        previous = narrow.matches ? position() : 0;
         travel = 0;
     }
 
@@ -84,7 +84,7 @@ function initLayoutHeader(header) {
     }
 
     function onScroll() {
-        if (!frame) frame = window.requestAnimationFrame(update);
+        if (narrow.matches && !frame) frame = window.requestAnimationFrame(update);
     }
 
     function stop() {

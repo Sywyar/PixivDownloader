@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pixiv 页面批量下载器
 // @namespace    http://tampermonkey.net/
-// @version      1.2.3
+// @version      1.3.0
 // @updateURL    https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E9%A1%B5%E9%9D%A2%E6%89%B9%E9%87%8F%E4%B8%8B%E8%BD%BD%E5%99%A8(Page%20Scrape).user.js
 // @downloadURL  https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E9%A1%B5%E9%9D%A2%E6%89%B9%E9%87%8F%E4%B8%8B%E8%BD%BD%E5%99%A8(Page%20Scrape).user.js
 // @description  抓取当前 Pixiv 页面（搜索页、关注动态、排行榜、主页等）上的所有作品
@@ -165,38 +165,15 @@
     })();
 
     const CONFIG = {
-        get BACKEND_URL() {
-            return serverBase + '/api/download/pixiv';
-        },
-        get STATUS_URL() {
-            return serverBase + '/api/download/status';
-        },
-        get CLEAR_QUEUE_URL() {
-            return serverBase + '/api/download/queue/clear';
-        },
-        get SSE_BASE() {
-            return serverBase + '/api/sse/download';
-        },
-        get SSE_CLOSE_BASE() {
-            return serverBase + '/api/sse/close/aggregated';
-        },
-        get QUOTA_INIT_URL() {
-            return serverBase + '/api/quota/init';
-        },
         DEFAULT_INTERVAL: 2,
         DEFAULT_CONCURRENT: 1,
-        STATUS_TIMEOUT_MS: 300000,
-        STORAGE_KEY: 'pixiv_page_batch_v1',
         KEY_SKIP_HISTORY: 'pixiv_global_skip_history',
         KEY_VERIFY_HISTORY_FILES: 'pixiv_global_verify_history_files',
         KEY_REDOWNLOAD_DELETED: 'pixiv_global_redownload_deleted',
         KEY_R18_ONLY: 'pixiv_global_r18_only',
-        KEY_INTERVAL: 'pixiv_global_interval',
         KEY_INTERVAL_UNIT: 'pixiv_global_interval_unit',
         KEY_IMAGE_DELAY: 'pixiv_global_image_delay',
         KEY_IMAGE_DELAY_UNIT: 'pixiv_global_image_delay_unit',
-        KEY_CONCURRENT: 'pixiv_global_concurrent',
-        KEY_USER_UUID: 'pixiv_user_uuid',
         KEY_BOOKMARK: 'pixiv_global_bookmark',
         KEY_NOVEL_FORMAT: 'pixiv_global_novel_format',
         KEY_NOVEL_MERGE: 'pixiv_global_novel_merge',
@@ -208,8 +185,6 @@
         KEY_QUEUE_FRAME_STYLE: 'pixiv_page_batch_queue_frame_style'
     };
 
-    let quotaInfo = {enabled: false, artworksUsed: 0, maxArtworks: 50, resetSeconds: 0};
-    let userUUID = GM_getValue(CONFIG.KEY_USER_UUID, null);
     const VERIFY_HISTORY_FILES_TOOLTIP = '检查已登记的插画、漫画和动图是否完整，缺页或空文件会重新下载，检测出错则报错。历史记录会保留，已删除作品按重下设置处理。';
 
     /* ========== PromptGuard：跨脚本一次性弹窗协调 ========== */
@@ -546,7 +521,7 @@
             'common.action.collapse': 'Collapse',
             'common.action.remove': 'Remove from queue',
             'common.action.open-artwork': 'Open artwork page',
-            'common.stats.summary': 'Queue: {pending} | Success: {success} | Failed: {failed} | Active: {active} | Skipped: {skipped}',
+            'common.stats.summary': 'Queue: {pending} | Success: {success} | Failed: {failed} | Active: {active} | Skipped: {skipped} | Paused: {paused} | Cancelled: {cancelled}',
             'common.progress.downloaded': 'Downloaded: {count}/{total}',
             'common.progress.current': 'Downloaded {count} / {total}',
             'common.status.idle': 'Pending',
@@ -556,16 +531,6 @@
             'common.status.failed': 'Failed',
             'common.status.paused': 'Paused',
             'common.status.skipped': 'Skipped',
-            'common.quota.summary': 'Quota: {used}/{max} artworks',
-            'common.quota.reset': ' | resets in: {time}',
-            'common.archive.limit-title': 'Download limit reached',
-            'common.archive.restore-title': 'An unfinished archive is available',
-            'common.archive.preparing': 'Preparing downloaded files, please wait...',
-            'common.archive.expired': 'Download link expired',
-            'common.archive.empty': 'No files available for packaging',
-            'common.archive.ready': 'Archive is ready:',
-            'common.archive.download-link': 'Download Archive',
-            'common.archive.validity': 'Valid for: {time}',
             'page.title': '📄 Pixiv Page Batch Downloader',
             'page.fab.title': 'Page Batch Downloader',
             'page.setting.interval': 'Artwork interval:',
@@ -598,7 +563,6 @@
             'page.alert.no-failed': 'There are no failed artworks right now.',
             'page.alert.queue-empty-export': 'Queue is empty. Nothing to export.',
             'page.alert.no-undownloaded': 'There are no undownloaded artworks.',
-            'page.confirm.clear': 'Force clear the queue? This force-stops and deletes all related download tasks (including the artwork currently downloading, no matter how much has been downloaded). Terminated downloads will not be recorded and cannot be undone.',
             'page.status.started': 'Batch download started ({concurrent} concurrent, {interval}ms interval)',
             'page.status.finished': 'Batch download finished',
             'page.status.finished-packing': 'Batch download finished. Preparing archive...',
@@ -609,7 +573,6 @@
             'page.status.completed': 'Completed: {title}',
             'page.status.failed': 'Failed: {title}',
             'page.status.need-login-stop': 'Login required. Download stopped',
-            'page.status.quota-exceeded': 'Download limit reached',
             'page.status.error': 'Error: {title} - {message}',
             'page.status.pause-waiting': 'Pausing... waiting for {count} active task(s)',
             'page.status.paused': 'Paused',
@@ -628,6 +591,9 @@
             'page.status.exported-undownloaded': 'Exported {count} undownloaded artworks',
             'page.status.need-login-refresh': 'Login required. Please log in and refresh the page',
             'page.overlay.remove': 'Queued. Click to remove',
+            'page.overlay.check-remove': 'Click to check whether this work can be removed',
+            'page.overlay.active': 'This packet is active. Cancel the work from the download queue.',
+            'page.overlay.multiple': 'Multiple packets contain this work. Choose a packet in the download queue.',
             'page.overlay.add': 'Click to add to queue',
             'page.menu.open': 'Open Pixiv Page Batch Downloader',
             'page.msg.reset-on-refresh': 'Reset after refresh',
@@ -644,8 +610,6 @@
             'page.msg.failed-timeout': 'Failed — timed out waiting for completion status',
             'page.msg.failed-status-query': 'Failed — status query error',
             'page.msg.failed-need-login': 'Failed - login required',
-            'page.msg.failed-quota': 'Failed - quota reached',
-            'page.archive.packing-after-complete': 'Download complete, packaging',
             'page.err.need-login': 'Login required',
             'page.err.backend-failed': 'Backend request failed',
             'page.err.no-image-url': 'No image URL',
@@ -700,7 +664,7 @@
             'common.action.collapse': '收起',
             'common.action.remove': '从队列移除',
             'common.action.open-artwork': '打开作品页面',
-            'common.stats.summary': '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}',
+            'common.stats.summary': '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}',
             'common.progress.downloaded': '已下载: {count}/{total}',
             'common.progress.current': '已下载 {count} / {total}',
             'common.status.idle': '等待中',
@@ -710,16 +674,6 @@
             'common.status.failed': '失败',
             'common.status.paused': '暂停中',
             'common.status.skipped': '已跳过',
-            'common.quota.summary': '配额：{used}/{max} 个作品',
-            'common.quota.reset': ' | 重置剩余：{time}',
-            'common.archive.limit-title': '已达到下载限额',
-            'common.archive.restore-title': '已有未下载的压缩包',
-            'common.archive.preparing': '正在打包已下载文件，请稍候...',
-            'common.archive.expired': '下载链接已过期',
-            'common.archive.empty': '暂无可打包文件',
-            'common.archive.ready': '压缩包已就绪：',
-            'common.archive.download-link': '下载压缩包',
-            'common.archive.validity': '有效期：{time}',
             'page.title': '📄 Pixiv 页面批量下载器',
             'page.fab.title': '页面批量下载器',
             'page.setting.interval': '作品间隔:',
@@ -752,7 +706,6 @@
             'page.alert.no-failed': '当前没有失败的作品！',
             'page.alert.queue-empty-export': '队列为空，无内容可导出',
             'page.alert.no-undownloaded': '没有未下载的作品',
-            'page.confirm.clear': '确认强制清除队列？此操作会强制停止并删除所有相关下载任务（包括正在下载中的作品，无论已下载多少），被终止的下载不会被记录，且无法恢复。',
             'page.status.started': '开始下载 (并发:{concurrent}, 间隔:{interval}ms)',
             'page.status.finished': '批量下载结束',
             'page.status.finished-packing': '批量下载结束，正在打包文件...',
@@ -763,7 +716,6 @@
             'page.status.completed': '完成：{title}',
             'page.status.failed': '失败：{title}',
             'page.status.need-login-stop': '需要登录，已停止下载',
-            'page.status.quota-exceeded': '已达到下载限额',
             'page.status.error': '错误：{title} - {message}',
             'page.status.pause-waiting': '正在暂停... (等待 {count} 个当前任务完成)',
             'page.status.paused': '已暂停',
@@ -782,6 +734,9 @@
             'page.status.exported-undownloaded': '已导出 {count} 个未下载作品',
             'page.status.need-login-refresh': '需要登录，请登录后刷新页面',
             'page.overlay.remove': '已加入队列，点击移出',
+            'page.overlay.check-remove': '已加入队列，点击检查能否移出',
+            'page.overlay.active': '下载包正在执行。请在下载队列中取消这件作品。',
+            'page.overlay.multiple': '这件作品在多个下载包中。请到下载队列选择要操作的包。',
             'page.overlay.add': '点击加入队列',
             'page.menu.open': '打开 Pixiv 页面批量下载器',
             'page.msg.reset-on-refresh': '刷新后重置',
@@ -798,8 +753,6 @@
             'page.msg.failed-timeout': '失败 — 超时未收到完成状态',
             'page.msg.failed-status-query': '失败 — 状态查询异常',
             'page.msg.failed-need-login': '失败 - 需要登录',
-            'page.msg.failed-quota': '失败 - 达到限额',
-            'page.archive.packing-after-complete': '下载完成，正在打包',
             'page.err.need-login': '需要登录',
             'page.err.backend-failed': '后端返回失败',
             'page.err.no-image-url': '无图片URL',
@@ -854,7 +807,7 @@
             'common.action.collapse': '收起',
             'common.action.remove': '從佇列移除',
             'common.action.open-artwork': '開啟作品頁面',
-            'common.stats.summary': '佇列：{pending} | 成功：{success} | 失敗：{failed} | 進行中：{active} | 略過：{skipped}',
+            'common.stats.summary': '佇列：{pending} | 成功：{success} | 失敗：{failed} | 進行中：{active} | 略過：{skipped} | 暫停：{paused} | 取消：{cancelled}',
             'common.progress.downloaded': '已下載：{count}/{total}',
             'common.progress.current': '已下載 {count} 張／共 {total} 張',
             'common.status.idle': '等待中',
@@ -864,16 +817,6 @@
             'common.status.failed': '失敗',
             'common.status.paused': '暫停中',
             'common.status.skipped': '已略過',
-            'common.quota.summary': '配額：{used}/{max} 個作品',
-            'common.quota.reset': ' | 重設剩餘：{time}',
-            'common.archive.limit-title': '已達到下載限額',
-            'common.archive.restore-title': '已有未下載的壓縮檔',
-            'common.archive.preparing': '正在封裝已下載檔案，請稍候…',
-            'common.archive.expired': '下載連結已過期',
-            'common.archive.empty': '目前沒有可封裝檔案',
-            'common.archive.ready': '壓縮檔已就緒：',
-            'common.archive.download-link': '下載壓縮檔',
-            'common.archive.validity': '有效期限：{time}',
             'page.title': '📄 Pixiv 頁面批次下載器',
             'page.fab.title': '頁面批次下載器',
             'page.setting.interval': '作品間隔：',
@@ -906,7 +849,6 @@
             'page.alert.no-failed': '目前沒有失敗的作品！',
             'page.alert.queue-empty-export': '佇列為空，沒有內容可匯出',
             'page.alert.no-undownloaded': '沒有未下載的作品',
-            'page.confirm.clear': '確定要強制清除佇列嗎？此操作會強制停止並刪除所有相關下載工作（包括正在下載中的作品，不論已下載多少），被終止的下載不會被記錄，且無法復原。',
             'page.status.started': '開始下載（並行：{concurrent}，間隔：{interval}ms）',
             'page.status.finished': '批次下載結束',
             'page.status.finished-packing': '批次下載結束，正在封裝檔案…',
@@ -917,7 +859,6 @@
             'page.status.completed': '完成：{title}',
             'page.status.failed': '失敗：{title}',
             'page.status.need-login-stop': '需要登入，已停止下載',
-            'page.status.quota-exceeded': '已達到下載限額',
             'page.status.error': '錯誤：{title} - {message}',
             'page.status.pause-waiting': '正在暫停…（等待 {count} 個目前工作完成）',
             'page.status.paused': '已暫停',
@@ -936,6 +877,9 @@
             'page.status.exported-undownloaded': '已匯出 {count} 個未下載作品',
             'page.status.need-login-refresh': '需要登入，請登入後重新整理頁面',
             'page.overlay.remove': '已加入佇列，點選移出',
+            'page.overlay.check-remove': '已加入佇列，點選檢查能否移出',
+            'page.overlay.active': '下載包正在執行。請在下載佇列中取消這件作品。',
+            'page.overlay.multiple': '這件作品在多個下載包中。請到下載佇列選擇要操作的包。',
             'page.overlay.add': '點選加入佇列',
             'page.menu.open': '開啟 Pixiv 頁面批次下載器',
             'page.msg.reset-on-refresh': '重新整理後重設',
@@ -952,8 +896,6 @@
             'page.msg.failed-timeout': '失敗 — 超過逾時仍未收到完成狀態',
             'page.msg.failed-status-query': '失敗 — 狀態查詢異常',
             'page.msg.failed-need-login': '失敗 — 需要登入',
-            'page.msg.failed-quota': '失敗 — 已達到限額',
-            'page.archive.packing-after-complete': '下載完成，正在封裝',
             'page.err.need-login': '需要登入',
             'page.err.backend-failed': '後端回傳失敗',
             'page.err.no-image-url': '沒有圖片 URL',
@@ -1012,7 +954,7 @@
             'common.action.collapse': '折りたたむ',
             'common.action.remove': 'キューから削除',
             'common.action.open-artwork': '作品ページを開く',
-            'common.stats.summary': 'キュー：{pending} | 成功：{success} | 失敗：{failed} | 実行中：{active} | スキップ：{skipped}',
+            'common.stats.summary': 'キュー：{pending} | 成功：{success} | 失敗：{failed} | 実行中：{active} | スキップ：{skipped} | 一時停止：{paused} | キャンセル：{cancelled}',
             'common.progress.downloaded': 'ダウンロード済み：{count}/{total}',
             'common.progress.current': 'ダウンロード済み {count} / {total}',
             'common.status.idle': '待機中',
@@ -1022,16 +964,6 @@
             'common.status.failed': '失敗',
             'common.status.paused': '一時停止中',
             'common.status.skipped': 'スキップ済み',
-            'common.quota.summary': 'クォータ：{used}/{max} 作品',
-            'common.quota.reset': ' | リセットまで：{time}',
-            'common.archive.limit-title': 'ダウンロード上限に達しました',
-            'common.archive.restore-title': '未完了のアーカイブがあります',
-            'common.archive.preparing': 'ダウンロード済みファイルを準備中です。しばらくお待ちください…',
-            'common.archive.expired': 'ダウンロードリンクの有効期限が切れています',
-            'common.archive.empty': 'パッケージ化できるファイルがありません',
-            'common.archive.ready': 'アーカイブの準備ができました：',
-            'common.archive.download-link': 'アーカイブをダウンロード',
-            'common.archive.validity': '有効期限：{time}',
             'page.title': '📄 Pixiv ページ一括ダウンローダー',
             'page.fab.title': 'ページ一括ダウンローダー',
             'page.setting.interval': '作品間隔：',
@@ -1064,7 +996,6 @@
             'page.alert.no-failed': '現在、失敗した作品はありません。',
             'page.alert.queue-empty-export': 'キューが空のため、エクスポートするものがありません。',
             'page.alert.no-undownloaded': '未ダウンロードの作品はありません。',
-            'page.confirm.clear': 'キューを強制的に消去しますか？ダウンロード済みの量にかかわらず、関連するすべてのダウンロードタスク（現在ダウンロード中の作品を含む）を強制停止して削除します。中止したダウンロードは記録されず、元に戻せません。',
             'page.status.started': '一括ダウンロードを開始しました（同時実行 {concurrent}、間隔 {interval} ms）',
             'page.status.finished': '一括ダウンロードが完了しました',
             'page.status.finished-packing': '一括ダウンロードが完了しました。アーカイブを準備中…',
@@ -1075,7 +1006,6 @@
             'page.status.completed': '完了：{title}',
             'page.status.failed': '失敗：{title}',
             'page.status.need-login-stop': 'ログインが必要なため、ダウンロードを停止しました',
-            'page.status.quota-exceeded': 'ダウンロード上限に達しました',
             'page.status.error': 'エラー：{title} - {message}',
             'page.status.pause-waiting': '一時停止中… {count} 件の実行中タスクを待っています',
             'page.status.paused': '一時停止しました',
@@ -1094,6 +1024,9 @@
             'page.status.exported-undownloaded': '未ダウンロードの {count} 作品をエクスポートしました',
             'page.status.need-login-refresh': 'ログインが必要です。ログインしてページを更新してください',
             'page.overlay.remove': 'キューに追加済み。クリックして削除',
+            'page.overlay.check-remove': 'クリックしてキューから削除できるか確認',
+            'page.overlay.active': 'パケットは実行中です。ダウンロードキューから作品をキャンセルしてください。',
+            'page.overlay.multiple': 'この作品は複数のパケットにあります。ダウンロードキューでパケットを選択してください。',
             'page.overlay.add': 'クリックしてキューに追加',
             'page.menu.open': 'Pixiv ページ一括ダウンローダーを開く',
             'page.msg.reset-on-refresh': '更新後にリセット',
@@ -1110,8 +1043,6 @@
             'page.msg.failed-timeout': '失敗 — 完了状態の待機がタイムアウトしました',
             'page.msg.failed-status-query': '失敗 — 状態の取得に失敗しました',
             'page.msg.failed-need-login': '失敗 — ログインが必要です',
-            'page.msg.failed-quota': '失敗 — クォータに達しました',
-            'page.archive.packing-after-complete': 'ダウンロード完了。パッケージ化中',
             'page.err.need-login': 'ログインが必要です',
             'page.err.backend-failed': 'バックエンドリクエストに失敗しました',
             'page.err.no-image-url': '画像 URL がありません',
@@ -1171,7 +1102,7 @@
             'common.action.collapse': '접기',
             'common.action.remove': '대기열에서 제거',
             'common.action.open-artwork': '작품 페이지 열기',
-            'common.stats.summary': '대기열: {pending} | 성공: {success} | 실패: {failed} | 진행 중: {active} | 건너뜀: {skipped}',
+            'common.stats.summary': '대기열: {pending} | 성공: {success} | 실패: {failed} | 진행 중: {active} | 건너뜀: {skipped} | 일시 정지: {paused} | 취소: {cancelled}',
             'common.progress.downloaded': '다운로드됨: {count}/{total}',
             'common.progress.current': '다운로드됨 {count}/{total}',
             'common.status.idle': '대기 중',
@@ -1181,16 +1112,6 @@
             'common.status.failed': '실패',
             'common.status.paused': '일시 중지됨',
             'common.status.skipped': '건너뜀',
-            'common.quota.summary': '할당량: {used}/{max}개 작품',
-            'common.quota.reset': ' | 재설정까지: {time}',
-            'common.archive.limit-title': '다운로드 한도에 도달했습니다',
-            'common.archive.restore-title': '다운로드하지 않은 압축 패키지가 있습니다',
-            'common.archive.preparing': '다운로드한 파일을 준비하는 중입니다. 잠시 기다리세요...',
-            'common.archive.expired': '다운로드 링크가 만료되었습니다',
-            'common.archive.empty': '패키징할 파일이 없습니다',
-            'common.archive.ready': '압축 패키지가 준비되었습니다:',
-            'common.archive.download-link': '압축 패키지 다운로드',
-            'common.archive.validity': '유효 기간: {time}',
             'page.title': '📄 Pixiv 페이지 일괄 다운로드 도구',
             'page.fab.title': '페이지 일괄 다운로드 도구',
             'page.setting.interval': '작품 간격:',
@@ -1223,7 +1144,6 @@
             'page.alert.no-failed': '현재 실패한 작품이 없습니다.',
             'page.alert.queue-empty-export': '대기열이 비어 있어 내보낼 항목이 없습니다.',
             'page.alert.no-undownloaded': '다운로드하지 않은 작품이 없습니다.',
-            'page.confirm.clear': '대기열을 강제로 지우시겠습니까? 이 작업은 관련된 모든 다운로드 작업을 강제로 중지하고 삭제합니다(다운로드 중인 작품 포함). 종료된 다운로드는 기록되지 않으며 취소할 수 없습니다.',
             'page.status.started': '일괄 다운로드 시작({concurrent}개 동시 작업, {interval}ms 간격)',
             'page.status.finished': '일괄 다운로드 완료',
             'page.status.finished-packing': '일괄 다운로드 완료. 압축 패키지 준비 중...',
@@ -1234,7 +1154,6 @@
             'page.status.completed': '완료: {title}',
             'page.status.failed': '실패: {title}',
             'page.status.need-login-stop': '로그인이 필요하여 다운로드를 중지했습니다',
-            'page.status.quota-exceeded': '다운로드 한도에 도달했습니다',
             'page.status.error': '오류: {title} - {message}',
             'page.status.pause-waiting': '일시 중지 중... 활성 작업 {count}개 완료 대기',
             'page.status.paused': '일시 중지됨',
@@ -1253,6 +1172,9 @@
             'page.status.exported-undownloaded': '다운로드하지 않은 작품 {count}개를 내보냈습니다',
             'page.status.need-login-refresh': '로그인이 필요합니다. 로그인한 후 페이지를 새로 고치세요',
             'page.overlay.remove': '대기열에 추가됨. 클릭하여 제거',
+            'page.overlay.check-remove': '클릭하여 대기열에서 제거할 수 있는지 확인',
+            'page.overlay.active': '패킷을 실행 중입니다. 다운로드 대기열에서 작품을 취소하세요.',
+            'page.overlay.multiple': '이 작품은 여러 패킷에 들어 있습니다. 다운로드 대기열에서 패킷을 선택하세요.',
             'page.overlay.add': '클릭하여 대기열에 추가',
             'page.menu.open': 'Pixiv 페이지 일괄 다운로드 도구 열기',
             'page.msg.reset-on-refresh': '새로 고치면 초기화됩니다',
@@ -1269,8 +1191,6 @@
             'page.msg.failed-timeout': '실패 — 완료 상태를 기다리는 동안 시간 초과',
             'page.msg.failed-status-query': '실패 — 상태 조회 오류',
             'page.msg.failed-need-login': '실패 - 로그인 필요',
-            'page.msg.failed-quota': '실패 - 할당량 도달',
-            'page.archive.packing-after-complete': '다운로드 완료, 패키징 중',
             'page.err.need-login': '로그인이 필요합니다',
             'page.err.backend-failed': '백엔드 요청 실패',
             'page.err.no-image-url': '이미지 URL 없음',
@@ -1315,6 +1235,70 @@
     // >>> SHARED:download-options-i18n.js
     PixivUserscriptI18n.register({
         'en-US': {
+            'packet.reason.retry-later': "The source is temporarily unavailable.",
+            'packet.reason.unknown': "This Packet needs attention before it can continue.",
+            'packet.resume': "Resume selected packet",
+            'packet.retry-finalization': "Retry post-download actions",
+            'packet.reason.schedule.work.finalizer-failed': "Some post-download actions failed. Resume the selected packet to retry them.",
+            'pixiv.novel.series-merge-failed': "The chapters were downloaded. Creating the collected edition failed.",
+            'pixiv.novel.series-merged': "Collected edition created.",
+            'download.rebuild.target-exists': "Cannot replace the output file. Check the existing file before retrying.",
+            'download.selection.layout-changed': "The source, page count, folder or output settings changed. Omit pages to rebuild the whole artwork.",
+            'download.selection.library-registered': "The artwork is registered. Read its saved pages or submit the whole work to replace its outputs.",
+            'download.rebuild.output-in-use': "Another work references a path this download needs to create, replace or remove, or a concurrent operation is using it. The download stopped and the existing files were kept.",
+            'packet.reason.batch.work-failed': "Some works failed to download. You can retry the failed works.",
+            'packet.reason.batch.work.capacity-exceeded': "This Packet has more works than a single Packet can hold. Narrow the source range and add it again.",
+            'packet.reason.batch.discovery-incomplete': "Some works have not been processed yet. Resume to keep downloading.",
+            'packet.reason.batch.credentials-required': "The app restarted, so acquisition credentials kept only in memory are no longer valid. Use the selected credentials to rebind them.",
+            'packet.reason.batch.account-changed': "The selected credentials do not match the account bound to this source.",
+            'packet.reason.batch.execution-failed': "The Packet hit an error while running. Check the server log.",
+            'packet.reason.batch.dispatch-failed': "The Packet could not start. Check the server log.",
+            'packet.reason.batch.operation-failed': "A Packet operation failed. Check the server log.",
+            'packet.reason.schedule.error.source-publication-changed': "The download source was updated, so this Packet cannot continue. Reload the page and add the works again.",
+            'packet.reason.schedule.error.execution-capability-unavailable': "The download source or its executor plugin is currently unavailable.",
+            'packet.reason.schedule.error.definition-invalid': "The source parameters of this Packet are invalid.",
+            'packet.reason.auth.program.forbidden': "The program key does not have permission to run this Packet.",
+            'pixiv.illust.fetch-failed': "Could not fetch artwork information. Try again.",
+            'pixiv.illust.access-unavailable': "The current credentials cannot access this artwork.",
+            'pixiv.illust.gone': "The artwork is unavailable or access is restricted.",
+            'pixiv.illust.http': "Pixiv returned HTTP {status} while fetching the artwork.",
+            'pixiv.illust.download-failed': "The artwork download did not finish. Try again.",
+            'pixiv.illust.images-empty': "Pixiv returned an incomplete list of images.",
+            'pixiv.illust.ugoira-empty': "Pixiv did not return a download URL for the animation.",
+            'pixiv.illust.page-selection-invalid': "The selected pages are unavailable for this artwork.",
+            'pixiv.illust.id-invalid': "The artwork ID is invalid.",
+            'pixiv.illust.payload-invalid': "Invalid artwork task data. Add the artwork again.",
+            'pixiv.novel.fetch-retryable': "Could not fetch the novel. Try again.",
+            'pixiv.novel.download-incomplete': "The novel download is incomplete.",
+            'pixiv.novel.download-retryable': "Could not download the novel. Try again.",
+            'pixiv.novel.not-found': "The novel is unavailable or access is restricted.",
+            'pixiv.novel.response-invalid': "Pixiv returned invalid novel data.",
+            'pixiv.novel.execution-lane-failed': "Could not run the novel download. Try again.",
+            'pixiv.credential.invalid': "Update your Pixiv credentials and try again.",
+            'packet.cleared': "Cleared {count} candidate packets.",
+            'packet.none-to-clear': "There are no candidate packets to clear. Manage submitted packets in their details.",
+            'packet.clear-processed': "Clear request processed. Check the candidate list.",
+            'packet.workbench': "Open backend queue",
+            'packet.source-unavailable': "Download source unavailable",
+            'packet.previous': "Previous works",
+            'packet.next': "Next works",
+            'packet.select': "Select a packet",
+            'packet.previous-packets': "Previous packets",
+            'packet.next-packets': "Next packets",
+            'packet.clear': "Clear the unsubmitted candidates?",
+            'packet.auto-idle': "Automatically submit when idle",
+            'packet.auto-busy': "Automatically submit additions while downloads are running",
+            'packet.state.candidate': "Candidate batch",
+            'packet.state.queued': "Queued",
+            'packet.state.running': "Running",
+            'packet.state.pausing': "Pausing",
+            'packet.state.paused': "Paused",
+            'packet.state.cancelling': "Cancelling",
+            'packet.state.cancelled': "Cancelled",
+            'packet.state.failed': "Failed",
+            'packet.state.completed': "Completed",
+            'packet.state.suspended': "Needs attention",
+            'packet.state.retry_later': "Waiting to retry",
             'download.options.title': 'More download options',
             'download.options.content': 'Content rating', 'download.options.all': 'All',
             'download.options.safe': 'All ages only', 'download.options.r18plus': 'R-18 + R-18G',
@@ -1353,6 +1337,70 @@
             'download.options.translate.STOPPED': 'Stopped checking translation status; check the backend'
         },
         'zh-CN': {
+            'packet.reason.retry-later': "来源暂时不可用。",
+            'packet.reason.unknown': "下载包需要处理后才能继续。",
+            'packet.resume': "继续所选下载包",
+            'packet.retry-finalization': "重试下载后操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下载后操作失败，可继续所选下载包以重试。",
+            'pixiv.novel.series-merge-failed': "章节已下载。系列合订失败。",
+            'pixiv.novel.series-merged': "系列合订完成。",
+            'download.rebuild.target-exists': "无法替换目标文件。请检查现有文件后重试。",
+            'download.selection.layout-changed': "选页下载的来源、页数、目录或输出设置已变更。请省略 pages，提交整部作品以重新下载。",
+            'download.selection.library-registered': "作品已登记。可直接读取保存的页面，需要重新输出时请提交整部作品。",
+            'download.rebuild.output-in-use': "要新建、替换或清理的路径已被其他作品引用，或正被另一项操作使用。本次下载已停止，已有文件已保留。",
+            'packet.reason.batch.work-failed': "部分作品下载失败，可以重试失败的作品。",
+            'packet.reason.batch.work.capacity-exceeded': "作品数量超过单个下载包的上限，请缩小来源范围后重新添加。",
+            'packet.reason.batch.discovery-incomplete': "还有作品没有处理完，继续即可接着下载。",
+            'packet.reason.batch.credentials-required': "应用重启后，只保存在内存中的采集凭据已失效，请使用当前凭据重新绑定。",
+            'packet.reason.batch.account-changed': "所选凭据与此来源绑定的账号不符。",
+            'packet.reason.batch.execution-failed': "下载包执行时出错，请查看服务端日志。",
+            'packet.reason.batch.dispatch-failed': "下载包未能启动，请查看服务端日志。",
+            'packet.reason.batch.operation-failed': "下载包操作失败，请查看服务端日志。",
+            'packet.reason.schedule.error.source-publication-changed': "下载来源已更新，此下载包无法继续，请刷新页面后重新添加作品。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "下载来源或执行插件当前不可用。",
+            'packet.reason.schedule.error.definition-invalid': "下载包的来源参数无效。",
+            'packet.reason.auth.program.forbidden': "程序密钥没有执行此下载包的权限。",
+            'pixiv.illust.fetch-failed': "获取插画信息失败，请重试。",
+            'pixiv.illust.access-unavailable': "当前凭据无法访问此作品。",
+            'pixiv.illust.gone': "作品不存在或无权查看。",
+            'pixiv.illust.http': "获取作品时 Pixiv 返回了 HTTP {status}。",
+            'pixiv.illust.download-failed': "作品下载未完成，请重试。",
+            'pixiv.illust.images-empty': "Pixiv 返回的图片列表不完整。",
+            'pixiv.illust.ugoira-empty': "Pixiv 未返回动图下载地址。",
+            'pixiv.illust.page-selection-invalid': "所选页不适用于此作品。",
+            'pixiv.illust.id-invalid': "作品 ID 无效。",
+            'pixiv.illust.payload-invalid': "插画任务数据无效，请重新添加作品。",
+            'pixiv.novel.fetch-retryable': "获取小说失败，请重试。",
+            'pixiv.novel.download-incomplete': "小说下载未完成。",
+            'pixiv.novel.download-retryable': "小说下载失败，请重试。",
+            'pixiv.novel.not-found': "小说不存在或无权查看。",
+            'pixiv.novel.response-invalid': "Pixiv 返回的小说数据无效。",
+            'pixiv.novel.execution-lane-failed': "无法执行小说下载任务，请重试。",
+            'pixiv.credential.invalid': "当前 Pixiv 凭据无效，请更新后重试。",
+            'packet.cleared': "已清空 {count} 个候选包。",
+            'packet.none-to-clear': "没有可清空的候选包。已经提交的下载包可在包详情中管理。",
+            'packet.clear-processed': "已处理清空请求。请查看候选包列表。",
+            'packet.workbench': "查看后端队列",
+            'packet.source-unavailable': "下载来源不可用",
+            'packet.previous': "上一页作品",
+            'packet.next': "下一页作品",
+            'packet.select': "选择工作包",
+            'packet.previous-packets': "上一页工作包",
+            'packet.next-packets': "下一页工作包",
+            'packet.clear': "清空尚未提交的候选包？",
+            'packet.auto-idle': "空闲时加入作品自动提交",
+            'packet.auto-busy': "入队时已有下载任务则自动提交",
+            'packet.state.candidate': "候选包",
+            'packet.state.queued': "排队中",
+            'packet.state.running': "下载中",
+            'packet.state.pausing': "正在暂停",
+            'packet.state.paused': "已暂停",
+            'packet.state.cancelling': "正在取消",
+            'packet.state.cancelled': "已取消",
+            'packet.state.failed': "失败",
+            'packet.state.completed': "已完成",
+            'packet.state.suspended': "等待处理",
+            'packet.state.retry_later': "等待重试",
             'download.options.title': '更多下载设置',
             'download.options.content': '内容分级', 'download.options.all': '不限',
             'download.options.safe': '仅全年龄', 'download.options.r18plus': 'R-18 + R-18G',
@@ -1391,6 +1439,70 @@
             'download.options.translate.STOPPED': '已停止查询翻译状态，请到后端查看'
         },
         'zh-Hant': {
+            'packet.reason.retry-later': "來源暫時無法使用。",
+            'packet.reason.unknown': "下載包需要處理後才能繼續。",
+            'packet.resume': "繼續所選下載包",
+            'packet.retry-finalization': "重試下載後操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下載後操作失敗，可繼續所選下載包以重試。",
+            'pixiv.novel.series-merge-failed': "章節已下載。系列合訂失敗。",
+            'pixiv.novel.series-merged': "系列合訂完成。",
+            'download.rebuild.target-exists': "無法取代目標檔案。請檢查現有檔案後重試。",
+            'download.selection.layout-changed': "選頁下載的來源、頁數、目錄或輸出設定已變更。請省略 pages，重新下載完整作品。",
+            'download.selection.library-registered': "作品已登錄。可直接讀取已儲存的頁面，需要重新輸出時請提交整部作品。",
+            'download.rebuild.output-in-use': "要建立、取代或清理的路徑已被其他作品引用，或正由另一項操作使用。已停止下載並保留現有檔案。",
+            'packet.reason.batch.work-failed': "部分作品下載失敗，可以重試失敗的作品。",
+            'packet.reason.batch.work.capacity-exceeded': "作品數量超過單一下載包的上限，請縮小來源範圍後重新加入。",
+            'packet.reason.batch.discovery-incomplete': "還有作品尚未處理完，繼續即可接著下載。",
+            'packet.reason.batch.credentials-required': "應用程式重新啟動後，只保存在記憶體中的擷取憑證已失效，請使用目前憑證重新綁定。",
+            'packet.reason.batch.account-changed': "所選憑證與此來源綁定的帳號不符。",
+            'packet.reason.batch.execution-failed': "下載包執行時發生錯誤，請查看伺服器日誌。",
+            'packet.reason.batch.dispatch-failed': "下載包無法啟動，請查看伺服器日誌。",
+            'packet.reason.batch.operation-failed': "下載包操作失敗，請查看伺服器日誌。",
+            'packet.reason.schedule.error.source-publication-changed': "下載來源已更新，此下載包無法繼續，請重新整理頁面後重新加入作品。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "下載來源或執行外掛目前無法使用。",
+            'packet.reason.schedule.error.definition-invalid': "下載包的來源參數無效。",
+            'packet.reason.auth.program.forbidden': "程式金鑰沒有執行此下載包的權限。",
+            'pixiv.illust.fetch-failed': "無法取得插畫資訊，請重試。",
+            'pixiv.illust.access-unavailable': "目前的憑證無法存取此作品。",
+            'pixiv.illust.gone': "作品不存在或無權檢視。",
+            'pixiv.illust.http': "取得作品時 Pixiv 傳回了 HTTP {status}。",
+            'pixiv.illust.download-failed': "作品下載未完成，請重試。",
+            'pixiv.illust.images-empty': "Pixiv 傳回的圖片清單不完整。",
+            'pixiv.illust.ugoira-empty': "Pixiv 未傳回動圖下載位址。",
+            'pixiv.illust.page-selection-invalid': "所選頁面不適用於此作品。",
+            'pixiv.illust.id-invalid': "作品 ID 無效。",
+            'pixiv.illust.payload-invalid': "插畫任務資料無效，請重新加入作品。",
+            'pixiv.novel.fetch-retryable': "無法取得小說，請重試。",
+            'pixiv.novel.download-incomplete': "小說下載未完成。",
+            'pixiv.novel.download-retryable': "小說下載失敗，請重試。",
+            'pixiv.novel.not-found': "小說不存在或無權檢視。",
+            'pixiv.novel.response-invalid': "Pixiv 傳回的小說資料無效。",
+            'pixiv.novel.execution-lane-failed': "無法執行小說下載任務，請重試。",
+            'pixiv.credential.invalid': "目前的 Pixiv 憑證無效，請更新後重試。",
+            'packet.cleared': "已清除 {count} 個候選包。",
+            'packet.none-to-clear': "沒有可清除的候選包。已送出的下載包可在詳細資料中管理。",
+            'packet.clear-processed': "已處理清除要求。請查看候選包清單。",
+            'packet.workbench': "查看後端佇列",
+            'packet.source-unavailable': "下載來源無法使用",
+            'packet.previous': "上一頁作品",
+            'packet.next': "下一頁作品",
+            'packet.select': "選擇工作包",
+            'packet.previous-packets': "上一頁工作包",
+            'packet.next-packets': "下一頁工作包",
+            'packet.clear': "清空尚未提交的候選包？",
+            'packet.auto-idle': "閒置時加入作品自動提交",
+            'packet.auto-busy': "下載進行時自動提交新加入的作品",
+            'packet.state.candidate': "候選包",
+            'packet.state.queued': "排隊中",
+            'packet.state.running': "下載中",
+            'packet.state.pausing': "正在暫停",
+            'packet.state.paused': "已暫停",
+            'packet.state.cancelling': "正在取消",
+            'packet.state.cancelled': "已取消",
+            'packet.state.failed': "失敗",
+            'packet.state.completed': "已完成",
+            'packet.state.suspended': "等待處理",
+            'packet.state.retry_later': "等待重試",
             'download.options.title': '更多下載設定',
             'download.options.content': '內容分級', 'download.options.all': '不限',
             'download.options.safe': '僅全年齡', 'download.options.r18plus': 'R-18 + R-18G',
@@ -1429,6 +1541,70 @@
             'download.options.translate.STOPPED': '已停止查詢翻譯狀態，請到後端查看'
         },
         'ja-JP': {
+            'packet.reason.retry-later': "取得元が一時的に利用できません。",
+            'packet.reason.unknown': "この Packet は、対応してからでないと続行できません。",
+            'packet.resume': "選択したパケットを再開",
+            'packet.retry-finalization': "ダウンロード後の処理を再試行",
+            'packet.reason.schedule.work.finalizer-failed': "ダウンロード後の処理に失敗しました。選択したパケットを再開して再試行してください。",
+            'pixiv.novel.series-merge-failed': "各話はダウンロード済みです。シリーズの合本を作成できませんでした。",
+            'pixiv.novel.series-merged': "シリーズの合本を作成しました。",
+            'download.rebuild.target-exists': "出力先のファイルを置き換えられません。既存のファイルを確認してから再試行してください。",
+            'download.selection.layout-changed': "取得元、ページ数、保存先、または出力設定が変わりました。pages を省略して作品全体を再取得してください。",
+            'download.selection.library-registered': "この作品は登録済みです。保存済みのページを読み込むか、作品全体を指定して再取得してください。",
+            'download.rebuild.output-in-use': "作成、置換または削除するパスを別の作品が参照しているか、別の処理が使用中です。ダウンロードを停止し、既存のファイルを保持しました。",
+            'packet.reason.batch.work-failed': "一部の作品のダウンロードに失敗しました。失敗した作品を再試行できます。",
+            'packet.reason.batch.work.capacity-exceeded': "作品数が 1 つの Packet の上限を超えています。取得範囲を狭めてから追加し直してください。",
+            'packet.reason.batch.discovery-incomplete': "まだ処理されていない作品があります。再開するとダウンロードを続けます。",
+            'packet.reason.batch.credentials-required': "アプリの再起動により、メモリ上にだけ保存されていた取得用の認証情報が無効になりました。選択した認証情報で再設定してください。",
+            'packet.reason.batch.account-changed': "選択した認証情報は、この取得元に紐付けられたアカウントと一致しません。",
+            'packet.reason.batch.execution-failed': "Packet の実行中にエラーが発生しました。サーバーログを確認してください。",
+            'packet.reason.batch.dispatch-failed': "Packet を開始できませんでした。サーバーログを確認してください。",
+            'packet.reason.batch.operation-failed': "Packet の操作に失敗しました。サーバーログを確認してください。",
+            'packet.reason.schedule.error.source-publication-changed': "ダウンロード元が更新されたため、この Packet は続行できません。ページを再読み込みして作品を追加し直してください。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "ダウンロード元または実行プラグインが現在利用できません。",
+            'packet.reason.schedule.error.definition-invalid': "この Packet の取得元パラメーターが無効です。",
+            'packet.reason.auth.program.forbidden': "このプログラム用キーには、この Packet を実行する権限がありません。",
+            'pixiv.illust.fetch-failed': "作品情報を取得できませんでした。もう一度お試しください。",
+            'pixiv.illust.access-unavailable': "現在の認証情報ではこの作品にアクセスできません。",
+            'pixiv.illust.gone': "作品が存在しないか、閲覧が制限されています。",
+            'pixiv.illust.http': "作品の取得時に Pixiv が HTTP {status} を返しました。",
+            'pixiv.illust.download-failed': "作品のダウンロードが完了しませんでした。もう一度お試しください。",
+            'pixiv.illust.images-empty': "Pixiv から受け取った画像一覧が不完全です。",
+            'pixiv.illust.ugoira-empty': "Pixiv からうごイラのダウンロード先を取得できませんでした。",
+            'pixiv.illust.page-selection-invalid': "この作品では選択したページを取得できません。",
+            'pixiv.illust.id-invalid': "作品 ID が無効です。",
+            'pixiv.illust.payload-invalid': "作品のタスクデータが無効です。作品を追加し直してください。",
+            'pixiv.novel.fetch-retryable': "小説を取得できませんでした。もう一度お試しください。",
+            'pixiv.novel.download-incomplete': "小説のダウンロードが完了していません。",
+            'pixiv.novel.download-retryable': "小説をダウンロードできませんでした。もう一度お試しください。",
+            'pixiv.novel.not-found': "小説が存在しないか、閲覧が制限されています。",
+            'pixiv.novel.response-invalid': "Pixiv から受け取った小説データが無効です。",
+            'pixiv.novel.execution-lane-failed': "小説のダウンロードを実行できませんでした。もう一度お試しください。",
+            'pixiv.credential.invalid': "Pixiv の認証情報を更新して、もう一度お試しください。",
+            'packet.cleared': "候補を {count} 件削除しました。",
+            'packet.none-to-clear': "削除できる候補はありません。送信済みのパケットは詳細画面で管理できます。",
+            'packet.clear-processed': "削除リクエストを処理しました。候補一覧を確認してください。",
+            'packet.workbench': "バックエンドのキューを開く",
+            'packet.source-unavailable': "ダウンロード元を利用できません",
+            'packet.previous': "前の作品",
+            'packet.next': "次の作品",
+            'packet.select': "パケットを選択",
+            'packet.previous-packets': "前のパケット",
+            'packet.next-packets': "次のパケット",
+            'packet.clear': "未送信の候補をクリアしますか？",
+            'packet.auto-idle': "待機中は追加した作品を自動送信",
+            'packet.auto-busy': "ダウンロード中は追加した作品を自動的に送信",
+            'packet.state.candidate': "候補パケット",
+            'packet.state.queued': "待機中",
+            'packet.state.running': "実行中",
+            'packet.state.pausing': "一時停止中",
+            'packet.state.paused': "一時停止",
+            'packet.state.cancelling': "キャンセル中",
+            'packet.state.cancelled': "キャンセル済み",
+            'packet.state.failed': "失敗",
+            'packet.state.completed': "完了",
+            'packet.state.suspended': "対応待ち",
+            'packet.state.retry_later': "再試行待ち",
             'download.options.title': 'その他のダウンロード設定',
             'download.options.content': '年齢制限', 'download.options.all': '指定なし',
             'download.options.safe': '全年齢のみ', 'download.options.r18plus': 'R-18 + R-18G',
@@ -1467,6 +1643,70 @@
             'download.options.translate.STOPPED': '翻訳状態の確認を停止しました。バックエンドで確認してください'
         },
         'ko-KR': {
+            'packet.reason.retry-later': "소스를 일시적으로 사용할 수 없습니다.",
+            'packet.reason.unknown': "계속하려면 이 Packet에 조치가 필요합니다.",
+            'packet.resume': "선택한 패킷 계속",
+            'packet.retry-finalization': "다운로드 후 작업 다시 시도",
+            'packet.reason.schedule.work.finalizer-failed': "일부 다운로드 후 작업에 실패했습니다. 선택한 패킷을 계속하여 다시 시도하세요.",
+            'pixiv.novel.series-merge-failed': "각 장을 다운로드했습니다. 시리즈 합본을 만들지 못했습니다.",
+            'pixiv.novel.series-merged': "시리즈 합본을 만들었습니다.",
+            'download.rebuild.target-exists': "출력 파일을 교체할 수 없습니다. 기존 파일을 확인한 뒤 다시 시도하세요.",
+            'download.selection.layout-changed': "원본, 페이지 수, 저장 폴더 또는 출력 설정이 변경되었습니다. pages를 생략하고 작품 전체를 다시 다운로드하세요.",
+            'download.selection.library-registered': "이미 등록한 작품입니다. 저장된 페이지를 읽거나 작품 전체를 요청해 출력을 교체하세요.",
+            'download.rebuild.output-in-use': "만들거나 교체하거나 삭제할 경로를 다른 작품이 참조하거나 다른 작업이 사용 중입니다. 다운로드를 중단하고 기존 파일을 보존했습니다.",
+            'packet.reason.batch.work-failed': "일부 작품의 다운로드에 실패했습니다. 실패한 작품을 다시 시도할 수 있습니다.",
+            'packet.reason.batch.work.capacity-exceeded': "작품 수가 Packet 하나의 상한을 초과했습니다. 소스 범위를 좁힌 후 다시 추가하세요.",
+            'packet.reason.batch.discovery-incomplete': "아직 처리되지 않은 작품이 있습니다. 계속하면 다운로드를 이어 갑니다.",
+            'packet.reason.batch.credentials-required': "앱이 다시 시작되어 메모리에만 저장된 수집 인증 정보가 더 이상 유효하지 않습니다. 선택한 인증 정보로 다시 연결하세요.",
+            'packet.reason.batch.account-changed': "선택한 인증 정보가 이 소스에 연결된 계정과 일치하지 않습니다.",
+            'packet.reason.batch.execution-failed': "Packet 실행 중 오류가 발생했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.batch.dispatch-failed': "Packet을 시작하지 못했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.batch.operation-failed': "Packet 작업에 실패했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.schedule.error.source-publication-changed': "다운로드 소스가 업데이트되어 이 Packet을 계속할 수 없습니다. 페이지를 새로 고친 후 작품을 다시 추가하세요.",
+            'packet.reason.schedule.error.execution-capability-unavailable': "다운로드 소스 또는 실행 플러그인을 현재 사용할 수 없습니다.",
+            'packet.reason.schedule.error.definition-invalid': "이 Packet의 소스 매개변수가 올바르지 않습니다.",
+            'packet.reason.auth.program.forbidden': "이 프로그램 키에는 이 Packet을 실행할 권한이 없습니다.",
+            'pixiv.illust.fetch-failed': "작품 정보를 가져오지 못했습니다. 다시 시도하세요.",
+            'pixiv.illust.access-unavailable': "현재 인증 정보로 이 작품에 접근할 수 없습니다.",
+            'pixiv.illust.gone': "작품이 없거나 열람 권한이 없습니다.",
+            'pixiv.illust.http': "작품을 가져오는 중 Pixiv가 HTTP {status}을(를) 반환했습니다.",
+            'pixiv.illust.download-failed': "작품 다운로드가 완료되지 않았습니다. 다시 시도하세요.",
+            'pixiv.illust.images-empty': "Pixiv가 반환한 이미지 목록이 불완전합니다.",
+            'pixiv.illust.ugoira-empty': "Pixiv가 우고이라 다운로드 주소를 반환하지 않았습니다.",
+            'pixiv.illust.page-selection-invalid': "이 작품에서 선택한 페이지를 가져올 수 없습니다.",
+            'pixiv.illust.id-invalid': "작품 ID가 올바르지 않습니다.",
+            'pixiv.illust.payload-invalid': "작품 작업 데이터가 올바르지 않습니다. 작품을 다시 추가하세요.",
+            'pixiv.novel.fetch-retryable': "소설을 가져오지 못했습니다. 다시 시도하세요.",
+            'pixiv.novel.download-incomplete': "소설 다운로드가 완료되지 않았습니다.",
+            'pixiv.novel.download-retryable': "소설을 다운로드하지 못했습니다. 다시 시도하세요.",
+            'pixiv.novel.not-found': "소설이 없거나 열람 권한이 없습니다.",
+            'pixiv.novel.response-invalid': "Pixiv가 반환한 소설 데이터가 올바르지 않습니다.",
+            'pixiv.novel.execution-lane-failed': "소설 다운로드 작업을 실행할 수 없습니다. 다시 시도하세요.",
+            'pixiv.credential.invalid': "Pixiv 인증 정보를 갱신한 뒤 다시 시도하세요.",
+            'packet.cleared': "후보 패킷 {count}개를 비웠습니다.",
+            'packet.none-to-clear': "비울 후보 패킷이 없습니다. 제출한 패킷은 상세 화면에서 관리할 수 있습니다.",
+            'packet.clear-processed': "비우기 요청을 처리했습니다. 후보 목록을 확인하세요.",
+            'packet.workbench': "백엔드 대기열 열기",
+            'packet.source-unavailable': "다운로드 소스를 사용할 수 없습니다",
+            'packet.previous': "이전 작품",
+            'packet.next': "다음 작품",
+            'packet.select': "패킷 선택",
+            'packet.previous-packets': "이전 패킷",
+            'packet.next-packets': "다음 패킷",
+            'packet.clear': "아직 제출하지 않은 후보를 비울까요?",
+            'packet.auto-idle': "대기 중에 추가한 작품 자동 제출",
+            'packet.auto-busy': "다운로드 중에 추가한 작품 자동 제출",
+            'packet.state.candidate': "후보 패킷",
+            'packet.state.queued': "대기 중",
+            'packet.state.running': "실행 중",
+            'packet.state.pausing': "일시 정지 처리 중",
+            'packet.state.paused': "일시 정지됨",
+            'packet.state.cancelling': "취소 중",
+            'packet.state.cancelled': "취소됨",
+            'packet.state.failed': "실패",
+            'packet.state.completed': "완료",
+            'packet.state.suspended': "조치 필요",
+            'packet.state.retry_later': "재시도 대기",
             'download.options.title': '추가 다운로드 설정',
             'download.options.content': '연령 등급', 'download.options.all': '제한 없음',
             'download.options.safe': '전체 연령만', 'download.options.r18plus': 'R-18 + R-18G',
@@ -1512,7 +1752,7 @@
         const STORAGE_KEY = USERSCRIPT_DOWNLOAD_OPTIONS_KEY;
         let collection = null;
         const text = (key, args) => PixivUserscriptI18n.t('download.options.' + key, null, args);
-        const scope = () => serverBase + '\n' + (userUUID || '');
+        const scope = () => serverBase;
         const choice = (value, values, fallback) => values.includes(value) ? value : fallback;
         const number = value => value === '' || value == null || !Number.isSafeInteger(Number(value))
             || Number(value) < 0 ? null : Number(value);
@@ -1571,7 +1811,6 @@
         function request(path, base = serverBase) {
             return new Promise((resolve, reject) => {
                 const headers = {Accept: 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 GM_xmlhttpRequest({
                     method: 'GET', url: base + path, headers, timeout: 10000,
                     onload: response => {
@@ -1815,395 +2054,533 @@
         if (notice) notice.textContent = message;
     }
     // <<< SHARED:download-options-ui.js
-    // >>> SHARED:novel-translate-monitor.js
-    // 翻译由服务端执行，状态观察独立于下载 worker；只保留原始状态，不展示上游错误正文。
-    const UserscriptNovelTranslation = (() => {
-        const pending = new Map();
-        let timer = null;
-        let stopped = false;
-        let polling = false;
-        const phases = ['QUEUED', 'WAITING_SERIES', 'RESOLVING', 'TRANSLATING', 'MERGING',
-            'DONE', 'SAME_LANGUAGE', 'FAILED', 'UNAVAILABLE', 'STOPPED'];
-        function label(item) {
-            if (!item.translatePhase) return '';
-            let phase = phases.includes(item.translatePhase) ? item.translatePhase : 'UNAVAILABLE';
-            if (!pending.has(item) && ['QUEUED', 'WAITING_SERIES', 'RESOLVING', 'TRANSLATING', 'MERGING'].includes(phase)) phase = 'STOPPED';
-            return UserscriptDownloadOptions.text('translate.' + phase, {
-                seconds: item.translateElapsed || 0, pending: item.translateSeriesPending || 0
-            });
+    // >>> SHARED:userscript-packets.js
+    const packetUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+    // A browser session observes one page of backend work. Closing it only releases reads.
+    class UserscriptPacketQueue {
+        constructor(ui) {
+            this.ui = ui;
+            this.queue = [];
+            this.finishedTranslations = new Map();
+            this._queueController = new AbortController();
+            this.packetId = null;
+            this.packetBase = serverBase;
+            this.packetOffset = 0;
+            this.pageOffset = 0;
+            this.isRunning = false;
+            this.isPaused = true;
+            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
+            this.timer = null;
+            this.revision = 0;
+            this.suspended = false;
+            window.addEventListener('pagehide', () => { this.suspended = true; this.resetObservation(); });
+            window.addEventListener('pageshow', event => { if (event.persisted) { this.suspended = false; this.refresh(); } });
         }
-        function finish(item, watch, phase) {
-            pending.delete(item);
-            if (!stopped && watch.base === serverBase && watch.uuid === userUUID && watch.current()) { item.translatePhase = phase; watch.update(); }
+        resetObservation() {
+            clearTimeout(this.timer);
+            this.timer = null;
+            this.revision++;
+            this.finishedTranslations.clear();
+            this.thumbnailMembership = null;
+            this._queueController.abort();
+            this._queueController = new AbortController();
         }
-        async function poll(item, watch) {
-            if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped) { pending.delete(item); return; }
-            if (Date.now() - watch.started > 30 * 60 * 1000) { finish(item, watch, 'STOPPED'); return; }
-            try {
-                const path = watch.waitDownload ? '/api/novel/status/' : '/api/novel/translate-status/';
-                const result = await UserscriptDownloadOptions.request(path + encodeURIComponent(watch.id), watch.base);
-                if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped || pending.get(item) !== watch) return;
-                if ([401, 403, 404].includes(result.status)) { finish(item, watch, 'UNAVAILABLE'); return; }
-                const status = result.data;
-                if (result.status !== 200 || !status) {
-                    if (++watch.missing >= 10) finish(item, watch, 'UNAVAILABLE');
-                    return;
-                }
-                if (watch.waitDownload) {
-                    if (status.failed) { finish(item, watch, 'UNAVAILABLE'); return; }
-                    if (status.completed) watch.waitDownload = false;
-                    return;
-                }
-                if (!phases.includes(status.phase)) {
-                    if (++watch.missing >= 10) finish(item, watch, 'UNAVAILABLE');
-                    return;
-                }
-                watch.missing = 0;
-                item.translatePhase = status.failed ? 'FAILED' : status.done && status.phase !== 'SAME_LANGUAGE' ? 'DONE' : status.phase;
-                item.translateElapsed = Math.max(0, Number(status.elapsedSeconds) || 0);
-                item.translateSeriesPending = Math.max(0, Number(status.seriesPending) || 0);
-                watch.update();
-                if (status.done || status.failed || ['DONE', 'FAILED', 'SAME_LANGUAGE'].includes(status.phase)) pending.delete(item);
-            } catch (_) {
-                if (pending.get(item) === watch && ++watch.missing >= 10) finish(item, watch, 'UNAVAILABLE');
+        targetChanged() {
+            this.resetObservation();
+            this.packetBase = serverBase;
+            this.packetId = null;
+            this.packetOffset = this.pageOffset = 0;
+            this.fingerprint = this.currentDigest = this.summary = null;
+            this.queue = [];
+            this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
+            this.isPaused = true;
+            this.isRunning = false;
+            if (this.ui.elements?.startBtn) {
+                this.ui.renderQueue([]);
+                this.ui.setCurrent(null);
+                this.ui.updateStats(this.stats);
+                this.ui.updateButtonsState(false, true);
+                this.pageControls?.remove();
             }
+            return this.refresh();
         }
-        async function tick() {
-            timer = null;
-            if (stopped) return;
-            polling = true;
-            const batch = [...pending.entries()].slice(0, 4);
-            // 轮转观察，避免较早的长篇翻译独占状态请求。
-            for (const [item, watch] of batch) { pending.delete(item); pending.set(item, watch); }
-            await Promise.all(batch.map(([item, watch]) => poll(item, watch)));
-            polling = false;
-            if (pending.size && !stopped) timer = setTimeout(tick, 1500);
-        }
-        function watch(item, id, current, update, waitDownload = false) {
-            if (stopped) return;
-            const entry = {id, current, update, waitDownload, base: serverBase, uuid: userUUID, started: Date.now(), missing: 0};
-            // ponytail: 每脚本最多观察 128 项；更大批次的完整观察交给后端工作台。
-            if (pending.size >= 128 && !pending.has(item)) { finish(item, entry, 'STOPPED'); return; }
-            item.translatePhase = 'QUEUED';
-            pending.set(item, entry);
-            update();
-            if (timer === null && !polling && !stopped) timer = setTimeout(tick, 1500);
-        }
-        window.addEventListener('pagehide', () => {
-            for (const [item, entry] of pending) finish(item, entry, 'STOPPED');
-            stopped = true;
-            clearTimeout(timer);
-            timer = null;
-            pending.clear();
-        });
-        window.addEventListener('pageshow', () => { stopped = false; });
-        return {watch, label};
-    })();
-    // <<< SHARED:novel-translate-monitor.js
-    // >>> SHARED:download-queue-runner.js
-    // 领取前读取当前并发；降低并发不取消已开始的任务，冷却时间跟随当前设置。
-    async function runUserscriptDownloadQueue(manager, getConcurrent, signal) {
-        const active = new Set();
-        try {
-            while (!signal?.aborted && manager.isRunning && !manager.stopRequested) {
-                const configured = Number(getConcurrent());
-                const limit = Number.isFinite(configured) ? Math.max(1, Math.floor(configured)) : 1;
-                if (!manager.isPaused && active.size < limit) {
-                    const next = manager._getNextPending();
-                    if (next) {
-                        const work = Promise.resolve().then(() => manager._processSingle(next, signal))
-                            .catch(error => console.error(error))
-                            .then(async () => {
-                                const completedAt = Date.now();
-                                while (!signal?.aborted && manager.isRunning && !manager.stopRequested
-                                    && Date.now() - completedAt < manager.getIntervalMs()) await manager._sleep(100);
-                            }).finally(() => active.delete(work));
-                        active.add(work);
-                        continue;
-                    }
-                }
-                if (!manager.isPaused && !active.size && !manager.queue.some(item => item.status === 'pending')) break;
-                await manager._sleep(100);
-            }
-        } finally {
-            await Promise.allSettled(active);
-        }
-    }
-
-    // 清空时结算并撤销本队列请求；已发送的后端写入仍由清空接口处理。
-    function requestUserscriptQueue(options, signal) {
-        signal?.throwIfAborted();
-        let handle, settled = false;
-        const finish = callback => value => {
-            if (settled) return;
-            settled = true;
-            signal?.removeEventListener('abort', cancel);
-            callback?.(value);
-        };
-        const cancel = () => {
-            finish(options.onerror)(signal.reason);
-            try { handle?.abort(); } catch { /* 本地等待已结算，旧回调不再交付。 */ }
-        };
-        signal?.addEventListener('abort', cancel, {once: true});
-        try {
-            handle = GM_xmlhttpRequest({...options,
-                onload: finish(options.onload), onerror: finish(options.onerror),
-                ontimeout: finish(options.ontimeout || options.onerror),
-                onabort: finish(options.onabort || options.onerror)
-            });
-            if (signal?.aborted) handle?.abort();
-            return handle;
-        } catch (error) {
-            signal?.removeEventListener('abort', cancel);
-            throw error;
-        }
-    }
-
-    // 终态等待与队列共同撤销；状态补查每项只保留一个在途请求。
-    function waitForUserscriptDownload(manager, artworkId, timeoutMs, signal) {
-        return new Promise((resolve, reject) => {
-            if (signal.aborted) { resolve(null); return; }
-            let resolved = false;
-            const requestedBase = serverBase;
-            let polling = false;
-            let timer = null;
-            let pollTimer = null;
-
-            const finish = (data, error) => {
-                if (resolved) return;
-                resolved = true;
-                clearTimeout(timer);
-                clearInterval(pollTimer);
-                signal.removeEventListener('abort', cancel);
-                manager.sse.close(String(artworkId));
-                if (error) reject(error);
-                else resolve(data);
-            };
-
-            const targetChanged = () => {
-                if (requestedBase === serverBase) return false;
-                finish(null, new Error(UserscriptDownloadOptions.text('unavailable')));
-                return true;
-            };
-            const cancel = () => finish(null);
-            signal.addEventListener('abort', cancel, {once: true});
-            timer = setTimeout(() => finish(null), timeoutMs);
-
-            // 每5秒轮询一次，防止 SSE 事件丢失导致任务卡死
-            pollTimer = setInterval(async () => {
-                if (resolved) {
-                    clearInterval(pollTimer);
-                    return;
-                }
-                if (targetChanged() || polling) return;
-                polling = true;
-                try {
-                    const status = await Api.getDownloadStatus(String(artworkId), signal);
-                    if (!targetChanged() && status && (status.completed || status.failed)) finish(status);
-                } catch (error) {
-                    if (error?.code === 'AUTH_REQUIRED') finish(null, error);
-                } finally {
-                    polling = false;
-                }
-            }, 5000);
-
-            const handler = (data) => {
-                if (resolved || !data || targetChanged()) return;
-                // 切换服务器后新领取的作品由补查观察，不消费旧批次连接的同名事件。
-                if (manager.sse.url && manager.sse.url !== CONFIG.SSE_BASE) return;
-                if (data.completed || data.failed || data.cancelled) {
-                    finish(data);
-                } else {
-                    const q = manager.queue.find(x => x.id === String(artworkId));
-                    if (q) {
-                        if (data.downloadedCount !== undefined) q.downloadedCount = data.downloadedCount;
-                        if (data.ugoiraProgress) q.ugoiraProgress = mergeUgoiraProgress(q.ugoiraProgress, data.ugoiraProgress);
-                        if (data.imageProgress) q.imageProgress = data.imageProgress;
-                        manager.saveToStorage();
-                        manager.ui.renderQueue(manager.queue);
-                        manager.ui.setCurrent(q);
-                    }
-                    clearTimeout(timer);
-                    timer = setTimeout(() => finish(null), timeoutMs);
-                }
-            };
-            manager.sse.addListener(String(artworkId), handler);
-        });
-    }
-    // <<< SHARED:download-queue-runner.js
-    // >>> SHARED:illust-exact-cancel.js
-    /* Captures one illust descriptor publication for the lifetime of this page.
-     * A stale page must fail closed instead of rebinding cancellation to a replacement.
-     */
-    function createIllustExactCancelClient(options) {
-        const QUEUE_TYPE = 'illust';
-        const MAX_WORK_KEY_LENGTH = 4096;
-        const MAX_OWNER_ID_LENGTH = 512;
-        const REQUEST_TIMEOUT_MS = 5000;
-        const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-        const settings = options || {};
-        const request = settings.request;
-        if (typeof request !== 'function') {
-            throw new TypeError('userscript request function is required');
-        }
-
-        const capturedServerBase = normalizeServerBase(settings.initialServerBase);
-        const currentServerBase = typeof settings.currentServerBase === 'function'
-            ? settings.currentServerBase
-            : () => settings.initialServerBase;
-        const currentOwnerUuid = typeof settings.currentOwnerUuid === 'function'
-            ? settings.currentOwnerUuid
-            : () => null;
-        const onFailure = typeof settings.onFailure === 'function'
-            ? settings.onFailure
-            : () => {};
-        const publicationPromise = capturePublication();
-
-        function normalizeServerBase(value) {
-            return String(value == null ? '' : value).trim().replace(/\/+$/, '');
-        }
-
-        function text(value) {
-            return value == null ? '' : String(value).trim();
-        }
-
-        function error(code, status) {
-            const failure = new Error(code);
-            failure.code = code;
-            if (Number.isFinite(status)) failure.status = status;
-            return failure;
-        }
-
-        function send(init) {
+        async request(base, path, method = 'GET', data, extra = {}, signal = this._queueController.signal) {
+            if (base !== serverBase || signal.aborted) throw new DOMException('Target changed', 'AbortError');
             return new Promise((resolve, reject) => {
-                let settled = false;
-                const complete = callback => value => {
-                    if (settled) return;
-                    settled = true;
-                    callback(value);
+                const stale = () => signal.aborted || base !== serverBase;
+                const target = new URL(base.replace(/\/$/, '') + path);
+                const headers = {Accept: 'application/json', ...extra};
+                if (method !== 'GET') headers.Origin = target.origin;
+                if (data !== undefined) headers['Content-Type'] = 'application/json';
+                const aborted = () => new DOMException('Target changed', 'AbortError');
+                const abort = () => { reject(aborted()); operation?.abort?.(); };
+                const failed = () => {
+                    signal.removeEventListener('abort', abort);
+                    reject(stale() ? aborted() : new Error(UserscriptDownloadOptions.text('unavailable')));
                 };
-                const onload = complete(resolve);
-                const onerror = complete(() => reject(error('QUEUE_CANCEL_NETWORK_ERROR')));
-                const ontimeout = complete(() => reject(error('QUEUE_CANCEL_TIMEOUT')));
-                try {
-                    request(Object.assign({}, init, {onload, onerror, ontimeout}));
-                } catch (requestError) {
-                    if (!settled) {
-                        settled = true;
-                        reject(requestError);
-                    }
-                }
+                let operation;
+                operation = GM_xmlhttpRequest({method, url: target.href, headers, data: JSON.stringify(data), timeout: 15000,
+                    onload: response => {
+                        signal.removeEventListener('abort', abort);
+                        if (stale()) return reject(new DOMException('Target changed', 'AbortError'));
+                        try {
+                            if (response.status < 200 || response.status >= 300) {
+                                let reason;
+                                try {
+                                    const body = JSON.parse(response.responseText);
+                                    reason = [body?.error || body?.message || body?.code, body?.field, body?.reason]
+                                        .filter(value => typeof value === 'string' && value).join(' · ');
+                                }
+                                catch (_) { /* The backend may return an empty error response. */ }
+                                const error = new Error(reason || 'HTTP ' + response.status);
+                                error.status = response.status;
+                                throw error;
+                            }
+                            if (response.status === 204) return resolve(null);
+                            const body = JSON.parse(response.responseText);
+                            if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(UserscriptDownloadOptions.text('unavailable'));
+                            resolve(body);
+                        } catch (error) { reject(error); }
+                    },
+                    onerror: failed, ontimeout: failed, onabort: failed
+                });
+                if (signal.aborted) abort();
+                else signal.addEventListener('abort', abort, {once: true});
             });
         }
-
-        function parsePayload(response) {
-            try {
-                return JSON.parse(response && typeof response.responseText === 'string'
-                    ? response.responseText
-                    : '');
-            } catch (parseError) {
-                return null;
+        error(failure) {
+            if (failure.name === 'AbortError') return;
+            if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
+            this.ui.setStatus(failure.message, 'error');
+        }
+        async submit(sourceType, kind, source, startImmediately = false) {
+            const base = serverBase;
+            if (this.packetBase !== base) this.targetChanged();
+            const signal = this._queueController.signal;
+            const cfg = {...(this.globalSettings || this)};
+            const imageDelayMs = this.getImageDelayMs();
+            const filter = UserscriptDownloadOptions.read(cfg.r18Only);
+            const optionsKind = kind === 'novel' || source.works?.some(w => w.kind === 'novel') ? 'novel' : 'illust';
+            let options;
+            try { options = await UserscriptDownloadOptions.other(optionsKind); }
+            catch (error) {
+                if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
+                throw error;
             }
+            const [catalog, library] = await Promise.all([
+                this.request(base, '/api/schedule/sources', 'GET', undefined, {}, signal),
+                this.request(base, '/api/acquisition/credentials', 'GET', undefined, {}, signal)
+            ]);
+            const descriptor = catalog.sources.find(s => s.sourceType === sourceType);
+            if (!descriptor?.activationToken) throw new Error(t('packet.source-unavailable'));
+            const tags = value => value.split(/[,，\n]/).map(term => term.trim()).filter(Boolean);
+            const filters = {content: filter.content, aiFilter: filter.ai, typeFilter: filter.type,
+                tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
+                pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
+                wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
+            const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
+                redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
+                novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
+                novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
+                fileNameTemplate: options.fileNameTemplate || undefined, collectionId: options.collectionId || undefined,
+                novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
+                novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
+                novelTranslateMergeFormat: options.autoTranslateMergeFormat};
+            const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
+                whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
+            query.set('submissionId', crypto.randomUUID());
+            const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
+                sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
+                library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
+            if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added))
+                throw new Error(UserscriptDownloadOptions.text('unavailable'));
+            this.packetId = receipt.packet.id;
+            this.packetOffset = null;
+            this.pageOffset = 0;
+            await this.refresh();
+            if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
+            return receipt;
         }
-
-        function successfulStatus(response) {
-            const status = Number(response && response.status);
-            return Number.isInteger(status) && status >= 200 && status < 300;
+        async addItemsToQueue(ids, kind = 'illust') {
+            return this.explicit(ids.map(id => ({kind, id: String(id).replace(/^n/, '')})));
         }
-
-        function selectPublication(payload) {
-            const downloadTypes = payload && Array.isArray(payload.downloadTypes)
-                ? payload.downloadTypes
-                : [];
-            const descriptor = downloadTypes.find(candidate =>
-                candidate && text(candidate.type) === QUEUE_TYPE && candidate.cancelSupported === true);
-            const owner = descriptor && descriptor.owner;
-            const pluginId = text(owner && owner.pluginId);
-            const packageId = text(owner && owner.packageId);
-            const generation = Number(owner && owner.generation);
-            const publicationId = Number(owner && owner.publicationId);
-            if (!pluginId || pluginId.length > MAX_OWNER_ID_LENGTH
-                || !packageId || packageId.length > MAX_OWNER_ID_LENGTH
-                || !Number.isSafeInteger(generation) || generation < 0
-                || !Number.isSafeInteger(publicationId) || publicationId <= 0) {
-                return null;
-            }
-            return Object.freeze({pluginId, packageId, generation, publicationId});
-        }
-
-        function capturePublication() {
-            if (!capturedServerBase) return Promise.resolve(null);
-            return send({
-                method: 'GET',
-                url: capturedServerBase + '/api/download/extensions',
-                headers: {'Accept': 'application/json'},
-                timeout: REQUEST_TIMEOUT_MS
-            }).then(response => {
-                if (!successfulStatus(response)) return null;
-                return selectPublication(parsePayload(response));
-            }, () => null);
-        }
-
-        async function cancel(workKey) {
+        async explicit(works) {
+            if (!works.length) return 0;
             try {
-                const normalizedWorkKey = String(workKey == null ? '' : workKey);
-                if (!normalizedWorkKey.trim() || normalizedWorkKey.length > MAX_WORK_KEY_LENGTH) {
-                    throw error('QUEUE_CANCEL_REQUEST_INVALID');
+                return (await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works})).added;
+            } catch (error) { this.error(error); return 0; }
+        }
+        pageItems(page) {
+            if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
+            return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
+        }
+        project(item, packet) {
+            const {workType: kind, id} = item.key;
+            const status = item.status === 'downloaded' ? 'completed' : item.status.startsWith('skipped') ? 'skipped'
+                : item.status === 'held' ? 'paused'
+                    : ['running', 'pausing', 'cancelling'].includes(item.status) ? 'downloading' : item.status;
+            const url = /^\d+$/.test(id) && (kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + id
+                : kind === 'illust' ? 'https://www.pixiv.net/artworks/' + id : null);
+            const attrs = item.result?.attributes || {};
+            return {id: kind === 'novel' ? 'n' + id : kind === 'illust' ? id : kind + ':' + id, url, novelId: kind === 'novel' ? id : null,
+                translationJobId: kind === 'novel' && url && packetUuid.test(attrs.translationJobId) ? attrs.translationJobId : undefined,
+                totalImages: kind === 'illust' ? Number(attrs.totalImages) || 0 : 0,
+                downloadedCount: kind === 'illust' ? Number(attrs.downloadedCount) || 0 : 0,
+                bookmarkResult: url && attrs.bookmarkStatus ? {status: attrs.bookmarkStatus} : undefined,
+                collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
+                filterSkipped: item.status === 'skipped-filter',
+                removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
+                kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
+        }
+        async allWorks() {
+            const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
+            if (!id) return [];
+            const rows = [];
+            try {
+                for (let offset = 0; ; offset += 200) {
+                    const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
+                        'GET', undefined, {}, signal);
+                    if (id !== this.packetId) return null;
+                    rows.push(...this.pageItems(page).map(item => this.project(item)));
+                    if (offset + 200 >= page.total) return rows;
                 }
-                const publication = await publicationPromise;
-                if (!publication) {
-                    throw error('QUEUE_CANCEL_DESCRIPTOR_UNAVAILABLE');
-                }
-                if (normalizeServerBase(currentServerBase()) !== capturedServerBase) {
-                    throw error('QUEUE_CANCEL_DESCRIPTOR_STALE');
-                }
-
-                const headers = {
-                    Origin: new URL(capturedServerBase).origin,
-                    'Accept': 'application/json',
-                    'Content-Type': 'application/json'
-                };
-                const ownerUuid = text(currentOwnerUuid());
-                if (UUID_PATTERN.test(ownerUuid)) headers['X-User-UUID'] = ownerUuid;
-                const response = await send({
-                    method: 'POST',
-                    url: capturedServerBase + '/api/download/queue/' + QUEUE_TYPE + '/cancel',
-                    headers,
-                    data: JSON.stringify({
-                        workKey: normalizedWorkKey,
-                        owner: publication
-                    }),
-                    timeout: REQUEST_TIMEOUT_MS
-                });
-                const payload = parsePayload(response);
-                if (!successfulStatus(response) || !payload || payload.success !== true) {
-                    const responseCode = text(payload && payload.code);
-                    throw error(responseCode || 'QUEUE_CANCEL_FAILED', Number(response && response.status));
-                }
-                return true;
-            } catch (failure) {
+            } catch (error) { this.error(error); return null; }
+        }
+        async readProgress(rows, runIdentity, base, revision) {
+            if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
+            const active = rows.filter(row => row.status === 'downloading' && row.url);
+            // Poll the running works shown on this page or in the current-work panel.
+            for (const row of active) {
+                if (revision !== this.revision) return;
+                const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
                 try {
-                    onFailure(failure);
-                } catch (callbackError) {
-                    // A presentation failure must not turn a rejected cancellation into success.
+                    const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
+                    if (revision !== this.revision || !status?.success) continue;
+                    if (status.title) row.title = status.title;
+                    if (row.kind === 'novel') {
+                        row.stage = status.stage;
+                        row.embeddedDone = status.embeddedDone;
+                        row.embeddedTotal = status.embeddedTotal;
+                        row.coverDownloadedBytes = status.coverDownloadedBytes;
+                        row.coverTotalBytes = status.coverTotalBytes;
+                    } else {
+                        row.imageProgress = status.imageProgress;
+                        row.ugoiraProgress = status.ugoiraProgress;
+                        row.totalImages = status.totalImages;
+                        row.downloadedCount = status.downloadedCount;
+                    }
+                } catch (error) {
+                    if (revision !== this.revision) return;
+                    this.error(error);
+                    return;
                 }
-                return false;
             }
         }
-
-        return Object.freeze({cancel});
+        async readTranslations(rows, base, revision) {
+            const jobs = rows.filter(row => row.translationJobId);
+            const visible = new Set(jobs.map(row => row.translationJobId));
+            for (const id of this.finishedTranslations.keys()) if (!visible.has(id)) this.finishedTranslations.delete(id);
+            for (const row of jobs) {
+                if (revision !== this.revision) return;
+                const jobId = row.translationJobId;
+                if (this.finishedTranslations.has(jobId)) {
+                    row.translation = this.finishedTranslations.get(jobId);
+                    continue;
+                }
+                try {
+                    const status = await this.request(base, '/api/novel/translate-status/' + row.key.id + '?jobId=' + encodeURIComponent(jobId));
+                    if (revision !== this.revision) return;
+                    const phase = status?.failed ? 'FAILED' : status?.done && status.phase !== 'SAME_LANGUAGE' ? 'DONE' : status?.phase;
+                    const known = ['QUEUED', 'WAITING_SERIES', 'RESOLVING', 'TRANSLATING', 'MERGING', 'DONE', 'SAME_LANGUAGE', 'FAILED'];
+                    row.translation = {phase: known.includes(phase) ? phase : 'UNAVAILABLE',
+                        seconds: Math.max(0, Number(status?.elapsedSeconds) || 0), pending: Math.max(0, Number(status?.seriesPending) || 0)};
+                    if (!status || status.done || status.failed || ['DONE','SAME_LANGUAGE','FAILED'].includes(phase))
+                        this.finishedTranslations.set(jobId, row.translation);
+                } catch (error) {
+                    if (revision !== this.revision) return;
+                    row.translation = {phase: 'UNAVAILABLE'};
+                    this.error(error);
+                    return;
+                }
+            }
+        }
+        async refresh() {
+            if (this.suspended || !this.ui?.elements?.startBtn) return;
+            if (this.packetBase !== serverBase) return this.targetChanged();
+            const base = this.packetBase, revision = ++this.revision;
+            clearTimeout(this.timer);
+            try {
+                const offset = this.packetOffset || 0;
+                const queue = await this.request(base, '/api/download/batches?limit=20&offset=' + offset);
+                if (revision !== this.revision) return;
+                const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
+                this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
+                if (this.packetOffset !== offset) return this.refresh();
+                this.hasCandidates = !!queue.candidates?.length;
+                if (offset === 0 && this.hasCandidates) queue.packets = [...queue.candidates, ...queue.packets];
+                this.isRunning = !!queue.downloading;
+                this.isPaused = queue.paused;
+                this.serverSettings = queue.settings;
+                const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
+                const unit = this.globalSettings?.intervalUnit || intervalUnitBtn?.textContent || 's';
+                const amount = queue.settings.intervalMs / (unit === 's' ? 1000 : 1);
+                if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: queue.settings.concurrency});
+                if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
+                if (interval && document.activeElement !== interval) interval.value = amount;
+                const selected = this.packetId || queue.packets[0]?.id;
+                let rows = [], packet = null, offPageActive = null, total = 0;
+                if (selected) {
+                    const listed = queue.packets.find(packet => packet.id === selected);
+                    const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
+                        this.request(base, '/api/download/batches/' + selected + '/items?limit=50&offset=' + this.pageOffset)]);
+                    if (revision !== this.revision) return;
+                    this.packetId = selected;
+                    packet = header;
+                    total = page.total;
+                    if (this.pageOffset > 0 && this.pageOffset >= total) {
+                        this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
+                        return this.refresh();
+                    }
+                    rows = this.pageItems(page).map(item => this.project(item, packet));
+                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
+                }
+                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
+                if (revision !== this.revision) return;
+                await this.readTranslations(rows, base, revision);
+                if (revision !== this.revision) return;
+                const fingerprint = JSON.stringify([selected, rows]);
+                this.renderedPacketId = selected;
+                if (this.fingerprint !== fingerprint) { this.fingerprint = fingerprint; this.queue = rows; this.ui.renderQueue(rows); }
+                this.stats = {success: packet?.completed || 0, failed: packet?.failed || 0, skipped: packet?.skipped || 0,
+                    pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
+                    cancelled: packet?.cancelled || 0};
+                this.syncThumbnailMembership?.(packet, total, rows);
+                const current = rows.find(item => item.status === 'downloading') || offPageActive;
+                const currentDigest = JSON.stringify(current);
+                if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
+                const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
+                if (this.summary !== summary) {
+                    this.ui.updateStats(this.stats);
+                    this.ui.updateButtonsState(this.isRunning, this.isPaused);
+                    this.summary = summary;
+                }
+                this.pager(total, packet, queue);
+            } catch (error) {
+                if (revision !== this.revision) return;
+                if (error.status === 404 && this.packetId) {
+                    this.packetId = null;
+                    this.pageOffset = 0;
+                    return this.refresh();
+                }
+                this.error(error);
+            }
+            finally { if (revision === this.revision && !this.suspended) this.timer = setTimeout(() => this.refresh(), 5000); }
+        }
+        pager(total, packet, queue) {
+            const anchor = this.ui.elements.startBtn;
+            if (!this.pageControls?.isConnected) {
+                const controls = document.createElement('span');
+                const link = document.createElement('a');
+                link.textContent = t('packet.workbench');
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                controls.append(link);
+                const select = document.createElement('select');
+                select.setAttribute('aria-label', t('packet.select'));
+                select.addEventListener('change', () => {
+                    this.packetId = select.value;
+                    this.pageOffset = 0;
+                    this.refresh();
+                });
+                controls.append(select);
+                for (const [scope, direction, label] of [['packet',-1,'«'],['packet',1,'»'],['work',-1,'‹'],['work',1,'›']]) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = label;
+                    const key = direction < 0 ? 'packet.previous' : 'packet.next';
+                    button.setAttribute('aria-label', t(scope === 'packet' ? key + '-packets' : key));
+                    button.addEventListener('click', () => {
+                        if (scope === 'packet') { this.packetOffset += direction * 20; this.packetId = null; this.pageOffset = 0; }
+                        else this.pageOffset += direction * 50;
+                        this.refresh();
+                    });
+                    controls.append(button);
+                }
+                const outcome = document.createElement('span');
+                outcome.setAttribute('role', 'status');
+                controls.append(outcome);
+                const resumePacket = document.createElement('button');
+                resumePacket.type = 'button';
+                resumePacket.onclick = async () => {
+                    if (resumePacket.hidden || resumePacket.disabled || this.packetId !== this.renderedPacketId) return;
+                    const signal = this._queueController.signal;
+                    const startQueue = resumePacket.dataset.finalization === 'true';
+                    resumePacket.disabled = true;
+                    try {
+                        if (await this.command('resume') && startQueue && !signal.aborted && this.packetBase === serverBase && this.isPaused) {
+                            await this.resume();
+                        }
+                    } finally {
+                        resumePacket.disabled = false;
+                    }
+                };
+                controls.append(resumePacket);
+                for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
+                    const label = document.createElement('label');
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.checked = GM_getValue(pref, false);
+                    box.addEventListener('change', () => GM_setValue(pref, box.checked));
+                    const caption = document.createElement('span');
+                    caption.textContent = t(key);
+                    label.append(box, caption);
+                    controls.append(label);
+                }
+                anchor.after(controls);
+                this.pageControls = controls;
+            }
+            const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
+            const packets = queue.packets.slice();
+            if (packet && !packets.some(entry => entry.id === packet.id)) packets.push(packet);
+            const existing = new Map(Array.from(select.options, option => [option.value, option]));
+            packets.forEach((entry, index) => {
+                const option = existing.get(entry.id) || document.createElement('option');
+                existing.delete(entry.id);
+                option.value = entry.id;
+                const state = t('packet.state.' + entry.state.toLowerCase(), entry.state);
+                const label = entry.name + ' · ' + state;
+                if (option.textContent !== label) option.textContent = label;
+                if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null);
+            });
+            existing.forEach(option => option.remove());
+            select.value = this.packetId || '';
+            older.disabled = this.packetOffset === 0;
+            newer.disabled = this.packetOffset + 20 >= queue.total;
+            const reason = packet?.code && t('packet.reason.' + packet.code,
+                t(packet.code, t('packet.reason.unknown')));
+            const detail = [reason, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
+            if (outcome.textContent !== detail) outcome.textContent = detail;
+            const finalization = packet?.state === 'FAILED' && packet.code === 'schedule.work.finalizer-failed'
+                && !(packet.failed || packet.pending || packet.paused);
+            resumePacket.hidden = !finalization && !(packet?.state === 'FAILED' && packet.canResume === true);
+            resumePacket.dataset.finalization = String(finalization);
+            resumePacket.textContent = t(finalization ? 'packet.retry-finalization' : 'packet.resume');
+            const label = t('packet.workbench');
+            if (link.textContent !== label) link.textContent = label;
+            link.href = serverBase + '/pixiv-batch-alt.html';
+            previous.disabled = this.pageOffset === 0;
+            next.disabled = this.pageOffset + 50 >= total;
+        }
+        async command(action, item) {
+            const base = this.packetBase;
+            try {
+                const route = '/api/download/batches/';
+                const packetId = this.packetId;
+                if (!action.startsWith('queue/') && !packetId) return false;
+                const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
+                const signal = this._queueController.signal;
+                let body = item?.key;
+                if (action === 'queue/submit') {
+                    const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
+                    body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
+                }
+                const clearing = action === 'queue/clear-candidates';
+                const result = await this.request(base, route + path, 'POST', body, clearing ? {Prefer: 'return=representation'} : {}, signal);
+                if (clearing) {
+                    const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
+                    this.ui.setStatus(t(key, null, {count: result?.cleared}));
+                } else if (action === 'delete' && item && result === null && !signal.aborted && this.packetId === packetId) {
+                    this.packetId = null;
+                    this.pageOffset = 0;
+                }
+                await this.refresh();
+                return true;
+            } catch (error) { this.error(error); return false; }
+        }
+        start() { return this.command('queue/submit'); }
+        pause() { return this.command('queue/pause'); }
+        resume() { return this.command('queue/start'); }
+        retry() { return this.command('queue/retry'); }
+        async stopAndClear() {
+            this.resetObservation();
+            return this.command('queue/clear-candidates');
+        }
+        removeFromQueue(id) {
+            const item = this.queue.find(row => row.id === id);
+            return item?.removable && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
+        }
+        async savePacing(concurrency, intervalMs) {
+            const base = this.packetBase, signal = this._queueController.signal;
+            const update = async () => {
+                try {
+                    await this.request(base, '/api/download/batches/queue/settings', 'PUT', {concurrency, intervalMs}, {}, signal);
+                    await this.refresh();
+                } catch (error) { this.error(error); }
+            };
+            this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
+            return this.pacingWrite;
+        }
     }
-    // <<< SHARED:illust-exact-cancel.js
-    const illustExactCancelClient = createIllustExactCancelClient({
-        initialServerBase: serverBase,
-        currentServerBase: () => serverBase,
-        currentOwnerUuid: () => userUUID,
-        request: GM_xmlhttpRequest,
-        onFailure: () => alert(t(
-            'page.alert.cancel-failed',
-            '取消失败：下载类型信息可能不可用或已过期，请刷新页面后重试。'))
-    });
 
+    function renderPacketRows(node, rows, createRow) {
+        if (!node.packetList) {
+            const header = document.createElement('div');
+            header.style.fontWeight = 'bold';
+            header.textContent = t('common.queue.label');
+            const empty = document.createElement('div');
+            empty.textContent = t('common.queue.empty');
+            const list = document.createElement('div');
+            node.append(header, empty, list);
+            node.packetList = {empty, list, rows: new Map()};
+        }
+        const view = node.packetList;
+        view.empty.hidden = !!rows.length;
+        const next = new Map();
+        rows.forEach((row, index) => {
+            const key = JSON.stringify([row.key.workType, row.key.id]);
+            const digest = JSON.stringify(row);
+            let cached = view.rows.get(key);
+            if (!cached || cached.digest !== digest) {
+                const element = createRow(row);
+                if (cached) cached.element.replaceWith(element);
+                cached = {element, digest};
+            }
+            if (view.list.children[index] !== cached.element) view.list.insertBefore(cached.element, view.list.children[index] || null);
+            next.set(key, cached);
+        });
+        view.rows.forEach((entry, key) => { if (!next.has(key)) entry.element.remove(); });
+        view.rows = next;
+    }
+
+    function packetStatusDescription(row, label) {
+        const message = row.lastMessage;
+        if (!message || row.status === 'completed'
+            && !['pixiv.novel.series-merged', 'pixiv.novel.series-merge-failed'].includes(message)) return label;
+        let detail;
+        if (/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(message)) {
+            const http = /^(.*\.http)-(\d{3})$/.exec(message);
+            detail = http ? t(http[1], '', {status: http[2]}) : t(message, '');
+        } else {
+            detail = translateStatusText(message);
+        }
+        return detail ? label + ' · ' + detail : label;
+    }
+
+    function packetWorkProgressHtml(item) {
+        if (item.kind !== 'novel' || !item.stage) return '';
+        const label = novelStageLabel(item.stage);
+        if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {
+            return miniProgressHtml(label, item.embeddedDone + ' / ' + item.embeddedTotal,
+                100 * item.embeddedDone / item.embeddedTotal, '#0ea5e9');
+        }
+        if (item.stage === 'downloading-cover' && item.coverTotalBytes > 0) {
+            return miniProgressHtml(label, formatBytes(item.coverDownloadedBytes) + ' / ' + formatBytes(item.coverTotalBytes),
+                100 * item.coverDownloadedBytes / item.coverTotalBytes, '#0ea5e9');
+        }
+        return miniProgressHtml(label, '', null, '#0ea5e9');
+    }
+    // <<< SHARED:userscript-packets.js
     const STATUS_TRANSLATORS = [
         [/^队列为空$/, () => t('common.queue.empty', '队列为空')],
         [/^开始下载 \(并发:(\d+), 间隔:(\d+)ms\)$/, (_, concurrent, interval) => t('page.status.started', '开始下载 (并发:{concurrent}, 间隔:{interval}ms)', {
@@ -2219,7 +2596,6 @@
         [/^完成：(.+)$/, (_, title) => t('page.status.completed', '完成：{title}', {title: title})],
         [/^失败：(.+)$/, (_, title) => t('page.status.failed', '失败：{title}', {title: title})],
         [/^需要登录，已停止下载$/, () => t('page.status.need-login-stop', '需要登录，已停止下载')],
-        [/^已达到下载限额$/, () => t('page.status.quota-exceeded', '已达到下载限额')],
         [/^错误：(.+) - (.+)$/, (_, title, message) => t('page.status.error', '错误：{title} - {message}', {
             title: title,
             message: message
@@ -2263,8 +2639,6 @@
         [/^失败 — 超时未收到完成状态$/, () => t('page.msg.failed-timeout', '失败 — 超时未收到完成状态')],
         [/^失败 — 状态查询异常$/, () => t('page.msg.failed-status-query', '失败 — 状态查询异常')],
         [/^失败 - 需要登录$/, () => t('page.msg.failed-need-login', '失败 - 需要登录')],
-        [/^失败 - 达到限额$/, () => t('page.msg.failed-quota', '失败 - 达到限额')],
-        [/^下载完成，正在打包$/, () => t('page.archive.packing-after-complete', '下载完成，正在打包')],
         [/^失败 — (.+)$/, (_, message) => t('page.msg.failed-detail', '失败 — {message}', {message: message})]
     ];
 
@@ -2313,23 +2687,6 @@
         });
     }
 
-    function checkLoginStatus() {
-        return new Promise((resolve) => {
-            GM_xmlhttpRequest({
-                method: 'GET',
-                url: serverBase + '/api/download/status/0',
-                timeout: 5000,
-                onload: (res) => {
-                    if (res.status === 401) {
-                        handleUnauthorized();
-                        resolve(false);
-                    } else resolve(true);
-                },
-                onerror: () => resolve(true),
-                ontimeout: () => resolve(true)
-            });
-        });
-    }
 
     // 处理 solo 模式未登录（401）：跨脚本去重交给 PromptGuard
     function handleUnauthorized() {
@@ -2558,8 +2915,8 @@
 
     function renderQueueDescHtml(q, fallbackText, statusColorFn) {
         const fallbackColor = statusColorFn(q.status);
-        if (Array.isArray(q.lastMessageParts) && q.lastMessageParts.length) {
-            return q.lastMessageParts
+        if (q.bookmarkResult || q.collectionResult) {
+            return buildPostDownloadMessageParts(fallbackText, q.status === 'completed' ? 'success' : '', q)
                 .map(part => `<span style="color:${toneColor(part.tone, fallbackColor)};font-weight:bold;">${escapeHtml(part.text)}</span>`)
                 .join('');
         }
@@ -2571,6 +2928,7 @@
         const seen = new Set();
         const ids = [];
         document.querySelectorAll('a[href]').forEach(a => {
+            if (a.closest('.pixiv-download-panel')) return;
             const m = a.href.match(/\/artworks\/(\d+)/);
             if (m && !seen.has(m[1])) {
                 seen.add(m[1]);
@@ -2585,6 +2943,7 @@
         const seen = new Set();
         const ids = [];
         document.querySelectorAll('a[href]').forEach(a => {
+            if (a.closest('.pixiv-download-panel')) return;
             const m = a.href.match(/\/novel\/show\.php\?[^#]*\bid=(\d+)/);
             if (m && !seen.has(m[1])) {
                 seen.add(m[1]);
@@ -2594,1002 +2953,28 @@
         return ids;
     }
 
-    // >>> SHARED:pixiv-metadata.js
-    // 浏览器取得的 Pixiv 元数据保留原始正文与 HTML，由后端负责持久化校验和归一化。
-    function _pn_parsePositiveLong(value) {
-        if (value == null) return null;
-        const n = Number(String(value).trim());
-        return Number.isFinite(n) && n > 0 ? n : null;
-    }
-
-    function _pn_extractTags(body) {
-        let arr = body && body.tags && body.tags.tags;
-        if (!Array.isArray(arr) || arr.length === 0) {
-            arr = Array.isArray(body && body.tags) ? body.tags : null;
-        }
-        if (!Array.isArray(arr) || arr.length === 0) return [];
-        const out = [];
-        for (const t of arr) {
-            let name = '';
-            if (typeof t === 'string') name = t;
-            else if (t && typeof t === 'object') name = String(t.tag || t.name || '');
-            if (!name) continue;
-            let translated = null;
-            const tr = t && typeof t === 'object' ? t.translation : null;
-            if (tr && typeof tr === 'object') {
-                const en = String(tr.en || '');
-                if (en) translated = en;
-            }
-            out.push({name, translatedName: translated});
-        }
-        return out;
-    }
-
-    function _pn_extractReadingTimeSeconds(node) {
-        const fields = ['readingTimeSeconds', 'readingTime', 'readTime', 'estimatedReadingTime'];
-        for (const f of fields) {
-            const v = node ? node[f] : undefined;
-            if (v == null) continue;
-            if (typeof v === 'number') return v > 0 ? Math.floor(v) : null;
-            const raw = String(v).trim();
-            if (!raw) continue;
-            const digits = raw.replace(/[^0-9]/g, '');
-            if (!digits) continue;
-            const n = parseInt(digits, 10);
-            if (Number.isFinite(n) && n > 0) return n;
-        }
-        return null;
-    }
-
-    function _pn_countPages(content) {
-        if (!content) return 1;
-        let pages = 1, idx = 0;
-        while ((idx = content.indexOf('[newpage]', idx)) >= 0) {
-            pages++;
-            idx += '[newpage]'.length;
-        }
-        return pages;
-    }
-
-    function _pn_extractCoverUrl(node) {
-        if (!node) return '';
-        for (const parent of ['imageUrls', 'urls']) {
-            const urls = node[parent];
-            if (urls && typeof urls === 'object') {
-                for (const k of ['original', 'large', 'regular', 'medium', 'squareMedium']) {
-                    const u = String(urls[k] || '');
-                    if (u) return u;
-                }
-            }
-        }
-        for (const k of ['coverUrl', 'url', 'thumbnailUrl']) {
-            const u = String(node[k] || '');
-            if (u) return u;
-        }
-        return '';
-    }
-
-    function _pn_extractUploadTimestamp(node) {
-        if (!node) return null;
-        for (const f of ['uploadDate', 'createDate', 'updateDate']) {
-            const iso = String(node[f] || '');
-            if (!iso) continue;
-            const ts = Date.parse(iso);
-            if (Number.isFinite(ts) && ts > 0) return ts;
-        }
-        return null;
-    }
-
-    function _pn_extractTextEmbeddedImages(body) {
-        const node = body && body.textEmbeddedImages;
-        if (!node || typeof node !== 'object') return {};
-        const out = {};
-        for (const key of Object.keys(node)) {
-            const item = node[key];
-            const url = item && item.urls && item.urls.original ? String(item.urls.original) : '';
-            if (!url) continue;
-            try {
-                const u = new URL(url);
-                if (!u.host || !/\.pximg\.net$/.test(u.host)) continue;
-            } catch (_) {
-                continue;
-            }
-            out[String(key)] = url;
-        }
-        return out;
-    }
-
-    function _pn_extractSeriesCoverUrl(meta) {
-        if (!meta) return '';
-        const urls = meta.cover && meta.cover.urls;
-        if (urls && typeof urls === 'object') {
-            for (const k of ['original', '1200x1200', '720x720', '480mw', '240mw']) {
-                const u = String(urls[k] || '');
-                if (u) return u;
-            }
-        }
-        for (const k of ['coverImageUrl', 'coverImage', 'thumbnailUrl']) {
-            const u = String(meta[k] || '');
-            if (u) return u;
-        }
-        return '';
-    }
-
-    function buildNovelMetaFromPixivBody(novelId, body) {
-        const nav = body && body.seriesNavData;
-        const hasSeries = nav && Number(nav.seriesId) > 0;
-        return {
-            novelId: Number(novelId),
-            title: String((body && body.title) || ''),
-            xRestrict: Number((body && body.xRestrict) || 0),
-            isAi: Number((body && body.aiType) || 0) >= 2,
-            bookmarkCount: body && body.bookmarkCount != null ? Number(body.bookmarkCount) : -1,
-            authorId: _pn_parsePositiveLong(body && body.userId),
-            authorName: String((body && body.userName) || ''),
-            description: typeof body?.description === 'string' ? body.description : null,
-            tags: _pn_extractTags(body),
-            seriesId: hasSeries ? Number(nav.seriesId) : null,
-            seriesOrder: hasSeries ? Number(nav.order || 0) : null,
-            seriesTitle: hasSeries ? String(nav.title || '') : null,
-            content: String((body && body.content) || ''),
-            wordCount: body && body.wordCount != null ? Number(body.wordCount) : null,
-            textLength: body && body.characterCount != null ? Number(body.characterCount) : null,
-            readingTimeSeconds: _pn_extractReadingTimeSeconds(body),
-            pageCount: _pn_countPages(body && body.content),
-            isOriginal: !!(body && body.isOriginal),
-            language: String((body && body.language) || ''),
-            coverUrl: _pn_extractCoverUrl(body),
-            uploadTimestamp: _pn_extractUploadTimestamp(body),
-            textEmbeddedImages: _pn_extractTextEmbeddedImages(body)
-        };
-    }
-
-    function buildForwardMetaJson(meta) {
-        if (!meta || typeof meta !== 'object') return null;
-        try {
-            const pruned = { ...meta };
-            const stripKeys = ['userIllusts', 'userNovels', 'zoneConfig', 'extraData', 'noLoginData',
-                'comicPromotion', 'fanboxPromotion', 'contestBanners', 'contestData',
-                'pollData', 'imageResponseData', 'imageResponseOutData'];
-            stripKeys.forEach(k => { delete pruned[k]; });
-            return JSON.stringify(pruned);
-        } catch (_) {
-            return null;
-        }
-    }
-    // <<< SHARED:pixiv-metadata.js
-    /* ========== Pixiv bookmark helper ==========
-     * 直连 Pixiv 发 bookmark 请求（GM_xmlhttpRequest 自带浏览器登录态含 HttpOnly
-     * PHPSESSID）；不再把 document.cookie 透传给后端让后端代发，那条路径取不到 PHPSESSID
-     * 必然失败。CSRF token 通过首页 HTML 正则提取（与后端 PixivBookmarkService.fetchCsrfToken
-     * 同款）+ 缓存复用。返回 {status, message} 与现有 bookmarkResult 渲染管线兼容。
-     * ------------------------------------------------------------------------ */
-    let _pixivCsrfToken = null;
-
-    function _resetPixivCsrfToken() {
-        _pixivCsrfToken = null;
-    }
-
-    function fetchPixivCsrfToken(signal) {
-        if (_pixivCsrfToken) return Promise.resolve(_pixivCsrfToken);
-        return new Promise((resolve, reject) => {
-            requestUserscriptQueue({
-                method: 'GET',
-                url: 'https://www.pixiv.net/',
-                headers: {Referer: 'https://www.pixiv.net/'},
-                onload: (res) => {
-                    const body = res.responseText || '';
-                    const patterns = [
-                        /token\\":\\"([^\\"]+)\\"/,
-                        /"token":"([^"]+)"/,
-                        /&quot;token&quot;\s*:\s*&quot;([^&]+)&quot;/
-                    ];
-                    for (const p of patterns) {
-                        const m = body.match(p);
-                        if (m && m[1]) {
-                            _pixivCsrfToken = m[1];
-                            return resolve(_pixivCsrfToken);
-                        }
-                    }
-                    reject(new Error(t('common.bookmark.csrf-missing')));
-                },
-                onerror: () => reject(new Error(t('common.bookmark.request-failed'))),
-                ontimeout: () => reject(new Error(t('common.bookmark.request-failed')))
-            }, signal);
-        });
-    }
-
-    async function _pixivBookmark(url, payload, signal) {
-        let token;
-        try {
-            token = await fetchPixivCsrfToken(signal);
-            signal?.throwIfAborted();
-        } catch (e) {
-            return {status: 'failed', message: e && e.message ? e.message : 'csrf failed'};
-        }
-        return new Promise((resolve) => {
-            requestUserscriptQueue({
-                method: 'POST',
-                url,
-                headers: {
-                    'Content-Type': 'application/json; charset=utf-8',
-                    'x-csrf-token': token,
-                    Referer: 'https://www.pixiv.net/'
-                },
-                data: JSON.stringify(payload),
-                onload: (res) => {
-                    let body = null;
-                    try { body = JSON.parse(res.responseText || '{}'); } catch (_) {}
-                    if (res.status === 200) {
-                        if (body && body.error) {
-                            _resetPixivCsrfToken();
-                            resolve({status: 'failed', message: body.message || 'pixiv error'});
-                            return;
-                        }
-                        resolve(body && body.error === false
-                            ? {status: 'success'}
-                            : {status: 'failed', message: UserscriptDownloadOptions.text('unavailable')});
-                        return;
-                    }
-                    if (res.status === 401 || res.status === 403) {
-                        _resetPixivCsrfToken();
-                        resolve({status: 'failed', message: t('common.bookmark.login-required')});
-                        return;
-                    }
-                    resolve({status: 'failed', message: 'HTTP ' + res.status});
-                },
-                onerror: () => resolve({status: 'failed', message: t('common.bookmark.request-failed')}),
-                ontimeout: () => resolve({status: 'failed', message: t('common.bookmark.request-failed')})
-            }, signal);
-        });
-    }
-
-    function pixivBookmarkArtwork(artworkId, signal) {
-        return _pixivBookmark('https://www.pixiv.net/ajax/illusts/bookmarks/add', {
-            illust_id: String(artworkId),
-            restrict: 0,
-            comment: '',
-            tags: []
-        }, signal);
-    }
-
-    function pixivBookmarkNovel(novelId, signal) {
-        return _pixivBookmark('https://www.pixiv.net/ajax/novels/bookmarks/add', {
-            novel_id: String(novelId),
-            restrict: 0,
-            comment: '',
-            tags: []
-        }, signal);
-    }
-
-
     /* ========== API 封装 ========== */
-    // >>> SHARED:novel-browser-import.js
-    // 仅向精确回环后端交换浏览器取得的小说响应。
-    const NovelBrowserImport = (() => {
-        function isLoopback(serverBase) {
-            try {
-                const url = new URL(serverBase);
-                return (url.protocol === 'http:' || url.protocol === 'https:')
-                    && !url.username && !url.password
-                    && (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]');
-            } catch (_) {
-                return false;
-            }
-        }
-
-        function request(options) {
-            return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest(Object.assign({}, options, {
-                    anonymous: true,
-                    timeout: 5000,
-                    onload: resolve,
-                    onerror: reject,
-                    onabort: reject,
-                    ontimeout: reject
-                }));
-            });
-        }
-
-        function parse(response) {
-            try {
-                return JSON.parse(response && response.responseText || '{}');
-            } catch (_) {
-                return {};
-            }
-        }
-
-        async function importResponse(serverBase, novelId, responseText, signal) {
-            signal?.throwIfAborted();
-            if (!isLoopback(serverBase)) return null;
-            const id = Number(novelId);
-            if (!Number.isSafeInteger(id) || id <= 0 || typeof responseText !== 'string') return null;
-
-            const tokenResponse = await request({
-                method: 'GET',
-                url: `${serverBase}/api/novel/browser-import/token`
-            });
-            signal?.throwIfAborted();
-            if (tokenResponse.status === 403 || tokenResponse.status === 404) return null;
-            const tokenBody = parse(tokenResponse);
-            if (tokenResponse.status !== 200 || typeof tokenBody.token !== 'string' || !tokenBody.token) {
-                throw new Error(tokenBody.error || `HTTP ${tokenResponse.status}`);
-            }
-
-            const importResponse = await request({
-                method: 'POST',
-                url: `${serverBase}/api/novel/browser-import/${encodeURIComponent(id)}`,
-                headers: {
-                    Origin: new URL(serverBase).origin,
-                    'Content-Type': 'application/json',
-                    'X-Novel-Import-Token': tokenBody.token
-                },
-                data: responseText
-            });
-            signal?.throwIfAborted();
-            if (importResponse.status === 403 || importResponse.status === 404) return null;
-            const importBody = parse(importResponse);
-            if (importResponse.status !== 200
-                || typeof importBody.fetchToken !== 'string' || !importBody.fetchToken) {
-                throw new Error(importBody.error || `HTTP ${importResponse.status}`);
-            }
-            return importBody.fetchToken;
-        }
-
-        return Object.freeze({importResponse});
-    })();
-    // <<< SHARED:novel-browser-import.js
     const Api = {
-        checkBackend(signal) {
-            return new Promise(resolve => {
-                requestUserscriptQueue({
-                    method: 'GET', url: CONFIG.STATUS_URL, timeout: 2000,
-                    onload: (res) => resolve(res.status === 200),
-                    onerror: () => resolve(false), ontimeout: () => resolve(false)
-                }, signal);
-            });
-        },
-        getArtworkMeta(artworkId, signal) {
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/illust/${artworkId}`,
-                    headers: {Referer: 'https://www.pixiv.net/'},
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.error) reject(new Error(data.message || 'pixiv ajax error'));
-                            else resolve(data.body);
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        getArtworkPages(artworkId, signal) {
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/illust/${artworkId}/pages`,
-                    headers: {Referer: 'https://www.pixiv.net/'},
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.error) reject(new Error(data.message || 'pixiv ajax error'));
-                            else resolve((data.body || []).map(p => p.urls.original));
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        getUgoiraMeta(artworkId, signal) {
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/illust/${artworkId}/ugoira_meta`,
-                    headers: {Referer: 'https://www.pixiv.net/'},
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.error) reject(new Error(data.message || 'pixiv ajax error'));
-                            else resolve(data.body);
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        getRelatedArtworks(artworkId, limit = 18) {
-            return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/illust/${artworkId}/recommend/init?limit=${limit}`,
-                    headers: {Referer: `https://www.pixiv.net/artworks/${artworkId}`},
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.error) reject(new Error(data.message || 'pixiv ajax error'));
-                            else resolve(data.body);
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                });
-            });
-        },
-        // 同一下载批次复用系列查询，批次结束或清空后释放。
-        _seriesMetaPromises: new Map(),
-        getSeriesEnrichment(seriesId, signal) {
-            const sid = Number(seriesId);
-            if (!Number.isFinite(sid) || sid <= 0) return Promise.resolve(null);
-            if (this._seriesMetaPromises.has(sid)) return this._seriesMetaPromises.get(sid);
-            const p = new Promise((resolve) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/series/${sid}?p=1&lang=zh`,
-                    headers: {Referer: 'https://www.pixiv.net/'},
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (!data || data.error) return resolve(null);
-                            const arr = data.body && data.body.illustSeries;
-                            const meta = Array.isArray(arr) && arr.length > 0 ? arr[0] : null;
-                            if (!meta) return resolve(null);
-                            resolve({
-                                caption: String(meta.caption || ''),
-                                coverUrl: _pn_extractSeriesCoverUrl(meta)
-                            });
-                        } catch (_) {
-                            resolve(null);
-                        }
-                    },
-                    onerror: () => resolve(null)
-                }, signal);
-            });
-            this._seriesMetaPromises.set(sid, p);
-            return p;
-        },
-        async sendDownloadRequest(artworkId, imageUrls, title, authorId, authorName, xRestrict, isAi, ugoiraData, delayMs, bookmark, description, tags, seriesInfo, rawMetaJson, signal) {
-            const requestedBase = serverBase;
-            // bookmark 参数保留以维持调用方签名，但永远不传给后端：bookmark 由脚本侧
-            // pixivBookmarkArtwork 直连 Pixiv 完成（document.cookie 取不到 HttpOnly PHPSESSID，
-            // 后端代理 bookmark 必然失败）。
-            const parsedAuthorId = Number.parseInt(String(authorId ?? ''), 10);
-            const other = {
-                userDownload: false,
-                authorId: Number.isFinite(parsedAuthorId) ? parsedAuthorId : null,
-                authorName: authorName || null,
-                xRestrict: Number(xRestrict) || 0,
-                isAi: !!isAi,
-                delayMs: delayMs || 0,
-                bookmark: false,
-                description: description ?? null,
-                tags: Array.isArray(tags) && tags.length ? tags : null
-            };
-            if (seriesInfo && seriesInfo.seriesId) {
-                other.seriesId = Number(seriesInfo.seriesId);
-                other.seriesOrder = Number(seriesInfo.seriesOrder ?? 0);
-                other.seriesTitle = seriesInfo.seriesTitle || null;
-                const enrich = await this.getSeriesEnrichment(seriesInfo.seriesId, signal);
-                signal?.throwIfAborted();
-                if (enrich) {
-                    if (enrich.caption) other.seriesDescription = enrich.caption;
-                    if (enrich.coverUrl) other.seriesCoverUrl = enrich.coverUrl;
-                }
-            }
-            if (rawMetaJson) other.rawMetaJson = rawMetaJson;
-            Object.assign(other, await UserscriptDownloadOptions.other('illust'));
-            signal?.throwIfAborted();
-            if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-            return new Promise((resolve, reject) => {
-                if (ugoiraData) {
-                    other.isUgoira = true;
-                    other.ugoiraZipUrl = ugoiraData.zipUrl;
-                    other.ugoiraDelays = ugoiraData.delays;
-                }
-                const payload = {
-                    artworkId: parseInt(artworkId),
-                    imageUrls,
-                    title,
-                    referer: 'https://www.pixiv.net/',
-                    // bookmark 已迁到脚本端，后端不再需要用户 Pixiv cookie；pximg 下图只看 Referer。
-                    cookie: null,
-                    other
-                };
-                const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
-                requestUserscriptQueue({
-                    method: 'POST', url: CONFIG.BACKEND_URL, headers, data: JSON.stringify(payload),
-                    onload: (res) => {
-                        if (requestedBase !== serverBase) { reject(new Error(UserscriptDownloadOptions.text('unavailable'))); return; }
-                        if (signal?.aborted) { reject(signal.reason); return; }
-                        if (res.status === 401) {
-                            handleUnauthorized();
-                            reject(Object.assign(new Error(t('page.err.need-login', '需要登录')), {code: 'AUTH_REQUIRED'}));
-                            return;
-                        }
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                                reject(new Error(t('page.err.backend-failed', '后端返回失败')));
-                            } else if (res.status === 429 && data.quotaExceeded) {
-                                const err = new Error('quota_exceeded');
-                                err.quotaData = data;
-                                reject(err);
-                            } else if (res.status === 200) {
-                                resolve(data);
-                            } else {
-                                reject(new Error(data.message || t('page.err.backend-failed', '后端返回失败')));
-                            }
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        getDownloadStatus(artworkId, signal) {
-            const requestedBase = serverBase;
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET', url: `${CONFIG.STATUS_URL}/${artworkId}`,
-                    onload: (res) => {
-                        if (requestedBase !== serverBase) { reject(new Error(UserscriptDownloadOptions.text('unavailable'))); return; }
-                        if (signal?.aborted) { reject(signal.reason); return; }
-                        if (res.status === 401) {
-                            handleUnauthorized();
-                            reject(Object.assign(new Error(t('page.err.need-login', '需要登录')), {code: 'AUTH_REQUIRED'}));
-                            return;
-                        }
-                        try {
-                            resolve(JSON.parse(res.responseText));
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        cancelDownload(artworkId) {
-            return illustExactCancelClient.cancel(artworkId);
-        },
-        clearQueue(url = CONFIG.CLEAR_QUEUE_URL, uuid = userUUID) {
-            // 强制清除后端队列并终止所有正在进行的下载（多人模式下后端仅终止当前 owner 的任务）
-            const headers = {Origin: new URL(url).origin};
-            if (uuid) headers['X-User-UUID'] = uuid;
-            return new Promise((resolve) => {
-                GM_xmlhttpRequest({
-                    method: 'POST', url, headers,
-                    onload: () => resolve(true), onerror: () => resolve(false)
-                });
-            });
-        },
-        // 三态判重：null = 未下载；{deleted:false} = 已下载；{deleted:true} = 已下载但被画廊删除（软删除）
-        checkDownloaded(artworkId, verifyFiles = false, signal) {
-            return new Promise((resolve, reject) => {
-                const query = verifyFiles ? '?verifyFiles=true' : '';
-                const fail = () => reject(new Error(t('page.err.backend-failed', '后端请求失败')));
-                requestUserscriptQueue({
-                    method: 'GET', url: `${serverBase}/api/downloaded/${artworkId}${query}`,
-                    onload: (res) => {
-                        if (res.status === 400) { resolve(null); return; }
-                        if (res.status !== 200) { fail(); return; }
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (!data.artworkId) { fail(); return; }
-                            resolve({deleted: !!data.deleted});
-                        } catch { fail(); }
-                    },
-                    onerror: fail, ontimeout: fail
-                }, signal);
-            });
-        },
-
-        getNovelMeta(novelId, signal) {
-            const requestedBase = serverBase;
-            // 直连 Pixiv：GM_xmlhttpRequest 会带上浏览器的登录 Cookie（含 HttpOnly 的
-            // PHPSESSID），从而能取到受限 / R18 小说的完整 meta（含正文 content）。
-            // 不要走后端代理 + document.cookie —— document.cookie 取不到 HttpOnly 会话
-            // Cookie，导致后端以匿名身份请求 Pixiv，受限小说被隐藏或元信息缺失。
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `https://www.pixiv.net/ajax/novel/${encodeURIComponent(novelId)}?lang=zh`,
-                    headers: {Referer: 'https://www.pixiv.net/'},
-                    onload: async (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data && data.error) {
-                                reject(new Error(data.message || 'pixiv novel meta error'));
-                                return;
-                            }
-                            if (res.status < 200 || res.status >= 300) {
-                                reject(new Error('meta HTTP ' + res.status));
-                                return;
-                            }
-                            const meta = buildNovelMetaFromPixivBody(novelId, data.body || {});
-                            signal?.throwIfAborted();
-                            if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                            meta.fetchToken = await NovelBrowserImport.importResponse(requestedBase, novelId, res.responseText, signal);
-                            if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                            resolve(meta);
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        // 三态判重：null = 未下载；{deleted:false} = 已下载；{deleted:true} = 已下载但被画廊删除（软删除）
-        checkNovelDownloaded(novelId, signal) {
-            return new Promise((resolve, reject) => {
-                const fail = () => reject(new Error(t('page.err.backend-failed', '后端请求失败')));
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `${serverBase}/api/novel/${encodeURIComponent(novelId)}/downloaded`,
-                    timeout: 5000,
-                    onload: res => {
-                        if (res.status !== 200) { fail(res.status); return; }
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (!data || typeof data.downloaded !== 'boolean' || typeof data.deleted !== 'boolean') { fail(); return; }
-                            resolve(data.downloaded ? {deleted: data.deleted} : null);
-                        } catch { fail(); }
-                    },
-                    onerror: () => fail(), ontimeout: () => fail()
-                }, signal);
-            });
-        },
-        sendNovelDownloadRequest(body, signal) {
-            const requestedBase = serverBase;
-            return new Promise((resolve, reject) => {
-                const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
-                requestUserscriptQueue({
-                    method: 'POST',
-                    url: `${serverBase}/api/novel/download`,
-                    headers,
-                    data: JSON.stringify(body),
-                    onload: (res) => {
-                        if (requestedBase !== serverBase) { reject(new Error(UserscriptDownloadOptions.text('unavailable'))); return; }
-                        if (signal?.aborted) { reject(signal.reason); return; }
-                        let data = null;
-                        try {
-                            data = JSON.parse(res.responseText);
-                        } catch (_) {
-                        }
-                        if (res.status === 401) {
-                            handleUnauthorized();
-                            reject(Object.assign(new Error(t('page.err.need-login', '需要登录')), {code: 'AUTH_REQUIRED'}));
-                        } else if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                            reject(new Error(t('page.err.backend-failed', '后端返回失败')));
-                        } else if (res.status === 429 && data.quotaExceeded) {
-                            const err = new Error('quota_exceeded');
-                            err.quotaData = data;
-                            reject(err);
-                        } else if (res.status === 200) {
-                            resolve(data);
-                        } else {
-                            reject(new Error(data.message || t('page.err.backend-failed', '后端返回失败')));
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        getNovelStatus(novelId, signal) {
-            const requestedBase = serverBase;
-            return new Promise((resolve, reject) => {
-                requestUserscriptQueue({
-                    method: 'GET',
-                    url: `${serverBase}/api/novel/status/${encodeURIComponent(novelId)}`,
-                    onload: (res) => {
-                        if (requestedBase !== serverBase) { reject(new Error(UserscriptDownloadOptions.text('unavailable'))); return; }
-                        try {
-                            resolve(JSON.parse(res.responseText));
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                }, signal);
-            });
-        },
-        initQuota() {
-            const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-            if (userUUID) headers['X-User-UUID'] = userUUID;
-            return new Promise((resolve) => {
-                GM_xmlhttpRequest({
-                    method: 'POST', url: CONFIG.QUOTA_INIT_URL, headers,
-                    onload: (res) => {
-                        try {
-                            const data = JSON.parse(res.responseText);
-                            if (data.uuid) {
-                                userUUID = data.uuid;
-                                GM_setValue(CONFIG.KEY_USER_UUID, userUUID);
-                            }
-                            resolve(data);
-                        } catch {
-                            resolve({});
-                        }
-                    },
-                    onerror: () => resolve({}), ontimeout: () => resolve({})
-                });
-            });
-        },
+        async getRelatedArtworks(artworkId, signal) {
+            const response = await fetch('/ajax/illust/' + artworkId + '/recommend/init?limit=18', {credentials: 'same-origin', signal});
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const data = await response.json();
+            if (data.error) throw new Error(data.message || UserscriptDownloadOptions.text('unavailable'));
+            return data.body;
+        }
     };
 
-    // >>> SHARED:sse-manager.js
-    /* ========== SSE 管理器（共享单连接版：所有作品复用同一条聚合 SSE，按 artworkId 路由） ========== */
-    function _sseLogT(key, fallback, vars) {
-        if (typeof t !== 'undefined') return t(key, fallback, vars);
-        return fallback || key;
-    }
 
-    class SSEManager {
-        constructor() {
-            this.handle = null;
-            this.reader = null;
-            this.connected = false;
-            this.connecting = false;
-            this.batchActive = false;
-            this.listeners = new Map();        // artworkId -> [fn]
-            this.connectionId = null;
-            this.closing = false;
-            this._buffer = '';
-            this._reconnectTimer = null;
-            this._connection = null;
-        }
-
-        // 共享连接由批量任务生命周期统一开关。
-        openShared() {
-            if (this.closing) this._cleanup();
-            if (!this.batchActive) {
-                this.url = CONFIG.SSE_BASE;
-                this.closeUrl = CONFIG.SSE_CLOSE_BASE;
-                this.uuid = userUUID;
-            }
-            this.batchActive = true;
-            this.closing = false;
-            this._ensureConnection();
-        }
-
-        close(artworkId) {
-            this.listeners.delete(String(artworkId));
-        }
-
-        closeAll() {
-            this.batchActive = false;
-            this.listeners.clear();
-            this._closeNow();
-        }
-
-        addListener(artworkId, fn) {
-            const key = String(artworkId);
-            if (!this.listeners.has(key)) this.listeners.set(key, []);
-            this.listeners.get(key).push(fn);
-        }
-
-        _ensureConnection() {
-            if (this.connected || this.connecting) return;
-            this._openConnection();
-        }
-
-        _openConnection() {
-            const connection = this._connection = Symbol();
-            this.connecting = true;
-            this.closing = false;
-            this._buffer = '';
-            const headers = {};
-            if (this.uuid) headers['X-User-UUID'] = this.uuid;
-            try {
-                const handle = GM_xmlhttpRequest({
-                    method: 'GET',
-                    url: this.url, // 聚合端点：不带 artworkId
-                    headers,
-                    responseType: 'stream',
-                    onloadstart: (res) => {
-                        if (this._connection !== connection) return;
-                        this.connecting = false;
-                        this.connected = true;
-                        const stream = res.response;
-                        if (!stream || typeof stream.getReader !== 'function') {
-                            console.warn(_sseLogT('log.sse.no-readable-stream', 'SSE: ReadableStream 不可用，将依赖轮询兜底'));
-                            return;
-                        }
-                        this._readStream(stream, connection);
-                    },
-                    onerror: (err) => {
-                        if (this._connection !== connection) return;
-                        console.error(_sseLogT('log.sse.connection-error', 'SSE connection error'), err);
-                        this._cleanup();
-                        this._scheduleReconnect();
-                    },
-                    ontimeout: () => {
-                        if (this._connection !== connection) return;
-                        this._cleanup();
-                        this._scheduleReconnect();
-                    }
-                });
-                if (this._connection === connection) this.handle = handle;
-                else handle.abort();
-            } catch (err) {
-                if (this._connection !== connection) return;
-                console.error(_sseLogT('log.sse.open-failed', 'SSE open failed'), err);
-                this._cleanup();
-                this._scheduleReconnect();
-            }
-        }
-
-        _readStream(stream, connection) {
-            const reader = this.reader = stream.getReader();
-            const decoder = new TextDecoder();
-            const pump = () => {
-                reader.read().then(({done, value}) => {
-                    if (this._connection !== connection) return;
-                    if (done) {
-                        const shouldReconnect = !this.closing;
-                        this._cleanup();
-                        if (shouldReconnect) this._scheduleReconnect();
-                        return;
-                    }
-                    const chunk = decoder.decode(value, {stream: true});
-                    this._buffer += chunk;
-                    const parts = this._buffer.split('\n\n');
-                    this._buffer = parts.pop(); // 最后一段可能不完整，留作缓冲
-                    for (const part of parts) {
-                        if (!part.trim()) continue;
-                        this._processEvent(part);
-                        if (this._connection !== connection) return;
-                    }
-                    pump();
-                }).catch(() => {
-                    if (this._connection !== connection) return;
-                    const shouldReconnect = !this.closing;
-                    this._cleanup();
-                    if (shouldReconnect) this._scheduleReconnect();
-                });
-            };
-            pump();
-        }
-
-        _processEvent(rawEvent) {
-            let eventName = '';
-            const dataLines = [];
-            for (const line of rawEvent.split('\n')) {
-                if (line.startsWith('event:')) eventName = line.substring(6).trim();
-                else if (line.startsWith('data:')) dataLines.push(line.substring(5));
-            }
-            if (eventName === 'aggregated-ready') {
-                this.connectionId = dataLines.join('\n').trim() || null;
-                return;
-            }
-            if (eventName === 'sse-closing') {
-                this.closing = true;
-                this._cleanup();
-                return;
-            }
-            if (eventName !== 'download-status' || dataLines.length === 0) return;
-            try {
-                const parsed = JSON.parse(dataLines.join('\n'));
-                const aid = parsed && parsed.artworkId !== undefined && parsed.artworkId !== null
-                    ? String(parsed.artworkId) : null;
-                if (!aid) return;
-                const fns = this.listeners.get(aid);
-                if (fns) fns.forEach(fn => fn(parsed));
-            } catch (e) { /* 握手 / 心跳等非 download-status JSON 忽略 */
-            }
-        }
-
-        _scheduleReconnect() {
-            if (this.closing) return;
-            if (!this.batchActive) return;
-            if (this._reconnectTimer) return;
-            this._reconnectTimer = setTimeout(() => {
-                this._reconnectTimer = null;
-                if (this.batchActive && !this.connected && !this.connecting) {
-                    this._openConnection();
-                }
-            }, 2000);
-        }
-
-        _closeNow() {
-            if (this._reconnectTimer) {
-                clearTimeout(this._reconnectTimer);
-                this._reconnectTimer = null;
-            }
-            if (!this.connected && !this.connecting && !this.handle && !this.reader) {
-                this.connectionId = null;
-                this.closing = false;
-                return;
-            }
-            this.closing = true;
-            const connectionId = this.connectionId;
-            this.connectionId = null;
-            if (connectionId) this._notifyAggregatedClose(connectionId);
-            const connection = this._connection;
-            setTimeout(() => {
-                if (this._connection === connection && this.closing) this._cleanup();
-            }, 1000);
-        }
-
-        _notifyAggregatedClose(connectionId) {
-            const headers = {};
-            if (this.uuid) headers['X-User-UUID'] = this.uuid;
-            try {
-                headers.Origin = new URL(this.closeUrl).origin;
-                GM_xmlhttpRequest({
-                    method: 'POST',
-                    url: `${this.closeUrl}/${encodeURIComponent(connectionId)}`,
-                    headers,
-                    timeout: 2000,
-                    onload: () => {
-                    },
-                    onerror: () => {
-                    },
-                    ontimeout: () => {
-                    }
-                });
-            } catch (e) {
-            }
-        }
-
-        _cleanup() {
-            // 取消与中止也会触发回调，先撤销连接身份和资源引用。
-            this._connection = null;
-            const reader = this.reader, handle = this.handle;
-            this.reader = null;
-            this.handle = null;
-            this.connected = false;
-            this.connecting = false;
-            this.connectionId = null;
-            if (reader) {
-                try {
-                    reader.cancel().catch(() => {});
-                } catch (e) {
-                }
-            }
-            if (handle) {
-                try {
-                    handle.abort();
-                } catch (e) {
-                }
-            }
-            this._buffer = '';
-            this.closing = false;
-        }
-    }
-    // <<< SHARED:sse-manager.js
     /* ========== 下载管理器 ========== */
-    class DownloadManager {
+    class DownloadManager extends UserscriptPacketQueue {
         constructor(ui) {
-            this.ui = ui;
-            this.queue = [];
-            this._queueController = new AbortController();
-            this.isRunning = false;
-            this.isPaused = false;
-
-            this.stopRequested = false;
-            this.stats = {completed: 0, success: 0, failed: 0, active: 0, skipped: 0};
-            this.sse = new SSEManager();
-            this._quotaExceededHandled = false;
+            super(ui);
             this.globalSettings = {
-                interval: GM_getValue(CONFIG.KEY_INTERVAL, CONFIG.DEFAULT_INTERVAL),
+                interval: CONFIG.DEFAULT_INTERVAL,
                 intervalUnit: GM_getValue(CONFIG.KEY_INTERVAL_UNIT, 's') || 's',
                 imageDelay: GM_getValue(CONFIG.KEY_IMAGE_DELAY, 0),
                 imageDelayUnit: GM_getValue(CONFIG.KEY_IMAGE_DELAY_UNIT, 'ms') || 'ms',
-                concurrent: GM_getValue(CONFIG.KEY_CONCURRENT, CONFIG.DEFAULT_CONCURRENT) || CONFIG.DEFAULT_CONCURRENT,
+                concurrent: CONFIG.DEFAULT_CONCURRENT,
                 skipHistory: GM_getValue(CONFIG.KEY_SKIP_HISTORY, false),
                 verifyHistoryFiles: GM_getValue(CONFIG.KEY_VERIFY_HISTORY_FILES, false),
                 redownloadDeleted: GM_getValue(CONFIG.KEY_REDOWNLOAD_DELETED, false),
@@ -3604,47 +2989,6 @@
                 queueFrameColor: GM_getValue(CONFIG.KEY_QUEUE_FRAME_COLOR, '#17a2b8') || '#17a2b8',
                 queueFrameStyle: GM_getValue(CONFIG.KEY_QUEUE_FRAME_STYLE, 'solid') || 'solid'
             };
-        }
-
-        loadFromStorage() {
-            try {
-                const raw = GM_getValue(CONFIG.STORAGE_KEY, null);
-                if (!raw) return;
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed.queue)) {
-                    this.queue = parsed.queue.map(q =>
-                        q.status === 'downloading' ? {
-                            ...q,
-                            status: 'idle',
-                            lastMessage: '刷新后重置',
-                            lastMessageParts: null
-                        } : q
-                    );
-                    this.isPaused = !!parsed.isPaused;
-                    this.stats = parsed.stats || {completed: 0, success: 0, failed: 0, active: 0, skipped: 0};
-                    this.updateStats();
-                    this.ui.updateOverlays();
-                }
-            } catch {
-                this.queue = [];
-            }
-        }
-
-        saveToStorage() {
-            try {
-                GM_setValue(CONFIG.STORAGE_KEY, JSON.stringify({
-                    queue: this.queue, isPaused: this.isPaused, stats: this.stats,
-                    savedAt: new Date().toISOString()
-                }));
-            } catch {
-            }
-        }
-
-        deleteStorage() {
-            try {
-                GM_deleteValue(CONFIG.STORAGE_KEY);
-            } catch {
-            }
         }
 
         setSkipHistory(val) {
@@ -3690,67 +3034,6 @@
             GM_setValue(CONFIG.KEY_NOVEL_MERGE_FORMAT, this.globalSettings.mergeNovelFormat);
         }
 
-        _parseMergeResponse(res) {
-            try {
-                return JSON.parse(res.responseText || '{}');
-            } catch {
-                return null;
-            }
-        }
-
-        _reportMergeFailure(sid, message) {
-            console.warn('[PageScrape] novel series merge failed', sid, message);
-            if (this.ui) {
-                this.ui.setStatus(t('page.msg.novel-series-merge-failed',
-                    '小说系列合订本生成失败（系列 {id}）：{message}',
-                    {id: sid, message}), 'error');
-            }
-        }
-
-        _handleMergeResponse(sid, res) {
-            if (res.status === 401) {
-                handleUnauthorized();
-                this._reportMergeFailure(sid, t('page.err.need-login', '需要登录'));
-                return;
-            }
-            const data = this._parseMergeResponse(res);
-            if (res.status >= 200 && res.status < 300 && data && data.success === true) {
-                if (this.ui) {
-                    this.ui.setStatus(t('page.msg.novel-series-merged',
-                        '小说系列合订本已生成（系列 {id}）', {id: sid}), 'success');
-                }
-                return;
-            }
-            const message = data && data.message ? data.message : `HTTP ${res.status}`;
-            this._reportMergeFailure(sid, message);
-        }
-
-        // 队列结束后，对已完成的小说按其所属系列各生成一次合订本
-        _mergeFinishedNovelSeries() {
-            if (!this.globalSettings.mergeNovelSeries) return;
-            const signal = this._queueController.signal;
-            const requestedBase = serverBase;
-            const isCurrent = () => !signal.aborted && requestedBase === serverBase;
-            const seriesIds = new Set();
-            for (const q of this.queue) {
-                if (q.kind === 'novel' && q.status === 'completed' && Number(q.seriesId) > 0) {
-                    seriesIds.add(Number(q.seriesId));
-                }
-            }
-            if (!seriesIds.size) return;
-            const fmt = (this.globalSettings.mergeNovelFormat || 'epub').toLowerCase();
-            for (const sid of seriesIds) {
-                GM_xmlhttpRequest({
-                    method: 'POST',
-                    url: `${serverBase}/api/novel/series/${encodeURIComponent(sid)}/merge?format=${encodeURIComponent(fmt)}`,
-                    headers: {Origin: new URL(serverBase).origin, 'X-User-UUID': userUUID || ''},
-                    onload: (res) => { if (isCurrent()) this._handleMergeResponse(sid, res); },
-                    onerror: () => isCurrent() && this._reportMergeFailure(
-                        sid, t('page.err.backend-failed', '后端返回失败'))
-                });
-            }
-        }
-
         setPageKind(val) {
             this.globalSettings.pageKind = val === 'novel' ? 'novel' : 'illust';
             GM_setValue(CONFIG.KEY_PAGE_KIND, this.globalSettings.pageKind);
@@ -3787,7 +3070,7 @@
 
         setInterval(val) {
             this.globalSettings.interval = Math.max(0, parseFloat(val) || 0);
-            GM_setValue(CONFIG.KEY_INTERVAL, this.globalSettings.interval);
+            this.savePacing(this.globalSettings.concurrent, this.getIntervalMs());
         }
 
         setIntervalUnit(unit) {
@@ -3809,7 +3092,7 @@
             let n = parseInt(val) || CONFIG.DEFAULT_CONCURRENT;
             if (n < 1) n = 1;
             this.globalSettings.concurrent = n;
-            GM_setValue(CONFIG.KEY_CONCURRENT, n);
+            this.savePacing(this.globalSettings.concurrent, this.getIntervalMs());
         }
 
         getIntervalMs() {
@@ -3817,795 +3100,49 @@
             return intervalUnit === 's' ? Math.round(interval * 1000) : Math.round(interval);
         }
 
+        syncThumbnailMembership() {
+            this.ui.updateOverlays?.();
+            const view = this.thumbnailMembership;
+            if (view?.visible.size && !view.loading) this.loadThumbnailMembership(view);
+        }
+
+        async loadThumbnailMembership(view) {
+            if (view.loading || !view.visible.size) return;
+            view.loading = true;
+            const base = this.packetBase, signal = this._queueController.signal;
+            const ids = [...view.visible], matches = new Map();
+            try {
+                for (let i = 0; i < ids.length; i += 200) {
+                    const keys = ids.slice(i, i + 200).map(id => id.startsWith('n')
+                        ? {workType:'novel', id:id.slice(1)} : {workType:'illust', id});
+                    const found = await this.request(base, '/api/download/batches/queue/membership', 'POST', {keys}, {}, signal);
+                    if (view !== this.thumbnailMembership) return;
+                    for (const match of found.matches) {
+                        const id = (match.key.workType === 'novel' ? 'n' : '') + match.key.id;
+                        const group = matches.get(id) || [];
+                        group.push(match);
+                        matches.set(id, group);
+                    }
+                }
+                view.matches = matches;
+                view.checked = new Set(ids);
+                this.ui.updateOverlays?.();
+            } catch (error) { if (!signal.aborted) this.error(error); }
+            finally { view.loading = false; }
+        }
+
         getImageDelayMs() {
             const {imageDelay, imageDelayUnit} = this.globalSettings;
             return imageDelayUnit === 's' ? Math.round(imageDelay * 1000) : Math.round(imageDelay);
         }
-
-        addItemsToQueue(idList, kind = 'illust') {
-            const isNovel = kind === 'novel';
-            const existingIds = new Set(this.queue.map(q => q.id));
-            let added = 0;
-            const newItems = [];
-            for (const rawId of idList) {
-                const nid = String(rawId);
-                const qid = isNovel ? 'n' + nid : nid;
-                if (!existingIds.has(qid)) {
-                    newItems.push({
-                        id: qid,
-                        kind: isNovel ? 'novel' : 'illust',
-                        novelId: isNovel ? nid : null,
-                        title: `ID: ${nid}`,
-                        url: isNovel
-                            ? `https://www.pixiv.net/novel/show.php?id=${nid}`
-                            : `https://www.pixiv.net/artworks/${nid}`,
-                        status: 'idle', totalImages: 0, downloadedCount: 0,
-                        startTime: null, endTime: null, lastMessage: '',
-                        lastMessageParts: null,
-                        bookmarkResult: null,
-                        collectionResult: null,
-                        ugoiraProgress: null,
-                        imageProgress: null
-                    });
-                    added++;
-                }
-            }
-            this.queue = [...this.queue, ...newItems];
-            this.updateStats();
-            this.saveToStorage();
-            this.ui.renderQueue(this.queue);
-            this.ui.updateOverlays();
-            return added;
-        }
-
-        async start() {
-            if (this.isRunning || this._starting || this._queueRun) return;
-            if (this.queue.length === 0) {
-                this.ui.setStatus('队列为空', 'error');
-                return;
-            }
-            this._starting = true;
-            const startingQueue = this.queue;
-            const controller = this._queueController;
-            const signal = controller.signal;
-            let backendOk;
-            try {
-                await this._clearRequest;
-                if (signal.aborted) return;
-                backendOk = await Api.checkBackend(signal);
-            } finally {
-                if (this._queueController === controller) this._starting = false;
-            }
-            if (signal.aborted || startingQueue !== this.queue) return;
-            if (!backendOk) {
-                alert(t('page.alert.backend-unavailable', '后端服务不可用，如果您使用是非localhost地址，请遵循README说明替换 脚本头部 @connect YOUR_SERVER_HOST 为您的服务器地址'));
-                return;
-            }
-
-            const intervalMs = this.getIntervalMs();
-            const maxConcurrent = this.globalSettings.concurrent;
-
-            this.queue.forEach(q => {
-                if (['idle', 'failed', 'paused'].includes(q.status)) {
-                    q.status = 'pending';
-                    q.lastMessageParts = null;
-                }
-            });
-            this.isRunning = true;
-            this.isPaused = false;
-            this.stopRequested = false;
-            this._quotaExceededHandled = false;
-            this.updateStats();
-            this.ui.updateButtonsState(true, false);
-            this.saveToStorage();
-            this.ui.renderQueue(this.queue);
-            this.ui.setStatus(`开始下载 (并发:${maxConcurrent}, 间隔:${intervalMs}ms)`, 'info');
-
-            Api._seriesMetaPromises.clear();
-            this.sse.openShared();
-            try {
-                this._queueRun = runUserscriptDownloadQueue(this, () => this.globalSettings.concurrent, signal);
-                await this._queueRun;
-            } finally {
-                if (this._queueController === controller) {
-                    this._queueRun = null;
-                    this.sse.closeAll();
-                    Api._seriesMetaPromises.clear();
-                }
-            }
-            if (signal.aborted) return;
-
-            this.isRunning = false;
-            this.saveToStorage();
-            this.ui.setStatus('批量下载结束', 'info');
-            this.ui.updateButtonsState(false, false);
-            this._mergeFinishedNovelSeries();
-
-            const completed = this.queue.filter(q => q.status === 'completed').length;
-            if (quotaInfo.enabled && completed > 0 && !this._quotaExceededHandled) {
-                this._autoPackAfterQueue();
-            }
-        }
-
-        async _autoPackAfterQueue() {
-            const signal = this._queueController.signal;
-            const requestedBase = serverBase;
-            try {
-                const data = await new Promise((resolve) => {
-                    const headers = {Origin: new URL(serverBase).origin, 'Content-Type': 'application/json'};
-                    if (userUUID) headers['X-User-UUID'] = userUUID;
-                    GM_xmlhttpRequest({
-                        method: 'POST', url: serverBase + '/api/quota/pack', headers,
-                        onload: (res) => {
-                            if (res.status === 204) {
-                                resolve(null);
-                                return;
-                            }
-                            try {
-                                resolve(JSON.parse(res.responseText));
-                            } catch {
-                                resolve(null);
-                            }
-                        },
-                        onerror: () => resolve(null), ontimeout: () => resolve(null)
-                    });
-                });
-                if (signal.aborted || requestedBase !== serverBase) return;
-                if (data && data.archiveToken) {
-                    this.ui.setStatus('批量下载结束，正在打包文件...', 'info');
-                    this.ui.showQuotaExceeded(data, '下载完成，正在打包');
-                }
-            } catch {
-            }
-        }
-
-        _getNextPending() {
-            const downloadingIds = new Set(this.queue.filter(q => q.status === 'downloading').map(q => q.id));
-            const idx = this.queue.findIndex(q => q.status === 'pending' && !downloadingIds.has(q.id));
-            if (idx === -1) return null;
-            this.queue[idx].status = 'downloading';
-            this.queue[idx].startTime = new Date().toISOString();
-            this.saveToStorage();
-            this.ui.renderQueue(this.queue);
-            return {idx, item: this.queue[idx]};
-        }
-
-        // 下载成功后由脚本端直连 Pixiv 发 bookmark；失败仅记录到 item.bookmarkResult，
-        // 不阻断下载完成流程。
-        async _maybeBookmarkAfterDownload(item, kind, signal) {
-            if (!this.globalSettings.bookmark) return;
-            const id = kind === 'novel'
-                ? (item.novelId || String(item.id).replace(/^n/, ''))
-                : item.id;
-            try {
-                const fn = kind === 'novel' ? pixivBookmarkNovel : pixivBookmarkArtwork;
-                signal.throwIfAborted();
-                item.bookmarkResult = await fn(id, signal);
-            } catch (e) {
-                item.bookmarkResult = {status: 'failed', message: e && e.message ? e.message : 'bookmark error'};
-            }
-        }
-
-        async _processNovel({item}, signal = this._queueController.signal) {
-            if (signal.aborted) return;
-            item.filterSkipped = false;
-            item.translatePhase = null;
-            item.lastMessageParts = null;
-            item.bookmarkResult = null;
-            item.collectionResult = null;
-            item.ugoiraProgress = null;
-            item.imageProgress = null;
-            const novelId = item.novelId || String(item.id).replace(/^n/, '');
-            item.lastMessage = '正在检查历史记录...';
-            this.ui.renderQueue(this.queue);
-            try {
-                if (this.globalSettings.skipHistory) {
-                    const downloaded = await Api.checkNovelDownloaded(novelId, signal);
-                    if (signal.aborted) return;
-                    // 软删除记录 + 允许重下：当作未下载继续走正常下载流程（落库后删除标记自动复位）
-                    if (downloaded && !(downloaded.deleted && this.globalSettings.redownloadDeleted)) {
-                        item.status = 'skipped';
-                        item.lastMessage = downloaded.deleted ? '跳过 — 已经下载过，但被删除' : '跳过 — 历史记录中已存在';
-                        item.endTime = new Date().toISOString();
-                        this.updateStats();
-                        this.saveToStorage();
-                        this.ui.renderQueue(this.queue);
-                        return;
-                    }
-                }
-
-                item.lastMessage = '正在获取作品信息...';
-                this.ui.setCurrent(item);
-                this.ui.setStatus(`获取信息：${novelId}`, 'info');
-                this.ui.renderQueue(this.queue);
-
-                const requestedBase = serverBase;
-                const meta = await Api.getNovelMeta(novelId, signal);
-                if (signal.aborted) return;
-
-                if (!UserscriptDownloadOptions.matches(meta, 'novel', this.globalSettings.r18Only)) {
-                    item.status = 'skipped';
-                    item.filterSkipped = true;
-                    item.lastMessage = '';
-                    item.endTime = new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setStatus(UserscriptDownloadOptions.text('filtered'), 'warning');
-                    return;
-                }
-
-                item.title = meta.title || item.title;
-                item.totalImages = 1;
-                item.downloadedCount = 0;
-                this.saveToStorage();
-                this.ui.setStatus(`下载中：${item.title}`, 'info');
-                this.ui.renderQueue(this.queue);
-
-                const fmt = (this.globalSettings.novelFormat || 'txt').toLowerCase();
-                if (meta.seriesId) item.seriesId = Number(meta.seriesId);
-                const body = {
-                    novelId: Number(novelId),
-                    fetchToken: meta.fetchToken || null,
-                    other: {
-                        // bookmark 由脚本侧直连 Pixiv 完成（见 _maybeBookmarkAfterDownload），
-                        // 永远不让后端代发 —— document.cookie 取不到 HttpOnly PHPSESSID。
-                        bookmark: false,
-                        ...await UserscriptDownloadOptions.other('novel'),
-                        format: fmt
-                    }
-                };
-
-                if (signal.aborted) return;
-                if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                const dlData = await Api.sendNovelDownloadRequest(body, signal);
-                if (signal.aborted) return;
-                if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                if (dlData && dlData.alreadyDownloaded) {
-                    item.status = 'skipped';
-                    item.lastMessage = '跳过 — 已下载（服务器确认）';
-                    item.endTime = new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setStatus(`跳过：${item.title}（已下载）`, 'info');
-                    return;
-                }
-
-                item.lastMessage = '下载中，等待完成...';
-                this.ui.renderQueue(this.queue);
-
-                const start = Date.now();
-                while (Date.now() - start < CONFIG.STATUS_TIMEOUT_MS) {
-                    await this._sleep(800);
-                    if (signal.aborted) return;
-                    if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                    let status;
-                    try {
-                        status = await Api.getNovelStatus(novelId, signal);
-                        if (signal.aborted) return;
-                    } catch (_) {
-                        if (signal.aborted) return;
-                        continue;
-                    }
-                    if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                    if (status && status.completed) {
-                        if (status.failed) {
-                            item.status = 'failed';
-                            item.lastMessage = `失败 — ${status.message || t('page.msg.backend-reported-failure', '后端报告失败')}`;
-                            this.ui.setStatus(`失败：${item.title}`, 'error');
-                        } else {
-                            item.status = 'completed';
-                            item.downloadedCount = 1;
-                            if (body.other.autoTranslate) {
-                                UserscriptNovelTranslation.watch(item, novelId,
-                                    () => this.queue.includes(item) && item.status === 'completed',
-                                    () => { this.saveToStorage(); this.ui.renderQueue(this.queue); });
-                            }
-                            item.collectionResult = status.collectionResult || null;
-                            // 脚本端直连 Pixiv 完成 bookmark；item.bookmarkResult 在此填入。
-                            await this._maybeBookmarkAfterDownload(item, 'novel', signal);
-                            if (signal.aborted) return;
-                            const baseMessage = t('page.msg.novel-completed', '完成');
-                            item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
-                            item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'success', item);
-                            this.ui.setStatus(`完成：${item.title}`, 'success');
-                            if (quotaInfo.enabled) {
-                                quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-                                this.ui.updateQuotaBar(quotaInfo);
-                            }
-                        }
-                        item.endTime = new Date().toISOString();
-                        this.updateStats();
-                        this.saveToStorage();
-                        this.ui.renderQueue(this.queue);
-                        return;
-                    }
-                    if (status && status.stage) {
-                        const eTotal = Number(status.embeddedTotal || 0);
-                        const eDone = Number(status.embeddedDone || 0);
-                        if (status.stage === 'downloading-images' && eTotal > 0) {
-                            item.lastMessage = t('page.msg.novel-stage-images',
-                                '阶段：下载内嵌图片（{done}/{total}）', {done: eDone, total: eTotal});
-                        } else {
-                            item.lastMessage = t('page.msg.novel-stage', '阶段：{stage}',
-                                {stage: novelStageLabel(status.stage)});
-                        }
-                        this.ui.renderQueue(this.queue);
-                    }
-                }
-                item.status = 'failed';
-                item.lastMessage = '失败 — 超时未收到完成状态';
-                this.ui.setStatus(`失败：${item.title}`, 'error');
-            } catch (e) {
-                if (signal.aborted) return;
-                if (e.code === 'AUTH_REQUIRED') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 需要登录';
-                    this.queue.forEach(q => {
-                        if (['pending', 'idle', 'paused'].includes(q.status)) {
-                            q.status = 'failed';
-                            q.lastMessage = '失败 - 需要登录';
-                        }
-                    });
-                    this.stopRequested = true;
-                    this.isRunning = false;
-                    this.ui.setStatus('需要登录，已停止下载', 'error');
-                } else if (e.message === 'quota_exceeded') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 达到限额';
-                    if (!this._quotaExceededHandled) {
-                        this._quotaExceededHandled = true;
-                        this.queue.forEach(q => {
-                            if (['pending', 'idle', 'paused'].includes(q.status)) {
-                                q.status = 'failed';
-                                q.lastMessage = '失败 - 达到限额';
-                            }
-                        });
-                        this.stopRequested = true;
-                        this.isRunning = false;
-                        this.ui.setStatus('已达到下载限额', 'error');
-                        if (e.quotaData) {
-                            this.ui.showQuotaExceeded(e.quotaData);
-                        }
-                    }
-                } else {
-                    item.status = 'failed';
-                    item.lastMessage = `失败 — ${e.message}`;
-                    this.ui.setStatus(`错误：${item.title} - ${item.lastMessage}`, 'error');
-                }
-            } finally {
-                if (!signal.aborted) {
-                    item.endTime = item.endTime || new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setCurrent(null);
-                }
-            }
-        }
-
-        async _processSingle({item}, signal = this._queueController.signal) {
-            if (signal.aborted) return;
-            if (item.kind === 'novel') {
-                return this._processNovel({item}, signal);
-            }
-            item.filterSkipped = false;
-            item.translatePhase = null;
-            item.lastMessageParts = null;
-            item.bookmarkResult = null;
-            item.collectionResult = null;
-            item.ugoiraProgress = null;
-            item.imageProgress = null;
-            item.lastMessage = '正在检查历史记录...';
-            this.ui.renderQueue(this.queue);
-
-            try {
-                if (this.globalSettings.skipHistory) {
-                    const downloaded = await Api.checkDownloaded(item.id, this.globalSettings.verifyHistoryFiles, signal);
-                    if (signal.aborted) return;
-                    // 软删除记录 + 允许重下：当作未下载继续走正常下载流程（落库后删除标记自动复位）
-                    if (downloaded && !(downloaded.deleted && this.globalSettings.redownloadDeleted)) {
-                        item.status = 'skipped';
-                        item.lastMessage = downloaded.deleted ? '跳过 — 已经下载过，但被删除' : '跳过 — 历史记录中已存在';
-                        item.endTime = new Date().toISOString();
-                        this.updateStats();
-                        this.saveToStorage();
-                        this.ui.renderQueue(this.queue);
-                        return;
-                    }
-                }
-
-                item.lastMessage = '正在获取作品信息...';
-                this.ui.setCurrent(item);
-                this.ui.setStatus(`获取信息：${item.id}`, 'info');
-                this.ui.renderQueue(this.queue);
-
-                const meta = await Api.getArtworkMeta(item.id, signal);
-                if (signal.aborted) return;
-                const safeTitle = (meta && meta.illustTitle) ? meta.illustTitle : `Artwork ${item.id}`;
-                item.title = safeTitle;
-                this.saveToStorage();
-
-                const authorId = meta?.userId ?? null;
-                const authorName = meta?.userName || null;
-                const xRestrict = Number(meta?.xRestrict ?? meta?.xrestrict ?? 0);
-                const isAi = Number(meta?.aiType ?? 0) >= 2;
-                const description = meta?.description ?? null;
-                const tagsArr = meta && meta.tags && Array.isArray(meta.tags.tags) ? meta.tags.tags : [];
-                const tags = tagsArr
-                    .filter(t => t && t.tag)
-                    .map(t => ({
-                        name: String(t.tag),
-                        translatedName: (t.translation && t.translation.en) ? String(t.translation.en) : null
-                    }));
-                // 系列导航：仅在 Pixiv 标注作品属于漫画系列时附带，封面/简介由 Api.getSeriesEnrichment 缓存查询。
-                const nav = meta && meta.seriesNavData;
-                const seriesInfo = (nav && Number(nav.seriesId) > 0) ? {
-                    seriesId: Number(nav.seriesId),
-                    seriesOrder: Number(nav.order || 0),
-                    seriesTitle: nav.title || ''
-                } : null;
-
-                if (!UserscriptDownloadOptions.matches(meta, 'illust', this.globalSettings.r18Only)) {
-                    item.status = 'skipped';
-                    item.filterSkipped = true;
-                    item.lastMessage = '';
-                    item.endTime = new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setStatus(UserscriptDownloadOptions.text('filtered'), 'warning');
-                    return;
-                }
-
-                let urls;
-                let ugoiraData = null;
-
-                if (meta && meta.illustType === 2) {
-                    const ugoiraMeta = await Api.getUgoiraMeta(item.id, signal);
-                    if (signal.aborted) return;
-                    const zipSrc = ugoiraMeta.originalSrc || ugoiraMeta.src;
-                    ugoiraData = {zipUrl: zipSrc, delays: ugoiraMeta.frames.map(f => f.delay)};
-                    urls = [zipSrc];
-                    item.totalImages = 1;
-                } else if (meta && meta.pageCount === 1 && meta.urls && meta.urls.original) {
-                    // 单页插画：meta 已带 original URL，无需再请求 /pages
-                    urls = [meta.urls.original];
-                    item.totalImages = 1;
-                } else {
-                    urls = await Api.getArtworkPages(item.id, signal);
-                    if (signal.aborted) return;
-                    if (!urls || !urls.length) throw new Error(t('page.err.no-image-url', '无图片URL'));
-                    item.totalImages = urls.length;
-                }
-
-                item.lastMessage = '正在提交下载...';
-                this.saveToStorage();
-                this.ui.renderQueue(this.queue);
-                this.ui.setStatus(`下载中：${item.title}`, 'info');
-
-                const requestedBase = serverBase;
-                const dlData = await Api.sendDownloadRequest(item.id, urls, item.title, authorId, authorName, xRestrict, isAi, ugoiraData, this.getImageDelayMs(), this.globalSettings.bookmark, description, tags, seriesInfo, buildForwardMetaJson(meta), signal);
-                if (signal.aborted) return;
-                if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-                if (dlData && dlData.alreadyDownloaded) {
-                    item.status = 'skipped';
-                    item.lastMessage = '跳过 — 已下载（服务器确认）';
-                    item.endTime = new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setStatus(`跳过：${item.title}（已下载）`, 'info');
-                    return;
-                }
-
-                const ssePromise = waitForUserscriptDownload(this, item.id, CONFIG.STATUS_TIMEOUT_MS, signal);
-                item.lastMessage = '下载中，等待完成...';
-                this.ui.renderQueue(this.queue);
-                const final = await ssePromise;
-                if (signal.aborted) return;
-                if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-
-                if (final && final.completed) {
-                    const dCount = final.downloadedCount !== undefined ? final.downloadedCount : item.totalImages;
-                    item.downloadedCount = dCount;
-                    item.collectionResult = final.collectionResult || null;
-                    item.ugoiraProgress = mergeUgoiraProgress(item.ugoiraProgress, final.ugoiraProgress);
-                    item.imageProgress = final.imageProgress || item.imageProgress || null;
-                    if (dCount < item.totalImages) {
-                        item.status = 'failed';
-                        const baseMessage = `失败 — 仅 ${dCount}/${item.totalImages} 张已下载`;
-                        item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
-                        item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'error', item);
-                        this.ui.setStatus(`失败：${item.title} (文件缺失)`, 'error');
-                    } else {
-                        item.status = 'completed';
-                        // 脚本端直连 Pixiv 完成 bookmark；item.bookmarkResult 在此填入。
-                        await this._maybeBookmarkAfterDownload(item, 'illust', signal);
-                        if (signal.aborted) return;
-                        const baseMessage = `已完成，共 ${dCount} 张`;
-                        item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
-                        item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'success', item);
-                        this.ui.setStatus(`完成：${item.title}`, 'success');
-                        if (quotaInfo.enabled) {
-                            quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-                            this.ui.updateQuotaBar(quotaInfo);
-                        }
-                    }
-                } else if (final && final.failed) {
-                    item.ugoiraProgress = mergeUgoiraProgress(item.ugoiraProgress, final.ugoiraProgress);
-                    item.imageProgress = final.imageProgress || item.imageProgress || null;
-                    item.status = 'failed';
-                    item.lastMessage = `失败 — ${final.message || t('page.msg.backend-reported-failure', '后端报告失败')}`;
-                    this.ui.setStatus(`失败：${item.title}`, 'error');
-                } else {
-                    try {
-                        const check = await Api.getDownloadStatus(item.id, signal);
-                        if (signal.aborted) return;
-                        if (check && check.completed) {
-                            const dCount = check.downloadedCount !== undefined ? check.downloadedCount : 0;
-                            item.downloadedCount = dCount;
-                            item.collectionResult = check.collectionResult || null;
-                            item.ugoiraProgress = mergeUgoiraProgress(item.ugoiraProgress, check.ugoiraProgress);
-                            item.imageProgress = check.imageProgress || item.imageProgress || null;
-                            if (dCount < item.totalImages) {
-                                item.status = 'failed';
-                                const baseMessage = `失败 — 文件缺失 (${dCount}/${item.totalImages})`;
-                                item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
-                                item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'error', item);
-                            } else {
-                                item.status = 'completed';
-                                // 脚本端直连 Pixiv 完成 bookmark；item.bookmarkResult 在此填入。
-                                await this._maybeBookmarkAfterDownload(item, 'illust', signal);
-                                if (signal.aborted) return;
-                                const baseMessage = `已完成（确认），共 ${dCount} 张`;
-                                item.lastMessage = appendPostDownloadOutcome(baseMessage, item);
-                                item.lastMessageParts = buildPostDownloadMessageParts(baseMessage, 'success', item);
-                            }
-                        } else {
-                            item.status = 'failed';
-                            item.lastMessage = '失败 — 超时未收到完成状态';
-                        }
-                    } catch {
-                        item.status = 'failed';
-                        item.lastMessage = '失败 — 状态查询异常';
-                    }
-                }
-
-            } catch (e) {
-                if (signal.aborted) return;
-                if (e.code === 'AUTH_REQUIRED') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 需要登录';
-                    this.queue.forEach(q => {
-                        if (['pending', 'idle', 'paused'].includes(q.status)) {
-                            q.status = 'failed';
-                            q.lastMessage = '失败 - 需要登录';
-                        }
-                    });
-                    this.stopRequested = true;
-                    this.isRunning = false;
-                    this.ui.setStatus('需要登录，已停止下载', 'error');
-                } else if (e.message === 'quota_exceeded') {
-                    item.status = 'failed';
-                    item.lastMessage = '失败 - 达到限额';
-                    if (!this._quotaExceededHandled) {
-                        this._quotaExceededHandled = true;
-                        this.queue.forEach(q => {
-                            if (['pending', 'idle', 'paused'].includes(q.status)) {
-                                q.status = 'failed';
-                                q.lastMessage = '失败 - 达到限额';
-                            }
-                        });
-                        this.stopRequested = true;
-                        this.isRunning = false;
-                        this.ui.setStatus('已达到下载限额', 'error');
-                        if (e.quotaData) this.ui.showQuotaExceeded(e.quotaData);
-                    }
-                } else {
-                    item.status = 'failed';
-                    item.lastMessage = `失败 — ${e.message || String(e)}`;
-                    this.ui.setStatus(`错误：${item.title} - ${item.lastMessage}`, 'error');
-                }
-            } finally {
-                if (!signal.aborted) {
-                    try {
-                        this.sse.close(item.id);
-                    } catch (e) {
-                    }
-                    item.endTime = item.endTime || new Date().toISOString();
-                    this.updateStats();
-                    this.saveToStorage();
-                    this.ui.renderQueue(this.queue);
-                    this.ui.setCurrent(null);
-                }
-            }
-        }
-
-        pause() {
-            if (!this.isRunning) return;
-            this.isPaused = true;
-            this.queue.forEach(q => {
-                if (q.status === 'pending') q.status = 'paused';
-            });
-            this.saveToStorage();
-            const activeCount = this.queue.filter(q => q.status === 'downloading').length;
-            this.ui.updateButtonsState(true, true);
-            this.ui.setStatus(activeCount > 0 ? `正在暂停... (等待 ${activeCount} 个当前任务完成)` : '已暂停', 'warning');
-        }
-
-        resume() {
-            if (!this.isRunning) {
-                this.start();
-                return;
-            }
-            this.isPaused = false;
-            this.queue.forEach(q => {
-                if (q.status === 'paused') q.status = 'pending';
-            });
-            this.saveToStorage();
-            this.ui.updateButtonsState(true, false);
-            this.ui.setStatus('继续下载', 'info');
-        }
-
-        stopAndClear() {
-            this.stopRequested = true;
-            this.isRunning = false;
-            this.isPaused = false;
-            this.sse.closeAll();
-            this._queueController.abort();
-            Api._seriesMetaPromises.clear();
-            this._queueController = new AbortController();
-            this._starting = false;
-            this._queueRun = null;
-            const clearUrl = CONFIG.CLEAR_QUEUE_URL, clearUuid = userUUID;
-            this._clearRequest = Promise.resolve(this._clearRequest)
-                .then(() => Api.clearQueue(clearUrl, clearUuid)).catch(() => {});
-            this.queue = [];
-            this.stats = {completed: 0, success: 0, failed: 0, active: 0, skipped: 0};
-            this.ui.updateStats(this.stats);
-            this.ui.setCurrent(null);
-            this.deleteStorage();
-            this.ui.renderQueue(this.queue);
-            this.ui.updateButtonsState(false, false);
-            this.ui.setStatus('已强制清除队列', 'info');
-            this.ui.updateOverlays();
-        }
-
-        updateStats() {
-            this.stats.success = this.queue.filter(q => q.status === 'completed').length;
-            this.stats.failed = this.queue.filter(q => q.status === 'failed').length;
-            this.stats.skipped = this.queue.filter(q => q.status === 'skipped').length;
-            this.stats.active = this.queue.filter(q => q.status === 'downloading').length;
-            this.ui.updateStats(this.stats);
-        }
-
-        removeFromQueue(id) {
-            const idx = this.queue.findIndex(q => q.id === String(id));
-            if (idx === -1) return false;
-            if (this.queue[idx].status === 'downloading') return false;
-            this.queue.splice(idx, 1);
-            this.updateStats();
-            this.saveToStorage();
-            this.ui.renderQueue(this.queue);
-            this.ui.updateOverlays();
-            return true;
-        }
-
-        _sleep(ms) {
-            return new Promise(r => setTimeout(r, ms));
-        }
     }
 
     /* ========== UI ========== */
-    // >>> SHARED:archive-monitor.js
-    class UserscriptArchiveMonitor {
-        constructor() {
-            this.current = null;
-            this.timer = null;
-            this.request = null;
-            this.hidden = false;
-            window.addEventListener('pagehide', () => {
-                this.hidden = true;
-                this.stop();
-            });
-            window.addEventListener('pageshow', () => {
-                this.hidden = false;
-                this.resume();
-            });
-        }
-
-        stop() {
-            clearTimeout(this.timer);
-            this.timer = null;
-            const request = this.request;
-            this.request = null;
-            try { request?.handle?.abort(); } catch { /* 旧回调已失效。 */ }
-        }
-
-        watch(token, expireSeconds, ready, update, countdown) {
-            this.stop();
-            if (!this.current || this.current.token !== token || this.current.base !== serverBase) {
-                this.current = {token, base: serverBase, status: 'pending', seconds: expireSeconds};
-            }
-            if (ready && this.current.status === 'pending') this.markReady(this.current, expireSeconds);
-            Object.assign(this.current, {update, countdown});
-            this.resume();
-        }
-
-        markReady(state, expireSeconds) {
-            const seconds = Number.parseInt(expireSeconds, 10);
-            state.status = 'ready';
-            state.deadline = Date.now() + (Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * 1000;
-        }
-
-        snapshot() {
-            const state = this.current;
-            return state && state.base === serverBase ? {
-                token: state.token, expireSec: state.seconds, ready: state.status === 'ready'
-            } : null;
-        }
-
-        resume() {
-            const state = this.current;
-            if (!state || this.hidden || state.base !== serverBase) return;
-            this.stop();
-            if (state.status === 'ready' && Date.now() >= state.deadline) state.status = 'expired';
-            state.update(state.status, state.token, state.base);
-            if (state.status === 'ready') this.countdown(state);
-            else if (state.status === 'pending') this.timer = setTimeout(() => this.poll(state), 2000);
-        }
-
-        countdown(state) {
-            const remaining = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
-            state.countdown(remaining);
-            this.timer = setTimeout(() => {
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (Date.now() >= state.deadline) {
-                    state.status = 'expired';
-                    state.update('expired', state.token, state.base);
-                    this.timer = null;
-                } else this.countdown(state);
-            }, 1000);
-        }
-
-        poll(state) {
-            if (this.current !== state || this.hidden || state.base !== serverBase) return;
-            this.timer = null;
-            const request = {};
-            this.request = request;
-            const finish = data => {
-                if (this.request !== request) return;
-                this.request = null;
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (['ready', 'expired', 'empty'].includes(data?.status)) {
-                    if (data.status === 'ready') this.markReady(state, data.expireSeconds ?? state.seconds);
-                    else state.status = data.status;
-                    this.resume();
-                } else this.timer = setTimeout(() => this.poll(state), 2000);
-            };
-            try {
-                request.handle = GM_xmlhttpRequest({
-                    method: 'GET', url: state.base + '/api/archive/status/' + encodeURIComponent(state.token),
-                    timeout: 10000,
-                    onload: response => {
-                        let data;
-                        try { if (response.status === 200) data = JSON.parse(response.responseText); } catch {}
-                        finish(data);
-                    },
-                    onerror: () => finish(), ontimeout: () => finish(), onabort: () => finish()
-                });
-            } catch { finish(); }
-        }
-    }
-    // <<< SHARED:archive-monitor.js
     class UI {
         constructor() {
             this.root = null;
             this.elements = {};
             this._collapsed = false;
-            this.archiveMonitor = new UserscriptArchiveMonitor();
         }
 
         mount() {
@@ -4702,12 +3239,14 @@
                 style: {marginBottom: '10px', color: 'var(--pixiv-panel-muted, #666)', fontSize: '12px', textAlign: 'center'}
             });
             const stats = $el('div', {
-                innerText: t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}', {
+                innerText: t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}', {
                     pending: 0,
                     success: 0,
                     failed: 0,
                     active: 0,
-                    skipped: 0
+                    skipped: 0,
+                    paused: 0,
+                    cancelled: 0
                 }),
                 style: {
                     marginBottom: '10px',
@@ -4935,31 +3474,7 @@
                 }
             });
 
-            const quotaBar = $el('div', {
-                id: 'pixiv-page-quota-bar',
-                style: {
-                    display: 'none',
-                    marginBottom: '10px',
-                    padding: '6px 8px',
-                    background: 'var(--pixiv-panel-surface, #f8f9fa)',
-                    borderRadius: '5px',
-                    fontSize: '11px',
-                    color: 'var(--pixiv-panel-text, #555)'
-                }
-            });
 
-            const archiveCard = $el('div', {
-                id: 'pixiv-page-archive-card',
-                style: {
-                    display: 'none',
-                    marginBottom: '10px',
-                    padding: '10px',
-                    background: 'var(--pixiv-panel-warning-bg, #fff8e1)',
-                    border: '2px solid #ffc107',
-                    borderRadius: '5px',
-                    fontSize: '12px'
-                }
-            });
 
             container.appendChild(titleRow);
             container.appendChild(status);
@@ -4967,8 +3482,6 @@
             container.appendChild(settings);
             mountUserscriptDownloadOptions(container, GM_getValue(CONFIG.KEY_R18_ONLY, false));
             container.appendChild(buttonContainer);
-            container.appendChild(quotaBar);
-            container.appendChild(archiveCard);
             container.appendChild(currentDownload);
             container.appendChild(queueContainer);
             document.body.appendChild(container);
@@ -5055,6 +3568,7 @@
             bindChange(this.elements.concurrent, (e) => this.manager && this.manager.setConcurrent(e.target.value));
             this.elements.serverUrl.addEventListener('change', (e) => {
                 serverBase = e.target.value.trim().replace(/\/$/, '') || DEFAULT_SERVER;
+                    this.manager?.targetChanged();
                 GM_setValue(KEY_SERVER_URL, serverBase);
             });
 
@@ -5201,7 +3715,7 @@
             if (fab) fab.style.display = 'none';
         }
 
-        handleScrape() {
+        async handleScrape() {
             const isNovel = this.manager.globalSettings.pageKind === 'novel';
             if (isNovel) {
                 const ids = scrapePageNovelIds();
@@ -5209,7 +3723,8 @@
                     this.setStatus('当前页面未找到小说链接', 'warning');
                     return;
                 }
-                const added = this.manager.addItemsToQueue(ids, 'novel');
+                const added = await this.manager.addItemsToQueue(ids, 'novel');
+                if (!added) return;
                 this.setStatus(`抓取完成：页面共 ${ids.length} 篇小说，新增 ${added} 篇到队列`, 'success');
                 return;
             }
@@ -5218,20 +3733,20 @@
                 this.setStatus('当前页面未找到任何作品链接', 'warning');
                 return;
             }
-            const added = this.manager.addItemsToQueue(ids, 'illust');
+            const added = await this.manager.addItemsToQueue(ids, 'illust');
+            if (!added) return;
             this.setStatus(`抓取完成：页面共 ${ids.length} 个作品，新增 ${added} 个到队列`, 'success');
         }
 
-        handleScrapeCurrent() {
+        async handleScrapeCurrent() {
             const m = location.pathname.match(/\/artworks\/(\d+)/);
             if (!m) {
                 this.setStatus('当前不在单作品页面', 'warning');
                 return;
             }
             const id = m[1];
-            const added = this.manager.addItemsToQueue([id]);
+            const added = await this.manager.addItemsToQueue([id]);
             if (added > 0) this.setStatus(`已将当前作品 ${id} 加入队列`, 'success');
-            else this.setStatus(`作品 ${id} 已在队列中`, 'warning');
         }
 
         async handleScrapeRelated() {
@@ -5241,11 +3756,13 @@
                 return;
             }
             const currentId = m[1];
+            const target = serverBase, pathname = location.pathname;
             const signal = this.manager._queueController.signal;
+            const stale = () => signal.aborted || target !== serverBase || location.pathname !== pathname;
             this.setStatus('正在获取相关作品...', 'info');
             try {
-                const body = await Api.getRelatedArtworks(currentId);
-                if (signal.aborted) return;
+                const body = await Api.getRelatedArtworks(currentId, signal);
+                if (stale()) return;
                 const seen = new Set();
                 const ids = [];
                 const pushId = (rawId) => {
@@ -5265,10 +3782,11 @@
                     this.setStatus('未找到相关作品', 'warning');
                     return;
                 }
-                const added = this.manager.addItemsToQueue(ids);
+                const added = await this.manager.addItemsToQueue(ids);
+                if (!added) return;
                 this.setStatus(`相关作品：共 ${ids.length} 个，新增 ${added} 个到队列`, 'success');
             } catch (e) {
-                if (signal.aborted) return;
+                if (stale()) return;
                 this.setStatus(`获取相关作品失败：${e.message || e}`, 'error');
             }
         }
@@ -5290,51 +3808,36 @@
             if (this.manager.isPaused) this.manager.resume(); else this.manager.pause();
         }
 
-        handleRetry() {
-            if (!this.manager) return;
-            const failed = this.manager.queue.filter(q => q.status === 'failed');
-            if (!failed.length) {
-                alert(t('page.alert.no-failed', '当前没有失败的作品！'));
-                return;
-            }
-            failed.forEach(q => {
-                q.status = 'pending';
-                q.lastMessage = '';
-                q.lastMessageParts = null;
-                q.bookmarkResult = null;
-                q.collectionResult = null;
-                q.ugoiraProgress = null;
-                q.imageProgress = null;
-                q.startTime = null;
-                q.endTime = null;
-            });
-            this.manager.saveToStorage();
-            this.renderQueue(this.manager.queue);
-            this.handleStart();
+        async handleRetry() {
+            await this.manager.retry();
         }
 
         handleClear() {
-            if (confirm(t('page.confirm.clear', '确认强制清除队列？此操作会强制停止并删除所有相关下载任务（包括正在下载中的作品，无论已下载多少），被终止的下载不会被记录，且无法恢复。'))) this.manager && this.manager.stopAndClear();
+            if (confirm(t('packet.clear'))) this.manager && this.manager.stopAndClear();
         }
 
-        handleExport() {
-            if (!this.manager || !this.manager.queue.length) {
+        async handleExport() {
+            const rows = await this.manager?.allWorks();
+            if (!rows) return;
+            if (!this.manager || !rows.length) {
                 alert(t('page.alert.queue-empty-export', '队列为空，无内容可导出'));
                 return;
             }
-            const lines = this.manager.queue.map(item => `${item.kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + (item.novelId || String(item.id).replace(/^n/, '')) : 'https://www.pixiv.net/artworks/' + item.id} | ${item.title}`);
+            const lines = rows.map(item => `${item.url || item.id} | ${item.title}`);
             this._downloadTxt(lines.join('\n'), 'pixiv_page_all_list.txt');
             this.setStatus(`已导出 ${lines.length} 个作品`, 'success');
         }
 
-        handleExportFailed() {
+        async handleExportFailed() {
+            const rows = await this.manager?.allWorks();
+            if (!rows) return;
             if (!this.manager) return;
-            const items = this.manager.queue.filter(q => q.status !== 'completed');
+            const items = rows.filter(q => q.status !== 'completed');
             if (!items.length) {
                 alert(t('page.alert.no-undownloaded', '没有未下载的作品'));
                 return;
             }
-            const lines = items.map(item => `${item.kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + (item.novelId || String(item.id).replace(/^n/, '')) : 'https://www.pixiv.net/artworks/' + item.id} | ${item.title}`);
+            const lines = items.map(item => `${item.url || item.id} | ${item.title}`);
             this._downloadTxt(lines.join('\n'), 'pixiv_page_undownloaded_list.txt');
             this.setStatus(`已导出 ${lines.length} 个未下载作品`, 'success');
         }
@@ -5353,12 +3856,7 @@
 
         renderQueue(queue) {
             const node = this.elements.queueContainer;
-            node.innerHTML = `<div style="font-weight: bold; margin-bottom: 5px;">${t('common.queue.label', '下载队列:')}</div>`;
-            if (!queue || queue.length === 0) {
-                node.innerHTML += `<div style="color: var(--pixiv-panel-muted, #666); text-align: center;">${t('common.queue.empty', '队列为空')}</div>`;
-                return;
-            }
-            for (const q of queue) {
+            renderPacketRows(node, queue || [], q => {
                 const item = $el('div', {
                     style: {
                         padding: '5px',
@@ -5368,32 +3866,31 @@
                         borderLeft: `3px solid ${this._colorByStatus(q.status)}`
                     }
                 });
-                const desc = translateStatusText(q.lastMessage || this._statusText(q.status));
+                const label = this._statusText(q.status);
+                const desc = packetStatusDescription(q, label);
                 const descHtml = q.filterSkipped
                     ? escapeHtml(UserscriptDownloadOptions.text('filtered'))
                     : renderQueueDescHtml(q, desc, (s) => this._colorByStatus(s));
-                const translationHtml = q.translatePhase
-                    ? `<div>${escapeHtml(UserscriptNovelTranslation.label(q))}</div>` : '';
+                const translationHtml = q.translation
+                    ? `<div>${escapeHtml(UserscriptDownloadOptions.text('translate.' + q.translation.phase, q.translation))}</div>` : '';
                 const detailProgress = formatImageDownloadProgressHtml(q.imageProgress, q.status)
-                    + formatUgoiraProgressHtml(q.ugoiraProgress, q.status);
-                const canRemove = q.status !== 'downloading';
+                    + formatUgoiraProgressHtml(q.ugoiraProgress, q.status) + packetWorkProgressHtml(q);
+                const canRemove = q.removable;
                 const removeBtn = canRemove
-                    ? `<button data-remove-id="${q.id}" title="${t('common.action.remove', '从队列移除')}" style="background:none;border:none;color:var(--pixiv-panel-muted, #aaa);cursor:pointer;font-size:11px;padding:1px 2px;line-height:1;">✕</button>`
+                    ? `<button data-remove-id="${escapeHtml(q.id)}" title="${t('common.action.remove', '从队列移除')}" style="background:none;border:none;color:var(--pixiv-panel-muted, #aaa);cursor:pointer;font-size:11px;padding:1px 2px;line-height:1;">✕</button>`
                     : '';
                 const isNovel = q.kind === 'novel';
                 const nid = isNovel ? (q.novelId || String(q.id).replace(/^n/, '')) : q.id;
-                const linkHref = isNovel
-                    ? `https://www.pixiv.net/novel/show.php?id=${nid}`
-                    : `https://www.pixiv.net/artworks/${q.id}`;
-                const linkBtn = `<a href="${linkHref}" target="_blank" title="${t('common.action.open-artwork', '打开作品页面')}" style="color:var(--pixiv-panel-info, #007bff);font-size:11px;padding:1px 2px;text-decoration:none;line-height:1;">🔗</a>`;
+                const linkHref = q.url;
+                const linkBtn = linkHref ? `<a href="${linkHref}" target="_blank" title="${t('common.action.open-artwork', '打开作品页面')}" style="color:var(--pixiv-panel-info, #007bff);font-size:11px;padding:1px 2px;text-decoration:none;line-height:1;">🔗</a>` : '';
                 const novelTag = isNovel
                     ? `<span style="background:#0d9488;color:white;border-radius:3px;padding:0 4px;font-size:9px;margin-left:3px;vertical-align:middle;">📕 ${escapeHtml(t('page.novel.tag', '小说'))}</span>`
                     : '';
                 const idLabel = isNovel ? `${nid} (Novel)` : q.id;
-                item.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:4px;">${escapeHtml(q.title || 'ID: ' + q.id)}${novelTag}</strong><span style="display:flex;gap:1px;flex-shrink:0;">${linkBtn}${removeBtn}</span></div><div>ID: ${idLabel} | ${descHtml}</div>${translationHtml}${this._progressHtml(q)}${detailProgress}`;
-                node.appendChild(item);
-            }
-            node.onclick = (e) => {
+                item.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:4px;">${escapeHtml(q.title || 'ID: ' + q.id)}${novelTag}</strong><span style="display:flex;gap:1px;flex-shrink:0;">${linkBtn}${removeBtn}</span></div><div>ID: ${escapeHtml(idLabel)} | ${descHtml}</div>${translationHtml}${this._progressHtml(q)}${detailProgress}`;
+                return item;
+            });
+            node.onclick ||= (e) => {
                 const btn = e.target.closest('[data-remove-id]');
                 if (btn) {
                     e.stopPropagation();
@@ -5403,7 +3900,7 @@
         }
 
         _progressHtml(q, isMain = false) {
-            if (q.totalImages <= 0) return '';
+            if (!(q.totalImages > 0)) return '';
             const pct = Math.min(Math.round(((q.downloadedCount || 0) / q.totalImages) * 100), 100);
             return `<div style="margin-top:3px;"><div style="display:flex;justify-content:space-between;font-size:9px;margin-bottom:2px;"><span>${isMain ? t('common.progress.current', '已下载 {count} / {total}', {
                 count: q.downloadedCount || 0,
@@ -5421,8 +3918,8 @@
                 return;
             }
             const detailProgress = formatImageDownloadProgressHtml(item.imageProgress, item.status)
-                + formatUgoiraProgressHtml(item.ugoiraProgress, item.status);
-            c.innerHTML = `<strong>${t('common.current.label', '当前下载:')}</strong> ${escapeHtml(item.title)} (ID: ${item.id})${this._progressHtml(item, true)}${detailProgress}`;
+                + formatUgoiraProgressHtml(item.ugoiraProgress, item.status) + packetWorkProgressHtml(item);
+            c.innerHTML = `<strong>${t('common.current.label', '当前下载:')}</strong> ${escapeHtml(item.title)} (ID: ${escapeHtml(item.id)})${this._progressHtml(item, true)}${detailProgress}`;
         }
 
         setStatus(msg, type = 'info') {
@@ -5436,19 +3933,20 @@
         }
 
         updateStats(stats) {
-            const pending = this.manager.queue.filter(q => ['pending', 'paused', 'idle'].includes(q.status)).length;
-            this.elements.stats.textContent = t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped}', {
-                pending: pending,
+            this.elements.stats.textContent = t('common.stats.summary', '队列: {pending} | 成功: {success} | 失败: {failed} | 进行中: {active} | 跳过: {skipped} | 暂停: {paused} | 取消: {cancelled}', {
+                pending: stats.pending,
                 success: stats.success,
                 failed: stats.failed,
                 active: stats.active,
-                skipped: stats.skipped
+                skipped: stats.skipped,
+                paused: stats.paused,
+                cancelled: stats.cancelled
             });
         }
 
         updateButtonsState(isRunning, isPaused) {
-            this.elements.startBtn.disabled = isRunning;
-            this.elements.pauseBtn.disabled = !isRunning;
+            this.elements.startBtn.disabled = isRunning && !this.manager?.hasCandidates;
+            this.elements.pauseBtn.disabled = !isRunning && !isPaused;
             this.elements.pauseBtn.innerText = isPaused
                 ? t('common.button.resume', '▶️ 继续下载')
                 : t('common.button.pause', '⏸️ 暂停下载');
@@ -5473,77 +3971,14 @@
                 failed: t('common.status.failed', '失败'),
                 paused: t('common.status.paused', '暂停中'),
                 skipped: t('common.status.skipped', '已跳过')
-            }[status] || status;
+            }[status] || t('packet.state.' + status, status);
         }
 
-        // ---- 配额 UI ----
 
-        updateQuotaBar(info) {
-            const bar = document.getElementById('pixiv-page-quota-bar');
-            if (!bar || !info || !info.enabled) return;
-            const pct = Math.min(100, Math.round(info.artworksUsed / info.maxArtworks * 100));
-            const color = pct >= 90 ? '#dc3545' : pct >= 70 ? '#ffc107' : '#28a745';
-            const resetTxt = info.resetSeconds > 0 ? t('common.quota.reset', ' | 重置剩余：{time}', {time: this._fmtSeconds(info.resetSeconds)}) : '';
-            bar.style.display = 'block';
-            bar.innerHTML = `<div style="display:flex;align-items:center;gap:6px;"><span style="white-space:nowrap;">${t('common.quota.summary', '配额：{used}/{max} 个作品', {
-                used: info.artworksUsed,
-                max: info.maxArtworks
-            })}</span><div style="flex:1;height:5px;background:var(--pixiv-panel-line, #e0e0e0);border-radius:3px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:${color};border-radius:3px;"></div></div><span style="white-space:nowrap;color:var(--pixiv-panel-muted, #888);font-size:10px;">${pct}%${resetTxt}</span></div>`;
-        }
 
-        showQuotaExceeded(data, title = '已达到下载限额') {
-            this.archiveMonitor.stop();
-            const card = document.getElementById('pixiv-page-archive-card');
-            if (!card) return;
-            card.style.display = 'block';
-            card.innerHTML = `<div style="font-weight:bold;color:var(--pixiv-panel-warning, #856404);margin-bottom:6px;">${translateStatusText(title)}</div><div id="pixiv-page-ac-status" style="font-size:11px;color:var(--pixiv-panel-muted, #666);">${t('common.archive.preparing', '正在打包已下载文件，请稍候...')}</div><div id="pixiv-page-ac-dl" style="display:none;margin-top:6px;"></div><div id="pixiv-page-ac-expired" style="display:none;color:var(--pixiv-panel-danger, #dc3545);font-weight:bold;">${t('common.archive.expired', '下载链接已过期')}</div>`;
-            this._watchArchive(data.archiveToken, data.archiveExpireSeconds ?? 3600, false);
-        }
 
-        restoreArchiveCard(token, expireSec, ready) {
-            this.archiveMonitor.stop();
-            const card = document.getElementById('pixiv-page-archive-card');
-            if (!card) return;
-            card.style.display = 'block';
-            card.innerHTML = `<div style="font-weight:bold;color:var(--pixiv-panel-warning, #856404);margin-bottom:6px;">${t('common.archive.restore-title', '已有未下载的压缩包')}</div><div id="pixiv-page-ac-status" style="font-size:11px;color:var(--pixiv-panel-muted, #666);"></div><div id="pixiv-page-ac-dl" style="display:none;margin-top:6px;"></div><div id="pixiv-page-ac-expired" style="display:none;color:var(--pixiv-panel-danger, #dc3545);font-weight:bold;">${t('common.archive.expired', '下载链接已过期')}</div>`;
-            if (ready) this._watchArchive(token, expireSec, true);
-            else {
-                document.getElementById('pixiv-page-ac-status').textContent = t('common.archive.preparing', '正在打包已下载文件，请稍候...');
-                this._watchArchive(token, expireSec, false);
-            }
-        }
 
-        _watchArchive(token, expireSec, ready) {
-            this.archiveMonitor.watch(token, expireSec, ready, (status, currentToken, base) => {
-                const statusEl = document.getElementById('pixiv-page-ac-status');
-                const expired = document.getElementById('pixiv-page-ac-expired');
-                const download = document.getElementById('pixiv-page-ac-dl');
-                if (status === 'ready') this._activateArchiveDl(currentToken, base);
-                else if (status === 'expired') {
-                    if (expired) expired.style.display = 'block';
-                    if (download) download.style.display = 'none';
-                    if (statusEl) statusEl.textContent = '';
-                } else if (status === 'empty' && statusEl) {
-                    statusEl.textContent = t('common.archive.empty', '暂无可打包文件');
-                }
-            }, remaining => {
-                const countdown = document.getElementById('pixiv-page-ac-countdown');
-                if (countdown) countdown.textContent = t('common.archive.validity', '有效期：{time}', {
-                    time: this._fmtSeconds(remaining)
-                });
-            });
-        }
 
-        _activateArchiveDl(token, base) {
-            const statusEl = document.getElementById('pixiv-page-ac-status');
-            const dlEl = document.getElementById('pixiv-page-ac-dl');
-            if (statusEl) statusEl.textContent = t('common.archive.ready', '压缩包已就绪：');
-            if (dlEl) {
-                dlEl.style.display = 'block';
-                const filename = 'pixiv_download_' + token.substring(0, 8) + '.zip';
-                dlEl.innerHTML = `<a href="${base}/api/archive/download/${token}" download="${filename}" style="display:inline-block;padding:5px 12px;background:#28a745;color:white;border-radius:4px;text-decoration:none;font-size:12px;font-weight:bold;">${t('common.archive.download-link', '下载压缩包')}</a><span id="pixiv-page-ac-countdown" style="font-size:10px;color:var(--pixiv-panel-muted, #888);margin-left:8px;"></span>`;
-            }
-        }
 
         _fmtSeconds(s) {
             s = Math.max(0, Math.round(s));
@@ -5555,7 +3990,9 @@
         updateOverlays() {
             if (!this.manager) return;
             this._injectOverlayStyles();
-            const queuedIds = new Set(this.manager.queue.map(q => q.id));
+            const membership = this.manager.thumbnailMembership ||= {visible:new Set(), matches:new Map(), checked:new Set(), loading:false};
+            const queuedIds = membership.matches;
+            membership.visible.clear();
             const gs = this.manager.globalSettings;
             const frameOn = gs.queueFrame !== false;
             const fw = Math.min(12, Math.max(1, parseInt(gs.queueFrameWidth, 10) || 3));
@@ -5567,7 +4004,8 @@
             // 在缩略图链接上标记复选框（点击加入/移出队列）+ 可选边框。
             // 插画与小说处理一致；小说的队列 id 形如 'n<id>'。
             const mark = (a, queueId, rawId, kind) => {
-                if (!a.querySelector('img')) return; // 只标记缩略图链接，跳过标题链接
+                if (!a.querySelector('img')) return;
+                membership.visible.add(queueId);
 
                 // 确定 overlay 容器：如果 <a> 本身已定位则直接使用，
                 // 否则查找最近的已定位祖先元素，避免给 <a> 强制设置 position:relative
@@ -5599,14 +4037,45 @@
                     overlay.dataset.rawId = rawId;
                     overlay.dataset.kind = kind;
                     overlay.style.cssText = 'position:absolute;bottom:4px;left:4px;width:18px;height:18px;border-radius:3px;font-size:13px;line-height:14px;text-align:center;z-index:9999;cursor:pointer;pointer-events:all;user-select:none;font-weight:bold;box-sizing:border-box;border:2px solid #007bff;';
-                    overlay.addEventListener('click', (e) => {
+                    overlay.addEventListener('click', async (e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        const manager = this.manager;
                         const qid = overlay.dataset.queueId;
-                        if (this.manager.queue.some(q => q.id === qid)) {
-                            this.manager.removeFromQueue(qid);
-                        } else {
-                            this.manager.addItemsToQueue([overlay.dataset.rawId], overlay.dataset.kind);
+                        const current = manager.thumbnailMembership;
+                        if (!current?.checked.has(qid)) return;
+                        const matches = current.matches.get(qid);
+                        const {rawId, kind} = overlay.dataset;
+                        if (!matches?.length) {
+                            manager.addItemsToQueue([rawId], kind);
+                            return;
+                        }
+                        if (matches.length > 1) {
+                            this.setStatus(t('page.overlay.multiple', '这件作品在多个下载包中。请到下载队列选择要操作的包。'));
+                            return;
+                        }
+                        const [match] = matches;
+                        const endpoint = '/api/download/batches/' + match.packet;
+                        const base = manager.packetBase, signal = manager._queueController.signal;
+                        try {
+                            if (!match.candidate) {
+                                const packet = await manager.request(base, endpoint, 'GET', undefined, {}, signal);
+                                if (signal.aborted) return;
+                                const latest = manager.thumbnailMembership?.matches.get(qid);
+                                if (latest?.length > 1) {
+                                    this.setStatus(t('page.overlay.multiple', '这件作品在多个下载包中。请到下载队列选择要操作的包。'));
+                                    return;
+                                }
+                                if (latest?.[0]?.packet !== match.packet) return;
+                                if (['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state)) {
+                                    this.setStatus(t('page.overlay.active', '下载包正在执行。请在下载队列中取消这件作品。'));
+                                    return;
+                                }
+                            }
+                            await manager.request(base, endpoint + '/items/delete', 'POST', match.key, {}, signal);
+                            await manager.refresh();
+                        } catch (error) {
+                            if (!signal.aborted) manager.error(error);
                         }
                     });
                     container.appendChild(overlay);
@@ -5614,7 +4083,11 @@
                 if (queuedIds.has(queueId)) {
                     overlay.classList.add('pqo-checked');
                     overlay.classList.remove('pqo-unchecked');
-                    overlay.title = t('page.overlay.remove', '已加入队列，点击移出');
+                    const matches = queuedIds.get(queueId);
+                    overlay.title = matches.length > 1
+                        ? t('page.overlay.multiple', '这件作品在多个下载包中。请到下载队列选择要操作的包。')
+                        : matches[0].candidate ? t('page.overlay.remove', '已加入队列，点击移出')
+                        : t('page.overlay.check-remove', '已加入队列，点击检查能否移出');
                     overlay.style.background = '#007bff';
                     overlay.style.color = 'white';
                     if (overlay.textContent !== '✓') overlay.textContent = '✓';
@@ -5651,6 +4124,8 @@
                 const m = a.href.match(/\/novel\/show\.php\?[^#]*\bid=(\d+)/);
                 if (m) mark(a, 'n' + m[1], m[1], 'novel');
             });
+            if (!membership.loading && [...membership.visible].some(id => !membership.checked.has(id)))
+                this.manager.loadThumbnailMembership(membership);
         }
     }
 
@@ -5673,9 +4148,6 @@
             ui.setCurrent(manager.queue.find(item => item.status === 'downloading') || null);
             ui.updateOverlays();
             ui.updateSinglePageButtonsVisibility();
-            if (quotaInfo && quotaInfo.enabled) {
-                ui.updateQuotaBar(quotaInfo);
-            }
             ui._collapsed = !collapsed;
             ui.toggleCollapse();
         }
@@ -5684,8 +4156,7 @@
 
     checkExternalServerNotice();
 
-    // Load persisted queue
-    manager.loadFromStorage();
+
 
     // SPA navigation — show/hide based on current URL
     let lastHref = location.href;
@@ -5725,6 +4196,7 @@
     }
 
     updateVisibility(true, true);
+    manager.refresh();
 
     // 跨脚本共享折叠状态：仅“收起”跨脚本传播（收一个=全收）；展开不在此级联，
     // 由用户点击本面板 FAB 或站内导航按页面类型决定，避免点任意 FAB 误展开本面板
@@ -5746,41 +4218,8 @@
         }
     }, 500);
 
-    // Quota init
-    let quotaResetTimer = null;
 
-    function startQuotaResetCountdown() {
-        clearInterval(quotaResetTimer);
-        if (quotaInfo.resetSeconds <= 0) return;
-        quotaResetTimer = setInterval(() => {
-            if (quotaInfo.resetSeconds > 0) quotaInfo.resetSeconds--;
-            ui.updateQuotaBar(quotaInfo);
-            if (quotaInfo.resetSeconds <= 0) clearInterval(quotaResetTimer);
-        }, 1000);
-    }
 
-    (async () => {
-        const authed = await checkLoginStatus();
-        if (!authed) {
-            ui.setStatus('需要登录，请登录后刷新页面', 'error');
-            return;
-        }
-        Api.initQuota().then(data => {
-            if (!data.enabled) return;
-            quotaInfo = {
-                enabled: true,
-                artworksUsed: data.artworksUsed || 0,
-                maxArtworks: data.maxArtworks || 50,
-                resetSeconds: data.resetSeconds || 0
-            };
-            ui.updateQuotaBar(quotaInfo);
-            startQuotaResetCountdown();
-            if (data.archive && data.archive.token) {
-                ui.restoreArchiveCard(data.archive.token, data.archive.expireSeconds ?? 3600, data.archive.status === 'ready');
-            }
-        }).catch(() => {
-        });
-    })();
 
     // Cross-script panel coordination
     document.addEventListener('pixiv_panel_active', e => {

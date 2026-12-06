@@ -1369,6 +1369,7 @@ function Verify-Package($Item, [string]$ArtifactPath, [string]$SignaturePath) {
             & (Join-Path $PSScriptRoot 'installer-preview-native.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
             & (Join-Path $PSScriptRoot 'installer-preview-startup.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
             & (Join-Path $PSScriptRoot 'installer-location.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
+            & (Join-Path $PSScriptRoot 'installer-setup-mode.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
         }
     }
     Write-Host 'PASS: complete acceptance across independent groups, verified candidate reuse, prebuilt rejection and publication failure propagation.'

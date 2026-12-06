@@ -8,6 +8,7 @@ package top.sywyar.pixivdownload.core.pixiv;
  * @param maxRequests  限流窗口内允许的最大请求数；非限流结果为 {@code 0}
  * @param windowHours  限流窗口小时数；非限流结果为 {@code 0}
  */
+@Deprecated(forRemoval = true)
 public record PixivProxyAccessDecision(
         PixivProxyAccessOutcome outcome,
         String errorMessage,

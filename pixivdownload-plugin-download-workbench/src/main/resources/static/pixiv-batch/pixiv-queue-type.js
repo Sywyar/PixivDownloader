@@ -149,15 +149,6 @@
             return '';
         }
 
-        function requirePixivQuickSession(loader) {
-            return function () {
-                if (window.PixivCredentials ? !window.PixivCredentials.accountSelection() : !cookieHasPhpsessid()) {
-                    throw new Error(bt('quick.error.no-cookie', '请先保存含 PHPSESSID 的 Cookie'));
-                }
-                return loader.apply(this, arguments);
-            };
-        }
-
         function pixivQueueSourceType(context) {
             const ctx = context && typeof context === 'object' ? context : {};
             const inner = ctx.inner && typeof ctx.inner === 'object' ? ctx.inner : null;
@@ -261,66 +252,6 @@
             return meta;
         }
 
-        function renderPixivUserResults(area, ctx) {
-            const items = ctx.items;
-            const inQueue = ctx.inQueue;
-            area.innerHTML = ctx.summaryHtml + `<div class="search-grid">
-      ${items.map((item, idx) => {
-                const xr = Number(item.xRestrict ?? 0);
-                const illustType = Number(item.illustType ?? 0);
-                const isAi = Number(item.aiType ?? 0) >= 2;
-                const r18Badge = xr === 2
-                    ? '<span class="thumb-badge thumb-badge-r18g">R-18G</span>'
-                    : xr === 1 ? '<span class="thumb-badge">R-18</span>' : '';
-                const aiBadge = isAi ? '<span class="thumb-badge thumb-badge-ai">AI</span>' : '';
-                const typeBadge = illustType === 2
-                    ? `<span class="thumb-badge thumb-badge-ugoira">${esc(bt('search.type.ugoira', '动图'))}</span>`
-                    : illustType === 1 ? `<span class="thumb-badge thumb-badge-manga">${esc(bt('search.type.manga', '漫画'))}</span>` : '';
-                const pagesLabel = item.pageCount > 1 ? `<span class="thumb-pages">${item.pageCount}P</span>` : '';
-                const inQueueClass = inQueue.has(String(item.id)) ? ' in-queue' : '';
-                const queueTip = buildQueueToggleTip(inQueue.has(String(item.id)));
-                return `<div class="search-thumb${inQueueClass}" id="user-thumb-${idx}"
-                     data-pixiv-click="addUserItemToQueue(${idx})" title="${esc(item.title)} (${esc(item.userName)})${queueTip}">
-          <img id="user-thumb-img-${idx}" src="" alt="${esc(item.title)}">
-          <div class="thumb-badge-stack">${r18Badge}${aiBadge}${typeBadge}</div>
-          ${pagesLabel}
-          <span class="thumb-in-queue-mark">✓</span>
-          <div class="thumb-title">${esc(item.title)}</div>
-        </div>`;
-            }).join('')}
-    </div>`;
-            loadUserThumbnailsBatched(items, ctx.renderToken);
-        }
-
-        function renderPixivSeriesResults(area, ctx) {
-            const inQueue = ctx.inQueue;
-            area.innerHTML = `
-    <div class="search-grid">
-      ${ctx.items.map((item, idx) => {
-                const xr = Number(item.xRestrict ?? 0);
-                const isAi = Number(item.aiType ?? 0) >= 2;
-                const r18Badge = xr === 2
-                    ? '<span class="thumb-badge thumb-badge-r18g">R-18G</span>'
-                    : xr === 1 ? '<span class="thumb-badge">R-18</span>' : '';
-                const aiBadge = isAi ? '<span class="thumb-badge thumb-badge-ai">AI</span>' : '';
-                const seriesOrder = Number(item.seriesOrder || getSeriesFallbackOrder(idx));
-                const orderBadge = `<span class="thumb-badge thumb-badge-series-order">#${seriesOrder}</span>`;
-                const pagesLabel = item.pageCount > 1 ? `<span class="thumb-pages">${item.pageCount}P</span>` : '';
-                const inQueueClass = inQueue.has(item.id) ? ' in-queue' : '';
-                const queueTip = buildQueueToggleTip(inQueue.has(item.id));
-                return `<div class="search-thumb${inQueueClass}" id="series-thumb-${idx}"
-                     data-pixiv-click="addSeriesItemToQueue(${idx})" title="#${seriesOrder} ${esc(item.title)} (${esc(item.userName)})${queueTip}">
-          <img id="series-thumb-img-${idx}" src="" alt="${esc(item.title)}">
-          <div class="thumb-badge-stack">${orderBadge}${r18Badge}${aiBadge}</div>
-          ${pagesLabel}
-          <span class="thumb-in-queue-mark">✓</span>
-          <div class="thumb-title">${esc(item.title)}</div>
-        </div>`;
-            }).join('')}
-    </div>`;
-            loadSeriesThumbnailsBatched(ctx.items, ctx.renderToken);
-        }
-
         function scheduleSource(sourceType, legacyType, source, kind, label) {
             return {sourceType, type: legacyType, source, kind, label};
         }
@@ -343,7 +274,9 @@
             if (!inner || inner.type !== 'following-user' || !inner.userId) return null;
             const kind = window.PixivBatch.queueTypes.resolveTypeForMode(inner.kind, 'quick');
             if (!kind) return null;
-            return scheduleSource('user-new', 'USER_NEW', {userId: String(inner.userId)}, kind,
+            return scheduleSource('user-new', 'USER_NEW', {
+                userId: String(inner.userId), ...(inner.name ? {username: String(inner.name)} : {})
+            }, kind,
                 bt('quick.schedule.source.user', '画师 {name}（ID {id}）', {
                     name: inner.name || inner.userId,
                     id: inner.userId
@@ -365,7 +298,9 @@
         }
 
         const descriptor = {
-            process: processIllustItem,
+            contractVersion: 2,
+            packetSource: 'explicit-list',
+            packetDefinition: items => window.PixivBatch.pixivExplicitDefinition(items),
             async queryDownloadStatus(item, signal) {
                 context.assertActive();
                 const response = await fetch(
@@ -421,6 +356,10 @@
                 }
                 return {
                     id: rawId,
+                    bookmarkResult: resultAttributes.bookmarkStatus ? {status: resultAttributes.bookmarkStatus} : null,
+                    collectionResult: resultAttributes.collectionStatus ? {status: resultAttributes.collectionStatus} : null,
+                    ...(resultAttributes.downloadedCount != null
+                        ? {downloadedCount: Number(resultAttributes.downloadedCount), totalImages: Number(resultAttributes.totalImages)} : {}),
                     kind: type,
                     cancelWorkKey: pixivCancelWorkKey(rawId),
                     rawTitle: resultAttributes.title && String(resultAttributes.title).trim()
@@ -530,8 +469,6 @@
                         return `/api/pixiv/user/${encodeURIComponent(userId)}/illust-cards`;
                     },
                     queueId(item) { return String(item.id); },
-                    cardId(idx) { return `user-thumb-${idx}`; },
-                    render: renderPixivUserResults,
                     buildQueueMeta: userQueueMeta,
                     buildQueueMetaFromId(_id, ctx) {
                         return {
@@ -559,7 +496,6 @@
                     queueId(item) { return String(item.id); },
                     queueSource: 'search',
                     emptyResultsLabel() { return bt('status.search-no-results', '无搜索结果'); },
-                    render: renderPixivSearchResults,
                     buildQueueMeta: artworkQueueMeta
                 },
                 series: {
@@ -579,9 +515,7 @@
                     resolveSeriesId: resolvePixivSeriesId,
                     typeLabel() { return bt('series.meta.type-manga', '漫画系列'); },
                     queueId(item) { return String(item.id); },
-                    cardId(idx) { return `series-thumb-${idx}`; },
                     queueSource: 'series',
-                    render: renderPixivSeriesResults,
                     buildQueueMeta: seriesQueueMeta
                 },
                 quick: {
@@ -616,9 +550,6 @@
                     },
                     myWorksTitleKey: 'quick.title.my-illusts',
                     queueId(item) { return String(item.id); },
-                    gridCardId(idPrefix, idx) { return `${idPrefix}-thumb-${idx}`; },
-                    render: renderQuickIllustGrid,
-                    innerCardHtml: pixivQuickInnerCard,
                     buildQueueMeta: artworkQueueMeta,
                     buildQueueMetaFromId(_id, ctx) {
                         return {
@@ -636,7 +567,6 @@
                                     rest: ctx.rest, offset: ctx.offset, limit: ctx.limit
                                 });
                             },
-                            load: requirePixivQuickSession(() => loadQuickIllustBookmarks(type, 'show', 1)),
                             scheduleSource() {
                                 const kindLabel = bt('schedule.kind.' + type, type);
                                 const restLabel = bt('quick.schedule.rest.show', '公开');
@@ -653,7 +583,6 @@
                                     rest: ctx.rest, offset: ctx.offset, limit: ctx.limit
                                 });
                             },
-                            load: requirePixivQuickSession(() => loadQuickIllustBookmarks(type, 'hide', 1)),
                             scheduleSource() {
                                 const kindLabel = bt('schedule.kind.' + type, type);
                                 const restLabel = bt('quick.schedule.rest.hide', '不公开');
@@ -665,7 +594,6 @@
                         'my-illusts': {
                             viewType: 'works-list', kind: type, pageSize: QUICK_PAGE_SIZE_ILLUST,
                             sourceType: 'user-new', allIdsFastPath: true,
-                            load: requirePixivQuickSession(() => loadQuickMyWorks(type, 1)),
                             scheduleSource(ctx) {
                                 if (!ctx.uid) return null;
                                 return scheduleSource('user-new', 'USER_NEW', {userId: String(ctx.uid)}, type,
@@ -681,7 +609,6 @@
                             buildCardsRequest(userId, ids) {
                                 return pixivUserCardsRequest(userId, 'illust-cards', ids);
                             },
-                            load: requirePixivQuickSession(() => loadQuickMyRequest(type, 1)),
                             scheduleSource(ctx) {
                                 if (!ctx.uid) return null;
                                 return scheduleSource('user-request', 'USER_REQUEST',
@@ -696,7 +623,6 @@
                                     rest: ctx.rest, offset: ctx.offset, limit: ctx.limit
                                 });
                             },
-                            load: requirePixivQuickSession(() => loadQuickFollowing('show', 0)),
                             scheduleSource: followingQuickScheduleSource
                         },
                         'my-following-hide': {
@@ -706,7 +632,6 @@
                                     rest: ctx.rest, offset: ctx.offset, limit: ctx.limit
                                 });
                             },
-                            load: requirePixivQuickSession(() => loadQuickFollowing('hide', 0)),
                             scheduleSource: followingQuickScheduleSource
                         },
                         'my-following-new': {
@@ -715,7 +640,6 @@
                             buildPageRequest(ctx) {
                                 return pixivMePageRequest('follow-latest', {p: ctx.page});
                             },
-                            load: requirePixivQuickSession(() => loadQuickFollowingNew(type, 1)),
                             scheduleSource() {
                                 return scheduleSource('follow-latest', 'FOLLOW_LATEST', {}, type,
                                     bt('quick.title.following-new', '已关注的用户的新作'));
@@ -728,7 +652,6 @@
                                 return pixivMePageRequest(
                                     `collection/${encodeURIComponent(collectionId)}/works`);
                             },
-                            load: requirePixivQuickSession(() => loadQuickCollections()),
                             scheduleSource: collectionQuickScheduleSource
                         }
                     }

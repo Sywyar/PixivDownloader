@@ -28,57 +28,124 @@
 }
 
 .ab-dock-body {
+    container: ab-dock / inline-size;
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 12px;
 }
 
+/* 所选下载包的七项计数：既是详情进度条的图例（颜色与分段一致并始终带文字），也是作品列表的筛选开关。 */
 .ab-dock-stats {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 8px;
+    /* 固定列宽：位置只取决于下载坞宽度，计数位数增长时统计项不移动、不换行。 */
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+    align-items: center;
+    gap: 6px;
 }
 
 .ab-stat {
-    display: flex;
-    flex-wrap: wrap;
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 0;
+    gap: 5px;
 }
 
-.ab-stat-icon {
-    width: 14px;
-    height: 14px;
+/* 宽度按内容并停在格子起点：不继承 Framework7 对 button 的整行宽度。 */
+button.ab-stat {
+    justify-self: start;
+    width: auto;
+    max-width: 100%;
+    min-height: 28px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--motion-ease-standard);
+}
+
+button.ab-stat:hover:not(:disabled) {
+    background: var(--hover-bg);
+}
+
+button.ab-stat[aria-pressed="true"] {
+    border-color: var(--brand);
+    background: var(--brand-soft);
+}
+
+button.ab-stat:disabled {
+    cursor: default;
     color: var(--faint);
 }
 
+button.ab-stat:disabled .ab-stat-value,
+button.ab-stat:disabled .ab-stat-label {
+    color: inherit;
+}
+
+button.ab-stat:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+}
+
+.ab-stat-icon {
+    width: 13px;
+    height: 13px;
+    color: var(--faint);
+}
+
+.ab-stat--success .ab-stat-icon {
+    color: var(--ok);
+}
+
+.ab-stat--failed .ab-stat-icon {
+    color: var(--danger);
+}
+
+.ab-stat--active .ab-stat-icon {
+    color: var(--brand);
+}
+
+.ab-stat--cancelled .ab-stat-icon {
+    color: var(--muted);
+}
+
+.ab-stat--paused .ab-stat-icon {
+    color: var(--warn);
+}
+
+/* 速度固定在最后一列的末端。 */
+.ab-stat--speed {
+    grid-column: -2;
+    justify-self: end;
+}
+
 .ab-stat-value {
-    font-size: 1.125rem;
-    font-weight: 600;
+    font-size: 0.8125rem;
+    font-weight: 650;
     font-variant-numeric: tabular-nums;
     line-height: 1.2;
 }
 
 .ab-stat-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.75rem;
     color: var(--muted);
-}
-
-.ab-dock-controls {
-    padding: 16px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
 }
 
 .ab-dock-status {
     font-size: 0.78125rem;
     min-height: 20px;
     margin-bottom: 0;
+}
+
+.ab-dock-status[data-tone="info"] {
+    color: var(--brand-strong);
 }
 
 .ab-dock-status[data-tone="success"] {
@@ -91,23 +158,6 @@
 
 .ab-dock-status[data-tone="warning"] {
     color: var(--warn);
-}
-
-.ab-dock-btns {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.ab-dock-btns .ab-btn {
-    flex: 0 0 auto;
-    white-space: normal;
-    max-width: 100%;
-    justify-content: center;
-}
-
-.ab-current {
-    padding: 12px 14px;
 }
 
 .ab-current-head {
@@ -147,7 +197,7 @@
 
 .ab-ring-track {
     fill: none;
-    stroke: var(--surface-3);
+    stroke: var(--line-strong);
     stroke-width: 6;
 }
 
@@ -199,12 +249,6 @@
     color: var(--muted);
 }
 
-.ab-queue-ops {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
 /* 队列行按块级流纵向排列：列表可能有数千行，弹性布局会在单行进度变化时重新布局整列。 */
 .ab-queue-list {
     display: block;
@@ -213,60 +257,86 @@
     overflow: clip;
 }
 
+/* 作品行在所有状态下高度一致：标题行、元信息行与两条细进度轨道都始终占位，文字单行省略。 */
 .ab-queue-item {
-    padding: 14px 16px;
-    border-left: 3px solid var(--line-strong);
+    padding: 8px 0;
     border-bottom: 1px solid var(--line);
-
     background: var(--surface);
     font-size: 0.8125rem;
-    /* 屏幕外的行跳过样式、布局与绘制；未渲染过的行按待下载行的内容高度占位
-       （按默认与放大文字实测拟合），渲染后记住实际高度。 */
+    /* 屏幕外的行跳过样式、布局与绘制；占位取行内容高度：标题行 max(36px 按钮, 1.25rem)
+       + 2px + 元信息 1.25rem + 进度轨道 14px，渲染后记住实际高度。 */
     content-visibility: auto;
-    contain-intrinsic-block-size: auto calc(73.8px + 4.2875rem);
+    contain-intrinsic-block-size: auto calc(max(36px, 1.25rem) + 1.25rem + 16px);
 }
 
-.ab-queue-item[data-status="downloading"] {
-    border-left-color: var(--brand);
-}
-
-.ab-queue-item[data-status="completed"] {
-    border-left-color: var(--ok);
-}
-
-.ab-queue-item[data-status="failed"] {
-    border-left-color: var(--danger);
-}
-
-.ab-queue-item[data-status="skipped"] {
-    border-left-color: var(--warn);
-}
-
-.ab-queue-item[data-status="paused"] {
-    border-left-color: var(--faint);
+@media (pointer: coarse) {
+    .ab-queue-item {
+        contain-intrinsic-block-size: auto calc(max(44px, 1.25rem) + 1.25rem + 16px);
+    }
 }
 
 .ab-queue-title {
     display: flex;
     align-items: center;
-    gap: 2px;
-    margin-bottom: 2px;
+    gap: 8px;
+    min-height: 24px;
+}
+
+.ab-queue-state {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--faint);
+}
+
+.ab-queue-state[data-tone="ok"] {
+    color: var(--ok);
+}
+
+.ab-queue-state[data-tone="danger"] {
+    color: var(--danger);
+}
+
+.ab-queue-state[data-tone="run"] {
+    color: var(--brand);
+}
+
+.ab-queue-state[data-tone="warn"] {
+    color: var(--warn);
+}
+
+.ab-queue-state[data-tone="muted"] {
+    color: var(--muted);
 }
 
 .ab-queue-name {
     flex: 1;
     min-width: 0;
-    font-size: 0.75rem;
-    font-weight: 700;
-    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ab-queue-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
 }
 
 .ab-queue-tags {
-    display: flex;
+    display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 3px;
-    margin-bottom: 3px;
+}
+
+.ab-queue-meta > .ab-queue-tags {
+    flex: none;
+    flex-wrap: nowrap;
 }
 
 .ab-queue-tag {
@@ -279,16 +349,6 @@
     font-size: 0.6875rem;
     font-weight: 600;
     line-height: 1.2;
-}
-
-.ab-queue-tag--source {
-    color: var(--on-brand);
-    background: var(--brand);
-}
-
-.ab-queue-tag--mode {
-    color: var(--text);
-    background: var(--surface-3);
 }
 
 .ab-queue-tag--r18 {
@@ -319,14 +379,74 @@
 }
 
 .ab-queue-meta {
-    font-size: 0.6875rem;
-    color: var(--faint);
-    font-family: var(--mono);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 1.25rem;
+    margin-top: 2px;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 0.75rem;
+    color: var(--muted);
 }
 
-.ab-queue-status {
-    font-family: var(--font);
-    color: var(--muted);
+/* 状态与附加说明可收缩并省略，ID、标签和百分比保持完整。 */
+.ab-queue-status,
+.ab-queue-note {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ab-queue-note--error {
+    color: var(--danger);
+}
+
+.ab-queue-note--warning {
+    color: var(--warn);
+}
+
+.ab-queue-note--success {
+    color: var(--ok);
+}
+
+.ab-queue-percent {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 行内次要信息与标题文字左缘对齐（状态图标 16px + 间距 8px）。 */
+.ab-queue-item > .ab-queue-meta,
+.ab-queue-item > .ab-queue-tracks {
+    margin-inline-start: 24px;
+}
+
+/* 总进度与当前步骤两条细轨道；数值、步骤名与字节写在元信息行，轨道本身的无障碍名称带完整说明。 */
+.ab-queue-tracks {
+    display: grid;
+    gap: 3px;
+    margin-top: 6px;
+}
+
+.ab-queue-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--line);
+    overflow: hidden;
+}
+
+.ab-queue-track--current {
+    height: 2px;
+}
+
+.ab-queue-id {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 0.6875rem;
+    color: var(--faint);
 }
 
 .ab-queue-status[data-status="failed"] {
@@ -371,7 +491,8 @@
 @container (max-width: 24rem) {
     .ab-progress-extras .ab-mini-prog-label {
         min-block-size: 2lh;
-        align-content: start;
+        /* 预留的行高放在标签上方，单行标签仍紧贴自己的进度条。 */
+        align-content: end;
         row-gap: 0;
     }
 }
@@ -386,10 +507,10 @@
     height: 100%;
     border-radius: 4px;
     background: var(--brand);
-    transition: width var(--motion-med) var(--motion-ease-standard);
+    transition: transform var(--motion-med) var(--motion-ease-standard);
 }
 
-.ab-mini-prog-bar[aria-busy="false"]:not([aria-valuenow]) .ab-mini-prog-fill {
+.ab-mini-prog-fill.is-inactive {
     transition: none;
 }
 
@@ -422,6 +543,7 @@
 }
 
 .ab-mini-prog-fill.is-indeterminate {
+    width: 35%;
     animation: ab-progress-active 1.5s ease-in-out infinite;
 }
 
@@ -431,11 +553,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .ab-mini-prog-fill { transition: none; }
     .ab-mini-prog-fill.is-indeterminate { animation: none !important; }
 }
 
 @media (forced-colors: active) {
     .ab-mini-prog-bar { border: 1px solid CanvasText; }
+    /* 细轨道的底色在强制颜色下被移除，用不占布局的描边保留空轨道。 */
+    .ab-queue-track { outline: 1px solid CanvasText; }
     .ab-mini-prog-fill { background: Highlight !important; forced-color-adjust: none; }
 }
 
@@ -449,27 +574,12 @@
     color: var(--danger);
 }
 
-.ab-quota, .ab-archive {
+.ab-archive {
     padding: 12px 14px;
 }
 
-.ab-quota-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 0.8125rem;
-}
 
-.ab-quota-head .ab-icon {
-    color: var(--brand);
-}
 
-.ab-quota-line {
-    font-size: 0.78125rem;
-    font-variant-numeric: tabular-nums;
-    margin-bottom: 6px;
-}
 
 .ab-archive-row {
     display: flex;
@@ -489,7 +599,3 @@
 }
 
 .ab-dock .card, .ab-dock .stat-card { border: 0; border-radius: 0; box-shadow: none; background: transparent; }
-.ab-dock .ab-stat { padding: 16px 0; }
-.ab-dock .ab-dock-controls { padding-inline: 0; border-block: 1px solid var(--line); }
-.ab-dock .ab-current { background: var(--surface-2); border-radius: 16px; }
-.ab-dock .ab-queue-item { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; }

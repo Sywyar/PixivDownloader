@@ -17,6 +17,28 @@ class DownloadDirectoryConfigMigrationTest {
     @TempDir Path temp;
 
     @Test
+    void migratesArchiveSettingsOnceAndKeepsExplicitOverrides() throws Exception {
+        Path file = temp.resolve("config.yaml");
+        Files.writeString(file, """
+                download.directory-template-version: 1
+                multi-mode.quota.archive-expire-minutes: 17
+                multi-mode.quota.archive-max-concurrent: 3
+                archive.max-concurrent: 5
+                multi-mode.unknown-old-key: obsolete
+                guest-invite.request-limit-minute: 12
+                """, StandardCharsets.UTF_8);
+        DownloadDirectoryConfigMigration.migrate(file);
+        var editor = new ConfigFileEditor(file);
+        assertEquals("17", editor.read("archive.expire-minutes"));
+        assertEquals("5", editor.read("archive.max-concurrent"));
+        assertEquals("12", editor.read("guest-invite.request-limit-minute"));
+        assertFalse(Files.readString(file, StandardCharsets.UTF_8).contains("multi-mode."));
+        var migrated = Files.readAllBytes(file);
+        DownloadDirectoryConfigMigration.migrate(file);
+        assertArrayEquals(migrated, Files.readAllBytes(file));
+    }
+
+    @Test
     @DisplayName("迁移前的无效模板说明配置位置，且不改写原文件")
     void migrationFailureRetainsSettingLocation() throws Exception {
         Path file = temp.resolve("config.yaml");

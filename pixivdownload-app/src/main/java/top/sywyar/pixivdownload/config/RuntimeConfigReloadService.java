@@ -20,7 +20,7 @@ import top.sywyar.pixivdownload.maintenance.MaintenanceProperties;
 import top.sywyar.pixivdownload.core.notification.NotificationConfig;
 import top.sywyar.pixivdownload.notification.NotificationConfigKeys;
 import top.sywyar.pixivdownload.notification.NotificationScenario;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.setup.SetupProperties;
 import top.sywyar.pixivdownload.setup.guest.config.GuestInviteConfig;
 import top.sywyar.pixivdownload.core.narration.NarrationTtsConfig;
@@ -55,7 +55,7 @@ public class RuntimeConfigReloadService {
     private static final Pattern SAFE_CONFIG_KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
     private static final String RUNTIME_CONFIG_PROPERTY_SOURCE = "pixivdownloadRuntimeConfig";
 
-    private final MultiModeConfig multiModeConfig;
+    private final ArchiveConfig archiveConfig;
     private final GuestInviteConfig guestInviteConfig;
     private final SetupProperties setupProperties;
     private final SslConfig sslConfig;
@@ -110,7 +110,7 @@ public class RuntimeConfigReloadService {
     }
 
     private void reloadHostConfig(Binder binder, Set<String> applied) {
-        MultiModeConfig nextMultiMode = bind(binder, "multi-mode", MultiModeConfig::new, MultiModeConfig.class);
+        ArchiveConfig nextArchive = bind(binder, "archive", ArchiveConfig::new, ArchiveConfig.class);
         GuestInviteConfig nextGuestInvite = bind(binder, "guest-invite", GuestInviteConfig::new, GuestInviteConfig.class);
         SetupProperties nextSetup = bind(binder, "setup", SetupProperties::new, SetupProperties.class);
         SslConfig nextSsl = bind(binder, "ssl", SslConfig::new, SslConfig.class);
@@ -121,7 +121,7 @@ public class RuntimeConfigReloadService {
         NotificationConfig nextNotification = bind(binder, "notification", NotificationConfig::new, NotificationConfig.class);
         ScheduleConfig nextSchedule = bind(binder, "schedule", ScheduleConfig::new, ScheduleConfig.class);
 
-        applyMultiModeConfig(nextMultiMode, applied);
+        applyArchiveConfig(nextArchive, applied);
         applyGuestInviteConfig(nextGuestInvite, applied);
         applySetupConfig(nextSetup, applied);
         applySslConfig(nextSsl, applied);
@@ -180,66 +180,9 @@ public class RuntimeConfigReloadService {
                 () -> scheduleConfig.setPendingMaxAttempts(next.getPendingMaxAttempts()));
     }
 
-    private void applyMultiModeConfig(MultiModeConfig next, Set<String> applied) {
-        MultiModeConfig.Quota currentQuota = ensureQuota(multiModeConfig);
-        MultiModeConfig.Quota nextQuota = ensureQuota(next);
-
-        applyIfChanged(applied,
-                "multi-mode.quota.enabled",
-                currentQuota.isEnabled(),
-                nextQuota.isEnabled(),
-                () -> currentQuota.setEnabled(nextQuota.isEnabled()));
-        applyIfChanged(applied,
-                "multi-mode.quota.max-artworks",
-                currentQuota.getMaxArtworks(),
-                nextQuota.getMaxArtworks(),
-                () -> currentQuota.setMaxArtworks(nextQuota.getMaxArtworks()));
-        applyIfChanged(applied,
-                "multi-mode.quota.reset-period-hours",
-                currentQuota.getResetPeriodHours(),
-                nextQuota.getResetPeriodHours(),
-                () -> currentQuota.setResetPeriodHours(nextQuota.getResetPeriodHours()));
-        applyIfChanged(applied,
-                "multi-mode.quota.archive-expire-minutes",
-                currentQuota.getArchiveExpireMinutes(),
-                nextQuota.getArchiveExpireMinutes(),
-                () -> currentQuota.setArchiveExpireMinutes(nextQuota.getArchiveExpireMinutes()));
-        applyIfChanged(applied,
-                "multi-mode.quota.limit-image",
-                currentQuota.getLimitImage(),
-                nextQuota.getLimitImage(),
-                () -> currentQuota.setLimitImage(nextQuota.getLimitImage()));
-        applyIfChanged(applied,
-                "multi-mode.quota.max-proxy-requests",
-                currentQuota.getMaxProxyRequests(),
-                nextQuota.getMaxProxyRequests(),
-                () -> currentQuota.setMaxProxyRequests(nextQuota.getMaxProxyRequests()));
-
-        applyIfChanged(applied,
-                "multi-mode.post-download-mode",
-                multiModeConfig.getPostDownloadMode(),
-                next.getPostDownloadMode(),
-                () -> multiModeConfig.setPostDownloadMode(next.getPostDownloadMode()));
-        applyIfChanged(applied,
-                "multi-mode.delete-after-hours",
-                multiModeConfig.getDeleteAfterHours(),
-                next.getDeleteAfterHours(),
-                () -> multiModeConfig.setDeleteAfterHours(next.getDeleteAfterHours()));
-        applyIfChanged(applied,
-                "multi-mode.request-limit-minute",
-                multiModeConfig.getRequestLimitMinute(),
-                next.getRequestLimitMinute(),
-                () -> multiModeConfig.setRequestLimitMinute(next.getRequestLimitMinute()));
-        applyIfChanged(applied,
-                "multi-mode.static-resource-request-limit-minute",
-                multiModeConfig.getStaticResourceRequestLimitMinute(),
-                next.getStaticResourceRequestLimitMinute(),
-                () -> multiModeConfig.setStaticResourceRequestLimitMinute(next.getStaticResourceRequestLimitMinute()));
-        applyIfChanged(applied,
-                "multi-mode.limit-page",
-                multiModeConfig.getLimitPage(),
-                next.getLimitPage(),
-                () -> multiModeConfig.setLimitPage(next.getLimitPage()));
+    private void applyArchiveConfig(ArchiveConfig next, Set<String> applied) {
+        applyIfChanged(applied, "archive.expire-minutes", archiveConfig.getExpireMinutes(), next.getExpireMinutes(),
+                () -> archiveConfig.setExpireMinutes(next.getExpireMinutes()));
     }
 
     private void applyGuestInviteConfig(GuestInviteConfig next, Set<String> applied) {
@@ -357,15 +300,6 @@ public class RuntimeConfigReloadService {
                 updateConfig.getCheckNightly(),
                 next.getCheckNightly(),
                 () -> updateConfig.setCheckNightly(next.getCheckNightly()));
-    }
-
-    private static MultiModeConfig.Quota ensureQuota(MultiModeConfig config) {
-        MultiModeConfig.Quota quota = config.getQuota();
-        if (quota == null) {
-            quota = new MultiModeConfig.Quota();
-            config.setQuota(quota);
-        }
-        return quota;
     }
 
     private void applyNotificationConfig(NotificationConfig next, Set<String> applied) {

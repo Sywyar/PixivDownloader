@@ -19,7 +19,7 @@ public interface NovelDownloader {
      * 元数据（{@link NovelDownloadRequest.Other}）。
      *
      * @param request  含 novelId / title / content / cookie / other 的下载请求
-     * @param userUuid 多人模式访客 UUID；管理员 / solo 传 null（不计配额）
+     * @param userUuid 任务跟踪的作用域标识，管理员提交时传 null
      */
     void download(NovelDownloadRequest request, String userUuid);
 
@@ -29,4 +29,7 @@ public interface NovelDownloader {
      * @return 服务完成且未进入顶层失败 / 取消分支时返回 {@code true}
      */
     boolean downloadBlocking(NovelDownloadRequest request, String userUuid);
+
+    /** 按作品和服务端执行 ID 取得此次下载的状态及后置动作结果。 */
+    NovelDownloadStatus getScheduleStatus(Long novelId, String runIdentity);
 }

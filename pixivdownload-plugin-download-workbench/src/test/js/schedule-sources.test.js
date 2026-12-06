@@ -358,6 +358,9 @@ test('来源选择先按作品类型收窄并对无上下文的多重匹配拒�
     await runtime.refresh(false);
 
     assert.equal(runtime.captureForMode('user', {workTypes: ['work-b']}).params.selected, 'z-source');
+    assert.equal(runtime.previewForMode('user', {manualPacket: true, workTypes: []}), null);
+    assert.throws(() => runtime.captureForMode('user', {manualPacket: true, workTypes: []}),
+        error => error.code === 'SCHEDULE_SOURCE_EDITOR_UNAVAILABLE');
     assert.throws(() => runtime.captureForMode('user', {}), error =>
         error && error.code === 'SCHEDULE_SOURCE_EDITOR_AMBIGUOUS'
         && /ambiguous/.test(error.message));

@@ -71,12 +71,16 @@ public final class PixivOveruseExecutionGuard implements ScheduledExecutionGuard
                 try {
                     if (candidates.size() == 1) {
                         result = PixivScheduledRouteScope.call(context.route(), () ->
-                                overuseWarningService.check(cookie, acknowledged, System.currentTimeMillis()));
+                                top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                                        ? overuseWarningService.checkPacket(cookie, acknowledged, System.currentTimeMillis(), false, context.point())
+                                        : overuseWarningService.check(cookie, acknowledged, System.currentTimeMillis()));
                     } else {
                         var scope = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(java.util.List.of(cookie))
                                 .withCancellation(context.cancellation()::isCancellationRequested);
                         result = scope.call(() -> PixivScheduledRouteScope.call(context.route(), () ->
-                                overuseWarningService.checkVerified(cookie, sameAccount ? acknowledged : null,
+                                top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                                        ? overuseWarningService.checkPacket(cookie, sameAccount ? acknowledged : null, System.currentTimeMillis(), true, context.point())
+                                        : overuseWarningService.checkVerified(cookie, sameAccount ? acknowledged : null,
                                         System.currentTimeMillis())));
                     }
                 } catch (top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {

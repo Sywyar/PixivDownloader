@@ -1,3 +1,4 @@
+INSERT INTO download_directories(claim_id,work_type,work_id,directory) VALUES('artwork-fixture','ARTWORK',5000000001,'{77}/插画');
 INSERT INTO path_prefixes VALUES(77,'D:/fixture/作品');
 INSERT INTO file_name_templates VALUES(1,'{artwork_id}_p{page}');
 INSERT INTO file_author_names VALUES(88,'作者');
@@ -10,9 +11,11 @@ INSERT INTO artworks(artwork_id,title,folder,count,extensions,time,deleted) VALU
 INSERT INTO artwork_tags VALUES(5000000001,101);
 INSERT INTO artwork_collections VALUES(103,5000000001,1700000000123);
 INSERT INTO artwork_file_names VALUES(5000000001,0,'原始文件名 🌸');
+INSERT INTO artwork_partial_downloads(artwork_id,folder,total_pages,template,max_length,output_settings,source_revision) VALUES(5000000003,'{77}/分頁',2,'{artwork_id}_p{page}',120,'{}','revision-fixture');
+INSERT INTO artwork_partial_pages(artwork_id,page,base_name,original_extension,extensions,original_retained,thumbnail_owned) VALUES(5000000003,0,'5000000003_p0','png','png',1,0);
 INSERT INTO artwork_media(artwork_id,page,original_extension,extensions,original_retained) VALUES(5000000001,0,'png','png,jpg',1);
 INSERT INTO artwork_image_hashes VALUES(5000000001,0,'png',-9223372036854775807,NULL,1700000000123);
-INSERT INTO external_work_files VALUES('reference-fixture','ILLUST',5000000001,0,'{77}','{77}/插画/原始文件名 🌸.png',1700000000123);
+INSERT INTO external_work_files(reference_id,work_type,work_id,page,root_path,file_path,record_time) VALUES('reference-fixture','ILLUST',5000000001,0,'{77}','{77}/插画/原始文件名 🌸.png',1700000000123);
 INSERT INTO file_operation_entries VALUES('entry-fixture','operation-fixture',0,'{77}/待恢复.txt',NULL,'abc',1);
 INSERT INTO statistics VALUES(1,1,1,0,'2024-01-01',1,0);
 INSERT INTO guest_invites(id,code,name,created_time,collection_unrestricted,collection_restricts_works) VALUES(104,'fixture-invite','访客',1700000000123,0,1);
@@ -39,9 +42,15 @@ INSERT INTO novel_narration_voices(cast_id,character_id,name,control_instruction
 INSERT INTO novel_narration_scripts VALUES(5000000001,'',107,100,1700000000123,'[{"text":"冒险旅程"}]');
 INSERT INTO scheduled_tasks(id,name,type,params_json,source_owner_plugin_id,definition_schema,definition_version,checkpoint_schema,checkpoint_version,checkpoint_json,storage_version,trigger_kind,cookie_mode,state_version,created_time) VALUES(108,'计划','fixture.source','{"query":"中文"}','fixture','fixture.definition',1,'fixture.checkpoint',1,'{"after":"5000000001"}',1,'INTERVAL','ACTIVE',7,1700000000123);
 INSERT INTO scheduled_task_credentials VALUES(108,'fixture','fixture.policy','account-fixture',NULL,'fixture-reference','{}',1700000000123);
+INSERT INTO scheduled_task_credential_candidates(task_id,position,account_key,secret) VALUES(108,0,'account-fixture','fixture-reference');
 INSERT INTO scheduled_task_pending VALUES(108,5000000002,'legacy',2,1700000000123,1700000000124);
 INSERT INTO scheduled_task_pending_work VALUES(108,'fixture.work','opaque:🌸','fixture.payload',1,'{"id":"opaque:🌸"}',NULL,'[]','fixture.retry',NULL,2,1700000000123,1700000000124);
 INSERT INTO notification_messages(id,category,severity,title,body,created_time,read_time) VALUES('announcement-fixture','announcement','INFO','公告','正文',1700000000123,1700000000124);
 INSERT INTO notification_messages(id,category,severity,title,body,created_time,deleted_time) VALUES('deleted-fixture','announcement','INFO','已删除公告','摘要',1700000000123,1700000000124);
 INSERT INTO notification_announcement_translations VALUES('announcement-fixture','zh-CN','公告','摘要','https://example.invalid/fixture','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','<p>正文 🌸</p>');
 INSERT INTO notification_remote_index_state VALUES(1,123,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1700000000123,1701000000123,'fixture-etag',NULL);
+INSERT INTO download_queue_settings(id,concurrency,interval_ms,next_run) VALUES(1,2,800,1);
+INSERT INTO download_packets(packet_id,presentation_json,definition_json,state_json) VALUES('70707070-0000-4000-8000-000000000001','{"title":"迁移样例","attributes":{}}','{"ids":["12370"]}','{"id":"70707070-0000-4000-8000-000000000001","name":"迁移样例","sourceType":"example-download.ids","grants":[],"created":1700000000123,"run":1,"owner":"example-download","packageId":"example-download","schema":"example-download.schedule.definition","version":1,"state":"COMPLETED","libraryIds":[],"discoveryComplete":true}');
+INSERT INTO download_packet_selection(packet_id,work_type,work_id,signature) VALUES('70707070-0000-4000-8000-000000000001','example-download','12370','fixture-work-signature');
+INSERT INTO download_packet_receipts(principal,request_id,packet_id,added,request_hash) VALUES('','70707070-0000-4000-8000-000000000002','70707070-0000-4000-8000-000000000001',1,'fixture-request-signature');
+INSERT INTO download_packet_items(packet_id,work_type,work_id,ordinal,work_json,item_json,status) VALUES('70707070-0000-4000-8000-000000000001','example-download','12370',0,'{"key":{"workType":"example-download","id":"12370"},"payloadSchema":"example-download.schedule.work","payloadVersion":1,"payloadJson":"{}","presentation":{"title":"Example 12370","attributes":{}},"relations":[]}','{"key":{"workType":"example-download","id":"12370"},"presentation":{"title":"Example 12370","attributes":{}},"status":"downloaded","result":{"outcome":"COMPLETED","resultCode":"work.completed","attributes":{},"liveStatusAvailable":false}}','downloaded');

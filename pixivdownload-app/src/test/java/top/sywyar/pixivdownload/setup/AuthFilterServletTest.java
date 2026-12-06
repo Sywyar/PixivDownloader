@@ -96,10 +96,8 @@ class AuthFilterServletTest {
         AppLocaleResolver locale = mock(AppLocaleResolver.class);
         when(locale.resolveLocale(any())).thenReturn(Locale.ENGLISH);
         var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowed(anyString())).thenReturn(true);
         when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
         var limits = mock(RateLimitService.class);
-        when(limits.isAllowed(anyString())).thenReturn(true);
         when(limits.isAllowedForInvite(anyString())).thenReturn(true);
         var invites = mock(GuestInviteService.class);
         when(invites.resolveSession("invited")).thenReturn(Optional.of(new GuestInviteSession(
@@ -295,7 +293,7 @@ class AuthFilterServletTest {
                 new WebRouteContribution("/api/policy/local-method", AccessPolicy.LOCAL, Set.of(HttpMethod.GET), false),
                 WebRouteContribution.publicRoute("/api/policy/open/**"),
                 WebRouteContribution.admin("/api/policy/open/admin"),
-                WebRouteContribution.visitor("/api/policy/open/visitor"),
+                WebRouteContribution.admin("/api/policy/open/visitor"),
                 WebRouteContribution.local("/api/policy/local/**"),
                 WebRouteContribution.admin("/api/policy/local/admin"),
                 WebRouteContribution.invitedGuest("/api/policy/guest/**"),
@@ -317,7 +315,7 @@ class AuthFilterServletTest {
                 expectPolicy("GET", "/open/admin", "pixiv_invite_token=invited; pixiv_session=admin", false, 403);
                 expectPolicy("POST", "/method", "pixiv_invite_token=invited; pixiv_session=admin", false, 403);
                 expectPolicy("GET", "/open/admin", "pixiv_session=admin", false, 200);
-                expectPolicy("GET", "/open/visitor", "", false, mode.equals("multi") ? 200 : 401);
+                expectPolicy("GET", "/open/visitor", "", false, 401);
                 expectPolicy("GET", "/local/admin", "", true, 401);
                 expectPolicy("GET", "/guest/admin", "pixiv_invite_token=invited", false, 403);
                 expectPolicy("GET", "/admin/open", "", false, 200);

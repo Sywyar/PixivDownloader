@@ -6,6 +6,7 @@ const {readFileSync} = require('node:fs');
 const {resolve, basename} = require('node:path');
 const vm = require('node:vm');
 
+const {packetPage} = require('./pixiv-packet-fixture');
 const root = resolve(__dirname, '../../main/resources/static');
 
 function page(name) {
@@ -14,7 +15,7 @@ function page(name) {
     });
     context.window = context;
     const modules = new Set(['batch-download-defaults.js', 'batch-state.js', 'state-storage.js', 'alt-state.js',
-        'filename-template.js', 'batch-archive.js', 'batch-download-quota.js', 'batch-artwork-requests.js', 'batch-download-artwork.js', 'alt-settings.js']);
+        'filename-template.js', 'batch-archive.js', 'batch-admin-archive.js', 'alt-settings.js']);
     const html = readFileSync(resolve(root, name + '.html'), 'utf8');
     for (const [, src] of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/g)) {
         if (modules.has(basename(src))) {
@@ -24,34 +25,20 @@ function page(name) {
     return context;
 }
 
-for (const name of ['pixiv-batch', 'pixiv-batch-alt']) {
-    test(name + ' 下载请求携带收藏夹对应的实际基础名称，不提交收藏夹显示名称', async () => {
-        const c = page(name);
-        if (name === 'pixiv-batch-alt') {
-            vm.runInContext(readFileSync(resolve(root, 'pixiv-batch-alt/alt-engine.js'), 'utf8'), c);
-        }
-        let submitted;
-        Object.assign(c, {
-            BASE: '',
-            getImageDelayMs: () => 0, getCookie: () => '', normalizeAuthorId: value => Number(value),
-            refreshBatchCollections: async () => ({collectionId: 7, collections: [{id: 7, name: '收藏/one'}]}),
-            PixivMediaSettings: {snapshot: () => ({})},
-            submitWithPathAction: async (_url, payload) => { submitted = payload; return {res: {ok: true}, data: {}}; }
-        });
-        vm.runInContext("state.settings.fileNameTemplate = '{collection_name}_{collection_id}_{series_id}_{series_name}_{series_title}_{series_order}_{username}_{artwork_id}_p{page}'; state.settings.collectionId = 7", c);
-        if (name === 'pixiv-batch-alt') vm.runInContext("batchCollections = [{id: 7, name: '收藏/one'}]", c);
-        await c.sendDownload(42, ['https://example.test/0.png', 'https://example.test/1.png'], 'Title',
-            true, '来源/User', 9, 'Author', 0, false, null, null, null,
-            {seriesId: 55, seriesTitle: '系列/one', seriesOrder: 0, seriesDescription: 'description'});
-        assert.equal(submitted.other.collectionId, 7);
-        assert.deepEqual(Array.from(submitted.other.fileNames), [
-            '收藏_one_7_55_系列_one_系列_one_0_来源_User_42_p0',
-            '收藏_one_7_55_系列_one_系列_one_0_来源_User_42_p1']);
-        assert.equal(Object.hasOwn(submitted.other, 'collectionName'), false);
-        await c.sendDownload(42, ['https://example.test/0.png'], 'Title', false, '', 9, 'Author', 0, false,
-            null, null, null, {seriesId: 55, seriesTitle: '系列/one', seriesDescription: 'description'});
-        assert.equal(submitted.other.seriesOrder, null);
-        assert.deepEqual(Array.from(submitted.other.fileNames), ['收藏_one_7_55_系列_one_系列_one___42_p0']);
+for (const name of ['pixiv-batch-alt']) {
+    test(name + ' submits the template and collection ID for server-side filename expansion', async t => {
+        const f = await packetPage(name + '.html');
+        t.after(f.close);
+        const template = '{collection_name}_{collection_id}_{series_title}_{username}_{artwork_id}_p{page}';
+        Object.assign(f.c.state.settings, {fileNameTemplate: template, collectionId: 7});
+        assert.equal(await f.batch.packets.enqueue([{id: '42', kind: 'illust', source: 'user',
+            username: 'Source/User', collectionName: 'stale client collection'}]), 1);
+        const {download, source} = f.writes[0].data.definition;
+        assert.equal(download.collectionId, 7);
+        assert.equal(download.fileNameTemplate, template);
+        assert.equal(source.works[0].username, 'Source/User');
+        assert.equal(Object.hasOwn(download, 'collectionName'), false);
+        assert.equal(Object.hasOwn(download, 'fileNames'), false);
     });
 
     test(name + ' 按页面加载顺序提供文件名预览与下载使用的函数', () => {

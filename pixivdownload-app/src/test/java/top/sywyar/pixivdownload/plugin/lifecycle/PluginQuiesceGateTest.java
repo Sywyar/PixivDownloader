@@ -72,7 +72,7 @@ class PluginQuiesceGateTest {
                 WebRouteContribution.admin("/api/stats/**"),
                 WebRouteContribution.admin("/pixiv-stats.html")));
         routeAccessRegistry.register(galleryOwner, List.of(
-                WebRouteContribution.visitor("/api/gallery/list")));
+                WebRouteContribution.admin("/api/gallery/list")));
         lifecycleState = new PluginLifecycleState();
         lifecycleState.initialize("stats", PluginRuntimePhase.STARTED);
         lifecycleState.initialize("gallery", PluginRuntimePhase.STARTED);

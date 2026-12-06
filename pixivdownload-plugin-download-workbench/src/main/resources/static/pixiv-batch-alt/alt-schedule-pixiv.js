@@ -3,7 +3,7 @@
 // 来源负责把共享快照回灌到新版取得页面；参数控件与手动下载共用。
 window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.pixivScheduleCapture = context => {
-    if (context.mode === QUICK_FETCH_MODE
+    if (!context.manualPacket && context.mode === QUICK_FETCH_MODE
         && ['my-bookmarks', 'user-new'].includes(context.quickSource?.sourceType)) {
         return {...context, quickSource: {...context.quickSource, kind: quickState.kind}};
     }
@@ -11,6 +11,12 @@ window.PixivBatch.pixivScheduleCapture = context => {
     const input = document.getElementById('abSeriesInput');
     const raw = String(input ? input.value : seriesState.url || '').trim();
     const parsed = parseSeriesUrl(raw);
+    if (context.manualPacket) {
+        const selection = altSeriesSelection(raw);
+        const parsedSource = selection ? {...selection.parsed, type: selection.acquisition.type}
+            : parsed ? {seriesId: parsed.id, type: parsed.kind} : null;
+        return {...context, manualSeries: parsedSource};
+    }
     const resolved = seriesState.resolvedInput;
     seriesState.seriesId = parsed?.id ?? (resolved?.value === raw && resolved.kind === seriesState.kind
         ? resolved.seriesId : null);

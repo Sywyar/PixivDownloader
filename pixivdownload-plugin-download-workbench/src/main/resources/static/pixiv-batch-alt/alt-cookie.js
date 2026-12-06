@@ -88,10 +88,6 @@ async function applyImportedCookie(snapshot, editor) {
 
 function runScriptCookieImport() {
     const editor = document.querySelector('.ab-cookie');
-    if (appMode !== 'solo') {
-        abToast('error', bt('status.cookie-import-solo-only', '一键导入仅在 solo 模式可用'));
-        return;
-    }
     // window.open 必须在用户手势内同步调用（await 会让弹窗被拦截），故同步取
     // 内存里的同步时间戳作基线。基线必须在每次同步结束后（成功或缺 PHPSESSID）
     // 都同步更新到 serverState，否则上次遗留的时间戳会让下次重试被瞬间误判。
@@ -123,10 +119,6 @@ function runScriptCookieImport() {
 }
 
 function importCookieViaScript() {
-    if (appMode !== 'solo') {
-        updateCookieImportStatus(bt('status.cookie-import-solo-only', '一键导入仅在 solo 模式可用'), 'error');
-        return;
-    }
     if (isToolboxInstalled()) {
         runScriptCookieImport();
         return;

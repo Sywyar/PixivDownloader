@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.translation.api;
 
 import java.util.List;
+import java.util.UUID;
 
 /** 可选翻译插件提供的操作；引擎选择属于请求，缺省引擎保持为 ai。 */
 public interface NovelTranslationOperations {
@@ -24,4 +25,15 @@ public interface NovelTranslationOperations {
     String resolveLanguage(String targetLanguage, String engine);
     void submit(AutoRequest request);
     Status status(long novelId);
+
+    /** 提交自动翻译并返回实际新建或复用的任务 ID。未提供精确任务查询的实现仍可接受提交。 */
+    default UUID submitTracked(AutoRequest request) {
+        submit(request);
+        return null;
+    }
+
+    /** 读取指定小说参与的指定任务。任务不存在、已清理或不支持精确查询时返回 null。 */
+    default Status status(long novelId, UUID jobId) {
+        return null;
+    }
 }

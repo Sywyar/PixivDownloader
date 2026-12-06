@@ -26,8 +26,7 @@ import java.util.Map;
  * 类型 descriptor 只暴露稳定的下载类型字段；owner 与 publication 身份由宿主盖章。类型专属的队列、
  * 计划、画廊或槽位能力不进入该响应，UI 槽位只来自独立的活动 publication。
  * <p>
- * 由宿主以 {@link top.sywyar.pixivdownload.plugin.api.web.AccessPolicy#VISITOR} 声明：
- * multi 游客可读，solo 需会话，邀请访客不可访问；插件撤回后其贡献自然缺席。
+ * 浏览器访问需要 {@link top.sywyar.pixivdownload.plugin.api.web.AccessPolicy#ADMIN} 会话。插件撤回后其贡献从响应中移除。
  */
 @HttpApiGroup("core-downloads")
 @RestController

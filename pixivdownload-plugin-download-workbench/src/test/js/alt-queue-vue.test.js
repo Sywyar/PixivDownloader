@@ -1,6 +1,6 @@
 'use strict';
 /*
- * 下载工作台 alt 布局「下载坞（统计 / 当前下载 / 队列列表）+ 计划任务本轮队列详情」
+ * 下载工作台 alt 布局「下载坞（统计 / 作品列表）+ 计划任务本轮队列详情」
  * Vue reactive 岛（alt-queue-vue.js, window.PixivBatchAlt.queueVue）的运行态测试。
  *
  * 无浏览器 / 无 jsdom：最小 DOM + 可控 requestAnimationFrame + 假 PixivVue helper
@@ -8,12 +8,12 @@
  * vm 沙箱里加载**真实**源码，断言：
  *   1) Vue 成功 / Vue 缺失 / Vue 运行时加载失败 / 挂载失败四条路径的激活与优雅降级。
  *   2) 高频合批：N 次 sync 在一帧内只触发一次 store 扇出（requestAnimationFrame 合并、同 key 去重）。
- *   3) 统计 / 速度 / 当前卡 / 队列列表 sync 写 store（挂载后回灌复用命令式同一口径门面）。
+ *   3) 统计 / 速度 / 作品列表 sync 写 store（挂载后回灌复用命令式同一口径门面）。
  *   4) 计划任务本轮队列详情岛：ensure → 异步挂载 → active 后 reactive 同步；连续多条
  *      同步不整块重建 #abScheduleQueue-<id>；box 被替换（detached）后探测失效并重挂；
  *      折叠 / 下线卸载。
- *   5) 组件契约：统计 / 当前卡 / 列表 / 计划详情在 CSP 下渲染 VNode 并保留 alt 命令式
- *      renderDock / renderCurrent / queueItemRow / renderScheduleQueue 的 class / id 契约。
+ *   5) 组件契约：统计 / 列表 / 计划详情在 CSP 下渲染 VNode 并保留 alt 命令式
+ *      renderDock / queueItemRow / renderScheduleQueue 的 class / id 契约。
  *
  * 运行： node src/test/js/alt-queue-vue.test.js
  */
@@ -78,17 +78,15 @@ function makeEl(tag, opts) {
     return el;
 }
 
-// 构造 alt 下载坞所需 DOM：abDockBody 内含 .ab-dock-stats / #abCurrentCard / #abQueueList；
+// 构造 alt 下载坞所需 DOM：abDockBody 内含 .ab-dock-stats / #abQueueList；
 // 计划任务详情 box 用 registerScheduleBox 动态挂入。
 function makeAltDocument() {
     const dockBody = makeEl('div', { id: 'abDockBody' });
     const stats = makeEl('div', { class: 'ab-dock-stats' });
-    const current = makeEl('div', { id: 'abCurrentCard' });
     const queueList = makeEl('div', { id: 'abQueueList' });
     dockBody.appendChild(stats);
-    dockBody.appendChild(current);
     dockBody.appendChild(queueList);
-    const byId = { abDockBody: dockBody, abCurrentCard: current, abQueueList: queueList };
+    const byId = { abDockBody: dockBody, abQueueList: queueList };
     const body = makeEl('body');
     body.appendChild(dockBody);
     const document = {
@@ -98,7 +96,7 @@ function makeAltDocument() {
         createElement(t) { return new El(t); },
         addEventListener() {},
         _registerScheduleBox(id, el) { byId['abScheduleQueue-' + id] = el; },
-        _els: { dockBody, stats, current, queueList }
+        _els: { dockBody, stats, queueList }
     };
     return document;
 }
@@ -129,11 +127,6 @@ function renderNodes(component) {
     return nodes;
 }
 
-function currentText(api) {
-    return renderNodes(api.__test.currentComponent()).map(node =>
-        String(node.props?.class || '') + ' ' + (typeof node.children === 'string' ? node.children : '')).join(' ');
-}
-
 function makePixivVue(opts, record) {
     opts = opts || {};
     return {
@@ -153,7 +146,7 @@ function loadVue(opts) {
     opts = opts || {};
     const document = makeAltDocument();
     const record = { mounts: [], unmounts: [], rafQueued: 0 };
-    const stateObj = opts.state || { queue: [], stats: {}, currentItemId: null };
+    const stateObj = opts.state || { queue: [], stats: {} };
     const dockStateObj = opts.dockState || { speed: { value: '0', unit: 'B/s' } };
     const queueTypesStub = Object.assign({}, opts.queueTypes || {});
     const sandbox = {
@@ -174,59 +167,16 @@ function loadVue(opts) {
         abIcon: name => '<i data-icon="' + name + '"></i>',
         abToast() {},
         pct: q => (q && q.totalImages > 0) ? Math.min(100, Math.round((q.downloadedCount || 0) / q.totalImages * 100)) : 0,
-        queueSourceText: src => src || '导入',
-        queueDataSourceText: item => (item && item.kind) || '未知',
         queueItemDisplayTitle: q => (q && q.title) || ('作品 ' + (q && q.id)),
         queueItemCanonicalUrl: item => item && item.canonicalUrl ? item.canonicalUrl : 'https://www.pixiv.net/artworks/' + (item && item.id),
         queueItemMessage: q => q && q.lastMessage ? q.lastMessage : '排队中',
         progressExtrasModel: q => (q && q.extras) ? [{key: 'fixture', text: q.extras}] : [],
         progressSlotsFor: () => [],
         queueProgressSnapshot: q => Object.assign({}, q),
-        // 当前卡派生口径桩（alt-queue.js 顶层函数；此处隔离注入，与真实实现同语义：暂停期间仍展示收尾下载项）。
-        currentFrontItem: (queue, isPaused) => {
-            const downloading = queue.find(q => q.status === 'downloading');
-            if (downloading) return downloading;
-            return isPaused ? null : (queue.find(q => ['pending', 'paused'].includes(q.status)) || null);
-        },
-        currentRemainingCounts: (queue, front) => {
-            let downloading = 0, queued = 0;
-            queue.forEach(q => {
-                if (q.status === 'downloading') downloading++;
-                else if (q.status === 'pending' || q.status === 'paused') queued++;
-            });
-            if (front) {
-                if (front.status === 'downloading') downloading--;
-                else queued--;
-            }
-            return {downloading, queued};
-        },
-        currentRemainingLineText: (d, q) => (d || q) ? '还有 ' + d + ' 个正在下载、' + q + ' 个排队中' : '',
-        currentCardSummary: (keys, rows, isPaused) => {
-            const items = keys.map(key => rows.get(key));
-            const front = sandbox.currentFrontItem(items, isPaused);
-            if (!front) return {key: null, remaining: ''};
-            const counts = sandbox.currentRemainingCounts(items, front);
-            return {key: keys[items.indexOf(front)], remaining: sandbox.currentRemainingLineText(counts.downloading, counts.queued)};
-        },
-        currentCardModel: front => {
-            if (!front) return null;
-            const pctV = front.totalImages > 0 ? Math.round((front.downloadedCount || 0) / front.totalImages * 100) : 0;
-            return {title: front.title || ('作品 ' + front.id), percent: pctV,
-                progressLabel: front.totalImages > 0 ? 'Images' : '',
-                detail: (front.downloadedCount || 0) + '/' + front.totalImages + ' ' + pctV + '%'};
-        },
-        requestQueueItemCancel() {},
-        removeFromQueue: id => { record.removeCalls = (record.removeCalls || 0) + 1; return true; },
-        // refreshFromState 回调（模拟真实门面回灌：Vue 已接管时 renderCurrent 同步队列镜像 + 暂停标志，
-        // 当前卡内容由响应式从镜像派生）。
+        queueRowAct: (action, row) => { (record.rowActs = record.rowActs || []).push([action, row.id]); },
+        // refreshFromState 回调（模拟真实门面回灌统计与列表）。
         updateStats: () => { record.updateStats = (record.updateStats || 0) + 1; const api = sandbox.window.PixivBatchAlt.queueVue; api.syncStats({ pending: stateObj.queue.filter(q => ['idle', 'pending', 'paused'].includes(q.status)).length, success: stateObj.queue.filter(q => q.status === 'completed').length, failed: stateObj.queue.filter(q => q.status === 'failed').length, active: stateObj.queue.filter(q => q.status === 'downloading').length, skipped: stateObj.queue.filter(q => q.status === 'skipped').length }); },
-        renderQueue: () => { record.renderQueue = (record.renderQueue || 0) + 1; sandbox.window.PixivBatchAlt.queueVue.syncList(); },
-        renderCurrent: () => {
-            record.renderCurrent = (record.renderCurrent || 0) + 1;
-            const api = sandbox.window.PixivBatchAlt.queueVue;
-            api.syncList();
-            api.syncPaused(stateObj.isPaused);
-        }
+        renderQueue: () => { record.renderQueue = (record.renderQueue || 0) + 1; sandbox.window.PixivBatchAlt.queueVue.syncList(); }
     };
     sandbox.window = sandbox;
     sandbox.window.PixivBatch = { queueTypes: queueTypesStub };
@@ -235,7 +185,9 @@ function loadVue(opts) {
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../main/resources/static/pixiv-batch/queue-row-sync.js'), 'utf8'), sandbox);
     const tagSource = fs.readFileSync(path.resolve(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-queue.js'), 'utf8');
+    vm.runInContext(tagSource.slice(tagSource.indexOf('const DOCK_STAT_CARDS = ['), tagSource.indexOf('function statCard(')), sandbox);
     vm.runInContext(tagSource.slice(tagSource.indexOf('function queueItemTags('), tagSource.indexOf('function renderQueueTags(')), sandbox);
+    vm.runInContext(tagSource.slice(tagSource.indexOf('function queueRowView('), tagSource.indexOf('function queueRowTrack(')), sandbox);
     vm.runInContext(VUE_SRC, sandbox);
     return { sandbox, document, record, state: stateObj, dockState: dockStateObj,
         api: sandbox.window.PixivBatchAlt.queueVue };
@@ -253,27 +205,22 @@ function drainRaf(record) {
 }
 
 async function main() {
-    /* ===== 1) Vue 成功路径：挂 3 个 app、激活、回灌 store ===== */
+    /* ===== 1) Vue 成功路径：挂 2 个 app、激活、回灌 store ===== */
     {
-        const st = { queue: [{ id: '1', status: 'completed' }, { id: '2', status: 'downloading' }, { id: '3', status: 'pending' }], currentItemId: '2', stats: {} };
+        const st = { queue: [{ id: '1', status: 'completed' }, { id: '2', status: 'downloading' }, { id: '3', status: 'pending' }], stats: {} };
         const { api, record } = loadVue({ state: st });
         ok('1: 初始未激活', api.isActive() === false);
         const active = await api.ensure();
         drainRaf(record);   // 完成待处理合批
         ok('1: Vue 成功 → 激活', active === true && api.isActive() === true);
-        ok('1: 挂载 3 个 app（.ab-dock-stats / #abCurrentCard / #abQueueList）', record.mounts.length === 3);
+        ok('1: 挂载 2 个 app（.ab-dock-stats / #abQueueList）', record.mounts.length === 2);
         const targets = record.mounts.map(m => m.el.getAttribute('class') || m.el.getAttribute('id'));
-        ok('1: 三挂载点正确', targets.indexOf('ab-dock-stats') >= 0 && targets.indexOf('abCurrentCard') >= 0 && targets.indexOf('abQueueList') >= 0);
+        ok('1: 两个挂载点正确', targets.join() === 'ab-dock-stats,abQueueList');
         // refreshFromState 经门面回灌 + flush：store 已反映当前 state。
         const store = api.__test.dockStore();
         ok('1: 挂载后回灌统计（成功 1 / 进行中 1 / 队列 1）', store.stats.success === 1 && store.stats.active === 1 && store.stats.pending === 1);
         ok('1: 挂载后回灌列表（3 项快照）', store.rowKeys.length === 3 && store.rows.size === 3);
-        ok('1: 挂载后回灌暂停标志（false）', store.paused === false);
-        ok('1: 当前卡由队列镜像派生队首（id=2）', api.isCurrentActive() === true
-            && currentText(api).indexOf('作品 2') >= 0);
-        ok('1: 剩余计数行排除队首（0 正在下载、1 排队中）',
-            currentText(api).indexOf('ab-current-remaining') >= 0);
-        ok('1: 幂等：再次 ensure 不重复挂 app', (await api.ensure()) === true && record.mounts.length === 3);
+        ok('1: 幂等：再次 ensure 不重复挂 app', (await api.ensure()) === true && record.mounts.length === 2);
     }
 
     /* ===== 2) Vue 缺失路径：不挂载、未激活（门面回退命令式由集成测试覆盖） ===== */
@@ -291,7 +238,7 @@ async function main() {
         const r2 = loadVue({ vueOpts: { mountFail: true } });
         const active2 = await r2.api.ensure();
         ok('3: mountOn 全失败 → 未激活', active2 === false && r2.api.isActive() === false);
-        ok('3: mountOn 失败仍尝试了挂载（3 次）但无 app 入册', r2.record.mounts.length === 3);
+        ok('3: mountOn 失败仍尝试了挂载（2 次）但无 app 入册', r2.record.mounts.length === 2);
     }
 
     /* ===== 4) 高频合批：N 次 sync 一帧内只一次扇出（同 key 去重） ===== */
@@ -315,7 +262,7 @@ async function main() {
         ok('4: flush 后统计取最后一次（pending=9, failed=2）', store.stats.pending === 9 && store.stats.failed === 2);
     }
 
-    /* ===== 5) 速度 / 暂停标志 sync 写 store ===== */
+    /* ===== 5) 速度 sync 写 store ===== */
     {
         const { api } = loadVue({});
         await api.ensure();
@@ -324,46 +271,33 @@ async function main() {
         ok('5: 速度写 store', store.speed.value === '0' && store.speed.unit === 'B/s');
         api.syncSpeed('1.50', 'MB/s'); api.flush();
         ok('5: 速度单位切换写 store', store.speed.value === '1.50' && store.speed.unit === 'MB/s');
-        api.syncPaused(true); api.flush();
-        ok('5: 暂停标志写 store', store.paused === true);
-        api.syncPaused(false); api.flush();
-        ok('5: 恢复标志写 store', store.paused === false);
     }
 
-    /* ===== 5b) 实时性：SSE 进度字段变化经列表同步流到当前卡（流式图片进度条随 downloadedCount 更新）；暂停期间仍展示收尾下载项 ===== */
+    /* ===== 5b) 实时性：SSE 进度经列表同步流到作品行；百分比只在下载中显示，两条轨道始终存在 ===== */
     {
-        const st = { queue: [{ id: 'a', status: 'downloading', totalImages: 3, downloadedCount: 0, title: 'T' }], stats: {}, currentItemId: 'a', isPaused: false };
+        const st = { queue: [{ id: 'a', status: 'downloading', totalImages: 3, downloadedCount: 0, title: 'T' }], stats: {} };
         const { api, state } = loadVue({ state: st });
         await api.ensure();
         api.flush();
-        const curHtml = () => currentText(api);
-        ok('5b: 初始派生（0/3 0%）', curHtml().indexOf('0/3 0%') >= 0);
-        // 模拟 SSE 进度事件：字段变更 + 列表同步 → 当前卡实时更新。
+        const row = () => renderNodes(api.__test.listComponent());
+        const percent = () => row().find(n => n.props?.class === 'ab-queue-percent').children;
+        const tracks = () => row().filter(n => /\bab-queue-track\b/.test(n.props?.class || ''));
+        ok('5b: 初始两条轨道且总进度 0%', tracks().length === 2 && percent() === '0%'
+            && tracks()[0].props['aria-valuenow'] === '0');
         state.queue[0].downloadedCount = 2;
-        api.syncList();
-        api.flush();
-        ok('5b: SSE 进度 → 当前卡实时更新（2/3 67%）', curHtml().indexOf('2/3 67%') >= 0);
-        state.queue[0].downloadedCount = 3;
-        api.syncList();
-        api.flush();
-        ok('5b: 再次进度 → 继续实时更新（3/3 100%）', curHtml().indexOf('3/3 100%') >= 0);
-        // 暂停（停止接受新任务）期间仍展示正在收尾下载的作品（drain）。
-        state.isPaused = true;
+        api.syncList(); api.flush();
+        ok('5b: SSE 进度 → 行实时更新（67%）', percent() === '67%' && tracks()[0].props['aria-valuenow'] === '67');
         state.queue[0].status = 'completed';
-        api.syncList();
-        api.flush();
-        ok('5b: 收尾完成后暂停期间回退 idle「无」', curHtml().indexOf('ab-current-idle') >= 0);
-        state.queue[0].status = 'downloading';
-        api.syncList();
-        api.flush();
-        ok('5b: 暂停期间仍展示正在收尾下载的作品（不回归「无」）',
-            curHtml().indexOf('ab-current-idle') < 0 && curHtml().indexOf('3/3 100%') >= 0);
+        state.queue[0].downloadedCount = 3;
+        api.syncList(); api.flush();
+        ok('5b: 完成后不显示百分比，轨道仍占位', percent() === '' && tracks().length === 2
+            && tracks()[0].props['aria-valuenow'] === '100');
     }
 
-    /* ===== 6) 行身份、共享格式化与当前卡派生 ===== */
+    /* ===== 6) 行身份、共享格式化与统计筛选 ===== */
     {
         const queue = [{id: 'title-check', title: '共享标题', status: 'pending'}];
-        const { api, state } = loadVue({state: {queue, stats: {}, currentItemId: null}});
+        const { api, state, sandbox } = loadVue({state: {queue, stats: {}}});
         await api.ensure();
         const list = api.__test.listComponent();
         const rows = renderNodes(list);
@@ -374,27 +308,57 @@ async function main() {
         api.flush();
         const stats = api.__test.statsComponent();
         const statNodes = renderNodes(stats);
-        ok('6: 统计计数与速度节点实际生成', ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped', 'abStatSpeed', 'abStatSpeedUnit'].every(id => statNodes.some(n => n.props?.id === id)));
-        ok('6: 统计标签在渲染时本地化', statNodes.some(n => n.children === '队列'));
-        const cur = api.__test.currentComponent();
-        const currentNode = renderNodes(cur)[0];
-        ok('6: 当前卡使用实际子节点与无容器布局', currentNode.props.style.display === 'contents' && Array.isArray(currentNode.children));
-        ok('6: 空队列 + 未暂停 → idle「无」', currentText(api).indexOf('ab-current-idle') >= 0);
-        // 队列镜像同步后由响应式自动派生队首 + 流式图片进度条 + 剩余计数行。
-        state.queue.push({ id: '9', status: 'downloading', totalImages: 3, downloadedCount: 1, title: 'T9' }, { id: '10', status: 'pending' });
+        ok('6: 统计计数与速度节点实际生成', ['abStatPending', 'abStatSuccess', 'abStatFailed', 'abStatActive', 'abStatSkipped',
+            'abStatCancelled', 'abStatPaused', 'abStatSpeed', 'abStatSpeedUnit'].every(id => statNodes.some(n => n.props?.id === id)));
+        ok('6: 统计标签在渲染时本地化', statNodes.some(n => n.children === '等待中'));
+        ok('6: 统计按下载包进度分段的顺序排列并带语义色调',
+            statNodes.filter(n => /\bab-stat--/.test(n.props?.class || '')).map(n => n.props.class.match(/ab-stat--(\w+)/)[1]).join()
+                === 'success,skipped,failed,cancelled,paused,active,pending,speed');
+        // 七项计数即作品筛选：零计数且未选中时禁用，选中项用 aria-pressed 标记，点击转交 packets.filter。
+        const filters = [];
+        sandbox.window.PixivBatch.packets = {filter: category => filters.push(category)};
+        api.syncStats({success: 0, skipped: 0, failed: 2, cancelled: 0, paused: 0, active: 0, pending: 0, filter: 'failed'});
+        api.flush();
+        const chips = renderNodes(stats).filter(n => n.type === 'button');
+        const chip = category => chips.find(n => n.props['data-category'] === category);
+        ok('6: 七个计数都是按钮', chips.length === 7);
+        ok('6: 选中的类别标记按下', chip('failed').props['aria-pressed'] === 'true' && chip('completed').props['aria-pressed'] === 'false');
+        ok('6: 零计数且未选中的类别禁用', chip('completed').props.disabled === true && chip('failed').props.disabled === false);
+        api.syncStats({success: 0, skipped: 0, failed: 0, cancelled: 0, paused: 0, active: 0, pending: 0, filter: 'failed'});
+        api.flush();
+        ok('6: 已选中的类别即使计数归零也可取消', renderNodes(stats).find(n => n.props?.['data-category'] === 'failed').props.disabled === false);
+        chip('failed').props.onClick();
+        ok('6: 点击计数转交筛选', filters.join() === 'failed');
+    }
+
+    /* ===== 6b) 作品行操作随所属下载包空闲状态变化，点击按作品身份转交 queueRowAct ===== */
+    {
+        const failed = {id: 'w1', title: '失败作品', status: 'failed', rawStatus: 'failed', packetId: 'p1',
+            workKey: {workType: 'illust', id: 'w1'}};
+        const { api, sandbox, record } = loadVue({state: {queue: [failed], stats: {}}});
+        let packet = {id: 'p1', state: 'RUNNING'};
+        sandbox.window.PixivBatch.packets = {selectedPacket: () => packet};
+        await api.ensure();
         api.syncList(); api.flush();
-        const derivedHtml = currentText(api);
-        ok('6: 列表同步后当前卡自动派生队首 + 流式图片进度条 + 剩余计数行',
-            derivedHtml.indexOf('T9') >= 0 && derivedHtml.indexOf('1/3 33%') >= 0 && derivedHtml.indexOf('ab-current-remaining') >= 0);
-        // 暂停（停止接受新任务）期间仍展示正在收尾下载的作品（drain，不回归「无」）。
-        api.syncPaused(true); api.flush();
-        ok('6: 暂停期间仍展示正在收尾下载的作品（drain）',
-            currentText(api).indexOf('ab-current-idle') < 0 && currentText(api).indexOf('T9') >= 0);
-        // 收尾完成后暂停期间回退 idle「无」、无剩余计数行。
-        state.queue[0].status = 'completed';
+        const actionsOf = () => renderNodes(api.__test.listComponent())
+            .filter(n => n.props?.['data-action']).map(n => n.props['data-action']);
+        ok('6b: 下载包执行中时失败行不提供重试与移除', actionsOf().length === 0);
+        packet = {id: 'p1', state: 'FAILED'};
         api.syncList(); api.flush();
-        ok('6: 暂停（无收尾下载项）→ 回退 idle「无」、无剩余计数行',
-            currentText(api).indexOf('ab-current-idle') >= 0 && currentText(api).indexOf('ab-current-remaining') < 0);
+        ok('6b: 下载包空闲后失败行提供重试与移除', actionsOf().join() === 'retry,delete');
+        const retry = renderNodes(api.__test.listComponent()).find(n => n.props?.['data-action'] === 'retry');
+        ok('6b: 操作按钮带本地化名称', retry.props['aria-label'] === '重试' && retry.props.title === '重试');
+        retry.props.onClick({stopPropagation() {}});
+        ok('6b: 点击按作品行转交操作', record.rowActs.length === 1 && record.rowActs[0][0] === 'retry' && record.rowActs[0][1] === 'w1');
+        ok('6b: 行状态图标与色调来自共享口径', renderNodes(api.__test.listComponent())
+            .some(n => /ab-queue-state/.test(n.props?.class || '') && n.props['data-tone'] === 'danger'));
+        failed.status = failed.rawStatus = 'paused';
+        failed.failureCode = 'batch.discovery-incomplete';
+        api.syncList(); api.flush();
+        ok('6b: 未派发作品可以继续', actionsOf().join() === 'resume,cancel,delete');
+        failed.failureCode = 'DOWNLOAD_PATH_ACTION_REQUIRED';
+        api.syncList(); api.flush();
+        ok('6b: 路径冲突才要求确认路径', actionsOf().join() === 'resolve,cancel,delete');
     }
 
     /* ===== 7) 计划任务详情岛：ensure → 异步挂载 → active → reactive 同步，连续同步不整块重建 ===== */

@@ -256,6 +256,7 @@
     }
 
     function stepPasteUrl() {
+        callHook('beginExampleImport');
         // 模式已在「选择下载方式」步切到单作品；再幂等确认一次后直接渲染
         callHook('switchToSingleImport');
         renderPasteUrl();
@@ -506,13 +507,28 @@
         stopMonitor();
         var revision = overlay.revision;
         var deadline = Date.now() + 300000;
-        function check() {
+        var controller = new AbortController();
+        var pending = false;
+        overlay.onCleanup(function () { controller.abort(); });
+        async function check() {
             if (!overlay.pop || overlay.revision !== revision) {
                 stopMonitor();
                 return;
             }
+            if (Date.now() >= deadline) {
+                stopMonitor();
+                monitorFailed('', 'timeout');
+                return;
+            }
+            if (pending) return;
+            pending = true;
             var progress;
-            try { progress = callHook('exampleProgress', EXAMPLE_ID); } catch (e) { /* 下轮再检查 */ }
+            try {
+                var read = callHook('readExampleProgress', controller.signal);
+                progress = read ? await read : callHook('exampleProgress', EXAMPLE_ID);
+            } catch (e) { /* 下轮再检查 */ }
+            finally { pending = false; }
+            if (controller.signal.aborted || overlay.revision !== revision) return;
             if (progress && progress.status === 'completed') {
                 stopMonitor();
                 monitorSucceeded();
@@ -528,10 +544,6 @@
                 stopMonitor();
                 monitorFailed(progress.message || '', 'paused');
                 return;
-            }
-            if (Date.now() >= deadline) {
-                stopMonitor();
-                monitorFailed('', 'timeout');
             }
         }
         _monitorTimer = global.setInterval(check, 2000);

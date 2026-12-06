@@ -105,7 +105,7 @@ final class NovelDownloadMediaDownloader {
         for (String candidateUrl : PixivCoverUrlResolver.downloadCandidates(coverUrl)) {
             ensureNotCancelled(status);
             String ext = downloadCoverCandidate(
-                    candidateUrl, referer, downloadPath, baseName, cookie, status, remainingImageBytes, reportProgress);
+                    novelId, candidateUrl, referer, downloadPath, baseName, cookie, status, remainingImageBytes, reportProgress);
             if (ext != null) {
                 return ext;
             }
@@ -113,19 +113,19 @@ final class NovelDownloadMediaDownloader {
         return null;
     }
 
-    private String downloadCoverCandidate(String coverUrl, URI referer, Path downloadPath,
+    private String downloadCoverCandidate(long novelId, String coverUrl, URI referer, Path downloadPath,
                                           String baseName, String cookie,
                                           NovelDownloadStatus status, AtomicLong remainingImageBytes, Consumer<DownloadTaskProgress> reportProgress) {
         URI uri;
         try {
             uri = URI.create(coverUrl);
         } catch (IllegalArgumentException e) {
-            log.warn("novel cover skipped — malformed url: {}", coverUrl);
+            log.warn("Novel cover skipped: novelId={}, reason=malformed-url", novelId);
             return null;
         }
         String host = uri.getHost();
         if (host == null || !host.endsWith(".pximg.net")) {
-            log.warn("novel cover skipped — host not pximg.net: {}", host);
+            log.warn("Novel cover skipped: novelId={}, reason=unsupported-host", novelId);
             return null;
         }
         Path targetStem = downloadPath.resolve(baseName + "_thumb");
@@ -140,13 +140,13 @@ final class NovelDownloadMediaDownloader {
             if (extension != null) {
                 return extension;
             }
-            log.warn("novel cover download non-2xx: {}", coverUrl);
+            log.warn("Novel cover download unsuccessful: novelId={}", novelId);
             return null;
         } catch (java.util.concurrent.CancellationException
                  | top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException stopped) {
             throw stopped;
         } catch (Exception e) {
-            log.warn("novel cover download failed: {} — {}", coverUrl, e.getMessage());
+            log.warn("Novel cover download failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
             return null;
         }
     }
@@ -158,12 +158,12 @@ final class NovelDownloadMediaDownloader {
         try {
             uri = URI.create(url);
         } catch (IllegalArgumentException e) {
-            log.warn("novel embed image skipped — malformed url: novelId={}, id={}, url={}", novelId, imageId, url);
+            log.warn("Novel embedded image skipped: novelId={}, imageId={}, reason=malformed-url", novelId, imageId);
             return null;
         }
         String host = uri.getHost();
         if (host == null || !host.endsWith(".pximg.net")) {
-            log.warn("novel embed image skipped — host not pximg.net: novelId={}, id={}, host={}", novelId, imageId, host);
+            log.warn("Novel embedded image skipped: novelId={}, imageId={}, reason=unsupported-host", novelId, imageId);
             return null;
         }
         Path targetStem = downloadPath.resolve("embed_" + imageId);
@@ -184,8 +184,8 @@ final class NovelDownloadMediaDownloader {
                  | top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException stopped) {
             throw stopped;
         } catch (Exception e) {
-            log.warn("novel embed image download failed: novelId={}, id={}, url={} — {}",
-                    novelId, imageId, url, e.getMessage());
+            log.warn("Novel embedded image download failed: novelId={}, imageId={}, errorType={}",
+                    novelId, imageId, e.getClass().getSimpleName());
             return null;
         }
     }
@@ -276,7 +276,7 @@ final class NovelDownloadMediaDownloader {
 
     private void ensureNotCancelled(NovelDownloadStatus status) {
         database.requireAvailable();
-        if (status != null && status.isCancelled()) {
+        if (top.sywyar.pixivdownload.core.download.DownloadCancellation.requested() || status != null && status.isCancelled()) {
             throw new CancellationException(messages.get("download.cancelled"));
         }
     }

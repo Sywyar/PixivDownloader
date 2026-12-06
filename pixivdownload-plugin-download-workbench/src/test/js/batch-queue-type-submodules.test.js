@@ -12,7 +12,7 @@ const {
 const ENTRY = `(async function (context) {
     var shared = {context: context};
     await context.loadSubmodule('./queue-part.js', shared);
-    return {descriptor: {process: function () { return shared.value; }}};
+    return {descriptor: {contractVersion: 2, packetSource: 'demo.ids', packetDefinition: function () { return shared.value; }}};
 })`;
 
 test('子模块在入口激活域内动态加载且只能登记一次', async () => {
@@ -32,7 +32,7 @@ test('子模块在入口激活域内动态加载且只能登记一次', async ()
 
     await h.qt.bootstrap();
 
-    assert.strictEqual(h.qt.get('demo').process(), 'loaded');
+    assert.strictEqual(h.qt.get('demo').packetDefinition([]), 'loaded');
     assert.deepStrictEqual(Array.from(h.sandbox.testState.submoduleRegistrations), [true, false]);
     assert.ok(h.loads.some(url => url.startsWith('/modules/queue-part.js?__queue_type_submodule=')));
 });
@@ -40,7 +40,7 @@ test('子模块在入口激活域内动态加载且只能登记一次', async ()
 test('子模块拒绝越出入口目录并使整个候选激活失败', async () => {
     const initializer = `(async function (context) {
         await context.loadSubmodule('../foreign.js', {context: context});
-        return {descriptor: {process: function () {}}};
+        return {descriptor: {contractVersion: 2, packetSource: 'demo.ids', packetDefinition: function () {}}};
     })`;
     const h = harness([manifest(1, [typeDescriptor()])], {
         '/modules/demo.js': {initializer},

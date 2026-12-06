@@ -3,8 +3,6 @@
 // 每个页面独立持有索引与脏行；业务队列仍由调用方拥有。
 // store.rows 按复合键保存行快照，store.rowKeys 只表达顺序：行组件按键读取自己的快照，
 // 重排、插入和删除只替换结构键，未变化的行不因位置移动而重新渲染。
-// store.statusRevision 在结构或任一行状态变化时递增，按状态派生的视图（当前卡）据此重算，
-// 纯数值进度不再逐帧遍历整个队列。
 function createQueueRowSync(rowKey, snapshot) {
     const dirtyRows = new Map();
     const rowIndexes = new Map();
@@ -15,11 +13,9 @@ function createQueueRowSync(rowKey, snapshot) {
     let structureChanged = false;
 
     function writeRow(store, key, item) {
-        const previous = rowSources.get(key);
         const next = snapshot(item);
         rowSources.set(key, {item, snapshot: next, fieldCount: Object.keys(item).length});
         store.rows.set(key, next);
-        return !previous || previous.snapshot.status !== next.status;
     }
 
     // 结构同步时识别未标记但已原地修改的行：比较顶层字段的值与字段数，覆盖新增、删除和替换。
@@ -56,7 +52,6 @@ function createQueueRowSync(rowKey, snapshot) {
                     const index = rowIndexes.get(key);
                     if (index === undefined || queue[index] !== item) structural = true;
                 });
-                let statusChanged = false;
                 if (structural) {
                     rowIndexes.clear();
                     lastQueue = queue;
@@ -76,14 +71,10 @@ function createQueueRowSync(rowKey, snapshot) {
                     });
                     // 完整同步即使顺序未变也替换结构键，让依赖结构的视图承接语言刷新。
                     if (fullRefresh || !sameKeys(store.rowKeys, keys)) store.rowKeys = keys;
-                    statusChanged = true;
                 } else {
                     // 原始队列在 Vue 外更新，替换快照以通知嵌套字段的变化。
-                    dirtyRows.forEach((item, key) => {
-                        if (writeRow(store, key, item)) statusChanged = true;
-                    });
+                    dirtyRows.forEach((item, key) => writeRow(store, key, item));
                 }
-                if (statusChanged) store.statusRevision = (store.statusRevision || 0) + 1;
             }
             dirtyRows.clear();
             fullRefresh = false;

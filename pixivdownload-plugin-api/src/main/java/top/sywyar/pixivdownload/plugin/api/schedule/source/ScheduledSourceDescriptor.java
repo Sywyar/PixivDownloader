@@ -16,7 +16,10 @@ import java.util.Set;
  * @param credentialPolicyIds 凭证策略标识集合
  * @param guardIds 守卫标识集合
  * @param frontend 来源提供的前端模块声明；没有时为 null
- * @param inputSchemaJson 来源本次发布的完整、自包含 JSON Schema 文本。顶层 examples 给出可提交的定义对象，旧提供方可为空。
+ * @param inputSchemaJson 来源本次发布的完整、自包含 JSON Schema。顶层 examples 给出可提交的定义对象。
+ *        显式列表可声明 x-packet-items：array 为有序作品数组的 JSON Pointer，id 为相对作品条目的 ID 指针
+ *        （字符串条目使用空指针），type 为类型指针，固定类型则使用 workType。作品类型须在 possibleWorkTypes 中。
+ *        宿主可合并设置和凭据一致的候选定义。未声明时按完整来源定义提交；已有提供方可为空。
  */
 public record ScheduledSourceDescriptor(
         String sourceType,

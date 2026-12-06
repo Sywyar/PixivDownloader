@@ -1,9 +1,11 @@
 package top.sywyar.pixivdownload.quota;
 
-import io.swagger.v3.oas.annotations.links.Link;
-import io.swagger.v3.oas.annotations.links.LinkParameter;
+import top.sywyar.pixivdownload.archive.AdminArchiveService;
+
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.links.Link;
+import io.swagger.v3.oas.annotations.links.LinkParameter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -15,12 +17,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import top.sywyar.pixivdownload.config.InstanceCookies;
-import top.sywyar.pixivdownload.common.UuidUtils;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.i18n.AppMessages;
@@ -28,14 +27,11 @@ import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.quota.request.AdminPackRequest;
 import top.sywyar.pixivdownload.quota.response.AdminArchiveTasksResponse;
 import top.sywyar.pixivdownload.quota.response.ArchiveStatusResponse;
-import top.sywyar.pixivdownload.quota.response.PackRateLimitResponse;
-import top.sywyar.pixivdownload.quota.response.QuotaInitResponse;
 import top.sywyar.pixivdownload.quota.response.TriggerPackResponse;
 import top.sywyar.pixivdownload.setup.SetupService;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,100 +43,11 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ArchiveController {
 
-    private final UserQuotaService userQuotaService;
-    private final MultiModeConfig multiModeConfig;
+    private final AdminArchiveService archiveService;
+    private final ArchiveConfig archiveConfig;
     private final SetupService setupService;
     private final PixivDatabase pixivDatabase;
     private final AppMessages messages;
-
-    /**
-     * 初始化配额会话：返回当前用户的 UUID 和配额状态。
-     * 若用户没有 UUID cookie，则自动分配并写入 cookie。
-     */
-    @Parameter(name = "X-User-UUID", in = ParameterIn.HEADER, schema = @Schema(type = "string", format = "uuid"))
-    @PostMapping("/api/quota/init")
-    public ResponseEntity<QuotaInitResponse> initQuota(HttpServletRequest request) {
-        if (setupService.isAdminLoggedIn(request)) {
-            return ResponseEntity.ok(new QuotaInitResponse(false, true, null, null, null, null, null));
-        }
-
-        if (!"multi".equals(setupService.getMode())
-                || !multiModeConfig.getQuota().isEnabled()) {
-            return ResponseEntity.ok(new QuotaInitResponse(false, false, null, null, null, null, null));
-        }
-
-        String existingUuid = UuidUtils.extractExistingUuid(request);
-        String uuid = existingUuid != null ? existingUuid : UuidUtils.extractOrGenerateUuid(request);
-        UserQuotaService.QuotaStatusResult status = userQuotaService.getQuotaStatus(uuid);
-
-        ResponseEntity.BodyBuilder responseBuilder = ResponseEntity.ok();
-        if (existingUuid == null) {
-            responseBuilder.header(HttpHeaders.SET_COOKIE, buildUuidCookie(request, uuid).toString());
-        }
-
-        return responseBuilder.body(new QuotaInitResponse(
-                true,
-                false,
-                uuid,
-                status.artworksUsed(),
-                status.maxArtworks(),
-                status.resetSeconds(),
-                status.archive()
-        ));
-    }
-
-    /**
-     * 手动触发打包：队列全部完成后由前端调用，将当前用户已下载的文件打包。
-     * 仅多人模式可用；必须提供有效 UUID（pixiv_user_id cookie 或 X-User-UUID 请求头）。
-     * 在 archiveExpireMinutes 窗口内最多触发 maxArtworks 次。
-     * 若用户无已记录的文件夹（如首次调用或已清空），返回 204。
-     */
-    @ApiResponse(responseCode = "200", links = {
-            @Link(name = "inspectArchive", operationRef = "#/paths/~1api~1archive~1status~1%7Btoken%7D/get",
-                    parameters = @LinkParameter(name = "token", expression = "$response.body#/archiveToken")),
-            @Link(name = "downloadArchive", operationRef = "#/paths/~1api~1archive~1download~1%7Btoken%7D/get",
-                    parameters = @LinkParameter(name = "token", expression = "$response.body#/archiveToken"))
-    }, content = @Content(mediaType = "application/json",
-            schema = @Schema(implementation = TriggerPackResponse.class)))
-    @ApiResponse(responseCode = "204", content = @Content)
-    @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
-    @ApiResponse(responseCode = "403", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
-    @ApiResponse(responseCode = "429", content = @Content(mediaType = "application/json", schema = @Schema(implementation = PackRateLimitResponse.class)))
-    @Parameter(name = "X-User-UUID", in = ParameterIn.HEADER, schema = @Schema(type = "string", format = "uuid"))
-    @PostMapping("/api/quota/pack")
-    public ResponseEntity<?> triggerPack(HttpServletRequest request) {
-
-        if (!"multi".equals(setupService.getMode())
-                || !multiModeConfig.getQuota().isEnabled()) {
-            return ResponseEntity.status(403)
-                    .body(error("quota.multi-mode.not-enabled"));
-        }
-
-        // UUID 必须已存在，不自动生成
-        String uuid = UuidUtils.extractExistingUuid(request);
-        if (uuid == null) {
-            return ResponseEntity.status(401)
-                    .body(error("pixiv.proxy.user-uuid.missing"));
-        }
-
-        // 频率限制：archiveExpireMinutes 窗口内最多 maxArtworks 次
-        if (!userQuotaService.checkAndReservePack(uuid)) {
-            int max = multiModeConfig.getQuota().getMaxArtworks();
-            int windowMin = multiModeConfig.getQuota().getArchiveExpireMinutes();
-            return ResponseEntity.status(429).header("Retry-After", Long.toString(windowMin * 60L)).body(new PackRateLimitResponse(
-                    messages.get("archive.pack.rate-limit.exceeded"), max, windowMin));
-        }
-
-        UserQuotaService.UserQuota quota = userQuotaService.getQuotaForUser(uuid);
-
-        if (quota == null || quota.getDownloadedFolders().isEmpty()) {
-            return ResponseEntity.status(204).build();
-        }
-
-        String token = userQuotaService.triggerArchive(uuid);
-        long expireSeconds = (long) multiModeConfig.getQuota().getArchiveExpireMinutes() * 60;
-        return ResponseEntity.ok(new TriggerPackResponse(token, expireSeconds));
-    }
 
     @ApiResponse(responseCode = "200", links = {
             @Link(name = "inspectArchive", operationRef = "#/paths/~1api~1archive~1status~1%7Btoken%7D/get",
@@ -185,7 +92,7 @@ public class ArchiveController {
 
             Path folder = Path.of(folderString);
             if (!Files.isDirectory(folder)) {
-                log.info(message("archive.log.admin-pack.skip.folder-not-found", artworkId, folder));
+                log.info("Archive skipped artworkId={} reason=folder-not-found", artworkId);
                 continue;
             }
             uniqueFolders.add(folder);
@@ -196,14 +103,13 @@ public class ArchiveController {
         }
 
         List<Path> folders = new ArrayList<>(uniqueFolders);
-        String token = userQuotaService.triggerAdminArchive(folders);
-        long expireSeconds = (long) multiModeConfig.getQuota().getArchiveExpireMinutes() * 60;
+        String token = archiveService.triggerAdminArchive(folders);
+        long expireSeconds = (long) archiveConfig.getExpireMinutes() * 60;
         return ResponseEntity.ok(new TriggerPackResponse(token, expireSeconds));
     }
 
     /**
      * 管理员压缩任务列表：返回所有未过期的导出/打包任务，供任务列表模块展示。
-     * 仅管理员可用（多人模式下访客请求会被拒绝）。
      */
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = AdminArchiveTasksResponse.class)))
@@ -215,7 +121,7 @@ public class ArchiveController {
             return ResponseEntity.status(401).body(error("auth.unauthorized"));
         }
         long now = System.currentTimeMillis();
-        List<AdminArchiveTasksResponse.Task> tasks = userQuotaService.listAdminArchives().stream()
+        List<AdminArchiveTasksResponse.Task> tasks = archiveService.listAdminArchives().stream()
                 .map(entry -> new AdminArchiveTasksResponse.Task(
                         entry.getToken(),
                         entry.getStatus(),
@@ -238,13 +144,13 @@ public class ArchiveController {
                     @io.swagger.v3.oas.annotations.media.ExampleObject(name = "expired", value = "{\"status\":\"expired\"}")}))
     @GetMapping("/api/archive/status/{token}")
     public ResponseEntity<ArchiveStatusResponse> archiveStatus(@PathVariable String token) {
-        UserQuotaService.ArchiveEntry entry = userQuotaService.getArchive(token);
+        AdminArchiveService.ArchiveEntry entry = archiveService.getArchive(token);
         if (entry == null) {
             return ResponseEntity.ok(new ArchiveStatusResponse(null, "expired", null, null));
         }
         long now = System.currentTimeMillis();
         if (now > entry.getExpireTime()) {
-            userQuotaService.deleteArchive(token);
+            archiveService.deleteArchive(token);
             return ResponseEntity.ok(new ArchiveStatusResponse(null, "expired", null, null));
         }
         return ResponseEntity.ok(new ArchiveStatusResponse(
@@ -267,7 +173,7 @@ public class ArchiveController {
     @Parameter(name = "Range", in = ParameterIn.HEADER, example = "bytes=0-99", schema = @Schema(type = "string"))
     @GetMapping("/api/archive/download/{token}")
     public ResponseEntity<?> downloadArchive(@PathVariable String token) {
-        UserQuotaService.ArchiveEntry entry = userQuotaService.getArchive(token);
+        AdminArchiveService.ArchiveEntry entry = archiveService.getArchive(token);
         if (entry == null || System.currentTimeMillis() > entry.getExpireTime()) {
             return ResponseEntity.status(410)
                     .body(error("archive.download.expired-or-missing"));
@@ -289,17 +195,6 @@ public class ArchiveController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(new FileSystemResource(entry.getArchivePath()));
-    }
-
-    // ---- Cookie 工具 ---------------------------------------------------------------
-
-    private ResponseCookie buildUuidCookie(HttpServletRequest request, String uuid) {
-        return ResponseCookie.from(InstanceCookies.name(request, "pixiv_user_id"), uuid)
-                .path("/")
-                .maxAge(Duration.ofDays(30))
-                .sameSite("Strict")
-                .httpOnly(true)
-                .build();
     }
 
     private String resolveArtworkFolder(ArtworkRecord artwork) {

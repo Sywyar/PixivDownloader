@@ -59,8 +59,8 @@ class AppConfigGeneratorTest {
 
         assertThat(content).doesNotContain("config.template.")
                 .contains("# " + MessageBundles.get(Locale.US, "config.template.header.title"));
-        assertThat(content).contains("#   " + MessageBundles.get(Locale.US,
-                "config.template.multi-mode.post-download-mode.pack-and-delete"));
+        assertThat(content).contains("# " + MessageBundles.get(Locale.US,
+                "config.template.archive.expire-minutes.comment"));
         for (String key : new String[]{"server.port", "app.language", "app.config-menu-expand-all"}) {
             assertThat(content).contains(MessageBundles.get(Locale.US, "config.template." + key + ".comment"));
         }

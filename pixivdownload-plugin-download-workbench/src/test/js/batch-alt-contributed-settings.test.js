@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement, MiniEventTarget} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement, MiniEventTarget} = require('./workbench-test-dom');
 const repository = resolve(__dirname, '../../../..');
 
 function harness() {
@@ -178,9 +178,12 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     const sections = drawer.querySelector('.ab-download-sections').querySelectorAll('button');
     click(sections[1]);
     const interval = drawer.querySelector('.ab-settings').querySelectorAll('input').find(input => input.type === 'number');
+    const pacing = [];
+    context.PixivBatch.packets = {settingsChanged: () => false, settings: (...args) => pacing.push(args)};
     interval.value = '7';
     interval.dispatchEvent({type: 'change'});
-    assert.equal(h.writes.at(-1).interval, 7);
+    assert.equal(h.writes.at(-1).interval, undefined);
+    assert.equal(pacing.at(-1)[1], 7000);
     click(sections[0]);
     const tags = drawer.querySelector('[data-filter-field="tagsExact"]');
     tags.value = 'cat';
@@ -237,6 +240,35 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     vm.runInContext('dockState.open = true', context);
     context.refreshContributedSettingsVisibility();
     assert.equal(card.style.display, '', '下载列表可设置所有活动作品类型，不受上次获取方式限制');
+    const runtime = context.altQueueTypes();
+    context.altQueueTypes = () => runtime;
+    runtime.resolveSelectionForMode = (kind, mode) => mode === 'quick' ? kind : null;
+    vm.runInContext("dockState.open = false; state.mode = QUICK_FETCH_MODE; quickState.kind = 'illust'", context);
+    context.refreshContributedSettingsVisibility();
+    assert.equal(card.style.display, 'none');
+    vm.runInContext("quickState.drill = {type: 'user', kind: 'novel'}", context);
+    context.refreshContributedSettingsVisibility();
+    assert.equal(card.style.display, '', '快捷预览显示当前作品类型的插件设置');
+});
+
+test('延迟挂载的筛选项随作品类型显隐，兼容插件初始隐藏的控件', () => {
+    const h = harness();
+    const alt = 'pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch-alt/';
+    for (const name of ['../pixiv-batch/search-filters.js', 'alt-filters.js']) h.load(alt + name);
+    h.context.PixivBatch.queueTypes.contributionsOf = () => [{type: 'novel', extraSelector: '.plugin-filter'}];
+    vm.runInContext("state.mode = 'search'; searchState.kind = 'illust'", h.context);
+    const body = h.context.buildFiltersDrawerBody();
+    h.document.body.appendChild(body);
+    const field = h.document.createElement('input');
+    field.className = 'plugin-filter';
+    field.style.display = 'none';
+    body.appendChild(field);
+    h.dispatchSlots();
+    assert.equal(field.hidden, true);
+    vm.runInContext("searchState.kind = 'novel'", h.context);
+    h.dispatchSlots();
+    assert.equal(field.hidden, false);
+    assert.equal(field.style.display, '');
 });
 
 test('计划草稿即时修改和重置筛选不改手动持久值或运行队列使用的筛选', () => {

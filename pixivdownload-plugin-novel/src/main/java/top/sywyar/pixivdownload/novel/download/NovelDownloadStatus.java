@@ -7,6 +7,7 @@ import top.sywyar.pixivdownload.core.work.WorkActionResult;
 
 @Data
 public class NovelDownloadStatus {
+    private String scheduleRunIdentity;
     private volatile String errorCode;
     private String errorMessageKey;
     private Object[] errorMessageArgs = new Object[0];

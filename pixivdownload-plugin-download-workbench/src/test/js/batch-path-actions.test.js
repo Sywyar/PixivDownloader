@@ -1,74 +1,44 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../../main/resources/static/pixiv-batch/batch-path-actions.js'), 'utf8');
+const {packetPage, observe} = require('./pixiv-packet-fixture');
 
-function harness(choose) {
-    const calls = [];
-    const prompts = [];
-    const context = vm.createContext({
-        AbortController, isAdmin: true, state: {settings: {pathOverflowAction: 'ASK'}},
-        bt: key => key,
-        window: {PixivBatch: {}, PixivFeedback: {choose: async options => {
-            prompts.push(options);
-            return choose(options);
-        }}},
-        fetch: async (url, options) => {
-            const body = JSON.parse(options.body);
-            calls.push(body);
-            const action = body.other.pathOverflowAction;
-            if (action === 'CANCEL') return {json: async () => ({code: 'DOWNLOAD_PATH_CANCELLED'})};
-            return {ok: action !== 'ASK', json: async () => action === 'ASK'
-                ? {code: 'DOWNLOAD_PATH_ACTION_REQUIRED', retryToken: 'replacement-ticket',
-                    pathProblem: {originalPath: '/long', truncatedPath: '/short', defaultPath: '/id'}}
-                : {success: true}};
+for (const [value, remember] of [['DEFAULT_NAME', false], ['TRUNCATE', true], ['CANCEL', false], [null, false]]) {
+    test('sends path choice ' + value + ' for the selected work and run', async t => {
+        const f = await packetPage();
+        t.after(f.close);
+        const key = {workType: 'novel', id: '9'};
+        await observe(f, [{key, status: 'paused', message: 'DOWNLOAD_PATH_ACTION_REQUIRED'}]);
+        f.c.window.PixivFeedback = {choose: async options => {
+            assert.deepEqual(Array.from(options.choices, c => c.value), ['TRUNCATE','DEFAULT_NAME','CANCEL']);
+            assert.equal(options.signal.aborted, false);
+            return value ? {value, remember} : null;
+        }};
+        const row = f.c.state.queue[0];
+        assert.equal(await f.batch.packets.command('resolve', row), !!value);
+        const posts = f.writes.filter(r => r.method === 'POST');
+        assert.equal(posts.length, value ? 1 : 0);
+        if (value) {
+            assert.equal(posts[0].url, '/api/download/batches/packet-7/resolve');
+            assert.deepEqual(posts[0].data, {workType: 'novel', workId: '9', expectedRun: 3,
+                reasonCode: 'DOWNLOAD_PATH_ACTION_REQUIRED', userAction: value, rememberForRun: remember});
         }
+        assert.equal(row.rawStatus, 'paused');
     });
-    vm.runInContext(source, context);
-    return {context, calls, prompts, submit: context.window.PixivBatch.pathActions.submit};
 }
-
-test('并发作品串行询问、仅本批次复用勾选结果，下次下载重新询问', async () => {
-    const h = harness(() => ({value: 'TRUNCATE', remember: true}));
-    await Promise.all([h.submit('/download', {artworkId: 1}), h.submit('/download', {artworkId: 2})]);
-    assert.equal(h.prompts.length, 1);
-    assert.equal(h.calls.filter(value => value.other.pathOverflowAction === 'TRUNCATE').length, 2);
-    assert.equal(h.context.state.settings.pathOverflowAction, 'ASK');
-    vm.runInContext('beginPathActionBatch()', h.context);
-    await h.submit('/download', {artworkId: 3});
-    assert.equal(h.prompts.length, 2);
-});
-
-test('未勾选时逐作品授权，小说重试携服务端新票据', async () => {
-    const h = harness(() => ({value: 'DEFAULT_NAME', remember: false}));
-    await h.submit('/novel', {novelId: 1, fetchToken: 'original-ticket'});
-    await h.submit('/download', {artworkId: 2});
-    assert.equal(h.prompts.length, 2);
-    assert.equal(h.calls[1].fetchToken, 'replacement-ticket');
-});
-
-test('取消跳过当前作品，关闭弹窗保留待处理，不继续提交', async () => {
-    const cancel = harness(() => ({value: 'CANCEL', remember: false}));
-    await assert.rejects(cancel.submit('/download', {artworkId: 1}), {code: 'DOWNLOAD_PATH_CANCELLED'});
-    assert.equal(cancel.calls.length, 1);
-    const wait = harness(() => null);
-    await assert.rejects(wait.submit('/download', {artworkId: 1}), {code: 'DOWNLOAD_PATH_WAIT'});
-    const item = {};
-    assert.equal(wait.context.window.PixivBatch.pathActions.handleError(item, {code: 'DOWNLOAD_PATH_WAIT'}), true);
-    assert.equal(item.status, 'paused');
-});
-
-test('清空批次关闭待确认弹窗，不能提交迟到的确认', async () => {
-    let resolve;
-    const h = harness(() => new Promise(done => { resolve = done; }));
-    const pending = h.submit('/download', {artworkId: 1});
-    while (!resolve) await Promise.resolve();
-    vm.runInContext('endPathActionBatch()', h.context);
-    assert.equal(h.prompts[0].signal.aborted, true);
-    resolve({value: 'TRUNCATE', remember: true});
-    await assert.rejects(pending, {code: 'DOWNLOAD_PATH_WAIT'});
-    assert.equal(h.calls.length, 1);
+test('releases the path prompt on pagehide and discards a late choice', async t => {
+    const f = await packetPage();
+    t.after(f.close);
+    await observe(f, [{key: {workType: 'illust', id: '9'}, status: 'paused', message: 'DOWNLOAD_PATH_ACTION_REQUIRED'}]);
+    let signal, done;
+    f.c.window.PixivFeedback = {choose: options => {
+        signal = options.signal;
+        return new Promise(resolve => { done = resolve; });
+    }};
+    const pending = f.batch.packets.command('resolve', f.c.state.queue[0]);
+    f.c.window.dispatchEvent({type: 'pagehide'});
+    assert.ok(signal.aborted);
+    done({value: 'TRUNCATE', remember: true});
+    assert.equal(await pending, false);
+    assert.deepEqual(f.writes.filter(r => r.method !== 'GET'), []);
 });

@@ -946,10 +946,10 @@ class PixivDatabaseTest {
         org.mockito.Mockito.when(query.hasActiveWork(type, id)).thenReturn(true);
         var deletion = new top.sywyar.pixivdownload.core.metadata.CoreWorkDeletionService(query, assets, pixivDatabase, null, messages);
         var queue = new java.util.ArrayList<Runnable>();
-        var settings = new top.sywyar.pixivdownload.core.appconfig.MultiModeConfig();
-        var quota = new top.sywyar.pixivdownload.quota.UserQuotaService(settings, config, pixivDatabase, messages,
-                queue::add, locator, null, deletion, assets);
-        var exporter = new top.sywyar.pixivdownload.quota.QuotaArchiveExportServiceAdapter(
+        var settings = new top.sywyar.pixivdownload.core.appconfig.ArchiveConfig();
+        var quota = new top.sywyar.pixivdownload.archive.AdminArchiveService(settings, config, pixivDatabase, messages,
+                queue::add);
+        var exporter = new top.sywyar.pixivdownload.archive.AdminArchiveExportServiceAdapter(
                 quota, settings, deletion, pixivDatabase, null, assets);
         var sources = assets.archiveSources(type, id);
         assertThat(sources).containsExactlyInAnyOrder(frames, timing, webp, legacyMedia);

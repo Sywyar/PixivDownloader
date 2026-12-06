@@ -59,9 +59,9 @@ public final class ExampleDownloadPlugin implements PixivFeaturePlugin {
     @Override
     public List<WebRouteContribution> routes() {
         return List.of(
-                WebRouteContribution.visitor("/api/example-download/**"),
+                WebRouteContribution.admin("/api/example-download/**"),
                 WebRouteContribution.admin("/api/example-download/gallery"),
-                WebRouteContribution.visitor("/example-download/**"),
+                WebRouteContribution.admin("/example-download/**"),
                 WebRouteContribution.admin("/example-download-gallery.html"),
                 WebRouteContribution.admin("/example-download-gallery/**"));
     }
@@ -98,7 +98,7 @@ public final class ExampleDownloadPlugin implements PixivFeaturePlugin {
     @Override
     public List<DownloadTypeDescriptor> downloadTypes() {
         return List.of(new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 TYPE,
                 NAMESPACE,
                 "batch.kind",

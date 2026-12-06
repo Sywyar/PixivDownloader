@@ -110,18 +110,6 @@
       "inlineHandlers": 0,
       "nativeDialogs": 0
     },
-    "pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch.html": {
-      "hardcodedColors": 0,
-      "inlineStyles": 55,
-      "inlineHandlers": 0,
-      "nativeDialogs": 0
-    },
-    "pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch/pixiv-batch-layout-classic.css": {
-      "hardcodedColors": 1,
-      "inlineStyles": 0,
-      "inlineHandlers": 0,
-      "nativeDialogs": 0
-    },
     "pixivdownload-plugin-gallery-tools/src/main/resources/static/pixiv-duplicates.html": {
       "hardcodedColors": 0,
       "inlineStyles": 1,

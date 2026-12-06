@@ -10,8 +10,8 @@ function applyPageLanguageViews(nextClient) {
     document.title = bt('page.title', '下载工作台 · Pixiv 下载助手');
     refreshAltText();
     window.PixivCredentials?.refresh();
+    window.PixivBatch?.packets?.renderPanel?.();
     renderDockStatus();
-    renderQuotaBar();
     renderArchiveCard();
     renderQueue();
     updateStats();
@@ -28,18 +28,11 @@ function applyPageLanguageViews(nextClient) {
     renderBackendBanner();
     syncFilterButtonBadge();
     refreshGuideFab();
-    if (window.PixivLayoutFeedback && typeof window.PixivLayoutFeedback.refreshLanguage === 'function') {
-        try {
-            window.PixivLayoutFeedback.refreshLanguage(pageI18n);
-        } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查语言刷新失败：', e);
-        }
-    }
 }
 
 async function initPageI18n() {
     try {
-        pageI18n = await PixivI18n.create({namespaces: ['batch-alt', 'batch', 'common', 'tour', 'layout-feedback']});
+        pageI18n = await PixivI18n.create({namespaces: ['batch-alt', 'batch', 'common', 'tour']});
     } catch {
         pageI18n = null;
     }
@@ -57,7 +50,7 @@ async function initPageI18n() {
                 onChange: applyPageLanguageViews
             });
         } catch (e) {
-            console.warn('[batch-alt] 语言切换挂载失败：', e);
+            console.warn('[batch-alt] Language switcher mount failed:', e);
         }
     }
     const themeAnchor = document.getElementById('abThemeAnchor');
@@ -70,7 +63,7 @@ async function initPageI18n() {
                 titleLight: bt('theme.to-dark', '切换到深色模式')
             });
         } catch (e) {
-            console.warn('[batch-alt] 主题切换挂载失败：', e);
+            console.warn('[batch-alt] Theme switcher mount failed:', e);
         }
     }
 }
@@ -97,8 +90,7 @@ function setupTour(auto) {
 }
 
 async function setupOnboardingOrTour() {
-    const eligible = appMode === 'solo' || isAdmin;
-    if (eligible && typeof PixivDownloadOnboarding !== 'undefined') {
+    if (typeof PixivDownloadOnboarding !== 'undefined') {
         let savedName = '';
         try {
             const res = await fetch('/api/onboarding/profile', {credentials: 'same-origin'});
@@ -117,8 +109,7 @@ async function setupOnboardingOrTour() {
 
 function refreshGuideFab() {
     if (typeof PixivTour !== 'undefined') PixivTour.refreshTranslations(pageI18n);
-    const eligible = appMode === 'solo' || isAdmin;
-    if (eligible && typeof PixivOnboarding !== 'undefined') {
+    if (typeof PixivOnboarding !== 'undefined') {
         PixivOnboarding.refreshFab(pageI18n);
     } else {
         setupTour(false);
@@ -149,9 +140,11 @@ function buildOnboardingConfig(savedName) {
         hooks: {
             switchToSingleImport: () => switchMode(SINGLE_IMPORT_MODE),
             hasLoginCookie: () => cookieHasPhpsessid(),
-            isExampleQueued: id => !!window.PixivBatch.onboarding.exampleItem(id),
-            exampleProgress: id => window.PixivBatch.onboarding.exampleProgress(id),
-            retryExample: id => window.PixivBatch.onboarding.retryExample(id),
+            beginExampleImport: () => window.PixivBatch.onboarding.beginExampleImport(),
+            isExampleQueued: () => window.PixivBatch.onboarding.exampleProgress().status !== 'removed',
+            exampleProgress: () => window.PixivBatch.onboarding.exampleProgress(),
+            readExampleProgress: signal => window.PixivBatch.onboarding.readExampleProgress(signal),
+            retryExample: () => window.PixivBatch.onboarding.retryExample(),
             beforeStart: () => openDock(),
             isRunning: () => state.isRunning,
             applyName: () => {}
@@ -163,20 +156,19 @@ function buildOnboardingConfig(savedName) {
 PixivUserscriptDetection.probe([SCRIPT_ID_TOOLBOX, SCRIPT_ID_ALL_IN_ONE]);
 
 async function init() {
+    window.PixivBatch.modes ??= {};
+    window.PixivBatch.modes.quick = {quickLoad: dispatchWorkbenchQuickAction};
     hydrateIcons(document);
     await initPageI18n();
 
     // 基础环境：运行模式 → 登录态 → 后端可达性 → solo 服务器状态
-    await detectMode();
     await detectAuthState();
     chromeState.backendAvailable = await checkBackend();
-    if (appMode === 'solo') {
-        await loadServerState();
-    }
+    await loadServerState();
 
     if (isAdmin) await window.PixivCredentials.initialize().catch(() => {});
     loadSettings();
-    window.PixivBatchPageLayout.bind(isAdmin, () => bt('batch:page.layout-save-failed'), flushServerState);
+    userState.source = storeGet('pixiv_batch_user_data_source') || userState.source;
     loadSearchFilterPrefs();
     const blurPref = storeGet('pixiv_search_blur_r18');
     if (blurPref !== null) searchState.blurR18 = blurPref === 'true';
@@ -198,16 +190,12 @@ async function init() {
     }
     window.addEventListener('pixivbatch:queuetypeschanged', () => {
         refreshAltI18n().then(() => pageLangSwitcher?.refresh(pageI18n))
-            .catch(error => console.warn('[batch-alt] 扩展语言资源刷新失败：', error));
+            .catch(error => console.warn('[batch-alt] Extension language refresh failed:', error));
     });
 
     // 队列与坞
-    loadQueueForMode();
     renderDock();
-    initQueueRecovery();
-    if (appMode === 'multi') {
-        await initQuota();
-    }
+    window.PixivBatch.packets.open();
 
     // 模式（恢复上次；计划任务仅管理员）
     let savedMode = storeGet('pixiv_mode') || SINGLE_IMPORT_MODE;
@@ -226,16 +214,8 @@ async function init() {
     } catch {}
 
     setupOnboardingOrTour();
-    // 布局偏好调查（PostHog API Survey）：不阻塞核心初始化；内部自行延迟与门禁
-    if (window.PixivLayoutFeedback && typeof window.PixivLayoutFeedback.init === 'function') {
-        try {
-            window.PixivLayoutFeedback.init({page: 'alt', i18n: pageI18n});
-        } catch (e) {
-            console.warn('[batch-alt] 布局偏好调查初始化失败：', e);
-        }
-    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    init().catch(e => console.error('[batch-alt] 初始化失败：', e));
+    init().catch(e => console.error('[batch-alt] Initialization failed:', e));
 });

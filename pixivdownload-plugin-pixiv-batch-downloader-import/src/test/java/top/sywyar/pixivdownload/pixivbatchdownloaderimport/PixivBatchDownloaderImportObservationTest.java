@@ -74,7 +74,7 @@ class PixivBatchDownloaderImportObservationTest {
             if (value.workId() == 99) throw new java.io.IOException("unavailable");
             if (value.workId() == 84) return false;
             return written.add(value.workType() + ":" + value.workId());
-        }, (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), () -> "solo", statistics, null, logs.diagnostics);
+        }, (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), statistics, null, logs.diagnostics);
 
         // 插画与小说可使用相同数值 ID；漫画页数不构成新的作品身份。
         for (int type : List.of(0, 0, 3))
@@ -99,7 +99,7 @@ class PixivBatchDownloaderImportObservationTest {
         var statistics = new PixivBatchDownloaderImportStatistics(source);
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         var controller = new PixivBatchDownloaderImportController(value -> calls.incrementAndGet() == 1,
-                (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), () -> "solo", statistics, null, logs.diagnostics);
+                (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), statistics, null, logs.diagnostics);
         try (var connection = ((javax.sql.DataSource) source).getConnection(); var statement = connection.createStatement()) {
             statement.executeUpdate("CREATE TRIGGER unavailable BEFORE INSERT ON imported_works BEGIN SELECT RAISE(ABORT, 'unavailable'); END");
             assertEquals(503, controller.importWork(http(input(0).toString(), token(controller), "127.0.0.1")).getStatusCode().value());
@@ -189,7 +189,7 @@ class PixivBatchDownloaderImportObservationTest {
     void protectsLocalBridge() throws Exception {
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         var controller = new PixivBatchDownloaderImportController(value -> { calls.incrementAndGet(); return true; },
-                (namespace, locale, key) -> Optional.of("localized"), directory(ROOT.toString()), () -> "solo", statistics(), null, logs.diagnostics);
+                (namespace, locale, key) -> Optional.of("localized"), directory(ROOT.toString()), statistics(), null, logs.diagnostics);
         assertEquals(401, controller.importWork(http(input(0).toString(), null, "127.0.0.1")).getStatusCode().value());
         assertEquals(403, controller.token(http("", null, "192.0.2.1")).getStatusCode().value());
         String token = token(controller);
@@ -200,11 +200,9 @@ class PixivBatchDownloaderImportObservationTest {
         assertEquals(413, controller.importWork(http(" ".repeat(12*1024*1024+1), token(controller), "127.0.0.1")).getStatusCode().value());
         assertEquals(1, calls.get());
         java.nio.file.Files.delete(temporary.resolve("settings.properties"));
-        var disabled = new PixivBatchDownloaderImportController(value -> true, (ns,l,k)->Optional.empty(), directory(""), ()->"solo", statistics(), null, logs.diagnostics);
+        var disabled = new PixivBatchDownloaderImportController(value -> true, (ns,l,k)->Optional.empty(), directory(""), statistics(), null, logs.diagnostics);
         assertEquals(200, disabled.token(http("",null,"127.0.0.1")).getStatusCode().value());
         assertEquals(503, disabled.importWork(http(input(0).toString(), token(disabled), "127.0.0.1")).getStatusCode().value());
-        var multi = new PixivBatchDownloaderImportController(value -> true, (ns,l,k)->Optional.empty(), directory(ROOT.toString()), ()->"multi", statistics(), null, logs.diagnostics);
-        assertEquals(403, multi.token(http("",null,"127.0.0.1")).getStatusCode().value());
     }
 
     @Test @DisplayName("首次完整绝对路径只产生候选，确认前不导入，保存后自动重试无需重启")
@@ -214,7 +212,7 @@ class PixivBatchDownloaderImportObservationTest {
         var controller = new PixivBatchDownloaderImportController(value -> {
             assertEquals(temporary, value.sourceRoot());
             calls.incrementAndGet(); return true;
-        }, (ns,l,k) -> Optional.empty(), directory, () -> "solo", statistics(), null, logs.diagnostics);
+        }, (ns,l,k) -> Optional.empty(), directory, statistics(), null, logs.diagnostics);
         var observation = input(0);
         assertEquals(503, controller.importWork(http(observation.toString(), token(controller), "127.0.0.1")).getStatusCode().value());
         assertTrue(directory.directorySuggestion().isEmpty());
@@ -245,7 +243,7 @@ class PixivBatchDownloaderImportObservationTest {
         var controller = new PixivBatchDownloaderImportController(value -> {
             if (failing.get()) throw new java.io.IOException("secret-cookie\nforged-log");
             return false;
-        }, (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), () -> "solo", statistics(), null, logs.diagnostics);
+        }, (ns, locale, key) -> Optional.empty(), directory(ROOT.toString()), statistics(), null, logs.diagnostics);
         String token = token(controller);
         assertEquals(503, controller.importWork(http(input(0).toString(), token, "127.0.0.1")).getStatusCode().value());
         assertEquals(503, controller.importWork(http(input(0).toString(), token(controller), "127.0.0.1")).getStatusCode().value());

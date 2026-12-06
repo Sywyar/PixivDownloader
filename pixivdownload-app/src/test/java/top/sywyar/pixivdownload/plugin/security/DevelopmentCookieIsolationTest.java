@@ -15,7 +15,6 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import top.sywyar.pixivdownload.config.InstanceCookies;
 import top.sywyar.pixivdownload.common.SessionUtils;
-import top.sywyar.pixivdownload.common.UuidUtils;
 import top.sywyar.pixivdownload.i18n.AppLocaleResolver;
 import top.sywyar.pixivdownload.i18n.LocaleCatalog;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
@@ -40,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("开发模式 Cookie 的读取、清理与混合模式边界")
 class DevelopmentCookieIsolationTest {
     private String previousMode;
-    private static final String UUID = "11111111-2222-4333-8444-555555555555";
+    private static final String LEGACY_UUID = "11111111-2222-4333-8444-555555555555";
 
     @BeforeEach void saveMode() { previousMode = System.getProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY); }
     @AfterEach void restoreMode() { mode(previousMode); }
@@ -61,13 +60,12 @@ class DevelopmentCookieIsolationTest {
     void normalModeRetainsNamesAndCookiePriority(String configured) {
         mode(configured);
         var request = request(8081, new Cookie("pixiv_session", "cookie-session"),
-                new Cookie("pixiv_user_id", UUID), new Cookie("pixiv_invite_token", "invalid-invite"),
+                new Cookie("pixiv_invite_token", "invalid-invite"),
                 new Cookie("pixiv_dev_8081_pixiv_session", "development-session"));
         request.addHeader("X-Session-Token", "header-session");
-        for (String name : List.of("pixiv_session", "pixiv_invite_token", "pixiv_hook_client", "pixiv_hook_ticket_", "pixiv_lang", "pixiv_user_id"))
+        for (String name : List.of("pixiv_session", "pixiv_invite_token", "pixiv_hook_client", "pixiv_hook_ticket_", "pixiv_lang"))
             assertThat(InstanceCookies.name(request, name)).isEqualTo(name);
         assertThat(SessionUtils.extractToken(request)).isEqualTo("cookie-session");
-        assertThat(UuidUtils.extractExistingUuid(request)).isEqualTo(UUID);
         assertThat(GuestInviteSession.isGuestRequest(request)).isTrue();
     }
 
@@ -76,18 +74,29 @@ class DevelopmentCookieIsolationTest {
         mode("true");
         var request = request(8081, new Cookie("pixiv_session", "legacy"),
                 new Cookie("pixiv_dev_8080_pixiv_session", "other"), new Cookie("pixiv_invite_token", "legacy"),
-                new Cookie("pixiv_dev_8080_pixiv_invite_token", "other"), new Cookie("pixiv_user_id", UUID));
+                new Cookie("pixiv_dev_8080_pixiv_invite_token", "other"));
         assertThat(SessionUtils.extractToken(request)).isNull();
-        assertThat(UuidUtils.extractExistingUuid(request)).isNull();
         assertThat(GuestInviteSession.isGuestRequest(request)).isFalse();
         request.addHeader("X-Session-Token", "header-session");
-        request.addHeader("X-User-UUID", UUID);
         assertThat(SessionUtils.extractToken(request)).isEqualTo("header-session");
-        assertThat(UuidUtils.extractExistingUuid(request)).isEqualTo(UUID);
         request.setCookies(new Cookie("pixiv_dev_8081_pixiv_session", "invalid-current"),
                 new Cookie("pixiv_dev_8081_pixiv_invite_token", "invalid-current"));
         assertThat(SessionUtils.extractToken(request)).isEqualTo("invalid-current");
         assertThat(GuestInviteSession.isGuestRequest(request)).isTrue();
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"true", "false"})
+    @DisplayName("遗留 UUID Cookie 和请求头不能建立管理员或邀请身份")
+    void legacyUuidIsNotACredential(String configured) {
+        mode(configured);
+        var cookie = request(8081, new Cookie("pixiv_user_id", LEGACY_UUID),
+                new Cookie("pixiv_dev_8081_pixiv_user_id", LEGACY_UUID));
+        var header = request(8081);
+        header.addHeader("X-User-UUID", LEGACY_UUID);
+        for (var request : List.of(cookie, header)) {
+            assertThat(SessionUtils.extractToken(request)).isNull();
+            assertThat(GuestInviteSession.isGuestRequest(request)).isFalse();
+        }
     }
 
     @ParameterizedTest @CsvSource({"http,80", "https,443", "http,8081", "https,18443"})
@@ -107,21 +116,30 @@ class DevelopmentCookieIsolationTest {
         assertThat(response.getStatus()).isEqualTo(200);
     }
 
-    @Test @DisplayName("开发隔离凭证仍触发 CSRF，其他实例凭证不能改变当前来源契约")
-    void csrfRecognizesEveryCurrentAmbientCredential() {
-        mode("true");
+    @ParameterizedTest @ValueSource(strings = {"true", "false"})
+    @DisplayName("会话与邀请 Cookie 均要求同源，遗留 UUID 不改变 CSRF 判断")
+    void csrfRecognizesEveryCurrentAmbientCredential(String configured) {
+        mode(configured);
         var resolver = new AppLocaleResolver(LocaleCatalog.defaultCatalog());
         var csrf = new CsrfProtectionFilter(resolver, TestI18nBeans.appMessages(),
                 new RouteAccessRegistry(new PluginRegistry(List.of())));
-        for (String name : List.of("pixiv_session", "pixiv_invite_token", "pixiv_user_id")) {
-            var request = request(8081, new Cookie("pixiv_dev_8081_" + name, "ambient"));
+        var legacy = request(8081, new Cookie("pixiv_user_id", LEGACY_UUID),
+                new Cookie("pixiv_dev_8081_pixiv_user_id", LEGACY_UUID));
+        legacy.addHeader("X-User-UUID", LEGACY_UUID);
+        assertThat(csrf.allowsWrite(legacy)).isTrue();
+        for (String name : List.of(SessionUtils.COOKIE_NAME, GuestInviteSession.COOKIE_NAME)) {
+            var request = request(8081, new Cookie(InstanceCookies.name(legacy, name), "ambient"),
+                    new Cookie("pixiv_user_id", LEGACY_UUID), new Cookie("pixiv_dev_8081_pixiv_user_id", LEGACY_UUID));
+            request.addHeader("X-User-UUID", LEGACY_UUID);
             assertThat(csrf.allowsWrite(request)).isFalse();
             request.addHeader("Origin", "http://localhost:8080");
             assertThat(csrf.allowsWrite(request)).isFalse();
             request.removeHeader("Origin"); request.addHeader("Origin", "http://localhost:8081");
             assertThat(csrf.allowsWrite(request)).isTrue();
-            assertThat(csrf.allowsWrite(request(8081, new Cookie(name, "legacy"),
-                    new Cookie("pixiv_dev_8080_" + name, "other")))).isTrue();
+            String foreignName = "true".equals(configured) ? name : "pixiv_dev_8081_" + name;
+            var foreign = request(8081, new Cookie(foreignName, "other-mode"),
+                    new Cookie("pixiv_dev_8080_" + name, "other-port"));
+            assertThat(csrf.allowsWrite(foreign)).isTrue();
         }
     }
 

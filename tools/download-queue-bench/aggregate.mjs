@@ -6,9 +6,11 @@ import {fileURLToPath} from 'node:url';
 
 const COLUMNS = [
     ['完成/分', r => r.server.completed / r.elapsed * 60],
-    ['渲染主线程 %', r => renderer(r)?.topThread?.cpuPct ?? NaN],
+    ['渲染主线程 %', r => r.rendererMainThreadPct ?? NaN],
+    ['渲染进程工作集 MiB', r => renderer(r)?.rssMiB ?? NaN],
+    ['JS 堆 MiB', r => r.cdp.JSHeapUsedMB],
     ['渲染进程 %', r => renderer(r)?.cpuPct ?? NaN],
-    ['浏览器主线程 %', r => r.cpu.find(p => p.type === 'browser')?.topThread?.cpuPct ?? NaN],
+    ['浏览器最忙线程 %', r => r.cpu.find(p => p.type === 'browser')?.topThread?.cpuPct ?? NaN],
     ['浏览器进程 %', r => r.cpu.find(p => p.type === 'browser')?.cpuPct ?? NaN],
     ['GPU 进程 %', r => r.cpu.find(p => p.type === 'gpu-process')?.cpuPct ?? NaN],
     ['样式 s/分', r => r.cdp.RecalcStyleDuration / r.elapsed * 60],
@@ -66,9 +68,9 @@ export function aggregate(dir, versions = {}) {
                 : format(mean);
         });
         const errors = runs.reduce((s, r) => s + r.log.pageerror.length + r.log.csp, 0);
-        lines.push(`| ${page === 'alt' ? '新版' : '经典'} | ${setting} | ${label} | ${runs.length} | ${cells.join(' | ')} | ${errors} |`);
+        lines.push(`| ${page === 'alt' ? '下载工作台' : page} | ${setting} | ${label} | ${runs.length} | ${cells.join(' | ')} | ${errors} |`);
     }
-    lines.push('', '说明：CPU 以单核 100% 计；“主线程”取该进程内 CPU 最高的线程。“异常”为页面未捕获错误与 CSP 违规次数之和。');
+    lines.push('', 'CPU 以单核 100% 计。渲染主线程使用页面 CDP ThreadTime。工作集和 JS 堆取采样结束值。异常统计页面未捕获错误与 CSP 违规。');
     return lines.join('\n');
 }
 

@@ -129,9 +129,22 @@ public final class AcquisitionCredentialLibrary {
      * 调用方未指定凭据时仅使用保存的 API 默认条目。该条目停用时报告不可用。
      */
     public Optional<AcquisitionCredentials> resolveDefault() throws IOException {
+        return defaultSelection().map(Selection::credentials);
+    }
+
+    public record Selection(String id, AcquisitionCredentials credentials) {
+        @Override public String toString() { return "Selection[redacted]"; }
+    }
+
+    public List<Selection> enabledSelections() throws IOException {
+        return load().document().entries().stream().filter(Entry::enabled)
+                .map(entry -> new Selection(entry.id(), new AcquisitionCredentials(List.of(entry.secret())))).toList();
+    }
+
+    public Optional<Selection> defaultSelection() throws IOException {
         Stored stored = load();
         String id = stored.defaultId();
-        return id == null ? Optional.empty() : Optional.of(resolve(stored.document(), List.of(id)));
+        return id == null ? Optional.empty() : Optional.of(new Selection(id, resolve(stored.document(), List.of(id))));
     }
 
     private static boolean listed(Document document, String id) {

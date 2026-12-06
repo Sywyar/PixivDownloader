@@ -41,7 +41,6 @@ public class CsrfProtectionFilter extends OncePerRequestFilter {
                     + "|novel/browser-import/[0-9]+|novel/series/[^/]+/merge"
                     + "|downloaded/batch|gallery/novels/downloaded-batch)$");
     private static final String SESSION_COOKIE = "pixiv_session";
-    private static final String VISITOR_COOKIE = "pixiv_user_id";
 
     private final AppLocaleResolver localeResolver;
     private final AppMessages messages;
@@ -162,8 +161,7 @@ public class CsrfProtectionFilter extends OncePerRequestFilter {
         }
         for (Cookie cookie : cookies) {
             if (InstanceCookies.name(request, SESSION_COOKIE).equals(cookie.getName())
-                    || InstanceCookies.name(request, AuthFilter.INVITE_COOKIE).equals(cookie.getName())
-                    || InstanceCookies.name(request, VISITOR_COOKIE).equals(cookie.getName())) {
+                    || InstanceCookies.name(request, AuthFilter.INVITE_COOKIE).equals(cookie.getName())) {
                 return true;
             }
         }

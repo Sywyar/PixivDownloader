@@ -80,7 +80,6 @@ class AuthFilterRegistrySnapshotTest {
         resetExchange();
         lenient().when(appMessages.getOrDefault(nullable(java.util.Locale.class), anyString(), anyString()))
                 .thenAnswer(inv -> inv.getArgument(2));
-        lenient().when(staticResourceRateLimitService.isAllowed(any())).thenReturn(true);
         lenient().when(maintenanceProvider.getIfAvailable()).thenReturn(null);
     }
 
@@ -88,7 +87,6 @@ class AuthFilterRegistrySnapshotTest {
     @DisplayName("注销访客可读路由后 AuthFilter 不再放行该邀请访客请求，重新注册后恢复放行")
     void guestWhitelistFollowsRegistrySnapshot() throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("solo");
         when(guestInviteService.resolveSession("demo-code")).thenReturn(Optional.of(guestSession()));
         when(rateLimitService.isAllowedForInvite("invite:demo-code")).thenReturn(true);
 
@@ -119,29 +117,27 @@ class AuthFilterRegistrySnapshotTest {
     @DisplayName("注销 monitor 受保护路由后该路径成为未声明路由（404），重新注册后恢复 monitor 保护")
     void monitorProtectionFollowsRegistrySnapshot() throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("multi");
-        lenient().when(rateLimitService.isAllowed(any())).thenReturn(true);
 
         RouteAccessRegistry registry = new RouteAccessRegistry(new PluginRegistry(List.of()));
         registry.register("demo", List.of(invitedGuestRoute()));
         AuthFilter filter = filterFor(registry);
 
-        // 已注册（INVITED_GUEST → 进入 monitor 受保护清单）：multi 匿名访客无 session → 401
-        invokeMultiAnonymous(filter);
+        // 已注册（INVITED_GUEST → 进入 monitor 受保护清单）：无会话的请求返回 401
+        invokeAnonymous(filter);
         assertThat(response.getStatus()).isEqualTo(401);
         verify(filterChain, never()).doFilter(request, response);
 
         // 注销后：该路径离开快照、不再被任何已声明路由命中 → 全 URL 声明守卫统一 404（不再回落访客放行）
         registry.unregister("demo");
         resetExchange();
-        invokeMultiAnonymous(filter);
+        invokeAnonymous(filter);
         assertThat(response.getStatus()).isEqualTo(404);
         verify(filterChain, never()).doFilter(request, response);
 
         // 重新注册：读侧随新快照恢复 monitor 保护 → 再次 401
         registry.register("demo", List.of(invitedGuestRoute()));
         resetExchange();
-        invokeMultiAnonymous(filter);
+        invokeAnonymous(filter);
         assertThat(response.getStatus()).isEqualTo(401);
         verify(filterChain, never()).doFilter(request, response);
     }
@@ -150,12 +146,10 @@ class AuthFilterRegistrySnapshotTest {
     @DisplayName("method-aware 未声明守卫：仅声明 POST 的 URL，GET 视为未声明 → 404；POST 命中声明按策略放行")
     void methodAwareUndeclaredGuard() throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("multi");
-        lenient().when(rateLimitService.isAllowed(any())).thenReturn(true);
 
         RouteAccessRegistry registry = new RouteAccessRegistry(new PluginRegistry(List.of()));
         registry.register("demo", List.of(new WebRouteContribution(
-                "/api/demo/act", AccessPolicy.VISITOR, Set.of(HttpMethod.POST), false)));
+                "/api/demo/act", AccessPolicy.ADMIN, Set.of(HttpMethod.POST), false)));
         AuthFilter filter = filterFor(registry);
 
         // GET：该 URL 只声明了 POST、无全方法声明覆盖 → method-aware 守卫视为未声明 → 404
@@ -166,11 +160,13 @@ class AuthFilterRegistrySnapshotTest {
         assertThat(response.getStatus()).isEqualTo(404);
         verify(filterChain, never()).doFilter(request, response);
 
-        // POST：命中 VISITOR 声明 → multi 普通访客放行（method-aware 守卫认其已声明）
+        // 已声明方法由管理员会话访问。
         resetExchange();
         request.setMethod("POST");
         request.setRequestURI("/api/demo/act");
         request.setRemoteAddr("192.168.1.100");
+        request.setCookies(new Cookie("pixiv_session", "admin"));
+        when(setupService.isValidSession("admin")).thenReturn(true);
         filter.doFilterInternal(request, response, filterChain);
         verify(filterChain).doFilter(request, response);
     }
@@ -179,13 +175,12 @@ class AuthFilterRegistrySnapshotTest {
     @DisplayName("邀请访客 POST 只命中显式声明该方法的有效通配路由")
     void invitedGuestPostRequiresExplicitMethodOnResolvedRoute() throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("solo");
         when(guestInviteService.resolveSession("demo-code")).thenReturn(Optional.of(guestSession()));
         when(rateLimitService.isAllowedForInvite("invite:demo-code")).thenReturn(true);
 
         RouteAccessRegistry registry = new RouteAccessRegistry(new PluginRegistry(List.of()));
         registry.register("demo", List.of(
-                WebRouteContribution.visitorAndInvitedGuest("/api/demo/*/implicit"),
+                new WebRouteContribution("/api/demo/*/implicit", AccessPolicy.INVITED_GUEST, Set.of(), false),
                 new WebRouteContribution("/api/demo/*/explicit", AccessPolicy.INVITED_GUEST,
                         Set.of(HttpMethod.POST), false)));
         AuthFilter filter = filterFor(registry);
@@ -220,30 +215,31 @@ class AuthFilterRegistrySnapshotTest {
     @DisplayName("静态资源限流随精确或前缀路由的策略替换而更新")
     void staticRateLimitFollowsRegistrySnapshot(String pattern) throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("solo");
-        when(staticResourceRateLimitService.isAllowed("192.168.1.100")).thenReturn(false);
+        when(guestInviteService.resolveSession("demo-code")).thenReturn(Optional.of(guestSession()));
+        when(staticResourceRateLimitService.isAllowedForInvite("invite:demo-code")).thenReturn(false);
         RouteAccessRegistry registry = new RouteAccessRegistry(new PluginRegistry(List.of()));
         AuthFilter filter = filterFor(registry);
 
-        for (AccessPolicy policy : List.of(AccessPolicy.INVITED_GUEST, AccessPolicy.VISITOR,
+        for (AccessPolicy policy : List.of(AccessPolicy.INVITED_GUEST, AccessPolicy.ADMIN,
                 AccessPolicy.INVITED_GUEST)) {
             registry.register("demo", List.of(new WebRouteContribution(pattern, policy, Set.of(), false)));
             resetExchange();
             request.setMethod("GET");
             request.setRequestURI("/demo/asset.js");
+            request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "demo-code"));
             request.setRemoteAddr("192.168.1.100");
 
             filter.doFilterInternal(request, response, filterChain);
 
-            if (policy == AccessPolicy.VISITOR) {
-                assertThat(response.getRedirectedUrl()).startsWith("/login.html?redirect=");
+            if (policy == AccessPolicy.ADMIN) {
+                assertThat(response.getStatus()).isEqualTo(403);
             } else {
                 assertThat(response.getStatus()).isEqualTo(429);
             }
             verify(filterChain, never()).doFilter(request, response);
             registry.unregister("demo");
         }
-        verify(staticResourceRateLimitService, times(2)).isAllowed("192.168.1.100");
+        verify(staticResourceRateLimitService, times(2)).isAllowedForInvite("invite:demo-code");
     }
 
     private void invokeGuest(AuthFilter filter) throws Exception {
@@ -254,7 +250,7 @@ class AuthFilterRegistrySnapshotTest {
         filter.doFilterInternal(request, response, filterChain);
     }
 
-    private void invokeMultiAnonymous(AuthFilter filter) throws Exception {
+    private void invokeAnonymous(AuthFilter filter) throws Exception {
         request.setMethod("GET");
         request.setRequestURI(DEMO_PATH);
         request.setRemoteAddr("192.168.1.100");

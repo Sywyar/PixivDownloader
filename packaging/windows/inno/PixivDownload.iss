@@ -75,6 +75,7 @@ Name: "ko"; MessagesFile: "compiler:Default.isl,Korean.isl"
 [CustomMessages]
 #include "PixivDownload-preview-messages.iss.inc"
 #include "PixivDownload-relocation-messages.iss.inc"
+#include "PixivDownload-setup-mode-messages.iss.inc"
 en.OptionalTasksGroup=Optional setup tasks:
 zhcn.OptionalTasksGroup=可选安装任务：
 en.TaskDownloadFfmpeg=Download and install FFmpeg after PixivDownload is installed
@@ -311,6 +312,7 @@ Type: files; Name: "{app}\plugins\LOCAL-UNSIGNED-BUILD.txt"; Check: ShouldInstal
 #if FileExists(AddBackslash(AppImageDir) + "plugins\plugins-manifest.json")
 Source: "{#AppImageDir}\plugins\plugins-manifest.json"; DestDir: "{tmp}"; DestName: "bundled-plugins.json"; Flags: dontcopy
 #endif
+Source: "installer-setup-mode.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "installer-plugin-plan.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "..\..\..\scripts\plugin-package-metadata.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "..\..\..\pixivdownload-app\src\main\resources\i18n\locales.json"; DestDir: "{tmp}"; Flags: dontcopy

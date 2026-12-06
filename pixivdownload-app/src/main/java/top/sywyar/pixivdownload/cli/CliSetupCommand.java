@@ -25,7 +25,6 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -34,13 +33,13 @@ import java.util.function.Supplier;
  *
  * <p>识别的命令（互斥，最多一个）：
  * <ul>
- *   <li>{@code --setup}                        首次初始化：用户名 + 密码 + 模式 (solo|multi)</li>
+ *   <li>{@code --setup}                        首次初始化：用户名 + 密码 + 模式 (solo)</li>
  *   <li>{@code --change-password}              修改管理员密码：需先校验当前密码</li>
  *   <li>{@code --reset-password}               重置管理员密码：不校验当前密码（适用于忘记原密码）</li>
  * </ul>
  *
  * <p>识别的可选 flag：{@code --username=}、{@code --password=}、{@code --old-password=}、
- * {@code --new-password=}、{@code --mode=solo|multi}。缺省时进入交互式模式从 stdin 读取。
+ * {@code --new-password=}、{@code --mode=solo}。缺省时进入交互式模式从 stdin 读取。
  *
  * <p>调用方式：{@link #handleIfPresent(String[])} 检测命令并执行后调用 {@link System#exit(int)}，
  * 永不返回。{@link #isSetupComplete()} 供"无头未 setup 阻塞启动"逻辑使用。
@@ -63,7 +62,6 @@ public final class CliSetupCommand {
     public static final String FLAG_HELP_LONG = "--help";
     public static final String FLAG_HELP_SHORT = "-h";
 
-    private static final Set<String> VALID_MODES = Set.of("solo", "multi");
     private static final int MIN_PASSWORD_LENGTH = SetupService.MIN_PASSWORD_LENGTH;
     private static final int RECOMMENDED_PASSWORD_LENGTH = SetupService.RECOMMENDED_PASSWORD_LENGTH;
 
@@ -159,7 +157,7 @@ public final class CliSetupCommand {
         printOption(out, FLAG_PASSWORD + "=PWD", "cli.help.opt.password");
         printOption(out, FLAG_OLD_PASSWORD + "=PWD", "cli.help.opt.old-password");
         printOption(out, FLAG_NEW_PASSWORD + "=PWD", "cli.help.opt.new-password");
-        printOption(out, FLAG_MODE + "=solo|multi", "cli.help.opt.mode");
+        printOption(out, FLAG_MODE + "=solo", "cli.help.opt.mode");
         printOption(out, FLAG_PROXY_ENABLED + "=true|false", "cli.help.opt.proxy-enabled");
         printOption(out, FLAG_PROXY_HOST + "=HOST", "cli.help.opt.proxy-host");
         printOption(out, FLAG_PROXY_PORT + "=PORT", "cli.help.opt.proxy-port");
@@ -174,7 +172,7 @@ public final class CliSetupCommand {
         out.println(message("cli.help.section.examples"));
         out.println("  java -jar app.jar --setup");
         out.println("  java -jar app.jar --setup --username=admin --password=secret123456 --mode=solo");
-        out.println("  java -jar app.jar --setup --username=admin --password=secret123456 --mode=multi --proxy-enabled=false");
+        out.println("  java -jar app.jar --setup --username=admin --password=secret123456 --proxy-enabled=false");
         out.println("  java -jar app.jar --change-password");
         out.println("  java -jar app.jar --reset-password");
         out.println("  java -jar app.jar --no-gui");
@@ -302,6 +300,10 @@ public final class CliSetupCommand {
     // ── 命令实现 ───────────────────────────────────────────────────────────────────
 
     private static int runSetup(CliSetupArguments flags) throws IOException {
+        if (flags.mode() != null && !"solo".equalsIgnoreCase(flags.mode().trim())) {
+            err(message("cli.error.invalid-mode", "solo"));
+            return 2;
+        }
         Path path = resolveSetupConfigPath();
         SetupConfig existing = loadOrEmpty(path);
         if (existing.isSetupComplete()) {
@@ -347,25 +349,6 @@ public final class CliSetupCommand {
             return 2;
         }
 
-        String mode = flags.mode();
-        if (mode == null || mode.isBlank()) {
-            out("");
-            out(message("cli.setup.mode.intro"));
-            out(message("cli.setup.mode.solo.desc"));
-            out(message("cli.setup.mode.multi.desc"));
-            mode = promptLine(message("cli.prompt.mode"));
-        }
-        if (mode == null) {
-            mode = "";
-        }
-        mode = mode.trim().toLowerCase(Locale.ROOT);
-        if (!VALID_MODES.contains(mode)) {
-            err(message("cli.error.invalid-mode", String.join(", ", VALID_MODES)));
-            err(message("cli.setup.mode.solo.desc"));
-            err(message("cli.setup.mode.multi.desc"));
-            return 2;
-        }
-
         // 代理配置（Docker 兼容：可关闭，或指向容器可达的代理地址）
         ProxyChoice proxy = resolveProxy(flags);
         if (proxy == null) {
@@ -377,13 +360,13 @@ public final class CliSetupCommand {
         updated.setUsername(username);
         updated.setPasswordHash(CommandResources.BCRYPT.encode(password));
         updated.setSalt(null);
-        updated.setMode(mode);
+        updated.setMode("solo");
         updated.setSessions(new LinkedHashMap<>());
 
         writeSetupConfig(path, updated);
         writeProxyConfig(proxy);
         out("");
-        out(message("cli.setup.success", username, mode));
+        out(message("cli.setup.success", username, "solo"));
         out(message("cli.setup.proxy.summary",
                 message(proxy.enabled() ? "cli.setup.proxy.on" : "cli.setup.proxy.off"),
                 proxy.host(), proxy.port()));

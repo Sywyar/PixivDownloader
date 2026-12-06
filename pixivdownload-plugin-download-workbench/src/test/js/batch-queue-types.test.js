@@ -3,7 +3,6 @@
 const vm = require('vm');
 const assert = require('assert');
 const {
-    SETTINGS_SOURCE,
     typeDescriptor,
     manifest,
     harness,
@@ -645,14 +644,6 @@ function ok(label, condition) {
         ok('user=request 由 accepts owner 解析而非回退最低 order 类型',
             h.qt.resolveSelectionForMode('request', 'user') === 'illust');
 
-        h.sandbox.state = {
-            mode: 'user',
-            settings: {userKind: 'request', searchKind: 'illust'}
-        };
-        h.sandbox.seriesState = {kind: 'illust'};
-        vm.runInContext(SETTINGS_SOURCE, h.sandbox, {filename: 'batch-settings.js'});
-        ok('计划来源上下文沿用 owner 解析后的 request 作品类型',
-            vm.runInContext('currentModeKind()', h.sandbox) === 'illust');
     }
 
     {

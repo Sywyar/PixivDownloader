@@ -105,8 +105,10 @@ public class OpenApiResponseAcceptance {
                 "--setup.browser.auto-open=false", "--update.enabled=false", "--update.auto-check=false",
                 "--spring.main.sources=" + CatalogFixture.class.getName(), "--plugin-catalog.manifest-url=https://fixture.invalid/catalog.json"});
              var client = HttpClient.newHttpClient()) {
-            if (!Path.of(app.getBean(DownloadConfig.class).getRootFolder()).toAbsolutePath().normalize().startsWith(root))
+            Path mediaRoot = Path.of(app.getBean(DownloadConfig.class).getRootFolder()).toAbsolutePath().normalize();
+            if (!mediaRoot.startsWith(root))
                 throw new AssertionError("Expected archive and artwork paths inside the test directory");
+            Files.createDirectories(mediaRoot);
             var setup = app.getBean(SetupService.class);
             setup.init("contract-test", UUID.randomUUID().toString(), "solo");
             var base = URI.create("http://127.0.0.1:" + ((WebServerApplicationContext) app).getWebServer().getPort());
@@ -130,6 +132,11 @@ public class OpenApiResponseAcceptance {
             verifyContractBoundaries(client, request, base, spec);
             verifyConditionalRequests(spec);
             verifyArchiveNavigation(client, request, base, spec);
+            var queue = validatedGet(client, request, base, spec, "/api/download/batches");
+            if (!queue.required("paused").asBoolean() || !queue.required("packets").isArray())
+                throw new AssertionError("Expected a paused Packet queue at startup");
+            if (post(client, request, base, "/api/download/batches/queue/start", Map.of()).statusCode() != 204)
+                throw new AssertionError("Packet queue did not start");
             verifyProgramDenials(client, request, base, spec);
             for (String format : List.of("bmp", "png,bmp")) {
                 var invalid = client.send(request.copy().uri(base.resolve("/api/gallery/artworks?format=" + format)).GET().build(),
@@ -171,6 +178,18 @@ public class OpenApiResponseAcceptance {
             new ArtworkRecoveryAcceptance(client, request, base, app).verify(app, repo);
             new NovelOwnershipAcceptance(client, request, base, app).verify(app);
             new DirectoryHashRecoveryAcceptance(client, request, base, app).verify(app);
+            var submitted = "/api/download/batches/queue/clear-submitted";
+            var clear = spec.required("paths").required(submitted).required("post");
+            clear.requiredAt("/responses/409");
+            var schema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
+            var total = validatedGet(client, request, base, spec, "/api/download/batches").required("total").asInt();
+            for (int expected : List.of(total, 0)) {
+                var response = post(client, request, base, submitted, Map.of());
+                if (response.statusCode() != 200) throw new AssertionError(submitted + " returned " + response.statusCode());
+                var result = JSON.readTree(response.body());
+                if (result.required("cleared").asInt() != expected || !schema.validate(result).isEmpty())
+                    throw new AssertionError(result);
+            }
             System.out.println("OpenAPI response acceptance passed");
         }
     }
@@ -295,6 +314,53 @@ public class OpenApiResponseAcceptance {
         }
     }
 
+    private static void verifyCandidateAdmission(HttpClient client, HttpRequest.Builder admin, URI base,
+                                                 JsonNode spec, tools.jackson.databind.node.ObjectNode example) throws Exception {
+        String route = "/api/download/batches";
+        var draft = example.deepCopy();
+        var works = draft.withArray("/definition/source/works");
+        int before = validatedGet(client, admin, base, spec, route).required("total").asInt();
+        String packetId = null;
+        for (String id : List.of("123001", "123002", "123001")) {
+            works.removeAll();
+            works.addObject().put("kind", "illust").put("id", id);
+            var response = post(client, admin, base, route + "/queue/enqueue", draft);
+            if (response.statusCode() != 200) throw new AssertionError("Enqueue returned " + response.statusCode());
+            var receipt = JSON.readTree(response.body());
+            String actual = receipt.requiredAt("/packet/id").asString();
+            if (!"CANDIDATE".equals(receipt.requiredAt("/packet/state").asString())
+                    || packetId != null && !packetId.equals(actual)) throw new AssertionError(receipt);
+            if (receipt.required("added").asInt() != (packetId != null && id.equals("123001") ? 0 : 1))
+                throw new AssertionError(receipt);
+            packetId = actual;
+        }
+        var queue = validatedGet(client, admin, base, spec, route);
+        if (queue.required("total").asInt() != before || queue.required("candidates").size() != 1
+                || queue.requiredAt("/candidates/0/total").asInt() != 2) throw new AssertionError(queue);
+        var member = post(client, admin, base, route + "/queue/membership",
+                Map.of("keys", List.of(Map.of("workType", "illust", "id", "123002"), Map.of("workType", "novel", "id", "123002"))));
+        var matches = JSON.readTree(member.body()).required("matches");
+        if (member.statusCode() != 200 || matches.size() != 1 || !packetId.equals(matches.requiredAt("/0/packet").asString()))
+            throw new AssertionError(matches);
+        String clearPath = route + "/queue/clear-candidates";
+        var clear = spec.required("paths").required(clearPath).required("post");
+        if (clear.required("parameters").valueStream().noneMatch(param -> "Prefer".equals(param.path("name").asString())
+                && "header".equals(param.path("in").asString()))) throw new AssertionError("Missing Prefer header in " + clearPath);
+        var clearSchema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
+        clear.requiredAt("/responses/204");
+        var counted = admin.copy().header("Prefer", "return=representation");
+        for (int expected : List.of(1, 0)) {
+            var response = post(client, counted, base, clearPath, Map.of());
+            if (response.statusCode() != 200) throw new AssertionError(clearPath + " returned " + response.statusCode());
+            var result = JSON.readTree(response.body());
+            if (result.required("cleared").asInt() != expected || !clearSchema.validate(result).isEmpty())
+                throw new AssertionError(result);
+        }
+        if (post(client, admin, base, clearPath, Map.of()).statusCode() != 204
+                || !validatedGet(client, admin, base, spec, route).required("candidates").isEmpty())
+            throw new AssertionError("Candidate clear failed");
+    }
+
     private static void verifyTaskStates(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec, Path root,
                                          JdbcTemplate db) throws Exception {
         var sources = validatedGet(client, admin, base, spec, "/api/schedule/sources").required("sources");
@@ -304,6 +370,7 @@ public class OpenApiResponseAcceptance {
         var source = sources.valueStream().filter(s -> s.required("sourceType").asString().equals("explicit-list"))
                 .findFirst().orElseThrow();
         batch.set("activationToken", source.required("activationToken"));
+        verifyCandidateAdmission(client, admin, base, spec, batch);
         var invalid = batch.deepCopy();
         ((tools.jackson.databind.node.ObjectNode) invalid.requiredAt("/definition/source")).remove("acquisitionMode");
         var rejected = post(client, admin, base, batchPath, invalid);
@@ -311,6 +378,7 @@ public class OpenApiResponseAcceptance {
         var failure = JSON.readTree(rejected.body());
         if (!"/definition/source/acquisitionMode".equals(failure.required("field").asString())
                 || !"required".equals(failure.required("reason").asString())) throw new AssertionError(failure);
+        batch.withObject("/definition/download").putNull("collectionId");
         var accepted = post(client, admin, base, batchPath, batch);
         if (accepted.statusCode() != 202) throw new AssertionError("Fixture batch returned " + accepted.statusCode());
         String itemsUrl = accepted.headers().firstValue("Location").orElseThrow() + "/items";
@@ -400,11 +468,14 @@ public class OpenApiResponseAcceptance {
 
     private static void verifyArchiveNavigation(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
-        for (var route : Map.of("/api/gallery/artworks/export", "200", "/api/gallery/novels/export", "200",
-                "/api/quota/pack", "200", "/api/archive/pack-artworks", "200", "/api/download/pixiv", "429",
-                "/api/download/pixiv/novel", "429", "/api/novel/download", "429").entrySet()) {
-            var operation = paths.required(route.getKey()).required("post");
-            var links = operation.required("responses").required(route.getValue()).required("links");
+        for (String download : List.of("/api/download/pixiv", "/api/download/pixiv/novel", "/api/novel/download")) {
+            var limited = paths.required(download).required("post").at("/responses/429/links");
+            if (limited.has("inspectArchive") || limited.has("downloadArchive"))
+                throw new AssertionError("Download rate limit still links to a quota archive: " + download);
+        }
+        for (String route : List.of("/api/gallery/artworks/export", "/api/gallery/novels/export", "/api/archive/pack-artworks")) {
+            var operation = paths.required(route).required("post");
+            var links = operation.requiredAt("/responses/200/links");
             for (var follow : Map.of("inspectArchive", "status", "downloadArchive", "download").entrySet()) {
                 String target = "/api/archive/" + follow.getValue() + "/{token}";
                 var link = links.required(follow.getKey());
@@ -413,7 +484,7 @@ public class OpenApiResponseAcceptance {
                         || !"$response.body#/archiveToken".equals(link.requiredAt("/parameters/token").asString())
                         || link.required("description").asString().isBlank()
                         || operation.required("x-related-operations").valueStream().noneMatch(v -> ("GET " + target).equals(v.asString())))
-                    throw new AssertionError("Invalid archive transition from " + route.getKey() + " to " + target);
+                    throw new AssertionError("Invalid archive transition from " + route + " to " + target);
             }
         }
         for (String library : List.of("artworks", "novels")) {
@@ -745,13 +816,6 @@ public class OpenApiResponseAcceptance {
         checkRequest(spec, restore, false, request);
         var databases = (tools.jackson.databind.node.ObjectNode) JSON.valueToTree(request);
         checkRequest(spec, restore, true, databases.put("includeDatabases", true));
-        String layout = "/api/layout-feedback/state";
-        var feedback = JSON.createObjectNode().put("surveyId", "fixture01").put("command", "record_seen");
-        checkRequest(spec, layout, false, feedback);
-        feedback.putArray("layoutIds").add("pixiv-batch-alt");
-        checkRequest(spec, layout, true, feedback);
-        checkRequest(spec, layout, false, feedback.put("command", "snooze"));
-        checkRequest(spec, layout, true, feedback.putNull("layoutIds"));
     }
 
     private static void checkRequest(JsonNode spec, String path, boolean expectedValid, Object... bodies) {
@@ -1222,7 +1286,8 @@ public class OpenApiResponseAcceptance {
             }
         }
         for (var denied : Map.of("/api/library/artworks/42/move", "core:library.move",
-                "/api/tools/classifier/moves", "core:classifier.write").entrySet())
+                "/api/tools/classifier/moves", "core:classifier.write",
+                "/api/download/batches/queue/clear-submitted", "core:batches.delete").entrySet())
             expectError(post(client, key, base, denied.getKey(), Map.of()), 403, "auth.program.forbidden", denied.getValue());
         expectError(client.send(key.copy().uri(base.resolve("/api/tools/classifier/settings")).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray()), 403, "auth.program.forbidden", "core:classifier.read");

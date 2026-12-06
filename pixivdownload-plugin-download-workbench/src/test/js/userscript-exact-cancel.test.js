@@ -102,7 +102,7 @@ test('页面初始化时捕获一次插画 publication，并以完整 owner 精�
     assert.equal(cancelRequest.headers.Accept, 'application/json');
     assert.equal(cancelRequest.headers.Origin, 'http://localhost:6999');
     assert.equal(cancelRequest.headers['Content-Type'], 'application/json');
-    assert.equal(cancelRequest.headers['X-User-UUID'], validOwnerUuid);
+    assert.equal(cancelRequest.headers['X-User-UUID'], undefined);
     assert.deepEqual(JSON.parse(cancelRequest.data), {
         workKey: '123456',
         owner: {
@@ -182,20 +182,14 @@ test('仅有二百响应但没有明确 success true 时仍失败关闭', async 
     assert.equal(harness.failures[0].code, 'QUEUE_CANCEL_FAILED');
 });
 
-test('三份分发用户脚本均接入精确取消客户端', () => {
-    for (const userscriptPath of userscriptPaths) {
-        const source = fs.readFileSync(userscriptPath, 'utf8');
-        assert.doesNotMatch(
-            source,
-            /\/api\/download\/cancel/,
-            `${path.basename(userscriptPath)} 不得再调用旧取消端点`);
-        assert.match(source, /\/\/ >>> SHARED:illust-exact-cancel\.js/);
-        assert.match(source, /\/\/ <<< SHARED:illust-exact-cancel\.js/);
-        assert.match(
-            source,
-            /return illustExactCancelClient\.cancel\(artworkId\);/);
-        assert.match(
-            source,
-            /\/api\/download\/queue\/' \+ QUEUE_TYPE \+ '\/cancel/);
+test('批量脚本只取消所选 Packet 中工作类型和作品 ID 均匹配的作品', async () => {
+    const {packetHarness, packetId} = require('./userscript-packet-fixture');
+    for (const script of userscriptPaths) {
+        const {manager, requests} = packetHarness(path.basename(script));
+        manager.packetId = packetId;
+        const item = {key: {workType: 'novel', id: '42'}};
+        await manager.command('cancel', item);
+        assert.equal(new URL(requests[0].url).pathname, '/api/download/batches/' + packetId + '/items/cancel');
+        assert.deepEqual(JSON.parse(requests[0].data), item.key);
     }
 });

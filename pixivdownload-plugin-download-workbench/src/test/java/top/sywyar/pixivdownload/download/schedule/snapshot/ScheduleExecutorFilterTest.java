@@ -55,12 +55,12 @@ class ScheduleExecutorFilterTest {
                     }
         var process = new ProcessBuilder("node", "-e", """
                 const fs=require('node:fs'), vm=require('node:vm');
-                const c={window:{PixivBatch:{queueTypes:{filtersFor:()=>null}}},bt:key=>key,scheduleSettingsDraft:{}};
+                const c={window:{PixivBatchAlt:{filters:{}},PixivBatch:{queueTypes:{filtersFor:()=>null}}},bt:key=>key,scheduleState:{editing:{original:{}}}};
                 vm.createContext(c);
-                for(const file of ['search-filters.js','batch-filters.js'])
-                    vm.runInContext(fs.readFileSync('src/main/resources/static/pixiv-batch/'+file,'utf8'),c);
+                for(const file of ['pixiv-batch/search-filters.js','pixiv-batch-alt/alt-filters.js'])
+                    vm.runInContext(fs.readFileSync('src/main/resources/static/'+file,'utf8'),c);
                 const {samples,expected}=JSON.parse(fs.readFileSync(0,'utf8'));
-                const results=samples.map(s=>{c.scheduleSettingsDraft.manualFilters=s.filters; return c.evaluateDownloadFilterSkip(s.meta,'illust')===null;});
+                const results=samples.map(s=>{c.scheduleState.editing.original.filters=s.filters; return c.evaluateDownloadFilterSkip(s.meta,'illust')===null;});
                 process.stdout.write(JSON.stringify(results.flatMap((value,index)=>value===expected[index]?[]:[index])));
                 """).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try {

@@ -33,8 +33,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 文本转语音（TTS）端点。仅在线引擎 Edge TTS 需要后端代理；浏览器内置的 Web Speech API 完全在前端运行，不经过这里。
  *
- * <p>这些端点不在 {@code AuthFilter} 的公共白名单中：solo 模式需要登录会话、multi 模式访客受常规接口限流约束，
- * 与其它 {@code /api/pixiv/**} 代理端点的访问语义一致。
+ * <p>已登录管理员可访问语音列表和合成端点。邀请会话可读取语音列表，程序密钥按各端点声明的权限访问。
  */
 @HttpApiGroup("tts-tts")
 @RestController

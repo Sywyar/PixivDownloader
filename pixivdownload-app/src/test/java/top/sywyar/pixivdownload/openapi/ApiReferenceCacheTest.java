@@ -47,18 +47,18 @@ class ApiReferenceCacheTest {
         var firstStarted = new CountDownLatch(1);
         var releaseFirst = new CountDownLatch(1);
         var updated = new CountDownLatch(1);
-        var backToSolo = new CountDownLatch(1);
+        var backToSetup = new CountDownLatch(1);
         var calls = new AtomicInteger();
         var expected = new ApiReferenceDocument(new byte[] {1});
         try (var cache = new ApiReferenceCache(List.of(Locale.ENGLISH), inputs::get, (locale, access) -> {
             if (calls.getAndIncrement() == 0) {
                 firstStarted.countDown();
                 releaseFirst.await();
-            } else if (access.multi()) {
+            } else if (access.setupComplete()) {
                 updated.countDown();
                 return expected;
             } else {
-                backToSolo.countDown();
+                backToSetup.countDown();
             }
             return new ApiReferenceDocument(new byte[] {0});
         })) {
@@ -69,7 +69,7 @@ class ApiReferenceCacheTest {
             assertThat(updated.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(cache.read(Locale.ENGLISH)).isSameAs(expected);
             inputs.set(inputs(false));
-            assertThat(backToSolo.await(12, TimeUnit.SECONDS)).isTrue();
+            assertThat(backToSetup.await(12, TimeUnit.SECONDS)).isTrue();
             assertThat(cache.read(Locale.ENGLISH)).isNotSameAs(expected);
         }
     }
@@ -97,8 +97,8 @@ class ApiReferenceCacheTest {
         }
     }
 
-    private static ApiReferenceCache.Inputs inputs(boolean multi) {
+    private static ApiReferenceCache.Inputs inputs(boolean setupComplete) {
         return new ApiReferenceCache.Inputs(1, List.of(), Map.of(), 1,
-                new ApiReferenceSecurity.InstanceAccess(true, multi));
+                new ApiReferenceSecurity.InstanceAccess(setupComplete));
     }
 }

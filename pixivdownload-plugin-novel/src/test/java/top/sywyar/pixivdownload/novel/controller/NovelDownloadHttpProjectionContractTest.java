@@ -9,7 +9,6 @@ import top.sywyar.pixivdownload.core.work.WorkActionResult;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadRequest;
 import top.sywyar.pixivdownload.novel.response.NovelAlreadyDownloadedResponse;
 import top.sywyar.pixivdownload.novel.response.NovelDownloadResponse;
-import top.sywyar.pixivdownload.novel.response.NovelQuotaExceededResponse;
 import top.sywyar.pixivdownload.novel.response.NovelSearchResponse;
 
 import java.util.List;
@@ -99,21 +98,6 @@ class NovelDownloadHttpProjectionContractTest {
         assertThat(json.path("message").asString()).isEqualTo("already");
     }
 
-    @Test
-    @DisplayName("配额超限响应保持归档与重置字段")
-    void quotaExceededResponseShapeIsStable() {
-        JsonNode json = objectMapper.valueToTree(new NovelQuotaExceededResponse(
-                true, "quota", "token", 60L, 3, 10, 120L));
-
-        assertThat(json.path("quotaExceeded").asBoolean()).isTrue();
-        assertThat(json.path("code").asString()).isEqualTo("download.quota.exceeded");
-        assertThat(json.path("error").asString()).isEqualTo("quota");
-        assertThat(json.path("archiveToken").asString()).isEqualTo("token");
-        assertThat(json.path("archiveExpireSeconds").asLong()).isEqualTo(60L);
-        assertThat(json.path("artworksUsed").asInt()).isEqualTo(3);
-        assertThat(json.path("maxArtworks").asInt()).isEqualTo(10);
-        assertThat(json.path("resetSeconds").asLong()).isEqualTo(120L);
-    }
 
     @Test
     @DisplayName("小说状态响应保持 bookmarkResult/collectionResult 动作结果字段")

@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 const staticRoot = resolve(__dirname, '../../main/resources/static/pixiv-batch-alt');
 
@@ -33,7 +33,7 @@ function harness(acquisitions, respond = () => ({})) {
         acquisitionList: mode => Object.values(acquisitions[mode] || {}),
         acquisition: (type, mode) => acquisitions[mode]?.[type],
         acquisitionLease() {
-            return {signal: new AbortController().signal,
+            return {signal: new AbortController().signal, isCurrent: () => current,
                 assertCurrent() { if (!current) throw new Error('stale activation'); }};
         }
     };
@@ -67,7 +67,7 @@ function harness(acquisitions, respond = () => ({})) {
         abConfirm: async () => true,
         abToast: (tone, text) => toasts.push({tone, text}),
         addItemsToQueue: (ids, metas) => { batches.push({ids: Array.from(ids), metas: Array.from(metas)}); return ids.length; },
-        renderQuickStage() {}, renderUserStage() {}, renderSeriesStage() {}, renderSearchStage() {},
+        renderQuickStage() {}, renderUserStage() {}, renderSeriesStage() {}, renderSearchStage() {}, refreshAltSlots() {},
         syncAllResultsQueueState() {}, storeSet() {}, storeGet: () => null,
         abIconEl: () => document.createElement('span'),
         loadingGrid: () => document.createElement('progress'),
@@ -234,12 +234,31 @@ test('关注用户展开支持所有已贡献类型、完整分页和全量入�
     assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['image:1', 'image:2']);
     await h.c.loadQuickDrillPage(3);
     assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['image:5']);
-    h.c.run("quickState.drill.kind='text'; quickState.drill.ids=null; quickState.drill.cursors=new Map()");
-    await h.c.loadQuickDrillPage(1);
+    const stage = h.c.document.getElementById('abQuickStage');
+    let slot;
+    h.c.refreshAltSlots = () => {
+        slot = h.c.extensionSlot('kind-option-quick');
+        assert.ok(stage.querySelector('.ab-drill').contains(slot));
+    };
+    h.c.renderQuickDrill(stage);
+    const radio = h.c.document.createElement('input');
+    Object.assign(radio, {type: 'radio', value: 'text', checked: true});
+    slot.appendChild(radio);
+    const loadPage = h.c.loadQuickDrillPage;
+    let reload;
+    h.c.loadQuickDrillPage = page => (reload = loadPage(page));
+    radio.dispatchEvent({type: 'change'});
+    assert.ok(reload);
+    await reload;
+    assert.equal(h.c.run('quickState.kind'), 'image');
+    assert.deepEqual(Array.from(h.c.run('quickState.drillItems'), i => i.id), ['text:1', 'text:2']);
+    let captured;
+    h.c.PixivBatch.packets = {whole: () => { captured = h.c.run('({...quickState.drill})'); return true; }};
+    const previews = h.calls.length;
     await h.c.enqueueQuickDrillAll();
-    assert.deepEqual(h.batches[0].ids, ['text:1', 'text:2', 'text:3', 'text:4', 'text:5']);
-    assert.equal(h.batches[0].metas[4].typeData.author, 'author');
-    assert.equal(h.batches[0].metas[4].canonicalUrl, 'https://example.test/5');
+    assert.equal(captured.id, 'author');
+    assert.equal(captured.kind, 'text');
+    assert.equal(h.calls.length, previews);
 });
 
 test('空画师列表不请求卡片，保持正常空结果与分页状态', async () => {
@@ -366,35 +385,6 @@ test('快捷内层过期页不改写当前游标，替换后不再请求旧卡�
     }
 });
 
-for (const step of ['account', 'ids']) {
-    test(`快捷全量取得的 ${step} 过期响应不改缓存或继续请求，当前操作仍可入队`, async () => {
-        for (const fail of [false, true]) {
-            let finish, reject;
-            const descriptor = {allIdsFastPath: true, buildIdsRequest: uid => ({uid})};
-            const acquisition = quickType('image', {actions: {works: descriptor},
-                account: {buildRequest: () => ({}), readId: data => data.id}});
-            const h = harness({quick: {image: acquisition}}, ({operation}) =>
-                operation === step ? new Promise((resolve, fail) => { finish = resolve; reject = fail; }) : {ids: ['unused']});
-            h.c.run(`Object.assign(quickState,{source:'fixture',kind:'image',action:'works',uid:${step === 'ids' ? "'author'" : 'null'}})`);
-            const action = {id: 'works', descriptor};
-            const old = h.c.enqueueQuickAll(action);
-            await new Promise(resolve => setImmediate(resolve));
-            assert.equal(typeof finish, 'function');
-            h.c.run(`quickState.loadSeq++;quickState.uid='current-author';quickState.allIds=${step === 'ids' ? "['current']" : '[]'}`);
-            if (fail) reject(new Error('old failure'));
-            else finish(step === 'account' ? {id: 'author'} : {ids: ['old']});
-            await old;
-            assert.deepEqual(Array.from(h.c.run('quickState.allIds')), step === 'ids' ? ['current'] : []);
-            assert.equal(h.calls.length, 1);
-            assert.equal(h.batches.length, 0);
-            assert.equal(h.toasts.length, 0);
-            h.c.run("quickState.uid='current-author';quickState.allIds=['current']");
-            await h.c.enqueueQuickAll(action);
-            assert.deepEqual(h.batches[0].ids, ['image:current']);
-        }
-    });
-}
-
 test('快捷内层开始新分页后旧筛选不发布，当前分页正常完成', async () => {
     let finishPage, finishFilter;
     const acquisition = quickType('image', {initialCursor: 'start',
@@ -430,21 +420,6 @@ test('游标关注作品翻回已访问页使用对应游标，不借用下一�
     assert.equal(h.c.run('quickState.drill.total'), 3);
 });
 
-test('珍藏集全量获取跨游标页，保留混合类型贡献元数据', async () => {
-    const image = quickType('image', {actions: {collection: {
-        viewType: 'collection-list', initialCursor: 'start',
-        buildCollectionWorksPageRequest: (_id, ctx) => ({endpoint: '/collection', cursor: ctx.cursor})
-    }}});
-    const h = harness({quick: {image, text: quickType('text')}}, ({spec}) => spec.cursor === 'start'
-        ? {items: [{id: '1', kind: 'image'}], hasMore: true, nextCursor: 'tail', total: 2}
-        : {items: [{id: '2', kind: 'text'}], hasMore: false, total: 2});
-    h.c.run("quickState.source='fixture'; quickState.kind='image'; quickState.action='collection'");
-    await h.c.drillQuickCollection({id: 'folder'});
-    await h.c.enqueueQuickDrillAll();
-    assert.deepEqual(h.batches[0].ids, ['image:1', 'text:2']);
-    assert.equal(h.batches[0].metas[1].typeData.owner, 'text');
-});
-
 test('空钻取渲染为空列表，失败可重试且不会持续显示加载动画', async () => {
     const acq = quickType('image', {actions: {following: {viewType: 'following-list'}}});
     const h = harness({quick: {image: acq}}, () => ({ids: []}));
@@ -476,56 +451,6 @@ test('关闭或切换钻取后完成的旧请求不得覆盖新预览', async ()
     assert.equal(h.c.run('quickState.drill.loading'), false);
 });
 
-test('快捷获取全部入队沿用原有下载期筛选语义，预览只筛当前页', async () => {
-    const acq = quickType('image', {actions: {following: {viewType: 'following-list'}}});
-    const h = harness({quick: {image: acq}}, ({spec}) =>
-        spec.endpoint.startsWith('/ids/') ? {ids: ['1', '2']}
-            : {items: [{id: '1', keep: true}, {id: '2', keep: false}]});
-    h.c.extraFilters.enabled = true;
-    h.c.run("quickState.kind='image'; quickState.action='following'");
-    await h.c.drillQuickUser({userId: 'author'});
-    assert.equal(h.c.run('quickState.drillItems.length'), 1);
-    await h.c.enqueueQuickDrillAll();
-    assert.deepEqual(h.batches[0].ids, ['image:1', 'image:2']);
-});
-
-test('ID 型画师全部入队补齐卡片后应用筛选并保存贡献队列 ID', async () => {
-    const user = quickType('text', {cardsEndpoint: id => '/cards/' + id});
-    const h = harness({user: {text: user}}, ({spec}) => ({items: spec.params.ids.map(id => ({id, keep: id !== '2'}))}));
-    h.c.extraFilters.enabled = true;
-    h.c.run("Object.assign(userState,{source:'fixture',kind:'text',ids:['1','2','3'],total:3,pageSize:2,userId:'author',username:'Writer'})");
-    await h.c.enqueueUserAll();
-    assert.deepEqual(h.batches[0].ids, ['text:1', 'text:3']);
-    assert.equal(h.calls.length, 2);
-    assert.equal(h.batches[0].metas[1].typeData.author, 'author');
-});
-
-test('画师全量补齐期间贡献撤回不会提交部分结果', async () => {
-    const user = quickType('text', {cardsEndpoint: id => '/cards/' + id});
-    const h = harness({user: {text: user}}, ({spec}) => {
-        h.revoke(); return {items: spec.params.ids.map(id => ({id, keep: true}))};
-    });
-    h.c.extraFilters.enabled = true;
-    h.c.run("Object.assign(userState,{source:'fixture',kind:'text',ids:['1','2'],total:2,pageSize:1,userId:'author'})");
-    await h.c.enqueueUserAll();
-    assert.equal(h.batches.length, 0);
-    assert.equal(h.toasts[0].tone, 'error');
-});
-
-test('系列全部入队使用所有分页筛选并拒绝静默回退当前页', async () => {
-    const series = quickType('image', {
-        apiPath: (_id, page) => ({endpoint: '/series', page}),
-        buildQueueMeta: (item, order, ctx) => ({title: item.id, seriesId: ctx.seriesId, seriesOrder: order})
-    });
-    const h = harness({series: {image: series}}, ({spec}) => ({
-        items: [{id: String(spec.page), keep: spec.page === 2}], isLastPage: spec.page === 2
-    }));
-    h.c.extraFilters.enabled = true;
-    h.c.run("Object.assign(seriesState,{source:'fixture',kind:'image',info:{seriesId:'s',title:'S'},page:1})");
-    await h.c.enqueueSeriesAll();
-    assert.deepEqual(h.batches[0].ids, ['image:2']);
-});
-
 test('系列前后翻页使用各页游标', async () => {
     const series = quickType('image', {
         initialCursor: 'start', parseUrl: () => ({seriesId: 's'}),
@@ -540,71 +465,6 @@ test('系列前后翻页使用各页游标', async () => {
     await h.c.loadSeries(1); await h.c.loadSeries(2); await h.c.loadSeries(1);
     assert.deepEqual(h.calls.map(call => call.spec.cursor), ['start', 'tail', 'start']);
 });
-
-test('系列全量取得确认期间重新读取后，不把确认应用到新系列', async () => {
-    let confirm;
-    const acquisition = quickType('image', {
-        parseUrl: value => ({seriesId: value}), apiPath: id => ({id}),
-        buildQueueMeta: item => ({title: item.id})
-    });
-    const h = harness({series: {image: acquisition}}, ({spec}) => ({
-        items: [{id: spec.id}], series: {title: spec.id}, isLastPage: true
-    }));
-    h.c.run("Object.assign(seriesState,{source:'fixture',kind:'image',url:'old',info:{seriesId:'old'}})");
-    h.c.abConfirm = () => new Promise(resolve => { confirm = resolve; });
-    const old = h.c.enqueueSeriesAll();
-    h.c.run("seriesState.url='current'");
-    await h.c.loadSeries(1);
-    confirm(true);
-    await old;
-    assert.equal(h.calls.length, 1);
-    assert.equal(h.batches.length, 0);
-    h.c.abConfirm = async () => true;
-    await h.c.enqueueSeriesAll();
-    assert.deepEqual(h.batches[0].ids, ['image:current']);
-});
-
-for (const step of ['page', 'filter']) {
-    test(`系列全量取得的 ${step} 返回前开始新读取，旧成功和失败均不发布`, async () => {
-        for (const fail of [false, true]) {
-            const pending = [];
-            let finishFilter, rejectFilter;
-            const acquisition = quickType('image', {
-                parseUrl: value => ({seriesId: value}), apiPath: id => ({id}),
-                buildQueueMeta: item => ({title: item.id})
-            });
-            const h = harness({series: {image: acquisition}}, () =>
-                new Promise((resolve, reject) => pending.push({resolve, reject})));
-            h.c.run("Object.assign(seriesState,{source:'fixture',kind:'image',url:'old',info:{seriesId:'old'}})");
-            if (step === 'filter') h.c.computeFilteredItems = () => new Promise((resolve, reject) => {
-                finishFilter = resolve; rejectFilter = reject;
-            });
-            const old = h.c.enqueueSeriesAll();
-            await new Promise(resolve => setImmediate(resolve));
-            if (step === 'filter') {
-                pending[0].resolve({items: [{id: 'old'}], isLastPage: true});
-                await new Promise(resolve => setImmediate(resolve));
-                assert.equal(typeof finishFilter, 'function');
-            }
-            h.c.run("seriesState.url='current'");
-            const current = h.c.loadSeries(1);
-            assert.equal(pending.length, 2);
-            if (step === 'page') {
-                if (fail) pending[0].reject(new Error('old failure'));
-                else pending[0].resolve({items: [{id: 'old'}], isLastPage: true});
-            } else if (fail) rejectFilter(new Error('old filter failure'));
-            else finishFilter({filtered: [{id: 'image:old'}], stats: {}});
-            await old;
-            assert.equal(h.batches.length, 0);
-            assert.equal(h.toasts.length, 0);
-            h.c.computeFilteredItems = async items => ({filtered: items, stats: {}});
-            pending[1].resolve({items: [{id: 'current'}], isLastPage: true});
-            await current;
-            assert.equal(h.c.run('seriesState.info.seriesId'), 'current');
-            assert.deepEqual(Array.from(h.c.run('seriesState.items'), item => item.id), ['image:current']);
-        }
-    });
-}
 
 test('系列浏览关闭后，异步选择的旧失败不显示到当前页面', async () => {
     let rejectSelection, drawer;
@@ -648,12 +508,12 @@ test('官方约稿快捷入口使用其专属 ID 请求而非我的作品请求'
     assert.equal(h.c.run('quickState.total'), 1);
 });
 
-test('批量页码沿用旧页的逆序交换、无效值与访客范围限制', () => {
+test('批量页码沿用旧页的逆序交换与无效值处理', () => {
     const h = harness({});
-    h.c.run("isAdmin=false; appMode='multi'; multiModeLimitPage=3; searchState.startPage=8; searchState.endPage=2");
+    h.c.run("searchState.startPage=8; searchState.endPage=2");
     h.c.normalizeAltBatchRange();
     assert.equal(h.c.run('searchState.startPage'), 2);
-    assert.equal(h.c.run('searchState.endPage'), 4);
+    assert.equal(h.c.run('searchState.endPage'), 8);
     h.c.run("searchState.startPage=0; searchState.endPage=-1");
     h.c.normalizeAltBatchRange();
     assert.equal(h.c.run('searchState.startPage'), 1);
@@ -687,64 +547,191 @@ test('系列浏览支持返回上一页并等待贡献的异步选择', async ()
     assert.equal(h.c.run('seriesState.url'), 'a');
 });
 
-test('已知总页数的快捷全量和系列全量不截断于旧的局部护栏', async () => {
-    for (const mode of ['quick', 'series']) {
-        const pages = 1001;
-        const descriptor = {pageSize: 1, buildPageRequest: ctx => ({page: ctx.page})};
-        const acquisition = quickType('image', {pageSize: 1, actions: {works: descriptor},
-            apiPath: (_id, page) => ({page}), buildQueueMeta: item => ({title: item.id})});
-        const h = harness({[mode]: {image: acquisition}}, ({spec}) => ({
-            totalPages: pages, items: [{id: String(spec.page)}]
-        }));
-        if (mode === 'quick') {
-            h.c.run("Object.assign(quickState,{source:'fixture',kind:'image',action:'works'})");
-            await h.c.enqueueQuickAll({id: 'works', descriptor});
-        } else {
-            h.c.run("Object.assign(seriesState,{source:'fixture',kind:'image',info:{seriesId:'s'}})");
-            await h.c.enqueueSeriesAll();
+
+const {packetSession} = require('./batch-alt-schedule-session-support');
+
+for (const [sourceType, kind, source] of [
+    ['my-bookmarks', 'novel', {userId: '81', rest: 'hide'}],
+    ['user-new', 'novel', {userId: '32', username: 'Followed artist'}],
+    ['user-request', 'illust', {userId: '54'}],
+    ['follow-latest', 'illust', {r18: true}],
+    ['collection', 'mixed', {collectionId: '76'}]
+]) {
+    test('快捷完整来源只提交一次定义并保留贡献的身份和范围 ' + sourceType, async t => {
+        const h = packetSession(t);
+        h.run("state.mode='quick-fetch';quickState.kind='illust';state.settings.skipHistory=true;extraFilters.bookmarkMin=12;");
+        const result = await h.context.PixivBatch.packets.whole(undefined, {mode: 'quick-fetch',
+            quickSource: {sourceType, kind, source, label: 'Chosen source'}});
+        assert.equal(result, true, h.errors.join());
+        assert.equal(h.posts.length, 1);
+        const packet = h.posts[0];
+        assert.equal(packet.sourceType, sourceType);
+        assert.equal(packet.activationToken, 'activation-a');
+        assert.equal(packet.definition.kind, kind);
+        assert.deepEqual(packet.definition.source, {...source, acquisitionMode: 'quick',
+            ...(sourceType === 'follow-latest' ? {} : {myPixiv: true})});
+        assert.equal(packet.definition.filters.bookmarksMin, 12);
+        assert.equal(packet.definition.fetchLimit, 0);
+        assert.equal(packet.definition.download.skipHistory, true);
+        assert.equal(packet.definition.download.concurrent, undefined);
+        assert.equal(packet.definition.download.intervalMs, undefined);
+    });
+}
+
+test('整源等待用户名时冻结已捕获的用户，撤回贡献后不提交部分任务', async t => {
+    for (const revoked of [false, true]) {
+        const h = packetSession(t);
+        let resolveName;
+        const credentials = {'X-Account-Selection': 'first'};
+        h.context.pixivHeader = () => credentials;
+        Object.assign(h.context.PixivBatch.queueTypes, {
+            acquisition: type => ({type, fetchMeta: (id, options) => {
+                assert.equal(id, '19');
+                assert.equal(options.requestInit, undefined);
+                return new Promise(resolve => { resolveName = resolve; });
+            }}),
+            acquisitionLease: () => ({signal: new AbortController().signal, assertCurrent() {}})
+        });
+        h.run("state.mode='user';userState.kind='novel';userState.input='19';");
+        const request = h.context.PixivBatch.packets.whole();
+        assert.equal(typeof resolveName, 'function', h.errors.join());
+        h.run("userState.input='24';userState.username='Later user';userState.userId='24';");
+        credentials['X-Account-Selection'] = 'next';
+        if (revoked) h.stale();
+        resolveName('Original user');
+        assert.equal(await request, !revoked, h.errors.join());
+        assert.equal(h.posts.length, revoked ? 0 : 1);
+        if (revoked) assert.match(h.errors[0], /Stale source/);
+        else {
+            assert.deepEqual(h.posts[0].definition.source, {userId: '19', username: 'Original user', acquisitionMode: 'user'});
+            assert.equal(h.headers[0]['X-Account-Selection'], 'first');
         }
-        assert.equal(h.calls.length, pages, mode);
-        assert.equal(h.batches[0].ids.length, pages, mode);
-        assert.equal(h.toasts.some(toast => toast.tone === 'error'), false);
     }
 });
 
-test('未知游标第1000页完成可入队，仍有下一页时整批拒绝', async () => {
-    for (const mode of ['quick', 'series']) for (const complete of [true, false]) {
-        const descriptor = {pageSize: 1, cursorPaging: true, initialCursor: '0',
-            buildPageRequest: ctx => ({page: ctx.page})};
-        const acquisition = quickType('image', {pageSize: 1, initialCursor: '0', actions: {works: descriptor},
-            apiPath: (_id, page) => ({page}), buildQueueMeta: item => ({title: item.id})});
-        const h = harness({[mode]: {image: acquisition}}, ({spec}) => ({
-            items: [{id: String(spec.page)}], hasMore: !complete || spec.page < 1000,
-            nextCursor: String(spec.page)
-        }));
-        if (mode === 'quick') {
-            h.c.run("Object.assign(quickState,{source:'fixture',kind:'image',action:'works'})");
-            await h.c.enqueueQuickAll({id: 'works', descriptor});
-        } else {
-            h.c.run("Object.assign(seriesState,{source:'fixture',kind:'image',info:{seriesId:'s'}})");
-            await h.c.enqueueSeriesAll();
-        }
-        assert.equal(h.calls.length, 1000, mode);
-        assert.equal(h.batches.length, complete ? 1 : 0, mode);
-        assert.equal(h.toasts.some(toast => toast.tone === 'error'), !complete, mode);
-    }
+test('整源系列使用输入中的系列身份，缺失目标无法提交当前预览', async t => {
+    const h = packetSession(t);
+    h.run("state.mode='series';seriesState.url='https://www.pixiv.net/novel/series/48';seriesState.kind='novel';");
+    assert.equal(await h.context.PixivBatch.packets.whole(), true, h.errors.join());
+    assert.deepEqual(h.posts[0].definition.source, {seriesId: '48', acquisitionMode: 'series'});
+    h.run("seriesState.url='unknown';");
+    assert.equal(await h.context.PixivBatch.packets.whole(), false);
+    assert.equal(h.posts.length, 1);
 });
 
-test('关注用户全量已知ID列表不截断，未知游标使用同一1000页边界', async () => {
-    for (const known of [true, false]) for (const complete of known ? [true] : [true, false]) {
-        const descriptor = {viewType: 'following-list'};
-        const type = quickType('image', {pageSize: 1, actions: {following: descriptor},
-            ...(known ? {} : {initialCursor: '0', buildUserPageRequest: (_id, ctx) => ({page: ctx.page})})});
-        const h = harness({quick: {image: type}}, ({spec}) => known
-            ? spec.ids ? {items: spec.ids.map(id => ({id}))} : {ids: Array.from({length: 1001}, (_, n) => String(n))}
-            : {items: [{id: String(spec.page)}], hasMore: !complete || spec.page < 1000, nextCursor: String(spec.page)});
-        h.c.run("Object.assign(quickState,{source:'fixture',kind:'image',action:'following'})");
-        await h.c.drillQuickUser({userId: 'author', userName: 'Author'});
-        await h.c.enqueueQuickDrillAll();
-        assert.equal(h.batches.length, complete ? 1 : 0);
-        if (complete) assert.equal(h.batches[0].ids.length, known ? 1001 : 1000);
-        assert.equal(h.toasts.some(toast => toast.tone === 'error'), !complete);
-    }
+
+test('手工画师请求链接和系列关联作品保留来源变体，解析不扫描预览', async t => {
+    const h = packetSession(t);
+    const series = {type: 'illust', dataSource: {id: 'pixiv'}, parseUrl: () => ({resolveWorkId: '22'}),
+        resolveSeriesId: async id => { assert.equal(id, '22'); return '83'; }};
+    const user = {type: 'illust', detectVariant: raw => raw.endsWith('/request') ? 'request' : 'illust',
+        fetchMeta: async id => { assert.equal(id, '37'); return 'Selected artist'; }};
+    Object.assign(h.context.PixivBatch.queueTypes, {
+        acquisition: (_type, mode) => mode === 'series' ? series : user,
+        acquisitionList: mode => mode === 'series' ? [series] : [user],
+        acquisitionLease: () => ({assertCurrent() {}, signal: new AbortController().signal})
+    });
+    h.run("state.mode='user';userState.kind='illust';userState.input='https://www.pixiv.net/users/37/request';");
+    assert.equal(await h.context.PixivBatch.packets.whole(), true, h.errors.join());
+    assert.equal(h.posts[0].sourceType, 'user-request');
+    h.run("state.mode='series';seriesState.kind='illust';seriesState.url='https://www.pixiv.net/artworks/22';");
+    assert.equal(await h.context.PixivBatch.packets.whole(), true, h.errors.join());
+    assert.deepEqual(h.posts[1].definition.source, {acquisitionMode: 'series', seriesId: '83'});
+});
+
+test('搜索没有预览也可入队，当前文本、范围及提交后新选择互相独立', async t => {
+    const h = packetSession(t);
+    h.run("state.mode='search';searchState.word='new query';searchState.submode='batch';searchState.startPage=9;searchState.endPage=5;");
+    const field = h.context.document.createElement('input');
+    field.value = '';
+    const button = h.context.wholeSourceButton(field, h.context.enqueueSearchAll);
+    assert.equal(button.disabled, true);
+    field.value = 'new query';
+    field.listeners.get('input')[0]();
+    assert.equal(button.disabled, false);
+    await button.listeners.get('click')[0]();
+    h.run("searchState.startPage=4;searchState.endPage=-1;");
+    await button.listeners.get('click')[0]();
+    assert.equal(h.posts.length, 2, h.errors.join());
+    assert.equal(h.posts[0].definition.source.word, 'new query');
+    assert.equal(h.posts[0].definition.source.startPage, 5);
+    assert.equal(h.posts[0].definition.source.maxPages, 5);
+    assert.equal(h.posts[1].definition.source.startPage, 4);
+    assert.equal(h.posts[1].definition.source.maxPages, 1);
+});
+
+test('画师草稿按来源恢复，清空后不回退旧值，编辑计划时不覆盖日常输入', () => {
+    const {c, root} = harness({user: {illust: quickType('illust')}});
+    const saved = new Map([['pixiv_user_input', '42'], ['pixiv_batch_user_input:external', 'author']]);
+    const panel = c.document.createElement('div');
+    root.appendChild(panel);
+    let chooseSource;
+    Object.assign(c, {
+        storeGet: key => saved.get(key), storeSet: (key, value) => saved.set(key, value),
+        altSourcesForMode: () => [{id: 'pixiv'}, {id: 'external'}],
+        sourceChips: (_sources, _current, select) => { chooseSource = select; return c.el('div'); },
+        settingsButton: () => c.el('button'), saveScheduleButton: () => null,
+        renderStage() { panel.replaceChildren(); c.renderUserMode(panel); }
+    });
+    const input = () => c.document.getElementById('abUserInput');
+    const enter = value => { input().value = value; input().dispatchEvent({type: 'input'}); };
+    c.renderStage();
+    assert.equal(input().value, '42');
+    enter('');
+    chooseSource('external');
+    assert.equal(input().value, 'author');
+    assert.equal(c.run('userState.input'), 'author');
+    assert.equal(saved.get('pixiv_batch_user_data_source'), 'external');
+    chooseSource('pixiv');
+    assert.equal(input().value, '');
+    c.run("scheduleState.editing = {}; userState.input = 'scheduled'");
+    c.renderStage();
+    assert.equal(input().value, 'scheduled');
+    enter('edited');
+    assert.equal(saved.get('pixiv_batch_user_input:pixiv'), '');
+});
+
+test('重建工作区沿用插件按钮，并在所属快捷来源仍可用时分派动作', () => {
+    const acq = quickType('external', {actions: {featured: {}}});
+    const {c, root} = harness({quick: {external: acq}});
+    const first = c.extensionSlot('quick-actions-mine');
+    const button = c.el('button');
+    first.appendChild(button);
+    root.appendChild(first);
+    root.removeChild(first);
+    root.appendChild(c.extensionSlot('quick-actions-mine'));
+    assert.ok(root.contains(button));
+    const select = c.el('select');
+    select.id = 'abQuickAction';
+    root.appendChild(select);
+    let action;
+    Object.assign(c, {altSourcesForMode: () => [{id: 'fixture'}], renderStage() {},
+        runQuickAction: value => { action = value.id; }});
+    c.run("state.mode=QUICK_FETCH_MODE; quickState.source='other'; quickState.kind='illust'");
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'external'), true);
+    assert.equal(action, 'featured');
+    assert.equal(c.run('quickState.source'), 'fixture');
+    assert.equal(c.dispatchWorkbenchQuickAction('missing', 'external'), false);
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'withdrawn'), false);
+    root.removeChild(select);
+    assert.equal(c.dispatchWorkbenchQuickAction('featured', 'external'), false);
+});
+
+test('插件快捷加载发布作品，换代后的旧回调无法写回预览', async () => {
+    let consumer;
+    const descriptor = {load: async (_id, context) => {
+        consumer = context;
+        await context.publishWorks({items: [{id: 'one'}], total: 1, title: 'Featured', toolbar: {showAdd: true}});
+    }};
+    const acq = quickType('image', {actions: {featured: descriptor}});
+    const h = harness({quick: {image: acq}});
+    h.c.run("Object.assign(quickState, {source:'fixture',kind:'image',action:'featured'})");
+    await h.c.loadQuickWorks(h.c.quickActionDefs()[0], 1);
+    assert.equal(h.c.run('quickState.error'), '');
+    assert.equal(h.c.run('quickState.publishedTitle'), 'Featured');
+    assert.deepEqual(Array.from(h.c.run('quickState.items'), row => row.id), ['image:one']);
+    h.revoke();
+    assert.equal(consumer.isCurrent(), false);
+    await assert.rejects(consumer.publishWorks({items: [{id: 'late'}]}), /stale/);
+    assert.deepEqual(Array.from(h.c.run('quickState.items'), row => row.id), ['image:one']);
 });

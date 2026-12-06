@@ -1,8 +1,7 @@
 'use strict';
 /* ============================================================
    alt-settings — 下载设置模型 + 设置抽屉
-   设置键 / 默认值 / 单位换算与 batch-settings.js 对齐；文件名模板
-   （sanitize / 变量替换 / 去重）逐字移植自 batch-download.js；
+   设置键、默认值、单位换算及文件名模板；
    「收藏到」数据源 /api/collections 与 refreshBatchCollections 同语义。
    ============================================================ */
 function getIntervalMs() {
@@ -19,7 +18,7 @@ function saveSettings() {
     window.PixivDownloadProfiles?.refresh();
     if (scheduleState.editing) return;
     // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
-    const {collectionId, ...persisted} = state.settings;
+    const {collectionId, concurrent, interval, ...persisted} = state.settings;
     storeSet('pixiv_batch_settings', JSON.stringify(persisted));
 }
 
@@ -29,6 +28,8 @@ function loadSettings() {
         if (raw) {
             const parsed = JSON.parse(raw);
             delete parsed.collectionId;
+            delete parsed.concurrent;
+            delete parsed.interval;
             Object.assign(state.settings, parsed);
         }
     } catch {
@@ -40,7 +41,7 @@ function loadSettings() {
 }
 
 /* ============================================================
-   文件名模板（逐字移植 batch-download.js）
+   文件名模板
    ============================================================ */
 
 function normalizeAuthorId(value) {
@@ -57,7 +58,7 @@ let batchCollections = [];
 
 async function refreshBatchCollections(invocation) {
     if (invocation) invocation.assertActive();
-    const canUseCollections = appMode === 'solo' || isAdmin;
+    const canUseCollections = true;
     if (!canUseCollections) {
         batchCollections = [];
         state.settings.collectionId = null;
@@ -283,12 +284,18 @@ function buildSettingsDrawerBody() {
             () => bt('batch:label.settings.auto-start.help', null)
         );
         pace.appendChild(row);
+        const activeControl = switchControl(s.autoStartWhileDownloading, value => {
+            s.autoStartWhileDownloading = value;
+            saveSettings();
+        });
+        activeControl.querySelector('input').id = 's-auto-start-while-downloading';
+        pace.appendChild(settingsRow(() => bt('settings.auto-start-active'), activeControl));
     }
     pace.appendChild(settingsRow(
         bt('settings.work-interval', '作品间隔'),
         numberWithUnit(s.interval, s.intervalUnit,
-            v => { s.interval = v; saveSettings(); },
-            (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); })
+            v => { s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); },
+            (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); })
     ));
     pace.appendChild(settingsRow(
         bt('settings.image-interval', '图片间隔'),
@@ -323,7 +330,7 @@ function buildSettingsDrawerBody() {
     concurrentInput.addEventListener('change', () => {
         s.concurrent = Math.max(1, parseInt(concurrentInput.value, 10) || 1);
         saveSettings();
-        if (!scheduleState.editing && state.isRunning) ensureWorkers();
+        if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs());
     });
     pace.appendChild(settingsRow(bt('settings.concurrent', '最大并发数'), concurrentInput));
 
@@ -335,7 +342,8 @@ function buildSettingsDrawerBody() {
         saveSettings();
         historyOptions.hidden = !v;
     });
-    history.appendChild(settingsRow(bt('settings.skip-downloaded', '跳过已下载作品'), skipSwitch));
+    history.appendChild(settingsRow(bt('settings.skip-downloaded', '跳过已下载作品'), skipSwitch,
+        () => bt(scheduleState.editing ? 'settings.draft-scope' : 'settings.scope')));
     const verifyRow = settingsRow(
         () => bt('settings.dir-check', '实际目录检测'),
         switchControl(s.verifyHistoryFiles, v => { s.verifyHistoryFiles = v; saveSettings(); }),
@@ -567,7 +575,7 @@ function refreshContributedSettingsVisibility() {
         kind = quickState.drill && quickState.drill.type === 'collection' ? 'mixed'
             : quickState.drill && quickState.drill.kind || quickState.kind;
     }
-    const type = kind && runtime.resolveSelectionForMode(kind, mode, null);
+    const type = kind && runtime.resolveSelectionForMode(kind, mode === QUICK_FETCH_MODE ? 'quick' : mode, null);
     runtime.contributionsOf('settings').forEach(contribution => {
         const card = contribution.cardId && document.getElementById(contribution.cardId);
         if (card) card.style.display = dockState.open || mode === SINGLE_IMPORT_MODE || mode === 'series'

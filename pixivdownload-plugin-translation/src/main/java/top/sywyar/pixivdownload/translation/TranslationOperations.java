@@ -25,19 +25,30 @@ public class TranslationOperations implements NovelTranslationOperations {
     }
     public String resolveLanguage(String target, String engine) { return translations.resolveLangCode(target, engine); }
     public void submit(AutoRequest request) {
+        submitTracked(request);
+    }
+    @Override
+    public synchronized UUID submitTracked(AutoRequest request) {
         String engine = translations.engine();
         var previous = jobs.find(request.novelId(), null).stream()
                 .filter(j -> j.engine().equals(engine) && TranslationJobs.active(j.state())).findFirst();
-        if (previous.isPresent()) return;
+        if (previous.isPresent()) return previous.get().id();
         Long glossary = engine.equals("ai") ? documents.defaultGlossary(request.novelId()) : null;
         var r = new Request(request.novelId(), request.targetLanguage(), request.segmentSize(), false,
                 null, glossary, true, true, true, engine);
-        jobs.submit(new TranslationJobs.Submission(UUID.randomUUID(), r, request.seriesId(), false, request.mergeAfter(), request.mergeFormat()));
+        return jobs.submit(new TranslationJobs.Submission(UUID.randomUUID(), r, request.seriesId(),
+                false, request.mergeAfter(), request.mergeFormat())).id();
     }
     public Status status(long id) {
         var found = jobs.find(id, null);
-        if (found.isEmpty()) return null;
-        var job = found.get(0);
+        return found.isEmpty() ? null : statusOf(found.getFirst());
+    }
+    @Override
+    public Status status(long novelId, UUID jobId) {
+        var job = jobs.findForNovel(novelId, jobId);
+        return job == null ? null : statusOf(job);
+    }
+    private static Status statusOf(TranslationJobs.View job) {
         boolean done = !TranslationJobs.active(job.state());
         String phase = done ? "COMPLETED".equals(job.state()) ? "SAME_LANGUAGE".equals(job.outcome()) ? "SAME_LANGUAGE" : "DONE" : "FAILED"
                 : "QUEUED".equals(job.state()) ? "QUEUED" : "TRANSLATING";

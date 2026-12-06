@@ -31,6 +31,9 @@ public class DownloadRequest {
 
     @Data
     public static class Other {
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private String scheduleRunIdentity;
+
         /** Original zero-based page indices selected by a server-resolved submission. */
         @com.fasterxml.jackson.annotation.JsonIgnore
         private java.util.Set<Integer> selectedPages = java.util.Set.of();

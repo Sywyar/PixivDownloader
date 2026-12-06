@@ -95,7 +95,7 @@ class AcquisitionCredentialsFilterTest {
     @DisplayName("默认凭据只用于声明凭据可选的接口")
     void appliesDefaultOnlyWhereOmissionHasNoMeaning(String method, String path, boolean applied) throws Exception {
         var credentials = new AcquisitionCredentials(List.of("fixture-secret"));
-        when(library.resolveDefault()).thenReturn(Optional.of(credentials));
+        when(library.defaultSelection()).thenReturn(Optional.of(new AcquisitionCredentialLibrary.Selection("first", credentials)));
         var response = new MockHttpServletResponse();
         filter.doFilter(program(method, path, "core:credentials.use"), response, (req, res) -> {
             assertThat(AcquisitionCredentials.current()).isSameAs(applied ? credentials : null);
@@ -128,7 +128,7 @@ class AcquisitionCredentialsFilterTest {
     void unavailableDefaultDoesNotFallBackToAnonymous() throws Exception {
         for (Exception failure : List.of(new java.io.IOException("secret fixture"),
                 new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException(0))) {
-            doThrow(failure).when(library).resolveDefault();
+            doThrow(failure).when(library).defaultSelection();
             var response = new MockHttpServletResponse();
             filter.doFilter(program("GET", "/optional", "core:credentials.use"), response, (req, res) -> fail("Must not enter controller"));
             assertThat(response.getStatus()).isEqualTo(503);
@@ -152,7 +152,7 @@ class AcquisitionCredentialsFilterTest {
         var command = new DownloadSubmission(java.util.UUID.randomUUID(), "example", "42", java.util.Map.of());
         var receipts = new java.util.ArrayList<DownloadTasks.Receipt>();
         for (String secret : List.of("first-default", "second-default")) {
-            when(library.resolveDefault()).thenReturn(Optional.of(new AcquisitionCredentials(List.of(secret))));
+            when(library.defaultSelection()).thenReturn(Optional.of(new AcquisitionCredentialLibrary.Selection("first", new AcquisitionCredentials(List.of(secret)))));
             var request = program("POST", "/manual");
             request.setAttribute(ProgramIdentity.REQUEST_ATTRIBUTE, caller);
             filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> receipts.add(lifecycle.submitForProgram(command,

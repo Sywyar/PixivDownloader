@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AccessPolicyTest {
 
     @Test
-    @DisplayName("页面身份只保留当前请求能够真实解析出的游客、受邀访客和管理员")
+    @DisplayName("保留 SDK 2.x 已发布的身份枚举")
     void audienceCatalogMatchesCurrentRequestIdentities() {
         assertThat(Audience.values())
                 .containsExactly(Audience.VISITOR, Audience.INVITED_GUEST, Audience.ADMIN);
@@ -39,9 +39,8 @@ class AccessPolicyTest {
     void uiVisibilityMatrixMatchesCurrentBehavior() {
         assertVisibleTo(AccessPolicy.PUBLIC,
                 Audience.VISITOR, Audience.INVITED_GUEST, Audience.ADMIN);
-        assertVisibleTo(AccessPolicy.VISITOR, Audience.VISITOR, Audience.ADMIN);
-        assertVisibleTo(AccessPolicy.VISITOR_AND_INVITED_GUEST,
-                Audience.VISITOR, Audience.INVITED_GUEST, Audience.ADMIN);
+        assertVisibleTo(AccessPolicy.VISITOR, Audience.ADMIN);
+        assertVisibleTo(AccessPolicy.VISITOR_AND_INVITED_GUEST, Audience.INVITED_GUEST, Audience.ADMIN);
         assertVisibleTo(AccessPolicy.INVITED_GUEST, Audience.INVITED_GUEST, Audience.ADMIN);
         assertVisibleTo(AccessPolicy.ADMIN, Audience.ADMIN);
     }

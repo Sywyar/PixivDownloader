@@ -5,6 +5,7 @@ import top.sywyar.pixivdownload.core.work.WorkActionResult;
 
 @Data
 public class DownloadStatus {
+    private String scheduleRunIdentity;
     private Long artworkId;
     private String title;
     private java.util.Map<String, String> presentationAttributes = java.util.Map.of();

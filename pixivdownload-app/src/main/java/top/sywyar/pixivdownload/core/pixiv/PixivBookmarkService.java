@@ -61,7 +61,7 @@ public class PixivBookmarkService implements PixivBookmarkActions {
             log.info(message("bookmark.log.success", id(artworkId)));
             return WorkActionResult.success(messages.get("bookmark.result.success"));
         } catch (Exception e) {
-            log.warn(message("bookmark.log.failed", id(artworkId), e.getMessage()), e);
+            log.warn(message("bookmark.log.failed", id(artworkId), failureReason(e)));
             return WorkActionResult.failed(messages.get("bookmark.result.failed"));
         }
     }
@@ -72,7 +72,7 @@ public class PixivBookmarkService implements PixivBookmarkActions {
                 restTemplate.exchange(PIXIV_HOME, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
         byte[] rawBody = response.getBody();
         if (rawBody == null || rawBody.length == 0) {
-            throw new IllegalStateException(message("bookmark.log.reason.home-response-empty"));
+            throw new BookmarkFailure(message("bookmark.log.reason.home-response-empty"));
         }
         String body = new String(rawBody, java.nio.charset.StandardCharsets.UTF_8);
 
@@ -98,17 +98,16 @@ public class PixivBookmarkService implements PixivBookmarkActions {
 
         // 诊断 A：Cloudflare 拦截
         if (body.contains("cf-browser-verification") || body.contains("cf-turnstile") || body.contains("cloudflare")) {
-            throw new IllegalStateException(message("bookmark.log.reason.cloudflare-blocked"));
+            throw new BookmarkFailure(message("bookmark.log.reason.cloudflare-blocked"));
         }
 
         // 诊断 B：未登录（新版 Pixiv Next.js 通过 isLoggedIn 字段判断）
         if (body.contains("\"isLoggedIn\":false") || body.contains("login:'no'")) {
-            throw new IllegalStateException(message("bookmark.log.reason.cookie-invalid"));
+            throw new BookmarkFailure(message("bookmark.log.reason.cookie-invalid"));
         }
 
         // 诊断 C：页面结构未知变化
-        log.warn(message("bookmark.log.csrf.unmatched-preview", body.substring(0, Math.min(body.length(), 500))));
-        throw new IllegalStateException(message("bookmark.log.reason.csrf-extract-failed"));
+        throw new BookmarkFailure(message("bookmark.log.reason.csrf-extract-failed"));
     }
 
     private record BookmarkRequest(String illust_id, int restrict, String comment, List<String> tags) {}
@@ -131,7 +130,7 @@ public class PixivBookmarkService implements PixivBookmarkActions {
             log.info(message("bookmark.log.success", id(novelId)));
             return WorkActionResult.success(messages.get("bookmark.result.success"));
         } catch (Exception e) {
-            log.warn(message("bookmark.log.failed", id(novelId), e.getMessage()), e);
+            log.warn(message("bookmark.log.failed", id(novelId), failureReason(e)));
             return WorkActionResult.failed(messages.get("bookmark.result.failed"));
         }
     }
@@ -148,16 +147,28 @@ public class PixivBookmarkService implements PixivBookmarkActions {
                 url, HttpMethod.POST, new HttpEntity<>(bodyJson, headers), byte[].class);
 
         if (!response.getStatusCode().is2xxSuccessful()) {
-            throw new IllegalStateException(message("bookmark.log.reason.api.non-2xx", response.getStatusCode()));
+            throw new BookmarkFailure(message("bookmark.log.reason.api.non-2xx", response.getStatusCode().value()));
         }
         byte[] respBody = response.getBody();
         if (respBody == null) {
-            throw new IllegalStateException(message("bookmark.log.reason.api.error", "empty response"));
+            throw new BookmarkFailure(message("bookmark.log.reason.api.error", "empty response"));
         }
         JsonNode root = objectMapper.readValue(respBody, JsonNode.class);
         if (root.path("error").asBoolean(false)) {
-            throw new IllegalStateException(message("bookmark.log.reason.api.error", root.path("message").asString()));
+            throw new BookmarkFailure(message("bookmark.log.reason.api.error", "request rejected"));
         }
+    }
+
+    private static String failureReason(Exception failure) {
+        if (failure instanceof BookmarkFailure) return failure.getMessage();
+        if (failure instanceof org.springframework.web.client.RestClientResponseException response) {
+            return "HTTP " + response.getStatusCode().value();
+        }
+        return failure.getClass().getSimpleName();
+    }
+
+    private static final class BookmarkFailure extends RuntimeException {
+        BookmarkFailure(String reason) { super(reason); }
     }
 
     private String message(String code, Object... args) {

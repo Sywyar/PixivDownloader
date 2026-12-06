@@ -442,7 +442,10 @@ public class SSEController {
             return;
         }
 
-        pendingProgress.put(progressKey(artworkId, event.getUserUuid()),
+        var status = event.getDownloadStatus();
+        String key = progressKey(artworkId, event.getUserUuid());
+        if (status != null && status.getScheduleRunIdentity() != null) key += ":" + status.getScheduleRunIdentity();
+        pendingProgress.put(key,
                 new PendingProgress(artworkId, event.getDownloadStatus(), event.getUserUuid()));
         scheduleProgressFlush();
     }
@@ -795,6 +798,8 @@ public class SSEController {
 
         if (downloadStatus != null) {
             builder.title(downloadStatus.getTitle())
+                    .scheduleRunIdentity(downloadStatus.getScheduleRunIdentity())
+                    .workType("illust")
                     .presentationAttributes(downloadStatus.getPresentationAttributes())
                     .currentImageIndex(downloadStatus.getCurrentImageIndex())
                     .totalImages(downloadStatus.getTotalImages())

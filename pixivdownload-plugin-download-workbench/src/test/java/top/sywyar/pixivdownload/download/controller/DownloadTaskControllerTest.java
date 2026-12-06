@@ -14,15 +14,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.download.testsupport.WorkbenchTestMessages;
-import top.sywyar.pixivdownload.core.work.service.WorkQueryService;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.download.ArtworkDownloadExecutor;
 import top.sywyar.pixivdownload.download.request.DownloadRequest;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaReservation;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentity;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
 import java.util.List;
 import java.util.Locale;
@@ -42,24 +37,15 @@ class DownloadTaskControllerTest {
     @Mock
     private ArtworkDownloadExecutor artworkDownloadExecutor;
     @Mock
-    private ApplicationModeProvider applicationModeProvider;
-    @Mock
     private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
-    @Mock
-    private VisitorDownloadQuotaService visitorDownloadQuotaService;
-    @Mock
-    private WorkQueryService workQueryService;
 
-    @Mock
-    private MultiModeSettings multiModeSettings;
 
     @BeforeEach
     void setUp() {
         lenient().when(requestOwnerIdentityResolver.resolve(any()))
                 .thenReturn(RequestOwnerIdentity.adminScope());
         DownloadTaskController controller = new DownloadTaskController(
-                artworkDownloadExecutor, applicationModeProvider, requestOwnerIdentityResolver,
-                visitorDownloadQuotaService, multiModeSettings, workQueryService, MESSAGES);
+                artworkDownloadExecutor, requestOwnerIdentityResolver, MESSAGES);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -72,7 +58,6 @@ class DownloadTaskControllerTest {
         @Test
         @DisplayName("合法请求应成功发起下载")
         void shouldStartDownload() throws Exception {
-            when(applicationModeProvider.getMode()).thenReturn("solo");
             var attempt = new top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt(
                     java.util.UUID.randomUUID(), "artwork", "12345");
             when(artworkDownloadExecutor.submitImages(isNull(), anyLong(), anyString(), anyList(), anyString(),
@@ -104,12 +89,8 @@ class DownloadTaskControllerTest {
         }
 
         @Test
-        @DisplayName("多人模式中的缺页记录不能提前返回已下载")
+        @DisplayName("单作提交交给执行器处理")
         void partialHistoryDoesNotSkipDownload() throws Exception {
-            when(applicationModeProvider.getMode()).thenReturn("multi");
-            when(multiModeSettings.getPostDownloadMode()).thenReturn("never-delete");
-            when(workQueryService.hasActiveWork(top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, 42L)).thenReturn(true);
-            when(artworkDownloadExecutor.isArtworkDownloaded(42L, true)).thenReturn(false);
             mockMvc.perform(post("/api/download/pixiv").contentType(MediaType.APPLICATION_JSON)
                             .content("{\"artworkId\":42,\"title\":\"test\",\"imageUrls\":[\"https://i.pximg.net/a.jpg\"]}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.alreadyDownloaded").doesNotExist());
@@ -119,7 +100,6 @@ class DownloadTaskControllerTest {
         @Test
         @DisplayName("非法输出参数在进入下载执行器前拒绝")
         void rejectsInvalidMediaOptionsBeforeAdmission() throws Exception {
-            lenient().when(applicationModeProvider.getMode()).thenReturn("solo");
             for (String option : List.of(
                     "\"mediaQuality\":0", "\"mediaMaximumEdge\":16384", "\"imageFormats\":\"invalid\"",
                     "\"mediaQuality\":1.5", "\"mediaMaximumEdge\":\"100\"", "\"mediaWebpLossless\":\"true\"")) {
@@ -145,41 +125,12 @@ class DownloadTaskControllerTest {
                     .andExpect(status().isBadRequest());
         }
 
-        @Test
-        @DisplayName("多人模式配额超出时应返回 429")
-        void shouldReturn429WhenQuotaExceeded() throws Exception {
-            String ownerUuid = "12345678-1234-1234-1234-123456789abc";
-            when(applicationModeProvider.getMode()).thenReturn("multi");
-            when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.owner(ownerUuid));
-            when(multiModeSettings.isQuotaEnabled()).thenReturn(true);
-            when(multiModeSettings.getArchiveExpireMinutes()).thenReturn(60);
-            when(multiModeSettings.getPostDownloadMode()).thenReturn("pack-and-delete");
-
-            when(visitorDownloadQuotaService.checkAndReserve(anyString(), anyInt()))
-                    .thenReturn(new VisitorDownloadQuotaReservation(false, 50, 50, 3600));
-            when(visitorDownloadQuotaService.createArchive(anyString())).thenReturn("archive-token");
-
-            DownloadRequest request = new DownloadRequest();
-            request.setArtworkId(12345L);
-            request.setTitle("测试");
-            request.setImageUrls(List.of("https://i.pximg.net/img/12345_p0.jpg"));
-
-            mockMvc.perform(post("/api/download/pixiv")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content(objectMapper.writeValueAsString(request))
-                            .header("X-User-UUID", ownerUuid))
-                    .andExpect(status().is(429))
-                    .andExpect(jsonPath("$.quotaExceeded").value(true))
-                    .andExpect(jsonPath("$.archiveToken").value("archive-token"));
-        }
 
         @Test
-        @DisplayName("多人模式非管理员传入 collectionId 时应被清空")
-        void shouldStripCollectionIdForNonAdminInMultiMode() throws Exception {
-            when(applicationModeProvider.getMode()).thenReturn("multi");
+        @DisplayName("未认证请求传入 collectionId 时应被清空")
+        void shouldStripCollectionIdForNonAdmin() throws Exception {
             when(requestOwnerIdentityResolver.resolve(any()))
                     .thenReturn(RequestOwnerIdentity.owner("owner-a"));
-            when(multiModeSettings.isQuotaEnabled()).thenReturn(false);
 
             DownloadRequest request = new DownloadRequest();
             request.setArtworkId(12345L);
@@ -208,14 +159,13 @@ class DownloadTaskControllerTest {
                             && other.resolveMediaOutputSettings().getQuality()
                                     == top.sywyar.pixivdownload.download.media.MediaOutputSettings.DEFAULT_QUALITY),
                     any(),
-                    notNull()
+                    isNull()
             );
         }
 
         @Test
-        @DisplayName("多人模式下已登录管理员应跳过配额检查")
-        void shouldSkipQuotaCheckForAdminInMultiMode() throws Exception {
-            when(applicationModeProvider.getMode()).thenReturn("multi");
+        @DisplayName("管理员的收藏夹设置传递给执行器")
+        void adminKeepsCollectionSelection() throws Exception {
             when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.adminScope());
 
             DownloadRequest request = new DownloadRequest();
@@ -230,7 +180,6 @@ class DownloadTaskControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.success").value(true));
 
-            verify(visitorDownloadQuotaService, never()).checkAndReserve(anyString(), anyInt());
             verify(artworkDownloadExecutor).submitImages(isNull(),
                     eq(12345L),
                     eq("测试"),

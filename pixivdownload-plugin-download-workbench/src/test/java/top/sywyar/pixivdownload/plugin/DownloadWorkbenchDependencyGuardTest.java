@@ -71,14 +71,14 @@ class DownloadWorkbenchDependencyGuardTest {
             appType("common.UuidUtils"),
             appType("config.RuntimeFiles"),
             appType("core.appconfig.DownloadConfig"),
-            appType("core.appconfig.MultiModeConfig"),
+            appType("core.appconfig.ArchiveConfig"),
             appType("core.notification.NotificationService"),
             appType("core.pixiv.PixivProxyAccessGuard"),
             appType("core.pixiv.PixivThumbnailFetchService"),
             appType("ffmpeg.FfmpegInstallation"),
             appType("ffmpeg.FfmpegLocator"),
             appType("i18n.WebI18nBundleRegistry"),
-            appType("quota.UserQuotaService"),
+            appType("archive.AdminArchiveService"),
             appType("setup.SetupService"),
             appType("setup.guest.GuestAccessGuard"));
     private static final DescribedPredicate<JavaClass> HOST_BOUNDARY_IMPLEMENTATION =
@@ -341,7 +341,7 @@ class DownloadWorkbenchDependencyGuardTest {
         List<Path> genericCredentialSources = List.of(
                 repositoryRoot().resolve("pixivdownload-plugin-api/src/main/java/"
                         + "top/sywyar/pixivdownload/plugin/api/schedule/security/ScheduleCredentialRedactor.java"),
-                root.resolve("src/main/resources/static/pixiv-batch/modes/schedule.js"));
+                root.resolve("src/main/resources/static/pixiv-batch-alt/alt-schedule-actions.js"));
         String[] forbidden = {
                 "PHPSESSID",
                 "authorize-cookie",
@@ -360,7 +360,7 @@ class DownloadWorkbenchDependencyGuardTest {
                     .doesNotContainIgnoringCase(forbidden);
         }
         Path stylesheet = root.resolve(
-                "src/main/resources/static/pixiv-batch/pixiv-batch.css");
+                "src/main/resources/static/pixiv-batch-alt/pixiv-batch-alt-schedule.css");
         assertThat(read(stylesheet))
                 .as(root.relativize(stylesheet).toString())
                 .doesNotContain("schedule-overuse");

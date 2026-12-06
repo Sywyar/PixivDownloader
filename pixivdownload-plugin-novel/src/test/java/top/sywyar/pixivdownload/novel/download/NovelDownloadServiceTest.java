@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import org.junit.jupiter.api.AfterEach;
@@ -17,7 +21,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
-import top.sywyar.pixivdownload.config.DownloadSettings;
 import top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueGenerationDrain;
@@ -26,7 +29,6 @@ import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
 import top.sywyar.pixivdownload.core.pixiv.PixivBookmarkActions;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.service.AuthorObservationService;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
@@ -60,6 +62,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -97,8 +100,6 @@ class NovelDownloadServiceTest {
     private CollectionDownloadRootResolver collectionDownloadRootResolver;
     @Mock
     private PixivBookmarkActions pixivBookmarkActions;
-    @Mock
-    private VisitorDownloadQuotaService visitorDownloadQuotaService;
     @Mock
     private PixivImageDownloader pixivImageDownloader;
     @Mock
@@ -146,7 +147,7 @@ class NovelDownloadServiceTest {
         NovelDownloadExecutionLane executionLane = new NovelDownloadExecutionLane(taskExecutor, 1);
         return new NovelDownloadService(downloadConfig, workFileNameCatalog, downloadPathGuard, novelDatabase,
                 novelSeriesService, authorObservationService, workCollectionMembership,
-                collectionDownloadRootResolver, pixivBookmarkActions, visitorDownloadQuotaService,
+                collectionDownloadRootResolver, pixivBookmarkActions,
                 pixivImageDownloader, taskScheduler, executionLane, NOVEL_MESSAGES,
                 novelAutoTranslateService, workMetadataCapture, taskTracker, workAssets, runtimePaths, downloadLifecycle, databaseAvailable::get);
     }
@@ -242,7 +243,7 @@ class NovelDownloadServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
                 .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
         verify(novelDatabase).observeSeries(eq(42L), any(), any());
-        org.mockito.Mockito.verifyNoInteractions(pixivBookmarkActions, visitorDownloadQuotaService, novelAutoTranslateService);
+        org.mockito.Mockito.verifyNoInteractions(pixivBookmarkActions, novelAutoTranslateService);
         assertThat(service.getStatus(91L).isFailed()).isTrue();
     }
 
@@ -345,7 +346,7 @@ class NovelDownloadServiceTest {
     }
 
     @Test
-    @DisplayName("下载完成后应通过核心端口记录作者、收藏关系与游客目录")
+    @DisplayName("下载完成后应通过核心端口记录作者、收藏关系与保存路径")
     void shouldRecordCoreFactsThroughPorts() {
         when(downloadConfig.directoryTemplate(null)).thenReturn(tempDir + "/{collection_name}/{collection_id}/{series_id}/{series_title}/{series_order}/novel-{artwork_id}");
         NovelDownloadRequest request = txtRequest(103L, null);
@@ -369,8 +370,6 @@ class NovelDownloadServiceTest {
         verify(workCollectionMembership).addWork(WorkType.NOVEL, 7L, 103L);
         assertThat(tempDir.resolve("收藏😀_unsafe/7/42/系列_one/0/novel-103/收藏😀_unsafe_7_42_系列_one_0_来源_User_103.txt")).exists();
         verify(novelDatabase).saveFileBaseName(103L, "收藏😀_unsafe_7_42_系列_one_0_来源_User_103");
-        verify(visitorDownloadQuotaService).recordFolder(
-                "visitor-1", tempDir.resolve("收藏😀_unsafe/7/42/系列_one/0/novel-103").toAbsolutePath().normalize());
     }
 
     @ParameterizedTest
@@ -406,6 +405,46 @@ class NovelDownloadServiceTest {
                 any(), any(), anyLong(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), eq(180));
         assertThat(rating.getValue()).isEqualTo(2);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void packetCancellationStopsAnAnonymousImageTransferAndReleasesTheDownloadSlot(boolean cover) throws Exception {
+        var request = txtRequest(119L, null);
+        request.getOther().setCoverUrl("https://i.pximg.net/novel-cover-master/cover.png");
+        if (!cover) {
+            request.setContent("[uploadedimage:123] [uploadedimage:456]");
+            request.getOther().setEmbeddedImages(Map.of(
+                    "123", "https://i.pximg.net/img-original/first.png",
+                    "456", "https://i.pximg.net/img-original/second.png"));
+        }
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var tracker = new QueueTaskTracker("novel");
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var downloader = newService(pool::execute, tracker);
+            when(pixivImageDownloader.downloadImage(any(), any(), any(), isNull(), any()))
+                    .thenAnswer(call -> {
+                        PixivImageTransferObserver observer = call.getArgument(4);
+                        observer.checkCancelled();
+                        observer.onContentLength(20);
+                        observer.onBytesTransferred(10);
+                        cancelled.set(true);
+                        observer.checkCancelled();
+                        throw new AssertionError("cancelled media continued transferring");
+                    });
+
+            boolean completed = top.sywyar.pixivdownload.core.download.DownloadCancellation.call(
+                    cancelled::get, () -> downloader.downloadBlocking(request, null));
+
+            assertThat(completed).isFalse();
+            verify(pixivImageDownloader).downloadImage(any(), any(), any(), isNull(), any());
+            assertThat(downloader.getStatus(119L).isCancelled()).isTrue();
+            var retention = ArgumentCaptor.forClass(Runnable.class);
+            verify(taskScheduler).schedule(retention.capture(), any(Instant.class));
+            retention.getValue().run();
+            assertThat(tracker.activeTaskCount()).isZero();
+            assertThat(downloader.downloadBlocking(txtRequest(120L, null), null)).isTrue();
+        }
     }
 
     @Test
@@ -455,6 +494,33 @@ class NovelDownloadServiceTest {
         verify(downloadLifecycle).reportProgress(any(), any(), eq(new DownloadTaskProgress(DownloadTaskProgress.Unit.BYTES, 12, 20)));
         assertThat(service.getStatus(110L).getCoverTotalBytes()).isEqualTo(20);
         assertThat(service.getStatus(110L).getCoverDownloadedBytes()).isEqualTo(12);
+    }
+
+    @Test
+    void logsNovelMediaFailuresWithWorkIdsOnly() throws Exception {
+        var request = txtRequest(115L, null);
+        request.setCookie("PHPSESSID=fixture-cookie");
+        request.setContent("[uploadedimage:123]");
+        request.getOther().setEmbeddedImages(Map.of("123", "https://i.pximg.net/image.png?token=fixture-query"));
+        request.getOther().setCoverUrl("https://i.pximg.net/novel-cover-master/cover.png?token=fixture-query");
+        when(pixivImageDownloader.downloadImage(any(), any(), any(), any(), any()))
+                .thenThrow(new java.io.IOException("fixture-cookie fixture-query"));
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadMediaDownloader.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThat(service.downloadBlocking(request, null)).isTrue();
+            var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(messages).anyMatch(message -> message.contains("Novel embedded image download failed")
+                    && message.contains("novelId=115, imageId=123, errorType=IOException"));
+            assertThat(messages).anyMatch(message -> message.contains("Novel cover download failed: novelId=115"));
+            assertThat(messages).noneMatch(message -> message.contains("fixture-cookie") || message.contains("fixture-query"));
+            assertThat(events.list).allMatch(event -> event.getThrowableProxy() == null);
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     @Test
@@ -530,15 +596,27 @@ class NovelDownloadServiceTest {
     @Test
     @DisplayName("元数据明确缺库时下载不返回成功也不提交后续自动翻译")
     void shouldStopAfterUnavailableMetadataCapture() {
-        doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
-                .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
-        NovelDownloadRequest request = txtRequest(103L, RAW_META);
-        request.getOther().setAutoTranslate(true);
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadService.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            doThrow(new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
+                    .when(workMetadataCapture).captureForwarded(any(), anyLong(), any());
+            NovelDownloadRequest request = txtRequest(103L, RAW_META);
+            request.getOther().setAutoTranslate(true);
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
-                .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
-        assertThat(service.getStatus(103L).isFailed()).isTrue();
-        org.mockito.Mockito.verifyNoInteractions(novelAutoTranslateService);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadBlocking(request, null))
+                    .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
+            assertThat(service.getStatus(103L).isFailed()).isTrue();
+            org.mockito.Mockito.verifyNoInteractions(novelAutoTranslateService);
+            assertThat(events.list).anyMatch(event -> event.getLevel() == ch.qos.logback.classic.Level.ERROR
+                    && event.getFormattedMessage().contains("reason=database-unavailable"));
+            assertThat(events.list).noneMatch(event -> event.getFormattedMessage().contains("Novel download completed:"));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     @Test

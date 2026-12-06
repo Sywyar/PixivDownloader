@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.quota;
 
+import top.sywyar.pixivdownload.archive.AdminArchiveService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,7 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import top.sywyar.pixivdownload.GlobalExceptionHandler;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
+import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
@@ -41,23 +43,22 @@ class ArchiveControllerTest {
     Path tempDir;
 
     @Mock
-    private UserQuotaService userQuotaService;
+    private AdminArchiveService archiveService;
     @Mock
     private SetupService setupService;
     @Mock
     private PixivDatabase pixivDatabase;
 
     private MockMvc mockMvc;
-    private MultiModeConfig multiModeConfig;
+    private ArchiveConfig archiveConfig;
 
     @BeforeEach
     void setUp() {
-        multiModeConfig = new MultiModeConfig();
-        multiModeConfig.getQuota().setEnabled(true);
-        multiModeConfig.getQuota().setArchiveExpireMinutes(60);
+        archiveConfig = new ArchiveConfig();
+        archiveConfig.setExpireMinutes(60);
 
         ArchiveController controller = new ArchiveController(
-                userQuotaService, multiModeConfig, setupService, pixivDatabase, TestI18nBeans.appMessages());
+                archiveService, archiveConfig, setupService, pixivDatabase, TestI18nBeans.appMessages());
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(TestI18nBeans.appMessages()))
                 .build();
@@ -66,8 +67,8 @@ class ArchiveControllerTest {
     @Test
     void emptyAndFailedArchivesStopAskingClientsToRetry() throws Exception {
         var token = java.util.UUID.randomUUID().toString();
-        var entry = new UserQuotaService.ArchiveEntry(token, null, Long.MAX_VALUE);
-        when(userQuotaService.getArchive(token)).thenReturn(entry);
+        var entry = new AdminArchiveService.ArchiveEntry(token, Long.MAX_VALUE);
+        when(archiveService.getArchive(token)).thenReturn(entry);
         var download = "/api/archive/download/" + token;
         mockMvc.perform(get(download)).andExpect(status().isAccepted());
         entry.setStatus("empty");
@@ -77,15 +78,10 @@ class ArchiveControllerTest {
                 .andExpect(jsonPath("$.code").value("archive.download.failed"));
     }
 
-    @Test
-    @DisplayName("管理员初始化配额时应返回 adminMode")
-    void shouldReturnAdminModeForLoggedInAdmin() throws Exception {
-        when(setupService.isAdminLoggedIn(any())).thenReturn(true);
-
-        mockMvc.perform(post("/api/quota/init"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.enabled").value(false))
-                .andExpect(jsonPath("$.adminMode").value(true));
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"/api/quota/init", "/api/quota/pack"})
+    void removedQuotaEndpointsReturnNotFound(String path) throws Exception {
+        mockMvc.perform(post(path)).andExpect(status().isNotFound());
     }
 
     @Test
@@ -99,7 +95,7 @@ class ArchiveControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("Unauthorized"));
 
-        verify(userQuotaService, never()).triggerAdminArchive(any());
+        verify(archiveService, never()).triggerAdminArchive(any());
     }
 
     @Test
@@ -126,7 +122,7 @@ class ArchiveControllerTest {
                         .content("{\"artworkIds\":[1]}"))
                 .andExpect(status().isNoContent());
 
-        verify(userQuotaService, never()).triggerAdminArchive(any());
+        verify(archiveService, never()).triggerAdminArchive(any());
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -134,7 +130,7 @@ class ArchiveControllerTest {
     @DisplayName("会话及获准程序打包均优先使用 moveFolder")
     void shouldTriggerAdminArchiveWithResolvedFolders(boolean program) throws Exception {
         if (!program) when(setupService.isAdminLoggedIn(any())).thenReturn(true);
-        when(userQuotaService.triggerAdminArchive(any())).thenReturn("archive-token");
+        when(archiveService.triggerAdminArchive(any())).thenReturn("archive-token");
 
         Path movedFolder = Files.createDirectories(tempDir.resolve("12345-moved"));
         when(pixivDatabase.getArtwork(12345L)).thenReturn(new ArtworkRecord(
@@ -152,7 +148,7 @@ class ArchiveControllerTest {
                 .andExpect(jsonPath("$.archiveToken").value("archive-token"))
                 .andExpect(jsonPath("$.archiveExpireSeconds").value(3600));
 
-        verify(userQuotaService).triggerAdminArchive(argThat(pathListContains(movedFolder)));
+        verify(archiveService).triggerAdminArchive(argThat(pathListContains(movedFolder)));
         if (program) verify(setupService, never()).isAdminLoggedIn(any());
     }
 
@@ -172,14 +168,14 @@ class ArchiveControllerTest {
     @DisplayName("管理员应能获取未过期压缩任务列表及元数据")
     void shouldListAdminArchivesForAdmin() throws Exception {
         when(setupService.isAdminLoggedIn(any())).thenReturn(true);
-        UserQuotaService.ArchiveEntry entry = new UserQuotaService.ArchiveEntry(
-                "token-9", null, System.currentTimeMillis() + 60_000);
+        AdminArchiveService.ArchiveEntry entry = new AdminArchiveService.ArchiveEntry(
+                "token-9", System.currentTimeMillis() + 60_000);
         entry.setStatus("ready");
         entry.setExportType("artworks");
         entry.setWorkCount(3);
         entry.setProcessedWorks(2);
         entry.setFileCount(8);
-        when(userQuotaService.listAdminArchives()).thenReturn(List.of(entry));
+        when(archiveService.listAdminArchives()).thenReturn(List.of(entry));
 
         mockMvc.perform(get("/api/archive/list"))
                 .andExpect(status().isOk())

@@ -72,7 +72,7 @@ test('关闭后立即重开时，旧流取消与请求回调不能终止新连�
     assert.equal(r.requests[1].aborts, 1);
 });
 
-test('旧关闭定时器不缩短新连接的关闭窗口，通知绑定各自连接和用户', async () => {
+test('旧关闭定时器不缩短新连接的关闭窗口，通知绑定各自的连接和服务器', async () => {
     const r = runtime();
     r.manager.openShared();
     connect(r.requests[0]).send('event: aggregated-ready\ndata: old/id\n\n');
@@ -86,7 +86,7 @@ test('旧关闭定时器不缩短新连接的关闭窗口，通知绑定各自�
     assert.deepEqual(notifications.map(request => request.options.url), [
         'http://localhost/events/close/old%2Fid', 'http://localhost/events/close/new%2Fid'
     ]);
-    assert.ok(r.requests.every(request => request.options.headers['X-User-UUID'] === 'queue-owner'));
+    assert.ok(r.requests.every(request => request.options.headers['X-User-UUID'] === undefined));
     r.fire(1000);
     assert.equal(r.requests[2].aborts, 0);
     r.fire(1000);
@@ -171,7 +171,7 @@ test('请求同步失败时释放迟到的句柄，正常重连仍可接收分�
 });
 
 
-test('服务器或用户变化不改写活动 SSE 的重连与关闭目标，下批使用新目标', async () => {
+test('服务器变化不改写活动 SSE 的重连与关闭目标，下批使用新目标', async () => {
     const r = runtime();
     r.manager.openShared();
     const first = connect(r.requests[0]);
@@ -182,16 +182,16 @@ test('服务器或用户变化不改写活动 SSE 的重连与关闭目标，下
     await flush();
     r.fire(2000);
     assert.equal(r.requests[1].options.url, 'http://localhost/events');
-    assert.equal(r.requests[1].options.headers['X-User-UUID'], 'queue-owner');
+    assert.equal(r.requests[1].options.headers['X-User-UUID'], undefined);
     connect(r.requests[1]).send('event: aggregated-ready\ndata: old/id\n\n');
     await flush();
     r.manager.closeAll();
     assert.equal(r.requests[2].options.url, 'http://localhost/events/close/old%2Fid');
     assert.equal(r.requests[2].options.headers.Origin, 'http://localhost');
-    assert.equal(r.requests[2].options.headers['X-User-UUID'], 'queue-owner');
+    assert.equal(r.requests[2].options.headers['X-User-UUID'], undefined);
     r.manager.openShared();
     assert.equal(r.requests[3].options.url, 'http://localhost:8102/events');
-    assert.equal(r.requests[3].options.headers['X-User-UUID'], 'new-owner');
+    assert.equal(r.requests[3].options.headers['X-User-UUID'], undefined);
     r.manager.closeAll();
     r.fire(1000);
     r.fire(1000);

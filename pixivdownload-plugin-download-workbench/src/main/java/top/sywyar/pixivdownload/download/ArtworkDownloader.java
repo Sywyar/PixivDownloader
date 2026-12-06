@@ -23,7 +23,7 @@ public interface ArtworkDownloader {
      * @param referer   请求 Referer（通常为 Pixiv 作品页）
      * @param other     下载附加参数（文件名模板、动图、收藏夹、R18 等）
      * @param cookie    本次下载使用的 Pixiv Cookie；可为 null（匿名 / 受限）
-     * @param userUuid  多人模式访客 UUID；管理员 / solo 传 null（不计配额）
+     * @param userUuid  任务跟踪的作用域标识，管理员提交时传 null
      */
     void downloadImages(Long artworkId, String title, List<String> imageUrls,
                         String referer, DownloadRequest.Other other, String cookie,
@@ -46,4 +46,7 @@ public interface ArtworkDownloader {
      * @return {@code true} 表示已下载、应跳过
      */
     boolean isArtworkDownloaded(long artworkId, boolean verifyFiles);
+
+    /** 按作品和服务端执行 ID 取得此次下载的状态及后置动作结果。 */
+    DownloadStatus getScheduleStatus(Long artworkId, String runIdentity);
 }

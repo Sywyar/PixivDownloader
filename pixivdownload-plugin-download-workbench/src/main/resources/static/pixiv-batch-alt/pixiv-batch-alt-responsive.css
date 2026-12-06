@@ -2,7 +2,6 @@
     .ab-topnav { order: 3; flex-basis: 100%; justify-content: flex-start; }
     .ab-topbar-actions { margin-left: auto; }
     .ab-shell { grid-template-columns: 10.5rem minmax(0, 1fr); gap: 26px; }
-    .ab-dock-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 46em) {
     .ab-shell { display: block; padding-top: 12px; }
@@ -19,9 +18,6 @@
     .ab-mode-title, .ab-dock-title { font-size: 1.7rem; }
     .ab-mode-actions { gap: 6px; }
     .ab-composer-row .ab-input { flex-basis: 100%; }
-    .ab-dock-controls { align-items: stretch; }
-    .ab-dock-btns { width: 100%; }
-    .ab-queue-ops { gap: 8px; }
     .ab-pagination, .ab-import-row, .ab-artist, .ab-series-head { flex-wrap: wrap; }
     .ab-import-title { flex-basis: 60%; }
     .ab-selection-bar { flex-wrap: wrap; gap: 8px; bottom: 12px; }

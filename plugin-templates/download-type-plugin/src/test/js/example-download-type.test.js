@@ -101,9 +101,9 @@ function run(relativePath, windowOverrides) {
     return {window, document};
 }
 
-test('queue module exposes only the declared contract-version-1 behavior', async () => {
+test('queue module exposes only the declared Packet contract version 2 behavior', async () => {
     let initializer;
-    let failQueue = false;
+    let failPreview = false;
     const requests = [];
     const {window, document} = run('example-download/example-download-type.js', {
         fetch: async (url, init) => {
@@ -111,11 +111,11 @@ test('queue module exposes only the declared contract-version-1 behavior', async
             let body = {code: 'example.completed', item: {id: '123'}};
             let ok = true;
             let status = 200;
-            if (String(url).endsWith('/queue') && failQueue) {
+            if (failPreview) {
                 ok = false;
                 status = 503;
                 body = {
-                    code: 'example.queue-failed',
+                    code: 'example.preview-unavailable',
                     messageKey: 'example-download:error.queue'
                 };
             } else if (String(url).includes('/user/')) {
@@ -148,8 +148,8 @@ test('queue module exposes only the declared contract-version-1 behavior', async
         onCleanup() {}
     });
     const descriptor = result.descriptor;
-    assert.equal(descriptor.contractVersion, 1);
-    assert.equal(typeof descriptor.process, 'function');
+    assert.equal(descriptor.contractVersion, 2);
+    assert.equal(descriptor.packetSource, 'example-download.ids');
     assert.equal(descriptor.type, undefined);
     assert.deepEqual(
         Object.keys(descriptor.acquisition).sort(),
@@ -177,30 +177,11 @@ test('queue module exposes only the declared contract-version-1 behavior', async
     assert.match(descriptor.slots['settings-card'], /id="example-download-settings-card"/);
 
     const item = {id: '123', title: 'Example 123'};
-    const updates = [];
-    await descriptor.process(item, {
-        signal: new AbortController().signal,
-        assertActive() {},
-        updateItem(patch) { updates.push({...patch}); }
-    });
-    assert.deepEqual(updates.map(update => update.status), ['downloading', 'completed']);
-    assert.equal(updates[1].rawStatus, 'example.completed');
+    const definition = descriptor.packetDefinition([item, imported]);
+    assert.deepEqual(Array.from(definition.ids), ['123', '123']);
     assert.equal(item.status, undefined);
-    const queueRequest = requests.find(request => request.url.endsWith('/queue'));
-    assert.deepEqual(JSON.parse(queueRequest.init.body), {id: '123', title: 'Example 123'});
-
-    failQueue = true;
-    updates.length = 0;
-    await assert.rejects(descriptor.process(item, {
-        signal: new AbortController().signal,
-        assertActive() {},
-        updateItem(patch) { updates.push({...patch}); }
-    }), /example\.queue-failed/);
-    assert.deepEqual(updates.map(update => update.status), ['downloading', 'failed']);
-    assert.equal(updates[1].failureCode, 'example.queue-failed');
-    assert.equal(updates[1].statusMessageKey, 'example-download:error.queue');
-    assert.equal(updates[1].lastMessage, undefined);
-    failQueue = false;
+    assert.throws(() => descriptor.packetDefinition([{}]), /example.invalid-input/);
+    assert.equal(requests.some(request => request.url.endsWith('/queue')), false);
 
     const user = descriptor.acquisition.user;
     assert.equal(user.parseInput(' author '), 'author');
@@ -213,6 +194,10 @@ test('queue module exposes only the declared contract-version-1 behavior', async
     assert.equal(userPage.hasMore, true);
     assert.equal(userPage.nextCursor, '3');
     assert.match(requests.at(-1).url, /\/user\/author\/works\?page=2&pageSize=12$/);
+    failPreview = true;
+    await assert.rejects(user.fetchPage('author', {page: 3}), error =>
+        error.code === 'example.preview-unavailable' && error.messageKey === 'example-download:error.queue');
+    failPreview = false;
     const userArea = document.mount('user-area');
     user.render(userArea, {
         items: userPage.items,
@@ -399,6 +384,13 @@ test('schedule module registers the declared source and captures an opaque id', 
     assert.deepEqual(restored, {
         mode: 'single-import', value: 'https://example.invalid/work/789'
     });
+    context.acquisitionInput = () => '123\nhttps://example.invalid/work/456 | another';
+    const captured = registered.behavior.capture(context);
+    assert.deepEqual(Array.from(captured.params.ids), ['123', '456']);
+    registered.behavior.restore(captured, context);
+    assert.equal(restored.value, 'https://example.invalid/work/123\nhttps://example.invalid/work/456');
+    context.acquisitionInput = () => '123\nbroken';
+    assert.equal(registered.behavior.matches(context), false);
     assert.doesNotMatch(source, /\bdocument\b/);
     assert.doesNotMatch(source, /switchMode/);
 });

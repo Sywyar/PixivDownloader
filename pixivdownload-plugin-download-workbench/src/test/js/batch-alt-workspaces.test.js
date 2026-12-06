@@ -6,7 +6,7 @@ const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const {execFileSync} = require('node:child_process');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 test('Cupertino 控件使用原生开关状态并保留业务回调和禁用属性', () => {
     const document = {
@@ -102,6 +102,7 @@ function pageHarness(...files) {
     document.createElement = tag => {
         const node = new MiniElement(tag, document);
         node.append = (...children) => children.forEach(child => node.appendChild(child));
+        node.prepend = (...children) => children.reverse().forEach(child => node.insertBefore(child, node.children[0] || null));
         return node;
     };
     // 夹具只投影真实页面的挂载点；布局、层级与完整脚本装配由浏览器验收。
@@ -113,6 +114,7 @@ function pageHarness(...files) {
     }
     const context = vm.createContext({document, console, AbortController,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
+        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null, setView() {}, page() {}}},
         state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
         appMode: 'solo', addEventListener() {},
         PixivUserscriptDetection: {probe() {}}
@@ -128,7 +130,8 @@ function pageHarness(...files) {
 }
 
 test('切换语言复用导入控件和下载坞，保留草稿、选区、焦点、展开与滚动', () => {
-    const h = pageHarness('alt-modes.js', 'alt-mode-import.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-chrome.js', 'alt-init.js');
+    const h = pageHarness('alt-modes.js', 'alt-mode-import.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-packets.js',
+        'alt-chrome.js', 'alt-init.js');
     const c = h.context;
     c.altSourcesForMode = () => [];
     c.openFiltersDrawer = c.openSettingsDrawer = () => {};
@@ -222,22 +225,44 @@ test('重复刷新和语言切换保留已有筛选标签与焦点', () => {
     assert.equal(buttons[1].textContent, 'translated:filters.ai.hide');
 });
 
-test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列岛', () => {
-    const h = pageHarness('alt-queue-model.js', 'alt-queue.js');
+test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列岛', async () => {
+    const h = pageHarness('alt-queue-model.js', 'alt-queue.js', 'alt-packets.js');
     const body = h.document.getElementById('abDockBody');
     const calls = [];
-    for (const name of ['handleStart', 'handlePause', 'handleRetry', 'handleExport', 'handleExportFailed',
+    for (const name of ['handleStart', 'handlePause', 'handleExport', 'handleExportFailed',
         'triggerAdminPack', 'handleClear', 'renderArchiveCard', 'renderDockStatus', 'renderCurrent',
         'renderQueue', 'updateStats', 'updateButtonsState', 'ensureDockVue']) {
         h.context[name] = () => calls.push(name);
     }
+    h.context.abConfirm = async () => true;
+    h.context.PixivBatch.packets.command = action => calls.push(action);
+    h.context.runPacketAction = (button, action) => calls.push('packet:' + action);
+    Object.assign(h.context.PixivBatch.packets, {
+        renderPanel: () => calls.push('renderPanel'),
+        page: (scope, amount) => calls.push('page:' + scope + ':' + amount),
+        filter: category => calls.push('filter:' + category),
+        clear: () => calls.push('clear')
+    });
     h.context.renderDock();
-    assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderCurrent', 'renderQueue',
-        'updateStats', 'updateButtonsState', 'ensureDockVue']);
+    assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderQueue',
+        'updateStats', 'updateButtonsState', 'ensureDockVue', 'renderPanel']);
+    for (const id of ['abBtnStart', 'abBtnResume', 'abBtnPause', 'abDockStatus', 'abPackets', 'abPacketList', 'abPacketDetail',
+        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abPacketLine', 'abAttentionRetry', 'abQueueList']) {
+        assert.ok(h.document.getElementById(id), id);
+    }
+    // 状态行与作品列表位于所选下载包详情内，七项计数作为该下载包进度条的图例，同时是作品筛选。
+    const detail = h.document.getElementById('abPacketDetail');
+    assert.ok(h.document.getElementById('abQueueList').parentNode === detail);
+    assert.equal(body.querySelector('.ab-dock-stats').parentNode.className, 'ab-packet-progress');
     calls.length = 0;
     body.querySelectorAll('button').forEach(button => button.click());
-    assert.deepEqual(calls, ['handleStart', 'handlePause', 'handleRetry', 'handleExport',
-        'handleExportFailed', 'triggerAdminPack', 'handleClear']);
+    // 清空全部先异步确认，确认后才转交。
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['queue/submit', 'queue/start', 'queue/pause', 'queue/retry', 'page:packet:-1', 'page:packet:1',
+        'packet:pause', 'packet:resume', 'packet:retry', 'packet:credentials', 'packet:cancel',
+        'packet:credentials', 'handleExport', 'handleExportFailed', 'triggerAdminPack', 'packet:delete',
+        'filter:completed', 'filter:skipped', 'filter:failed', 'filter:cancelled', 'filter:paused', 'filter:active',
+        'filter:pending', 'page:item:-1', 'page:item:1', 'queue/clear-candidates', 'clear']);
     assert.equal(typeof h.context.PixivBatchAlt.queue.queueItemCard, 'function');
 });
 
@@ -250,7 +275,7 @@ test('导入页面保留来源、格式帮助和贡献槽位，清空后导入�
     h.context.runImportParse = clear => calls.push(clear);
     let confirmed = false;
     h.context.abConfirm = async key => {
-        assert.equal(key, 'dialog.confirm-reparse');
+        assert.equal(key, 'candidate.confirm-clear');
         return confirmed;
     };
     const panel = h.document.getElementById('abModePanel');
@@ -283,7 +308,7 @@ test('导入优先消费类型贡献，运行时缺席时保留区段、显式�
     h.context.altParseImportText = () => null;
     const parsed = h.context.parseImportText([
         '101 | First', '101 | Duplicate', 'NOVEL：', '101 | Novel',
-        'https://www.pixiv.net/artworks/202 | Artwork', 'unknown:', '303',
+        'https://www.pixiv.net/artworks/202 | Artwork', 'unknown-source:', '303',
         'https://www.pixiv.net/novel/show.php?id=404 | Linked novel',
         'https://www.pixiv.net/artworks/505 https://www.pixiv.net/novel/show.php?id=606',
         'https://example.invalid/work/707'
@@ -348,7 +373,7 @@ test('顶栏展示接口版本和身份，语言挂载刷新视图，引导复�
     assert.equal(languageOptions.mountPoint, h.document.getElementById('abLangAnchor'));
     assert.equal(themeOptions.mountPoint, h.document.getElementById('abThemeAnchor'));
     assert.equal(languageOptions.i18n, client);
-    const renderers = ['refreshAltText', 'renderDockStatus', 'renderQuotaBar', 'renderArchiveCard',
+    const renderers = ['refreshAltText', 'renderDockStatus', 'renderArchiveCard',
         'renderQueue', 'updateStats', 'syncAllResultsQueueState', 'renderAuthButton', 'refreshCookieUi',
         'renderBackendBanner', 'syncFilterButtonBadge', 'refreshGuideFab'];
     for (const name of renderers) h.context[name] = () => views.push(name);
@@ -371,7 +396,7 @@ test('Web 与 Compose 色板来自同一输入，文本及控件对比度通过'
     });
 });
 
-test('作品选择跨页保留，按查询和插件换代清理，批量入队保留作品元数据', () => {
+test('作品选择跨页保留，按查询和插件换代清理，批量入队保留作品元数据', async () => {
     const handlers = {};
     const batches = [];
     const context = vm.createContext({AbortController,
@@ -380,7 +405,7 @@ test('作品选择跨页保留，按查询和插件换代清理，批量入队�
         document: {getElementById: () => null},
         addEventListener: (name, handler) => { handlers[name] = handler; },
         buildQueueMeta: (item, kind, options) => ({...item, kind, seriesId: options.seriesId}),
-        addItemsToQueue: (ids, meta, ...options) => { batches.push({ids, meta, options}); return ids.length; },
+        PixivBatch: {packets: {enqueue: async items => { batches.push(items); return items.length; }}},
         syncAllResultsQueueState() {}, abToast() {}, bt: (_, fallback) => fallback,
     });
     context.window = context;
@@ -391,12 +416,12 @@ test('作品选择跨页保留，按查询和插件换代清理，批量入队�
     for (const id of ['n1', 'n2']) selection.set(id, {item: {id, title: id}, kind: 'novel', options});
     context.searchState.page = 2;
     assert.equal(context.currentWorkSelection(), selection);
-    context.enqueueSelectedWorks();
-    assert.equal(batches.length, 1, '一批选择只触发一次队列持久化和重绘');
-    assert.deepEqual(Array.from(batches[0].ids), ['n1', 'n2']);
-    assert.equal(batches[0].meta[1].seriesId, 42);
-    assert.equal(batches[0].meta[1].kind, 'novel');
-    assert.equal(batches[0].options[0], 'search');
+    await context.enqueueSelectedWorks();
+    assert.equal(batches.length, 1, '一次多选提交一个 Packet');
+    assert.deepEqual(Array.from(batches[0], row => row.id), ['n1', 'n2']);
+    assert.equal(batches[0][1].seriesId, 42);
+    assert.equal(batches[0][1].kind, 'novel');
+    assert.equal(batches[0][0].source, 'search');
     assert.equal(context.currentWorkSelection().size, 0);
     selection.set('n3', {});
     context.searchState.word = 'dog';

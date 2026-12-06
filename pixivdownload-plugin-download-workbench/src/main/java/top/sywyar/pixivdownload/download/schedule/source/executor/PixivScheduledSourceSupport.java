@@ -112,6 +112,16 @@ public final class PixivScheduledSourceSupport {
                 draft.sourceType(),
                 draft.definitionJson());
         parseDefinition(definition, draft.sourceType());
+        if (top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()) {
+            var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(definition.definitionJson());
+            if (root.path("download") instanceof tools.jackson.databind.node.ObjectNode download
+                    && (download.has("concurrent") || download.has("intervalMs"))) {
+                download.remove("concurrent");
+                download.remove("intervalMs");
+                return new ScheduledTaskDefinition(definition.taskId(), definition.sourceType(), definition.definitionSchema(),
+                        definition.definitionVersion(), root.toString(), definition.presentation());
+            }
+        }
         return definition;
     }
 
@@ -215,8 +225,9 @@ public final class PixivScheduledSourceSupport {
             String searchMode = source.path("sMode").asString(SOURCE_S_MODE);
             int maxPages = source.path("maxPages").asInt(SOURCE_MAX_PAGES);
             String workType = workType(definition);
+            int firstPage = source.path("startPage").asInt(1);
             SearchPageLoader pages = page -> fetchService.fetchSearchPage(definition.snapshot().novel(),
-                    word, order, mode, searchMode, page, cookie);
+                    word, order, mode, searchMode, Math.addExact(firstPage, page - 1), cookie);
             long defaultInterval = discoveryMode == SearchMode.FULL ? SEARCH_FIXED_PAGE_DELAY_MS : searchPageDelayMillis;
             Integer configuredInterval = definition.snapshot().download().pageDelayMs();
             long interval = configuredInterval == null ? defaultInterval : configuredInterval;
@@ -450,7 +461,8 @@ public final class PixivScheduledSourceSupport {
             if (page >= maxPages || seen.size() == previousSize
                     || result.total() > 0 && seen.size() >= result.total()) break;
             context.workSink().drain();
-            if (submittedOnPage.stream().anyMatch(context::isPending)) {
+            if (!top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+                    && submittedOnPage.stream().anyMatch(context::isPending)) {
                 log.info("Stopping search discovery for task {} after page {} with pending work",
                         context.task().taskId(), page);
                 break;
@@ -520,7 +532,8 @@ public final class PixivScheduledSourceSupport {
     }
 
     private boolean alreadyCompleted(ParsedDefinition definition, ScheduledWork work) {
-        return localWorkLookup.isAlreadyCompleted(work.key(), definition.snapshot().download());
+        return definition.snapshot().download().skipHistory()
+                && localWorkLookup.isAlreadyCompleted(work.key(), definition.snapshot().download());
     }
 
     private ScheduledWork createWork(String workType, String id) {

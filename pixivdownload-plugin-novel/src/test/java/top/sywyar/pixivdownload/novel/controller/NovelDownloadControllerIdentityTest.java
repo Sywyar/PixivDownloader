@@ -10,13 +10,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.i18n.LocaleContextHolder;
-import top.sywyar.pixivdownload.config.MultiModeSettings;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessDecision;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessOutcome;
-import top.sywyar.pixivdownload.core.pixiv.PixivProxyAccessPolicy;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaReservation;
-import top.sywyar.pixivdownload.core.quota.VisitorDownloadQuotaService;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.novel.db.NovelDatabase;
@@ -26,7 +20,6 @@ import top.sywyar.pixivdownload.novel.download.NovelDownloadStatus;
 import top.sywyar.pixivdownload.novel.export.NovelMergeService;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadCommand;
 import top.sywyar.pixivdownload.novel.request.NovelDownloadRequest;
-import top.sywyar.pixivdownload.novel.response.NovelQuotaExceededResponse;
 import top.sywyar.pixivdownload.novel.translation.NovelAutoTranslateService;
 import top.sywyar.pixivdownload.novel.translation.NovelTranslationService;
 import top.sywyar.pixivdownload.novel.testsupport.NovelTestMessages;
@@ -34,7 +27,6 @@ import top.sywyar.pixivdownload.novel.schedule.PixivNovelMetadata;
 import top.sywyar.pixivdownload.novelgallery.NovelGalleryService;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentity;
 import top.sywyar.pixivdownload.plugin.api.web.RequestOwnerIdentityResolver;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 
 import java.util.Locale;
 
@@ -61,16 +53,36 @@ class NovelDownloadControllerIdentityTest {
     @Mock private NovelGalleryService novelGalleryService;
     @Mock private NovelMergeService novelMergeService;
     @Mock private NovelTranslationService novelTranslationService;
-    @Mock private ApplicationModeProvider applicationModeProvider;
     @Mock private RequestOwnerIdentityResolver requestOwnerIdentityResolver;
-    @Mock private VisitorDownloadQuotaService visitorDownloadQuotaService;
-    @Mock private MultiModeSettings multiModeSettings;
     @Mock private PixivAjaxClient pixivAjaxClient;
-    @Mock private PixivProxyAccessPolicy pixivProxyAccessPolicy;
     @Mock private MessageResolver messages;
     @Mock private NovelBrowserFetchTicketStore browserFetchTicketStore;
     @Mock private HttpServletRequest httpRequest;
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void translationStatusUsesBothWorkAndJobAndRetainsTheReadPermission() {
+        var id = java.util.UUID.randomUUID();
+        var done = new NovelAutoTranslateService.StatusView("DONE", 3, 0, "en", true, false, null);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
+        when(novelAutoTranslateService.getStatus(7L, id)).thenReturn(done);
+        assertThat(controller().getTranslateStatus(7L, id, httpRequest).getBody()).isEqualTo(done);
+        assertThat(controller().getTranslateStatus(8L, id, httpRequest).getStatusCode().value()).isEqualTo(204);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.owner("reader"));
+        assertThat(controller().getTranslateStatus(7L, id, httpRequest).getStatusCode().value()).isEqualTo(403);
+        verify(novelAutoTranslateService).getStatus(7L, id);
+    }
+
+    @Test
+    void keyedStatusIsLimitedToTheSelectedAdministratorRun() {
+        var status = new NovelDownloadStatus(7L, "exact run", "txt", null);
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
+        when(httpRequest.getParameter("scheduleRunIdentity")).thenReturn("9223372036854775800");
+        when(novelDownloadService.getScheduleStatus(7L, "9223372036854775800")).thenReturn(status);
+        assertThat(controller().getStatus(7L, httpRequest).getBody().title()).isEqualTo("exact run");
+        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.owner("another"));
+        assertThat(controller().getStatus(7L, httpRequest).getBody().success()).isFalse();
+    }
 
     @Test
     @DisplayName("查询期间下载失败不混用前后终态与提示")
@@ -131,7 +143,6 @@ class NovelDownloadControllerIdentityTest {
     @Test
     @DisplayName("路径确认重试保留浏览器取得的正文并签发新一次性票据")
     void pathConfirmationRenewsBrowserTicketWithoutRefetch() throws Exception {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(true);
         when(httpRequest.getRemoteAddr()).thenReturn("127.0.0.1");
@@ -158,7 +169,6 @@ class NovelDownloadControllerIdentityTest {
     @Test
     @DisplayName("小说下载回执返回实际执行身份供原队列关联")
     void downloadReceiptUsesSubmittedAttempt() {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(true);
         var attempt = new top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt(
@@ -172,8 +182,6 @@ class NovelDownloadControllerIdentityTest {
 
     @BeforeEach
     void allowAuthoritativePixivFetch() {
-        lenient().when(pixivProxyAccessPolicy.evaluate(any(), anyBoolean()))
-                .thenReturn(new PixivProxyAccessDecision(PixivProxyAccessOutcome.ALLOWED, null, 0, 0));
         lenient().when(pixivAjaxClient.get(any(), nullable(String.class))).thenReturn("""
                 {"error":false,"body":{"title":"server title","content":"server content",
                  "userId":"42","userName":"server author"}}
@@ -185,7 +193,6 @@ class NovelDownloadControllerIdentityTest {
     @Test
     @DisplayName("上游返回非法 JSON 时返回网关错误且不提交下载")
     void malformedUpstreamResponseDoesNotSubmitDownload() {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(true);
         when(pixivAjaxClient.get(any(), nullable(String.class))).thenReturn("<html>unavailable</html>");
@@ -194,18 +201,14 @@ class NovelDownloadControllerIdentityTest {
         assertThat(response.getStatusCode().value()).isEqualTo(502);
         assertThat(((top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse) response.getBody()).code())
                 .isEqualTo("pixiv.proxy.novel.response.invalid");
-        verifyNoInteractions(novelDownloadService, visitorDownloadQuotaService);
+        verifyNoInteractions(novelDownloadService);
     }
 
     @Test
-    @DisplayName("multi 游客使用宿主 owner、执行配额并移除管理员专属选项")
-    void multiVisitorUsesOwnerQuotaAndRestrictedOptions() {
-        when(applicationModeProvider.getMode()).thenReturn("multi");
+    @DisplayName("非管理员请求移除管理员专属选项")
+    void nonAdminDropsPrivilegedOptions() {
         when(requestOwnerIdentityResolver.resolve(httpRequest))
                 .thenReturn(RequestOwnerIdentity.owner(" visitor-1 "));
-        when(multiModeSettings.isQuotaEnabled()).thenReturn(true);
-        when(visitorDownloadQuotaService.checkAndReserve("visitor-1", 1))
-                .thenReturn(new VisitorDownloadQuotaReservation(true, 1, 10, 60));
         NovelDownloadCommand request = requestWithAdminOptions();
 
         var response = controller().downloadNovel(request, httpRequest);
@@ -213,54 +216,14 @@ class NovelDownloadControllerIdentityTest {
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(request.getOther().getCollectionId()).isNull();
         assertThat(request.getOther().isAutoTranslate()).isFalse();
-        verify(visitorDownloadQuotaService).checkAndReserve("visitor-1", 1);
-        verifyDownload("visitor-1", null, false);
+        verifyDownload(null, null, false);
     }
 
-    @Test
-    @DisplayName("multi 游客配额拒绝时应创建归档并保留原有响应字段")
-    void multiVisitorQuotaRejectionCreatesArchive() {
-        when(applicationModeProvider.getMode()).thenReturn("multi");
-        when(requestOwnerIdentityResolver.resolve(httpRequest))
-                .thenReturn(RequestOwnerIdentity.owner("visitor-1"));
-        when(multiModeSettings.isQuotaEnabled()).thenReturn(true);
-        when(multiModeSettings.getArchiveExpireMinutes()).thenReturn(15);
-        when(visitorDownloadQuotaService.checkAndReserve("visitor-1", 1))
-                .thenReturn(new VisitorDownloadQuotaReservation(false, 3, 10, 60));
-        when(visitorDownloadQuotaService.createArchive("visitor-1")).thenReturn("archive-token");
-        when(messages.get("download.quota.exceeded")).thenReturn("quota exceeded");
 
-        var response = controller().downloadNovel(requestWithAdminOptions(), httpRequest);
-
-        assertThat(response.getStatusCode().value()).isEqualTo(429);
-        assertThat(response.getBody()).isEqualTo(new NovelQuotaExceededResponse(
-                true, "quota exceeded", "archive-token", 900, 3, 10, 60));
-        verify(visitorDownloadQuotaService).createArchive("visitor-1");
-        verify(novelDownloadService, never()).submit(isNull(), org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any());
-    }
 
     @Test
-    @DisplayName("multi 管理员保留管理员选项且不进入游客配额")
-    void multiAdminKeepsAdminOptionsWithoutQuota() {
-        when(applicationModeProvider.getMode()).thenReturn("multi");
-        when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
-        when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(true);
-        NovelDownloadCommand request = requestWithAdminOptions();
-
-        var response = controller().downloadNovel(request, httpRequest);
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(request.getOther().getCollectionId()).isEqualTo(7L);
-        assertThat(request.getOther().isAutoTranslate()).isTrue();
-        verifyNoInteractions(visitorDownloadQuotaService);
-        verifyDownload(null, 7L, true);
-    }
-
-    @Test
-    @DisplayName("solo 管理员不进入 multi 配额并保持原请求语义")
-    void soloAdminKeepsRequestWithoutMultiQuota() {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
+    @DisplayName("管理员保留收藏与自动翻译选项")
+    void adminKeepsRequestedOptions() {
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(true);
         NovelDownloadCommand request = requestWithAdminOptions();
@@ -269,34 +232,28 @@ class NovelDownloadControllerIdentityTest {
 
         assertThat(request.getOther().getCollectionId()).isEqualTo(7L);
         assertThat(request.getOther().isAutoTranslate()).isTrue();
-        verify(multiModeSettings, never()).isQuotaEnabled();
-        verifyNoInteractions(visitorDownloadQuotaService);
         verifyDownload(null, 7L, true);
     }
 
     @Test
-    @DisplayName("solo 未认证作用域仍保持旧请求语义且单独查询真实管理员认证")
+    @DisplayName("只有真实管理员会话可用管理员选项")
     void soloAdminScopeKeepsLegacyRequestWhileCheckingAuthentication() {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(requestOwnerIdentityResolver.isAdminAuthenticated(httpRequest)).thenReturn(false);
         NovelDownloadCommand request = requestWithAdminOptions();
 
         controller().downloadNovel(request, httpRequest);
 
-        assertThat(request.getOther().getCollectionId()).isEqualTo(7L);
-        assertThat(request.getOther().isAutoTranslate()).isTrue();
+        assertThat(request.getOther().getCollectionId()).isNull();
+        assertThat(request.getOther().isAutoTranslate()).isFalse();
         verify(requestOwnerIdentityResolver).isAdminAuthenticated(httpRequest);
-        verify(multiModeSettings, never()).isQuotaEnabled();
-        verifyNoInteractions(visitorDownloadQuotaService);
-        verifyDownload(null, 7L, true);
+        verifyDownload(null, null, false);
     }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"Selected user", "../escape"})
     @DisplayName("客户端伪造元数据被忽略，来源用户名快照与作品作者分开保留")
     void forgedNovelDataIsIgnored(String username) throws Exception {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         NovelDownloadCommand command = objectMapper.readValue("""
                 {"novelId":123,"title":"forged title","content":"forged content",
                  "other":{"authorName":"forged author","username":"%s","acquisitionMode":"user","format":"txt"}}
@@ -317,7 +274,6 @@ class NovelDownloadControllerIdentityTest {
     @Test
     @DisplayName("solo 模式以绑定作品的一次性票据消费浏览器取得的小说数据")
     void soloConsumesBrowserFetchTicketWithoutRefetchingPixiv() throws Exception {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(RequestOwnerIdentity.adminScope());
         when(httpRequest.getRemoteAddr()).thenReturn("127.0.0.1");
         when(httpRequest.getHeader("Host")).thenReturn("localhost:6999");
@@ -347,7 +303,6 @@ class NovelDownloadControllerIdentityTest {
     @Test
     @DisplayName("Web 下载复用绑定当前 owner 与凭据的预览票据")
     void webDownloadConsumesBoundPreviewTicketWithoutRefetchingNovel() throws Exception {
-        when(applicationModeProvider.getMode()).thenReturn("multi");
         RequestOwnerIdentity owner = RequestOwnerIdentity.owner("visitor-1");
         when(requestOwnerIdentityResolver.resolve(httpRequest)).thenReturn(owner);
         when(httpRequest.getHeader(AcquisitionCredentialResolver.HEADER_NAME))
@@ -371,27 +326,14 @@ class NovelDownloadControllerIdentityTest {
         verify(novelDownloadService).submit(isNull(), argThat(request ->
                 "preview title".equals(request.getTitle())
                         && "preview content".equals(request.getContent())
-                        && "preview-cookie".equals(request.getCookie())), eq("visitor-1"));
+                        && "preview-cookie".equals(request.getCookie())), isNull());
         verifyNoInteractions(pixivAjaxClient);
     }
 
-    @Test
-    @DisplayName("multi 模式拒绝使用本机浏览器导入票据")
-    void multiRejectsBrowserFetchTicket() {
-        when(applicationModeProvider.getMode()).thenReturn("multi");
-        NovelDownloadCommand command = requestWithAdminOptions();
-        command.setFetchToken("a".repeat(43));
-
-        var response = controller().downloadNovel(command, httpRequest);
-
-        assertThat(response.getStatusCode().value()).isEqualTo(400);
-        verifyNoInteractions(pixivAjaxClient, novelDownloadService);
-    }
 
     @Test
     @DisplayName("远程请求不能消费本机浏览器导入票据")
     void remoteRequestRejectsBrowserFetchTicket() {
-        when(applicationModeProvider.getMode()).thenReturn("solo");
         when(httpRequest.getRemoteAddr()).thenReturn("192.0.2.10");
         when(httpRequest.getHeader("Host")).thenReturn("downloads.example");
         NovelDownloadCommand command = requestWithAdminOptions();
@@ -411,13 +353,9 @@ class NovelDownloadControllerIdentityTest {
                 novelGalleryService,
                 novelMergeService,
                 novelTranslationService,
-                applicationModeProvider,
                 requestOwnerIdentityResolver,
-                visitorDownloadQuotaService,
-                multiModeSettings,
                 objectMapper,
                 pixivAjaxClient,
-                pixivProxyAccessPolicy,
                 messages,
                 browserFetchTicketStore);
     }

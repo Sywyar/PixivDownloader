@@ -41,13 +41,7 @@ public final class ScheduleTaskDefinitionValidator {
         }
 
         String definitionJson = definition.definitionJson();
-        validateUnicodeScalarText(definitionJson, "schedule definition JSON");
-        if (definitionJson.getBytes(StandardCharsets.UTF_8).length
-                > ScheduledTaskDefinition.MAX_DEFINITION_BYTES) {
-            throw new IllegalArgumentException("schedule definition JSON exceeds size limit");
-        }
-        JsonNode root = parseSingleJsonValue(definitionJson, true);
-        validateJsonNode(root, 0);
+        validateDefinitionJson(definitionJson);
         ScheduledTaskPresentation presentation = validatePresentation(definition.presentation());
         return new ScheduledTaskDefinition(
                 expectedTaskId,
@@ -56,6 +50,16 @@ public final class ScheduleTaskDefinitionValidator {
                 expectedDefinitionVersion,
                 definitionJson,
                 presentation);
+    }
+
+    public void validateDefinitionJson(String definitionJson) {
+        validateUnicodeScalarText(definitionJson, "schedule definition JSON");
+        if (definitionJson.getBytes(StandardCharsets.UTF_8).length
+                > ScheduledTaskDefinition.MAX_DEFINITION_BYTES) {
+            throw new IllegalArgumentException("schedule definition JSON exceeds size limit");
+        }
+        JsonNode root = parseSingleJsonValue(definitionJson, true);
+        validateJsonNode(root, 0);
     }
 
     public ScheduledTaskPresentation validatePresentation(ScheduledTaskPresentation value) {

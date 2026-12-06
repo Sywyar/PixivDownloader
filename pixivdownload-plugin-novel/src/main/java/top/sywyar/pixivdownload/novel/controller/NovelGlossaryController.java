@@ -22,9 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 名词映射表（glossary）管理端点。挂在 {@code /api/admin/} 前缀下：{@code AuthFilter} 按 monitor 语义保护，
- * 且不在任何访客邀请白名单（GUEST_ALLOWED_*）中 —— 因此 solo / multi 两种模式下都<b>仅管理员可用</b>，
- * 访客（含邀请访客）无法读取/修改映射表（与 {@code /api/gallery/} 的 GET 对访客开放不同）。
+ * 名词映射表管理端点。浏览器读取或修改映射表均需管理员会话。
  */
 @HttpApiGroup("novel-glossary")
 @RestController

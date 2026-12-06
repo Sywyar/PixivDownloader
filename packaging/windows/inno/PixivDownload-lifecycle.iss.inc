@@ -376,6 +376,43 @@ begin
   end;
 end;
 
+function ConfirmLegacySetupMode: String;
+var
+  MessageText: String;
+  ModeResult: Integer;
+begin
+  Result := '';
+  try
+    ExtractTemporaryFile('installer-setup-mode.ps1');
+    ExtractTemporaryFile('plugin-package-metadata.ps1');
+    if not Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
+      QuoteArg(ExpandConstant('{tmp}\installer-setup-mode.ps1')) + ' -InstallDir ' +
+      QuoteArg(AddBackslash(ExpandConstant('{app}')) + '.'),
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ModeResult) then
+      ModeResult := -1;
+  except
+    ModeResult := -1;
+  end;
+  if ModeResult = 0 then exit;
+  if ModeResult = 10 then
+  begin
+    Log('Detected legacy multi-user mode.');
+    MessageText := CustomMessage('LegacyMultiWarning');
+  end
+  else
+  begin
+    Log('Cannot determine the existing setup mode.');
+    MessageText := CustomMessage('SetupModeUnknown');
+  end;
+  if WizardSilent then
+  begin
+    if ExpandConstant('{param:ACCEPTSOLO|0}') = '1' then exit;
+  end
+  else if MsgBox(MessageText, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then exit;
+  Result := CustomMessage('SetupModeNotAccepted');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := ConfirmInstallationDirectory(False);
@@ -385,6 +422,8 @@ begin
     exit;
   if ShouldInstallApplicationFiles then
   begin
+    Result := ConfirmLegacySetupMode;
+    if Result <> '' then exit;
     Result := ValidatePluginPreview;
     if Result = '' then Result := PrepareInstallationRelocation;
     if Result = '' then Result := RemoveLegacyMsiSilently(NeedsRestart);

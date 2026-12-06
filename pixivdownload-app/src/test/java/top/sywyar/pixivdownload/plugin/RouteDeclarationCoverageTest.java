@@ -139,11 +139,11 @@ class RouteDeclarationCoverageTest {
         assertThat(paths.path("/api/onboarding/profile").path("post").path("security").toString())
                 .contains("adminSessionCookie").doesNotContain("{}", "guestInviteCookie");
         assertThat(paths.path("/api/setup/status").path("get").path("security").toString()).doesNotContain("{}");
-        org.mockito.Mockito.when(setup.getMode()).thenReturn("multi");
-        var multi = new JsonMapper().readTree(mvc.perform(get("/api/openapi.json").param("lang", "en-US"))
+        org.mockito.Mockito.when(setup.isSetupComplete()).thenReturn(false);
+        var initial = new JsonMapper().readTree(mvc.perform(get("/api/openapi.json").param("lang", "en-US"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("paths");
-        assertThat(multi.path("/api/setup/status").path("get").path("security").toString()).contains("{}");
-        assertThat(multi.path("/api/onboarding/profile").path("get").path("security").toString()).doesNotContain("{}");
+        assertThat(initial.path("/api/setup/status").path("get").path("security").toString()).contains("{}");
+        assertThat(initial.path("/api/onboarding/profile").path("get").path("security").toString()).contains("{}");
     }
 
     @Test
@@ -610,7 +610,7 @@ class RouteDeclarationCoverageTest {
         var batchErrors = paths.path("/api/download/batches/{id}").path("get").path("responses");
         var credentialErrors = paths.path("/api/download/batches/{id}/credentials").path("put").path("responses");
         var typedErrors = List.of(taskErrors.path("400"), taskErrors.path("409"), taskErrors.path("503"),
-                batchErrors.path("404"), credentialErrors.path("413"));
+                batchErrors.path("404"), batchErrors.path("503"), credentialErrors.path("413"));
         for (var documented : typedErrors) {
             var schema = documented.path("content").path("application/json").path("schema");
             assertThat(hasErrorField(spec, schema, "code")).as("code in %s", schema).isTrue();
@@ -623,8 +623,10 @@ class RouteDeclarationCoverageTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("error.request.validation"))
                 .andExpect(jsonPath("$.error").isNotEmpty());
         var id = java.util.UUID.randomUUID();
+        boolean databaseOnline = context.getBean(top.sywyar.pixivdownload.core.database.DatabaseAvailability.class).available();
         mvc.perform(get("/api/download/batches/{id}", id))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("batch.not-found"))
+                .andExpect(status().is(databaseOnline ? 404 : 503))
+                .andExpect(jsonPath("$.code").value(databaseOnline ? "batch.not-found" : "DATABASE_UNAVAILABLE"))
                 .andExpect(jsonPath("$.error").isNotEmpty());
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
                         "/api/download/batches/{id}/credentials", id).contentType("application/json")

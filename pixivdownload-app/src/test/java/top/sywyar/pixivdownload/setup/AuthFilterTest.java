@@ -78,7 +78,6 @@ class AuthFilterTest {
                 localeResolver, appMessages, maintenanceProvider, guestInviteService, guiTokenProvider);
         request = new MockHttpServletRequest();
         response = new MockHttpServletResponse();
-        lenient().when(staticResourceRateLimitService.isAllowed(any())).thenReturn(true);
         lenient().when(maintenanceProvider.getIfAvailable()).thenReturn(null);
         lenient().when(guestInviteService.resolveSession(any())).thenReturn(Optional.empty());
     }
@@ -94,29 +93,34 @@ class AuthFilterTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"solo,/api/local-import/previews", "multi,/api/local-import/previews",
-            "solo,/api/admin/control-center", "multi,/api/admin/control-center",
-            "solo,/api/download/batches", "multi,/api/download/batches",
-            "solo,/api/settings/environment/exports", "multi,/api/settings/environment/exports",
-            "solo,/api/settings/repositories", "multi,/api/settings/repositories",
-            "solo,/api/settings/presets", "multi,/api/settings/presets",
-            "solo,/api/admin/update/install", "multi,/api/admin/update/install",
-            "solo,/api/tools/backfill/tasks", "multi,/api/tools/backfill/tasks",
-            "solo,/api/tools/media/tasks", "multi,/api/tools/media/tasks",
-            "solo,/api/tools/ffmpeg/tasks/123/cancel", "multi,/api/tools/ffmpeg/tasks/123/cancel",
-            "solo,/api/tools/ffmpeg", "multi,/api/tools/ffmpeg", "solo,/api/tools/ffmpeg/tasks", "multi,/api/tools/ffmpeg/tasks",
-            "solo,/api/tools/file-import/tasks", "multi,/api/tools/file-import/tasks",
-            "solo,/api/settings/database/check", "multi,/api/settings/database/check",
-            "solo,/api/admin/system/password", "multi,/api/admin/system/password",
-            "solo,/api/admin/system/restart", "multi,/api/admin/system/restart",
-            "solo,/api/tools/path-prefixes/pin", "multi,/api/tools/path-prefixes/pin",
-            "solo,/api/settings", "multi,/api/settings", "solo,/api/settings/validate", "multi,/api/settings/validate",
-            "solo,/api/tools/logs/example.html", "multi,/api/tools/logs/example.html",
-            "solo,/api/tools/history", "multi,/api/tools/history", "solo,/api/tools/directories", "multi,/api/tools/directories"})
+    @ValueSource(strings = {
+            "/api/local-import/previews",
+            "/api/admin/control-center",
+            "/api/download/batches",
+            "/api/settings/environment/exports",
+            "/api/settings/repositories",
+            "/api/settings/presets",
+            "/api/admin/update/install",
+            "/api/tools/backfill/tasks",
+            "/api/tools/media/tasks",
+            "/api/tools/ffmpeg/tasks/123/cancel",
+            "/api/tools/ffmpeg",
+            "/api/tools/ffmpeg/tasks",
+            "/api/tools/file-import/tasks",
+            "/api/settings/database/check",
+            "/api/admin/system/password",
+            "/api/admin/system/restart",
+            "/api/tools/path-prefixes/pin",
+            "/api/settings",
+            "/api/settings/validate",
+            "/api/tools/logs/example.html",
+            "/api/tools/history",
+            "/api/tools/directories"
+    })
     @DisplayName("导入和回填 API 不向匿名请求开放，包括本机请求")
-    void localImportRequiresAdmin(String mode, String path) throws Exception {
+    void localImportRequiresAdmin(String path) throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn(mode);
+
         request.setMethod("POST"); request.setRequestURI(path); request.setRemoteAddr("127.0.0.1");
         authFilter.doFilterInternal(request, response, filterChain);
         assertThat(response.getStatus()).isIn(401, 403);
@@ -132,7 +136,7 @@ class AuthFilterTest {
     @DisplayName("管理员令牌可进入导入和回填 API")
     void localImportAcceptsAdminToken(String path) throws Exception {
         when(setupService.isSetupComplete()).thenReturn(true);
-        when(setupService.getMode()).thenReturn("solo");
+
         when(setupService.isValidSession("import-admin")).thenReturn(true);
         request.addHeader("X-Session-Token", "import-admin");
         request.setMethod("POST"); request.setRequestURI(path); request.setRemoteAddr("127.0.0.1");
@@ -200,8 +204,11 @@ class AuthFilterTest {
         @DisplayName("浏览器页面导航被限流时应交给容器渲染 429 状态页")
         void shouldDispatchRateLimitedPageNavigationToErrorPage() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(staticResourceRateLimitService.isAllowed("203.0.113.10")).thenReturn(false);
+
+            when(guestInviteService.resolveSession("demo")).thenReturn(Optional.of(new GuestInviteSession(
+                    1L, "demo", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));
+            request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "demo"));
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:demo")).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -221,7 +228,7 @@ class AuthFilterTest {
         @DisplayName("API 即使接受 HTML 也应保持 JSON 错误契约")
         void shouldKeepJsonErrorContractForApiRequests() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -245,7 +252,6 @@ class AuthFilterTest {
         @DisplayName("未声明 API 返回稳定 JSON 404 契约")
         void undeclaredApiUsesJsonErrorContract() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/api/not-declared");
@@ -266,7 +272,6 @@ class AuthFilterTest {
         @DisplayName("未声明页面导航交给容器渲染 HTML 404")
         void undeclaredPageUsesContainerErrorDispatch() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/not-declared.html");
@@ -283,10 +288,10 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 静态资源 IP 限流 ==========
+    // ========== 静态资源邀请限流 ==========
 
     @Nested
-    @DisplayName("静态资源 IP 限流")
+    @DisplayName("静态资源邀请限流")
     class StaticResourceRateLimitTests {
 
         @ParameterizedTest
@@ -299,10 +304,11 @@ class AuthFilterTest {
                 "/vendor/fonts/fonts.css",
                 "/vendor/fontawesome/webfonts/fa-solid-900.woff2"
         })
-        @DisplayName("静态资源请求应先经过独立的 IP 限流")
-        void shouldCheckStaticResourceRateLimit(String path) throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+        @DisplayName("匿名资源请求不建立限流计数")
+        void anonymousResourcesDoNotAllocateStaticRateCounters(String path) throws Exception {
+            if (path.equals("/pixiv-gallery.html") || path.startsWith("/js/") || path.startsWith("/vendor/fontawesome")) {
+                when(setupService.isSetupComplete()).thenReturn(true);
+            }
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -310,15 +316,18 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService).isAllowed("192.168.1.100");
+            verifyNoInteractions(staticResourceRateLimitService);
         }
 
         @Test
-        @DisplayName("静态资源超出 IP 限流时应返回 429 且不消耗多人模式 API 限额")
+        @DisplayName("受邀访客静态资源超限返回 429 且不消耗 API 额度")
         void shouldReturn429WhenStaticResourceRateLimitExceeded() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(staticResourceRateLimitService.isAllowed("203.0.113.10")).thenReturn(false);
+
+            when(guestInviteService.resolveSession("demo")).thenReturn(Optional.of(new GuestInviteSession(
+                    1L, "demo", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of())));
+            request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "demo"));
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:demo")).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -330,7 +339,7 @@ class AuthFilterTest {
             assertThat(response.getHeader("Retry-After")).isEqualTo("60");
             assertThat(response.getContentAsString()).isEqualTo("Too Many Requests");
             verify(filterChain, never()).doFilter(request, response);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
         }
 
         @ParameterizedTest
@@ -342,10 +351,8 @@ class AuthFilterTest {
                 "/vendor/fonts/fonts.css",
                 "/invite"
         })
-        @DisplayName("solo 模式未登录公开资源也应启用静态资源 IP 限流")
-        void shouldCheckStaticResourceRateLimitForSoloPublicResources(String path) throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+        @DisplayName("匿名访问公开资源不建立 IP 计数")
+        void anonymousPublicResourcesDoNotAllocateStaticRateCounters(String path) throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -353,7 +360,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService).isAllowed("192.168.1.100");
+            verifyNoInteractions(staticResourceRateLimitService);
         }
 
         @ParameterizedTest
@@ -362,7 +369,7 @@ class AuthFilterTest {
         void shouldCheckStaticResourceRateLimitForInviteGuestStaticResource(String path) throws Exception {
             authFilter = authFilterWithGallery();
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
                     true, Set.of(), true, Set.of(),
@@ -378,7 +385,6 @@ class AuthFilterTest {
             authFilter.doFilterInternal(request, response, filterChain);
 
             verify(staticResourceRateLimitService).isAllowedForInvite("invite:invite-code");
-            verify(staticResourceRateLimitService, never()).isAllowed("192.168.1.100");
             verify(filterChain).doFilter(request, response);
             verify(guestInviteService).recordHit(1L);
             verify(guestInviteService).resolveSession("invite-code");
@@ -403,7 +409,7 @@ class AuthFilterTest {
         @DisplayName("solo 模式非公开静态资源不应消耗公开资源 IP 限流")
         void shouldSkipStaticResourceRateLimitForSoloProtectedStaticResource() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -412,16 +418,13 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             assertThat(response.getRedirectedUrl()).startsWith("/login.html?redirect=");
         }
 
         @Test
-        @DisplayName("multi 模式已登录管理员不应启用静态资源 IP 限流")
-        void shouldSkipStaticResourceRateLimitForAdminInMultiMode() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
+        @DisplayName("公开样式表不消耗邀请码限额")
+        void publicStylesheetDoesNotConsumeInviteQuota() throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -430,16 +433,14 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("solo 模式已登录管理员不应启用静态资源 IP 限流")
-        void shouldSkipStaticResourceRateLimitForAdminInSoloMode() throws Exception {
+        @DisplayName("已登录管理员不消耗邀请码限额")
+        void authenticatedAdminDoesNotConsumeInviteQuota() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
             when(setupService.isValidSession("valid-token")).thenReturn(true);
 
             request.setMethod("GET");
@@ -449,14 +450,13 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("setup 未完成时不应启用静态资源 IP 限流")
+        @DisplayName("setup 未完成时不应启用静态资源邀请限流")
         void shouldSkipStaticResourceRateLimitBeforeSetupComplete() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(false);
 
             request.setMethod("GET");
             request.setRequestURI("/vendor/fonts/fonts.css");
@@ -464,16 +464,14 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(staticResourceRateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("API 请求不应经过静态资源 IP 限流")
+        @DisplayName("API 请求不应经过静态资源邀请限流")
         void shouldNotCheckStaticResourceRateLimitForApiRequest() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI("/api/app/info");
@@ -481,9 +479,10 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(staticResourceRateLimitService, never()).isAllowed(any());
-            verify(rateLimitService).isAllowed(any());
-            verify(filterChain).doFilter(request, response);
+            verifyNoInteractions(staticResourceRateLimitService);
+            verifyNoInteractions(rateLimitService);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
     }
 
@@ -550,7 +549,7 @@ class AuthFilterTest {
         @DisplayName("solo 模式下非 intro/login/访客相关静态资源不应无条件公开")
         void shouldNotExposeSoloSharedStaticResourcesWithoutLogin(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -607,15 +606,12 @@ class AuthFilterTest {
 
         @ParameterizedTest
         @ValueSource(strings = {
-                "/api/quota/init",
                 "/api/archive/status/some-token",
                 "/api/archive/download/some-token"
         })
-        @DisplayName("多人模式下配额/归档路径经多人模式分支放行（非公开路径快速通道）")
-        void shouldPassThroughMultiModeQuotaPathsViaMultiBranch(String path) throws Exception {
+        @DisplayName("管理员归档 API 拒绝匿名请求")
+        void requiresAdminForArchives(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -623,20 +619,20 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @ParameterizedTest
         @ValueSource(strings = {
-                "/api/quota/init",
                 "/api/archive/status/some-token",
                 "/api/archive/download/some-token",
                 "/api/app/info"
         })
-        @DisplayName("Solo 模式下配额/归档路径不公开，无效 Session 应返回 401")
+        @DisplayName("归档和应用信息路径不公开，无效 Session 应返回 401")
         void shouldNotBePublicInSoloMode(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -658,7 +654,7 @@ class AuthFilterTest {
 
         @BeforeEach
         void setupMocks() {
-            when(setupService.isSetupComplete()).thenReturn(true);
+            lenient().when(setupService.isSetupComplete()).thenReturn(true);
         }
 
         @Test
@@ -798,6 +794,7 @@ class AuthFilterTest {
         @Test
         @DisplayName("璁垮閭€璇蜂細璇濆簲鑳藉姞杞界敾寤婇〉鎷嗗垎璧勬簮")
         void shouldAllowGuestInviteToLoadGallerySplitResource() throws Exception {
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:invite-code")).thenReturn(true);
             authFilter = authFilterWithGallery();
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
@@ -832,6 +829,7 @@ class AuthFilterTest {
         })
         @DisplayName("访客邀请会话应能加载画廊/小说页共享静态依赖（含导航、页面区块与下钻渲染器）")
         void shouldAllowGuestInviteToLoadSharedStaticResource(String path) throws Exception {
+            when(staticResourceRateLimitService.isAllowedForInvite("invite:invite-code")).thenReturn(true);
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
                     true, Set.of(), true, Set.of(),
@@ -965,7 +963,6 @@ class AuthFilterTest {
         @DisplayName("duplicate 外置插件缺席时疑似重复页面与 API 未声明即 404")
         void duplicateResourcesReturn404WhenPluginMissing(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI(path);
@@ -1065,103 +1062,44 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 多人模式 ==========
+    // ========== 旧游客凭据与受限路由 ==========
 
     @Nested
-    @DisplayName("多人模式")
-    class MultiModeTests {
+    @DisplayName("旧游客身份与受限资源")
+    class LegacyVisitorTests {
 
         @BeforeEach
         void setupMocks() {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            lenient().when(setupService.getMode()).thenReturn("multi");
-            lenient().when(rateLimitService.isAllowed(any())).thenReturn(true);
+            lenient().when(setupService.isSetupComplete()).thenReturn(true);
+
         }
 
-        @Test
-        @DisplayName("无 Cookie 时应分配 UUID Cookie")
-        void shouldAssignUuidCookie() throws Exception {
+        @ParameterizedTest
+        @ValueSource(strings = {"11111111-2222-4333-8444-555555555555", "invalid-uuid"})
+        @DisplayName("旧游客 cookie 与 UUID 请求头均不能取得 API 权限")
+        void rejectsLegacyVisitor(String uuid) throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/api/app/info");
-            request.setRemoteAddr("192.168.1.100");
-
+            request.setCookies(new Cookie("pixiv_user_id", uuid));
+            request.addHeader("X-User-UUID", uuid);
             authFilter.doFilterInternal(request, response, filterChain);
-
-            verify(filterChain).doFilter(request, response);
-            // 应设置了 Set-Cookie 头
-            assertThat(response.getHeader("Set-Cookie"))
-                    .contains("pixiv_user_id=");
-        }
-
-        @Test
-        @DisplayName("已有 UUID Cookie 时不应重新分配")
-        void shouldNotReassignExistingUuidCookie() throws Exception {
-            request.setMethod("GET");
-            request.setRequestURI("/api/app/info");
-            request.setRemoteAddr("192.168.1.100");
-            request.setCookies(new Cookie("pixiv_user_id", "11111111-2222-4333-8444-555555555555"));
-
-            authFilter.doFilterInternal(request, response, filterChain);
-
-            verify(filterChain).doFilter(request, response);
-            // 不应设置新的 Cookie
+            assertThat(response.getStatus()).isEqualTo(401);
             assertThat(response.getHeader("Set-Cookie")).isNull();
+            verifyNoInteractions(filterChain, rateLimitService);
         }
 
         @Test
-        @DisplayName("有效的 X-User-UUID 请求头应被使用")
-        void shouldUseValidXUserUuidHeader() throws Exception {
-            request.setMethod("GET");
-            request.setRequestURI("/api/app/info");
-            request.setRemoteAddr("192.168.1.100");
-            request.addHeader("X-User-UUID", "12345678-1234-4234-9234-123456789abc");
-
-            authFilter.doFilterInternal(request, response, filterChain);
-
-            verify(filterChain).doFilter(request, response);
-            assertThat(response.getHeader("Set-Cookie"))
-                    .contains("12345678-1234-4234-9234-123456789abc");
-        }
-
-        @Test
-        @DisplayName("格式无效的 X-User-UUID 应被忽略，生成新 UUID")
-        void shouldIgnoreInvalidXUserUuidHeader() throws Exception {
-            request.setMethod("GET");
-            request.setRequestURI("/api/app/info");
-            request.setRemoteAddr("192.168.1.100");
-            request.addHeader("X-User-UUID", "invalid-uuid");
-
-            authFilter.doFilterInternal(request, response, filterChain);
-
-            verify(filterChain).doFilter(request, response);
-            String cookie = response.getHeader("Set-Cookie");
-            assertThat(cookie).contains("pixiv_user_id=");
-            assertThat(cookie).doesNotContain("invalid-uuid");
-        }
-
-        @Test
-        @DisplayName("无效 UUID Cookie 应被替换为随机 v4")
-        void shouldReplaceInvalidUuidCookie() throws Exception {
-            request.setMethod("GET");
-            request.setRequestURI("/api/app/info");
-            request.setCookies(new Cookie("pixiv_user_id", "existing-invalid-value"));
-
-            authFilter.doFilterInternal(request, response, filterChain);
-
-            String cookie = response.getHeader("Set-Cookie");
-            assertThat(cookie).contains("pixiv_user_id=").doesNotContain("existing-invalid-value");
-        }
-
-        @Test
-        @DisplayName("monitor 页面在多人模式下也应要求登录")
+        @DisplayName("未登录访问监控页会跳转到登录页")
         void shouldRedirectMonitorPageToLoginWhenNotLoggedIn() throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/monitor.html");
+            request.setQueryString("view=history&q=%E7%94%BB%26");
             request.setRemoteAddr("192.168.1.100");
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            assertThat(response.getRedirectedUrl()).isEqualTo("/login.html?redirect=%2Fmonitor.html");
+            assertThat(response.getRedirectedUrl()).isEqualTo(
+                    "/login.html?redirect=%2Fmonitor.html%3Fview%3Dhistory%26q%3D%25E7%2594%25BB%2526");
             verify(filterChain, never()).doFilter(request, response);
         }
 
@@ -1175,7 +1113,7 @@ class AuthFilterTest {
             authFilter.doFilterInternal(request, response, filterChain);
 
             assertThat(response.getStatus()).isEqualTo(404);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain, never()).doFilter(request, response);
         }
 
@@ -1228,8 +1166,8 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("novel 插件已安装时多人模式非管理员可调用小说下载判重端点")
-        void shouldAllowNovelDownloadedCheckForAnonymousMultiUser() throws Exception {
+        @DisplayName("小说插件拒绝匿名远程下载判重请求")
+        void deniesRemoteAnonymousNovelCheck() throws Exception {
             authFilter = authFilterWithNovel();
             request.setMethod("GET");
             request.setRequestURI("/api/novel/12345/downloaded");
@@ -1237,11 +1175,12 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("已登录管理员访问 monitor 页面应放行并补发 UUID Cookie")
+        @DisplayName("管理员可访问监控页面且不签发游客 Cookie")
         void shouldAllowMonitorPageForLoggedInAdmin() throws Exception {
             when(setupService.isValidSession("valid-token")).thenReturn(true);
 
@@ -1253,26 +1192,25 @@ class AuthFilterTest {
             authFilter.doFilterInternal(request, response, filterChain);
 
             verify(filterChain).doFilter(request, response);
-            assertThat(response.getHeader("Set-Cookie")).contains("pixiv_user_id=");
+            assertThat(response.getHeader("Set-Cookie")).isNull();
         }
     }
 
     // ========== 速率限制 ==========
 
     @Nested
-    @DisplayName("多人模式速率限制")
+    @DisplayName("API 身份校验与邀请限流")
     class RateLimitTests {
 
         @BeforeEach
         void setupMocks() {
             lenient().when(setupService.isSetupComplete()).thenReturn(true);
-            lenient().when(setupService.getMode()).thenReturn("multi");
+
         }
 
         @Test
-        @DisplayName("超出速率限制时 API 请求应返回 429")
-        void shouldReturn429WhenRateLimitExceeded() throws Exception {
-            when(rateLimitService.isAllowed(any())).thenReturn(false);
+        @DisplayName("匿名业务请求先要求登录")
+        void anonymousApiRequiresLogin() throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI("/api/app/info");
@@ -1280,14 +1218,13 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            assertThat(response.getStatus()).isEqualTo(429);
+            assertThat(response.getStatus()).isEqualTo(401);
             verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("未超出速率限制时 API 请求应正常放行")
-        void shouldPassWhenRateLimitNotExceeded() throws Exception {
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
+        @DisplayName("匿名请求不能通过配额状态取得权限")
+        void quotaCannotAuthorizeAnonymousRequest() throws Exception {
 
             request.setMethod("GET");
             request.setRequestURI("/api/app/info");
@@ -1295,12 +1232,12 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            assertThat(response.getStatus()).isEqualTo(200);
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("公开 API 路径不进行多人模式 API 速率限制检查")
+        @DisplayName("公开的登录状态查询不计入邀请限流")
         void shouldNotCheckRateLimitForPublicApi() throws Exception {
             request.setMethod("GET");
             request.setRequestURI("/api/auth/check");
@@ -1308,14 +1245,14 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain).doFilter(request, response);
         }
 
         @Test
-        @DisplayName("已登录管理员在多人模式下应跳过速率限制")
-        void shouldSkipRateLimitForAdminInMultiMode() throws Exception {
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
+        @DisplayName("已登录管理员请求不计入邀请限流")
+        void shouldSkipInviteRateLimitForAdmin() throws Exception {
+            when(setupService.isValidSession("valid-token")).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI("/api/app/info");
@@ -1324,7 +1261,7 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
             verify(filterChain).doFilter(request, response);
         }
     }
@@ -1338,46 +1275,26 @@ class AuthFilterTest {
 
         @BeforeEach
         void setupUserscriptRoute() {
-            when(setupService.isSetupComplete()).thenReturn(true);
+            lenient().when(setupService.isSetupComplete()).thenReturn(true);
             request.setMethod("GET");
             request.setRequestURI("/api/scripts/test.user.js");
             request.setRemoteAddr("192.168.1.100");
         }
 
         @Test
-        @DisplayName("multi 游客按 UUID 恰好计数一次后放行")
-        void multiVisitorUsesOneUuidRateLimitBucket() throws Exception {
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(VISITOR_UUID)).thenReturn(true);
+        @DisplayName("持旧游客 Cookie 的脚本请求需要管理员会话")
+        void legacyVisitorCannotReadScript() throws Exception {
             request.setCookies(new Cookie("pixiv_user_id", VISITOR_UUID));
-
             authFilter.doFilterInternal(request, response, filterChain);
-
-            verify(filterChain).doFilter(request, response);
-            verify(rateLimitService).isAllowed(VISITOR_UUID);
-            verifyNoMoreInteractions(rateLimitService);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verifyNoInteractions(filterChain, rateLimitService);
         }
 
         @Test
-        @DisplayName("multi 游客 UUID 超限时返回 429")
-        void multiVisitorRateLimitExceededReturns429() throws Exception {
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(VISITOR_UUID)).thenReturn(false);
-            request.setCookies(new Cookie("pixiv_user_id", VISITOR_UUID));
+        @DisplayName("管理员访问脚本入口不计入邀请限流")
+        void adminScriptRequestSkipsInviteRateLimit() throws Exception {
 
-            authFilter.doFilterInternal(request, response, filterChain);
-
-            assertThat(response.getStatus()).isEqualTo(429);
-            verify(filterChain, never()).doFilter(request, response);
-            verify(rateLimitService).isAllowed(VISITOR_UUID);
-            verifyNoMoreInteractions(rateLimitService);
-        }
-
-        @Test
-        @DisplayName("multi 管理员访问脚本入口不消耗游客限额")
-        void multiAdminSkipsVisitorRateLimit() throws Exception {
-            when(setupService.getMode()).thenReturn("multi");
-            when(setupService.isAdminLoggedIn(any())).thenReturn(true);
+            when(setupService.isValidSession("valid-token")).thenReturn(true);
             request.setCookies(
                     new Cookie("pixiv_session", "valid-token"),
                     new Cookie("pixiv_user_id", VISITOR_UUID));
@@ -1391,7 +1308,7 @@ class AuthFilterTest {
         @Test
         @DisplayName("solo 已登录管理员访问脚本入口不消耗游客限额")
         void soloAdminSkipsVisitorRateLimit() throws Exception {
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession("valid-token")).thenReturn(true);
             request.setCookies(new Cookie("pixiv_session", "valid-token"));
 
@@ -1404,7 +1321,6 @@ class AuthFilterTest {
         @Test
         @DisplayName("solo 未登录访问脚本入口返回 401 且不消耗游客限额")
         void soloAnonymousReturns401WithoutRateLimit() throws Exception {
-            when(setupService.getMode()).thenReturn("solo");
 
             authFilter.doFilterInternal(request, response, filterChain);
 
@@ -1413,11 +1329,10 @@ class AuthFilterTest {
             verifyNoInteractions(rateLimitService);
         }
 
-        @ParameterizedTest
-        @ValueSource(strings = {"solo", "multi"})
+        @Test
         @DisplayName("邀请访客访问 VISITOR 脚本入口返回 403 且不触发任何限流桶")
-        void invitedGuestIsForbiddenWithoutRateLimit(String mode) throws Exception {
-            when(setupService.getMode()).thenReturn(mode);
+        void invitedGuestIsForbiddenWithoutRateLimit() throws Exception {
+
             when(guestInviteService.resolveSession("invite-code"))
                     .thenReturn(Optional.of(userscriptGuest()));
             request.setCookies(new Cookie(AuthFilter.INVITE_COOKIE, "invite-code"));
@@ -1440,7 +1355,7 @@ class AuthFilterTest {
         @BeforeEach
         void setupMocks() {
             when(setupService.isSetupComplete()).thenReturn(true);
-            lenient().when(setupService.getMode()).thenReturn("solo");
+
         }
 
         @Test
@@ -1796,10 +1711,9 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("core-only multi 模式下无启动落点时回退到 login.html")
-        void shouldRedirectToGalleryWhenNotInIntroModeAndDownloadWorkbenchAbsent() throws Exception {
+        @DisplayName("仅启用核心插件且无启动落点时跳转到登录页")
+        void shouldRedirectToLoginWhenNoLandingPageIsAvailable() throws Exception {
             when(setupService.isIntroMode()).thenReturn(false);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/redirect");
@@ -1811,10 +1725,9 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("core-only multi 模式无 canvas 参数也回退到 login.html")
-        void shouldRedirectToGalleryWithoutCanvasParamAndDownloadWorkbenchAbsent() throws Exception {
+        @DisplayName("仅启用核心插件且无 canvas 参数时跳转到登录页")
+        void shouldRedirectToLoginWithoutCanvasOrLandingPage() throws Exception {
             when(setupService.isIntroMode()).thenReturn(false);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/redirect");
@@ -1829,7 +1742,6 @@ class AuthFilterTest {
         void shouldRedirectToGalleryInSoloMode() throws Exception {
             authFilter = authFilterWithGallery();
             when(setupService.isIntroMode()).thenReturn(false);
-            when(setupService.getMode()).thenReturn("solo");
 
             request.setMethod("GET");
             request.setRequestURI("/redirect");
@@ -1922,7 +1834,7 @@ class AuthFilterTest {
         @DisplayName("邀请访客可读取经过单作品可见性校验的小说代理")
         void invitedGuestCanReadGuardedWorkProxy(String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(rateLimitService.isAllowedForInvite(any())).thenReturn(true);
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
@@ -1943,8 +1855,7 @@ class AuthFilterTest {
         @Test
         @DisplayName("邀请访客不得枚举未经过本地作品可见性过滤的 Pixiv 系列")
         void invitedGuestCannotReadSeriesProxy() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
                     true, Set.of(), true, Set.of(),
@@ -1963,11 +1874,9 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("多人模式普通访客仍可读取小说 Pixiv 系列代理")
-        void multiVisitorCanReadSeriesProxy() throws Exception {
+        @DisplayName("小说系列代理需要管理员会话")
+        void anonymousSeriesProxyRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI("/api/pixiv/novel/series/67890");
@@ -1975,7 +1884,8 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
     }
 
@@ -2004,11 +1914,9 @@ class AuthFilterTest {
                 "GET,/api/download/novel/status/12345",
                 "GET,/api/download/novel/translate-status/12345"
         })
-        @DisplayName("多人模式普通访客可访问（与插画下载对称：multi 访客走配额下载）")
-        void multiVisitorAllowed(String method, String path) throws Exception {
+        @DisplayName("匿名请求不能下载小说")
+        void anonymousRequestRejected(String method, String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod(method);
             request.setRequestURI(path);
@@ -2016,7 +1924,8 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @ParameterizedTest
@@ -2033,7 +1942,7 @@ class AuthFilterTest {
         @DisplayName("solo 模式未登录访问应 401（仅会话用户 / 管理员可下载小说）")
         void soloUnauthorizedRejected(String method, String path) throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod(method);
@@ -2059,8 +1968,7 @@ class AuthFilterTest {
         })
         @DisplayName("邀请访客越界访问应 403（小说下载不在访客白名单，与插画下载一致）")
         void invitedGuestForbidden(String method, String path) throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
                     true, Set.of(), true, Set.of(),
@@ -2082,7 +1990,7 @@ class AuthFilterTest {
         @DisplayName("邀请访客可命中单段通配的系列合订本只读路由")
         void invitedGuestCanReachMergedSeriesRoute() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(rateLimitService.isAllowedForInvite(any())).thenReturn(true);
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
@@ -2108,28 +2016,25 @@ class AuthFilterTest {
     class DownloadExtensionsEndpointTests {
 
         @Test
-        @DisplayName("多人模式游客通过限流后可以访问")
-        void multiVisitorCanAccess() throws Exception {
+        @DisplayName("匿名请求不能读取下载扩展")
+        void anonymousExtensionsRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/api/download/extensions");
             request.setRemoteAddr("192.168.1.100");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            assertThat(response.getStatus()).isEqualTo(200);
-            verify(rateLimitService).isAllowed(any());
-            verify(filterChain).doFilter(request, response);
+            verifyNoInteractions(rateLimitService);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
         @DisplayName("solo 模式未登录访问返回 401")
         void soloUnauthorizedReturns401() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
 
             request.setMethod("GET");
             request.setRequestURI("/api/download/extensions");
@@ -2144,8 +2049,7 @@ class AuthFilterTest {
         @Test
         @DisplayName("邀请访客越界访问应 403（扩展点不在访客白名单，不扩大邀请访客权限）")
         void invitedGuestForbidden() throws Exception {
-            when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
                     true, Set.of(), true, Set.of(),
@@ -2164,22 +2068,16 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 核心导航装配端点（归 core、VISITOR：声明路由但不改变旧访问行为） ==========
+    // ========== 核心导航装配端点 ==========
 
     @Nested
-    @DisplayName("核心导航端点 /api/navigation 访问级别（归 core、VISITOR_AND_INVITED_GUEST）")
+    @DisplayName("核心导航端点 /api/navigation 的访问权限")
     class NavigationEndpointTests {
 
-        // /api/navigation 由 CorePlugin.routes() 以 VISITOR_AND_INVITED_GUEST 声明（供前端动态导航使用）：
-        // 不入 monitor，访客与受邀访客均可只读放行（各自得到对应身份可见导航），令受邀访客的画廊 / 小说页
-        // 也能拉取动态导航。三态：multi 访客可读 / solo 未登录 401 / 受邀访客可读（历史 VISITOR 曾 403）。
-
         @Test
-        @DisplayName("多人模式普通访客可读取（controller 返回访客可见导航，访问行为不变）")
-        void multiVisitorAllowed() throws Exception {
+        @DisplayName("匿名请求不能读取导航")
+        void anonymousRequestRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI("/api/navigation");
@@ -2187,14 +2085,15 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
         @DisplayName("solo 模式未登录访问应 401（声明路由不放宽未登录可达面）")
         void soloUnauthorizedRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -2208,10 +2107,10 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("邀请访客可读取（VISITOR_AND_INVITED_GUEST 放行受邀访客只读，使其页面能拉取动态导航）")
+        @DisplayName("有效邀请会话可以读取动态导航")
         void invitedGuestAllowed() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(rateLimitService.isAllowedForInvite(any())).thenReturn(true);
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
@@ -2230,22 +2129,16 @@ class AuthFilterTest {
         }
     }
 
-    // ========== 核心下钻装配端点（归 core、VISITOR_AND_INVITED_GUEST：声明路由但不改变旧访问行为） ==========
+    // ========== 核心下钻装配端点 ==========
 
     @Nested
-    @DisplayName("核心下钻端点 /api/drilldowns 访问级别（归 core、VISITOR_AND_INVITED_GUEST）")
+    @DisplayName("核心下钻端点 /api/drilldowns 的访问权限")
     class DrilldownEndpointTests {
 
-        // /api/drilldowns 由 CorePlugin.routes() 以 VISITOR_AND_INVITED_GUEST 声明（同 /api/navigation /
-        // /api/page-sections）：不入 monitor，访客与受邀访客均可只读放行（各自得到对应身份可见下钻贡献）。
-        // 三态：multi 访客可读 / solo 未登录 401 / 受邀访客可读。
-
         @Test
-        @DisplayName("多人模式普通访客可读取（controller 返回访客可见下钻，访问行为不变）")
-        void multiVisitorAllowed() throws Exception {
+        @DisplayName("匿名请求不能读取下钻定义")
+        void anonymousRequestRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
-            when(rateLimitService.isAllowed(any())).thenReturn(true);
 
             request.setMethod("GET");
             request.setRequestURI("/api/drilldowns");
@@ -2253,14 +2146,15 @@ class AuthFilterTest {
 
             authFilter.doFilterInternal(request, response, filterChain);
 
-            verify(filterChain).doFilter(request, response);
+            assertThat(response.getStatus()).isEqualTo(401);
+            verify(filterChain, never()).doFilter(request, response);
         }
 
         @Test
         @DisplayName("solo 模式未登录访问应 401（声明路由不放宽未登录可达面）")
         void soloUnauthorizedRejected() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("GET");
@@ -2274,10 +2168,10 @@ class AuthFilterTest {
         }
 
         @Test
-        @DisplayName("邀请访客可读取（VISITOR_AND_INVITED_GUEST 放行受邀访客只读，使其页面能解析下钻）")
+        @DisplayName("有效邀请会话可以读取下钻定义")
         void invitedGuestAllowed() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
+
             when(rateLimitService.isAllowedForInvite(any())).thenReturn(true);
             when(guestInviteService.resolveSession("invite-code")).thenReturn(Optional.of(new GuestInviteSession(
                     1L, "invite-code", true, false, false,
@@ -2306,10 +2200,9 @@ class AuthFilterTest {
         // RouteDeclarationCoverageTest 守卫均已声明、不会误伤，这里用确不存在的伪路径验证守卫本身。
 
         @Test
-        @DisplayName("多人模式未声明 API 返回 404（不再回落访客放行 → 不再消耗配额限流）")
-        void multiUndeclaredApiReturns404() throws Exception {
+        @DisplayName("请求未声明 API 返回 404，不计入邀请限流")
+        void undeclaredApiDoesNotConsumeInviteRateLimit() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/api/no-such-endpoint");
@@ -2319,14 +2212,13 @@ class AuthFilterTest {
 
             assertThat(response.getStatus()).isEqualTo(404);
             verify(filterChain, never()).doFilter(request, response);
-            verify(rateLimitService, never()).isAllowed(any());
+            verifyNoInteractions(rateLimitService);
         }
 
         @Test
-        @DisplayName("多人模式未声明顶层页面返回 404")
-        void multiUndeclaredPageReturns404() throws Exception {
+        @DisplayName("匿名访问未声明顶层页面返回 404")
+        void unknownPageReturns404ForAnonymousRequest() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("multi");
 
             request.setMethod("GET");
             request.setRequestURI("/totally-unknown.html");
@@ -2342,7 +2234,6 @@ class AuthFilterTest {
         @DisplayName("Solo 模式未声明 API 返回 404（在 session 校验之前，未声明优先于 401）")
         void soloUndeclaredApiReturns404() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
 
             request.setMethod("GET");
             request.setRequestURI("/api/no-such-endpoint");
@@ -2358,7 +2249,7 @@ class AuthFilterTest {
         @DisplayName("已声明 VISITOR 路由命中后仍按旧可观察行为判定（solo 无 session → 401，而非 404）")
         void declaredVisitorRouteStillReaches401InSolo() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
-            when(setupService.getMode()).thenReturn("solo");
+
             when(setupService.isValidSession(any())).thenReturn(false);
 
             request.setMethod("POST");

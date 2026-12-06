@@ -31,8 +31,8 @@ class WorkbenchMessagesTest {
     @DisplayName("插件私有异常按请求语言投影且不依赖宿主消息实现")
     void localizedFailureUsesPluginOwnedEnglishMessage() throws IOException {
         LocalizedException failure = LocalizedException.badRequest(
-                "download.quota.exceeded",
-                "下载配额已耗尽");
+                "error.request.param.invalid",
+                "请求参数无效");
 
         var response = WorkbenchErrorResponses.localized(
                 failure,
@@ -42,9 +42,9 @@ class WorkbenchMessagesTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).isNotNull();
         String expected = load("i18n/workbench/messages_en.properties")
-                .getProperty("download.quota.exceeded");
+                .getProperty("error.request.param.invalid");
         assertThat(expected).isNotBlank().isNotEqualTo(failure.defaultMessage());
-        assertThat(response.getBody().code()).isEqualTo("download.quota.exceeded");
+        assertThat(response.getBody().code()).isEqualTo("error.request.param.invalid");
         assertThat(response.getBody().error()).isEqualTo(expected);
     }
 

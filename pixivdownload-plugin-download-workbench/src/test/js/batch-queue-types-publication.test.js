@@ -3,7 +3,6 @@
 const vm = require('vm');
 const assert = require('assert');
 const {
-    DOWNLOAD_SOURCE,
     typeDescriptor,
     uiSlotDescriptor,
     manifest,
@@ -11,8 +10,6 @@ const {
     waitUntil,
     BASIC_INITIALIZER,
     PENDING_INITIALIZER,
-    IN_FLIGHT_PROCESS_INITIALIZER,
-    PATCH_PROCESS_INITIALIZER,
     LATE_QUEUE_INITIALIZER,
     UI_INITIALIZER,
     quickActionInitializer,
@@ -26,6 +23,24 @@ function ok(label, condition) {
 }
 
 (async function main() {
+    {
+        const legacy = typeDescriptor({contractVersion: 1, type: 'legacy', moduleUrl: '/modules/legacy.js'});
+        const h = harness([manifest(1, [legacy, typeDescriptor()])], {
+            '/modules/demo.js': {initializer: BASIC_INITIALIZER}
+        });
+        await h.qt.bootstrap();
+        ok('v1 声明跳过模块加载，v2 类型继续发布', h.qt.has('demo') && !h.qt.has('legacy')
+            && h.loads.every(url => !url.includes('/modules/legacy.js')));
+    }
+
+    for (const version of [1, undefined]) {
+        const initializer = `(context => ({descriptor: {contractVersion: ${version},
+            packetSource: 'demo.ids', packetDefinition: items => ({items})}}))`;
+        const h = harness([manifest(1, [typeDescriptor()])], {'/modules/demo.js': {initializer}});
+        await h.qt.bootstrap();
+        ok('v2 声明不能发布版本为 ' + version + ' 的行为模块', h.loads.length === 1 && !h.qt.has('demo'));
+    }
+
     {
         const h = harness([
             manifest(1, [], 'process-a', [uiSlotDescriptor()]),
@@ -250,7 +265,8 @@ function ok(label, condition) {
     {
         const imperativeInitializer = `(function () {
             return {descriptor: {
-                process: function () {},
+                contractVersion: 2,
+                packetSource: 'demo.ids', packetDefinition: function () { return {}; },
                 slots: {'cookie-tools': function () {
                     return {mount: function (host) {
                         testState.imperativeMounts = (testState.imperativeMounts || 0) + 1;
@@ -331,7 +347,7 @@ function ok(label, condition) {
     {
         const h = harness([manifest(1, [typeDescriptor()])], {
             '/modules/demo.js': {initializer: `(function () {
-                return {descriptor: {type: 'forged', ownerPluginId: 'forged', process: function () {}}};
+                return {descriptor: {type: 'forged', ownerPluginId: 'forged', contractVersion: 2, packetSource: 'demo.ids', packetDefinition: function () { return {}; }}};
             })`}
         });
         await h.qt.bootstrap();
@@ -366,7 +382,7 @@ function ok(label, condition) {
         const oldBehavior = h.qt.descriptor('demo');
         const pendingOldAsync = h.qt.acquisition('demo', 'series').asyncRun();
         const oldContext = h.sandbox.testState.contexts[0];
-        ok('初始 activation A 生效', oldBehavior.process() === 'v1');
+        ok('初始 activation A 生效', oldBehavior.packetDefinition([]) === 'v1');
         const replacing = h.qt.refresh();
         await new Promise(resolve => setTimeout(resolve, 5));
         ok('B 模块尚未完成时 A 已收到 abort', oldContext.signal.aborted === true);
@@ -375,9 +391,9 @@ function ok(label, condition) {
         await assert.rejects(pendingOldAsync, /stale/);
         passed++;
         await replacing;
-        ok('同 URL 新 publication B 生效', h.qt.descriptor('demo').process() === 'v2');
+        ok('同 URL 新 publication B 生效', h.qt.descriptor('demo').packetDefinition([]) === 'v2');
         ok('A 在 B 替换时执行 disposer', h.sandbox.testState.disposed.includes(1));
-        assert.throws(() => oldBehavior.process(), /stale/);
+        assert.throws(() => oldBehavior.packetDefinition([]), /stale/);
         passed++;
         ok('同 URL 代际切换使用不同 cachebuster', h.loads.length === 2 && h.loads[0] !== h.loads[1]);
         await h.qt.refresh();
@@ -399,84 +415,18 @@ function ok(label, condition) {
     }
 
     {
-        const h = harness([
-            manifest(1, [typeDescriptor({pluginGeneration: 1, publicationId: 11})]),
-            manifest(2, [])
-        ], {'/modules/demo.js': {initializer: IN_FLIGHT_PROCESS_INITIALIZER}});
+        const h = harness([manifest(1, [typeDescriptor()]), manifest(2, [])], {
+            '/modules/demo.js': {initializer: BASIC_INITIALIZER}
+        });
         await h.qt.bootstrap();
-        const item = {};
-        const inFlight = h.qt.get('demo').process(item);
-        const invocation = h.sandbox.testState.processInvocations[0];
-        const hostWrites = {stats: 0, saves: 0, renders: 0, current: []};
-        const hostSandbox = {
-            window: {addEventListener() {}, PixivBatch: {queueTypes: h.qt, download: {}}},
-            Promise, AbortController, TextDecoder, Uint8Array,
-            setTimeout, clearTimeout, setInterval, clearInterval,
-            console: {warn() {}, log() {}, error() {}},
-            bt(key) { return key; },
-            updateStats() { hostWrites.stats++; },
-            saveQueue() { hostWrites.saves++; },
-            renderQueue() { hostWrites.renders++; },
-            setCurrent(value) { hostWrites.current.push(value); }
-        };
-        vm.createContext(hostSandbox);
-        vm.runInContext(DOWNLOAD_SOURCE, hostSandbox);
-        const queuedItem = {kind: 'demo', status: 'downloading', endTime: 'stale-completion'};
-        const queuedProcess = hostSandbox.window.PixivBatch.download.processSingle(queuedItem);
-        ok('process 收到当前模块 publication 固定的调用上下文', item.started
-            && invocation.signal === h.sandbox.testState.contexts[0].signal
-            && invocation.isActive());
+        const descriptor = h.qt.get('demo');
+        const map = descriptor.packetDefinition;
+        assert.equal(map([]), 'v1');
+        assert.equal(descriptor.process, undefined);
+        assert.equal(h.sandbox.testState.contexts[0].updateItem, undefined);
         await h.qt.refresh();
-        ok('卸载会 abort 在途 process 的模块级 signal', invocation.signal.aborted
-            && !invocation.isActive());
-        await assert.rejects(inFlight, error => error && error.code === 'STALE_QUEUE_TYPE');
-        passed++;
-        await queuedProcess;
-        ok('卸载中的在途队列项按类型不可用暂停且不会误记失败', queuedItem.status === 'paused'
-            && queuedItem.endTime === null
-            && queuedItem.lastMessage === 'queue.message.type-unavailable'
-            && hostWrites.stats === 1 && hostWrites.saves === 1 && hostWrites.renders === 1
-            && hostWrites.current.length === 0);
-        assert.throws(() => invocation.assertActive(), error => error && error.code === 'STALE_QUEUE_TYPE');
-        passed++;
-    }
-
-    {
-        const h = harness([
-            manifest(1, [typeDescriptor({
-                acquisitionModes: [], i18nNamespace: 'demo-i18n'
-            })]),
-            manifest(2, [])
-        ], {'/modules/demo.js': {initializer: PATCH_PROCESS_INITIALIZER}});
-        const commits = [];
-        h.sandbox.window.PixivBatch.queue = {
-            commitQueueItemPatch(item, patch) {
-                commits.push({item, patch});
-                return 'committed';
-            }
-        };
-        await h.qt.bootstrap();
-        ok('process context 固定绑定当前调用的活动队列项', vm.runInContext(
-            "window.PixivBatch.queueTypes.get('demo').process({id:'patch-item'})", h.sandbox) === 'demo');
-        ok('process context updateItem 由宿主 bridge 原子提交受控 patch', vm.runInContext(
-            "testState.patchInvocation.updateItem({status:'failed',statusMessageKey:'demo-i18n:error.queue'})",
-            h.sandbox) === 'committed'
-            && commits.length === 1
-            && commits[0].item === h.sandbox.testState.patchItem
-            && commits[0].patch.status === 'failed'
-            && commits[0].patch.statusMessageKey === 'demo-i18n:error.queue'
-            && Object.getPrototypeOf(commits[0].patch) === null);
-        assert.throws(() => vm.runInContext(
-            "testState.patchInvocation.updateItem({statusMessageKey:'foreign:error.queue'})", h.sandbox),
-        /i18n namespace/);
-        passed++;
-        ok('跨 namespace 文案键在到达宿主 bridge 前即被拒绝', commits.length === 1);
-        await h.qt.refresh();
-        assert.throws(() => vm.runInContext(
-            "testState.patchInvocation.updateItem({status:'completed'})", h.sandbox),
-        error => error && error.code === 'STALE_QUEUE_TYPE');
-        passed++;
-        ok('旧 publication 的 updateItem 不会跨代提交', commits.length === 1);
+        assert.throws(() => map([]), error => error.code === 'STALE_QUEUE_TYPE');
+        ok('withdrawn mapping cannot submit under the old publication', h.qt.get('demo') === null);
     }
 
     {

@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.core.pixiv;
 /**
  * Pixiv 代理访问策略判定结果。
  */
+@Deprecated(forRemoval = true)
 public enum PixivProxyAccessOutcome {
     /**
      * 表示 {@code ALLOWED} 状态。

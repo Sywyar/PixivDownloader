@@ -8,7 +8,7 @@ const root = path.join(__dirname, '../../main/resources/static');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const shared = read('pixiv-batch/batch-path-actions.js');
 
-function harness(choice, alt) {
+function harness(choice) {
     const requests = [];
     let prompts = 0;
     const task = {id: 1, stateVersion: 7, suspendReason: 'USER_ACTION_REQUIRED'};
@@ -30,30 +30,28 @@ function harness(choice, alt) {
         }
     });
     vm.runInContext(shared, context);
-    vm.runInContext(read(alt ? 'pixiv-batch-alt/alt-schedule-actions.js' : 'pixiv-batch/modes/schedule.js'), context);
+    vm.runInContext(read('pixiv-batch-alt/alt-schedule-actions.js'), context);
     return {requests, prompts: () => prompts,
-        resume: () => alt ? context.scheduleVerb(task, 'resume') : context.resumeScheduleTask(1)};
+        resume: () => context.scheduleVerb(task, 'resume')};
 }
 
-for (const alt of [false, true]) {
-test(`${alt ? '新版' : '普通'}计划恢复先逐作品确认并保存递增版本，再恢复任务`, async () => {
-    const h = harness({value: 'TRUNCATE', remember: false}, alt);
-    await h.resume();
-    assert.equal(h.prompts(), 2);
-    const choices = h.requests.filter(request => request.url.endsWith('/pending/resolve'));
-    assert.deepEqual(choices.map(request => request.body.expectedStateVersion), [7, 8]);
-    assert.deepEqual(choices.map(request => request.body.workId), ['1', '2']);
-    assert.equal(h.requests.at(-1).url, '/api/schedule/tasks/1/resume');
+test(`新版计划恢复先逐作品确认并保存递增版本，再恢复任务`, async () => {
+const h = harness({value: 'TRUNCATE', remember: false});
+await h.resume();
+assert.equal(h.prompts(), 2);
+const choices = h.requests.filter(request => request.url.endsWith('/pending/resolve'));
+assert.deepEqual(choices.map(request => request.body.expectedStateVersion), [7, 8]);
+assert.deepEqual(choices.map(request => request.body.workId), ['1', '2']);
+assert.equal(h.requests.at(-1).url, '/api/schedule/tasks/1/resume');
 });
 
-test(`${alt ? '新版' : '普通'}勾选仅授权下一轮，关闭对话框时计划继续挂起`, async () => {
-    const remembered = harness({value: 'DEFAULT_NAME', remember: true}, alt);
-    await remembered.resume();
-    assert.equal(remembered.prompts(), 1);
-    assert.equal(remembered.requests[1].body.rememberForRun, true);
-    const waiting = harness(null, alt);
-    await waiting.resume();
-    assert.equal(waiting.requests.length, 1);
-    assert.equal(waiting.requests[0].url, '/api/schedule/tasks/1/pending');
+test(`新版勾选仅授权下一轮，关闭对话框时计划继续挂起`, async () => {
+const remembered = harness({value: 'DEFAULT_NAME', remember: true});
+await remembered.resume();
+assert.equal(remembered.prompts(), 1);
+assert.equal(remembered.requests[1].body.rememberForRun, true);
+const waiting = harness(null);
+await waiting.resume();
+assert.equal(waiting.requests.length, 1);
+assert.equal(waiting.requests[0].url, '/api/schedule/tasks/1/pending');
 });
-}

@@ -71,7 +71,7 @@ class DownloadExtensionControllerTest {
         assertThat(first.metadata()).isEqualTo(Map.of());
         assertThat(first.i18nNamespace()).isEqualTo("demo-ui");
         assertThat(view.downloadTypes().get(0)).satisfies(type -> {
-            assertThat(type.contractVersion()).isEqualTo(1);
+            assertThat(type.contractVersion()).isEqualTo(2);
             assertThat(type.displayNamespace()).isEqualTo("demo");
             assertThat(type.displayI18nKey()).isEqualTo("demo.kind");
             assertThat(type.moduleUrl()).isEqualTo("/demo/earlier.js");
@@ -102,7 +102,7 @@ class DownloadExtensionControllerTest {
 
     private static DownloadTypeDescriptor descriptor(String type, int order) {
         return new DownloadTypeDescriptor(
-                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                 type,
                 "demo",
                 "demo.kind",

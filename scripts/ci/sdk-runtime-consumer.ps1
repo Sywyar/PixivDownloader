@@ -155,6 +155,23 @@ try {
             if ($receipt.task.phase -ne 'COMPLETED') { throw 'SDK example task did not complete.' }
             $item = Invoke-RestMethod -Uri "$baseUrl/api/example-download/status/1234" -WebSession $login -TimeoutSec 10
             if ($item.id -ne '1234') { throw 'SDK example path parameter was not bound.' }
+            $manifest = Invoke-RestMethod -Uri "$baseUrl/api/schedule/sources" -WebSession $login -TimeoutSec 10
+            $explicit = $manifest.sources | Where-Object sourceType -eq 'example-download.ids'
+            $packet = @{name='SDK explicit list'; sourceType=$explicit.sourceType; activationToken=$explicit.activationToken;
+                definition=@{ids=@('1235','1236')}}
+            $batch = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/download/batches" -WebSession $login `
+                -Headers @{Origin=$baseUrl} -ContentType 'application/json' -Body ($packet | ConvertTo-Json -Depth 4) -TimeoutSec 10
+            $batchUrl = "$baseUrl/api/download/batches/$($batch.id)"
+            Invoke-RestMethod -Method Post -Uri "$baseUrl/api/download/batches/queue/start" -WebSession $login -Headers @{Origin=$baseUrl} -TimeoutSec 10 | Out-Null
+            $batchDeadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+                $progress = Invoke-RestMethod -Uri $batchUrl -WebSession $login -TimeoutSec 10
+                if ($progress.state -notin @('QUEUED', 'RUNNING')) { break }
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $batchDeadline)
+            $items = Invoke-RestMethod -Uri "$batchUrl/items" -WebSession $login -TimeoutSec 10
+            if ($progress.state -ne 'COMPLETED' -or $progress.completed -ne 2 -or
+                    ($items.items.key.id -join ',') -ne '1235,1236') { throw 'SDK explicit list download failed.' }
             $search = Invoke-RestMethod -Uri "$baseUrl/api/example-download/search?word=contracts&page=2&pageSize=3" `
                 -WebSession $login -TimeoutSec 10
             if ($search.page -ne 2 -or @($search.items).Count -ne 3) {

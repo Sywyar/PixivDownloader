@@ -60,7 +60,7 @@ public final class NovelTestMessages {
 
         @Override
         public String getForLog(String code, Object... args) {
-            return getOrDefault(Locale.getDefault(), code, code, args);
+            return getOrDefault(Locale.US, code, code, args);
         }
 
         private static Locale normalize(Locale locale) {

@@ -6,10 +6,11 @@ import path from 'node:path';
 import {chromium, browserLaunch, browserProcesses, cpuSnapshot, cpuDelta} from './lib/platform.mjs';
 
 const opt = Object.assign({
-    page: 'classic', port: 17209, label: 'cand', items: 3000, concurrent: 1, interval: 2, pages: 2,
+    page: 'alt', port: 17209, label: 'cand', items: 3000, concurrent: 1, interval: 2, pages: 2,
     imageMs: 800, eventMs: 40, duration: 90, counters: false, trace: 0, invalidation: false, out: null, idBase: 140000000
 }, JSON.parse((process.argv[2] || '{}').startsWith('@')
     ? fs.readFileSync(process.argv[2].slice(1), 'utf8') : (process.argv[2] || '{}')));
+if (opt.page !== 'alt') throw new Error('Only the download workbench is available');
 if (!opt.out) throw new Error('missing out');
 fs.mkdirSync(path.dirname(opt.out), {recursive: true});
 const BASE = `http://127.0.0.1:${opt.port}`;
@@ -76,7 +77,7 @@ await page.addInitScript(() => {
     requestAnimationFrame(tick);
 });
 
-const pagePath = opt.page === 'alt' ? '/pixiv-batch-alt.html' : '/pixiv-batch.html';
+const pagePath = '/pixiv-batch-alt.html';
 await page.goto(BASE + pagePath, {waitUntil: 'load'});
 await page.waitForFunction(() => typeof state !== 'undefined' && typeof addItemsToQueue === 'function'
     && window.PixivBatch?.queueTypes?.get?.('illust'), null, {timeout: 30000});
@@ -85,28 +86,24 @@ await sleep(2500);
 // ---- 通过页面自己的批量导入入口入队 ----
 const ids = Array.from({length: opt.items}, (_, i) => String(opt.idBase + i));
 const enqueueStart = Date.now();
-if (opt.page === 'alt') {
-    await page.evaluate(() => switchMode('single-import'));
-    await page.waitForSelector('#abImportInput', {timeout: 10000});
-    await page.evaluate(text => {
-        document.getElementById('abImportInput').value = text;
-        runImportParse(false);
-    }, ids.join('\n'));
-    await page.evaluate(() => { if (typeof toggleDock === 'function') toggleDock(true); });
-} else {
-    await page.evaluate(() => switchMode('single-import'));
-    await page.evaluate(text => {
-        document.getElementById('single-import-textarea').value = text;
-        parseSingleImport();
-    }, ids.join('\n'));
-}
-const rowSel = opt.page === 'alt' ? '#abQueueList .ab-queue-item' : '#queue-list .queue-item';
-await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length >= n, [rowSel, opt.items], {timeout: 60000});
+await page.evaluate(() => switchMode('single-import'));
+await page.waitForSelector('#abImportInput', {timeout: 10000});
+await page.evaluate(text => {
+    document.getElementById('abImportInput').value = text;
+    runImportParse(false);
+}, ids.join('\n'));
+await page.evaluate(() => { if (typeof toggleDock === 'function') toggleDock(true); });
+const rowSel = '#abQueueList .ab-queue-item';
+await page.waitForFunction(([sel, n]) => {
+        const visible = window.PixivBatch.packets ? Math.min(n, packetModel?.itemPage.limit || 0) : n;
+        return visible > 0 && document.querySelectorAll(sel).length === visible
+            && (!window.PixivBatch.packets || packetModel?.itemPage.total === n);
+    }, [rowSel, opt.items], {timeout: 60000});
 result.enqueueMs = Date.now() - enqueueStart;
 await sleep(1500);
 
 // ---- 通过页面自己的设置模型修改并发与间隔 ----
-await page.evaluate(({concurrent, interval}) => {
+await page.evaluate(async ({concurrent, interval}) => {
     state.settings.concurrent = concurrent;
     state.settings.interval = interval;
     state.settings.intervalUnit = 's';
@@ -114,6 +111,7 @@ await page.evaluate(({concurrent, interval}) => {
     state.settings.skipHistory = false;
     const c = document.getElementById('s-concurrent'); if (c) c.value = String(concurrent);
     const i = document.getElementById('s-interval'); if (i) i.value = String(interval);
+    if (window.PixivBatch.packets) await window.PixivBatch.packets.settings(concurrent, interval * 1000);
     if (typeof saveSettings === 'function') saveSettings();
 }, {concurrent: opt.concurrent, interval: opt.interval});
 
@@ -131,10 +129,8 @@ if (opt.counters) {
                 return fn.apply(this, args);
             };
         };
-        wrap('queueItemModel');                                       // 经典页行模型（Vue 与命令式回退）
-        wrap('queueItemDisplayTitle');                                // 行标题（两版页面）
+        wrap('queueItemDisplayTitle');                                // 行标题
         wrap('queueProgressSnapshot');                                // 新版页行快照
-        wrap('buildQueueItemHtml');                                   // 命令式回退的行 HTML
         wrap('currentFrontItem', a => (a[0] && a[0].length) || 0);    // 当前卡扫描队列
         wrap('currentRemainingCounts', a => (a[0] && a[0].length) || 0);
         wrap('currentCardSummary', a => (a[0] && a[0].length) || 0);  // 仅较新的版本存在
@@ -142,15 +138,15 @@ if (opt.counters) {
 }
 
 // 记录几行不会被触及的待下载行，结束时检查其 DOM 节点是否保留。
-await page.evaluate(([sel, alt]) => {
+await page.evaluate(sel => {
     const rows = Array.from(document.querySelectorAll(sel));
     const pick = [...new Set([0.45, 0.7, 0.95].map(f => Math.floor(rows.length * f)))].filter(i => i > 0);
     window.__dqb.kept = pick.map(i => {
         const el = rows[i];
-        const id = alt ? el.dataset.queueId : el.querySelector('[data-queue-remove-id]')?.dataset.queueRemoveId;
+        const id = el.dataset.queueId;
         return {id, el};
     });
-}, [rowSel, opt.page === 'alt']);
+}, rowSel);
 
 const cdp = await context.newCDPSession(page);
 await cdp.send('Performance.enable', {timeDomain: 'threadTicks'});
@@ -158,15 +154,16 @@ const metrics = async () => Object.fromEntries((await cdp.send('Performance.getM
 
 const procs = browserProcesses(processToken);
 result.processes = procs;
-const listBox = await page.locator(opt.page === 'alt' ? '#abQueueList' : '#queue-list').boundingBox();
+const listBox = await page.locator('#abQueueList').boundingBox();
 result.listBox = listBox;
 
+const metricStart = performance.now();
 const m0 = await metrics();
 const cpu0 = cpuSnapshot(procs);
 const srv0 = await (await fetch(BASE + '/__counters')).json();
 await page.evaluate(() => { window.__dqb.measuring = true; window.__dqb.t0 = performance.now(); });
 const t0 = Date.now();
-await page.evaluate(() => handleStart());
+if (await page.evaluate(() => handleStart()) === false) throw new Error('Workbench rejected the queue start');
 
 // 可选的 trace：开始后 traceAt（默认 5）秒采集，持续 opt.trace 秒。
 let traceState = opt.trace ? 'pending' : 'off';
@@ -208,16 +205,18 @@ const elapsed = (Date.now() - t0) / 1000;
 await page.evaluate(() => { window.__dqb.measuring = false; });
 const cpu1 = cpuSnapshot(procs);
 const m1 = await metrics();
+const metricSeconds = (performance.now() - metricStart) / 1000;
 const srv1 = await (await fetch(BASE + '/__counters')).json();
+if (srv1.downloads <= srv0.downloads || srv1.sseEvents <= srv0.sseEvents)
+    throw new Error('No download or media progress event during measurement');
 
-const page1 = await page.evaluate(([sel, alt]) => {
+const page1 = await page.evaluate(sel => {
     const m = window.__dqb;
     const sorted = a => a.slice().sort((x, y) => x - y);
     const pct = (a, p) => a.length ? sorted(a)[Math.min(a.length - 1, Math.floor(a.length * p))] : 0;
     const rows = document.querySelectorAll(sel);
     const keptOk = (m.kept || []).map(k => {
-        const now = alt ? document.querySelector(`${sel}[data-queue-id="${k.id}"]`)
-            : document.querySelector(`[data-queue-remove-id="${k.id}"]`)?.closest('.queue-item');
+        const now = document.querySelector(`${sel}[data-queue-id="${k.id}"]`);
         return {id: k.id, connected: k.el.isConnected, same: now === k.el};
     });
     const statusCounts = {};
@@ -238,14 +237,15 @@ const page1 = await page.evaluate(([sel, alt]) => {
         domNodes: document.getElementsByTagName('*').length,
         keptRows: keptOk,
         statusCounts,
-        currentCard: (document.getElementById(alt ? 'abCurrentCard' : 'current-card')?.textContent || '').replace(/\s+/g, ' ').slice(0, 160),
+        currentCard: (document.getElementById('abCurrentCard')?.textContent || '').replace(/\s+/g, ' ').slice(0, 160),
         heapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null
     };
-}, [rowSel, opt.page === 'alt']);
+}, rowSel);
 
 // 结束：暂停后等待在途作品收尾，确认下载循环停止。
 await page.evaluate(() => handlePause());
-await page.waitForFunction(() => !state.queue.some(q => q.status === 'downloading'), null, {timeout: 60000}).catch(() => {});
+await page.waitForFunction(() => !state.queue.some(q => q.status === 'downloading')
+    && !(window.PixivBatch.packets?.selectedPacket()?.active > 0), null, {timeout: 60000});
 await sleep(3000);
 const settled = await page.evaluate(() => {
     const c = {}; state.queue.forEach(q => { c[q.status] = (c[q.status] || 0) + 1; });
@@ -256,7 +256,8 @@ const cpuIdle0 = cpuSnapshot(procs); await sleep(10000); const cpuIdle1 = cpuSna
 
 const d = (k) => +(m1[k] - m0[k]).toFixed(3);
 Object.assign(result, {
-    elapsed,
+    elapsed, rendererMainThreadPct: Number.isFinite(m1.ThreadTime - m0.ThreadTime)
+        ? +((m1.ThreadTime - m0.ThreadTime) * 100 / metricSeconds).toFixed(1) : null,
     cdp: {TaskDuration: d('TaskDuration'), ScriptDuration: d('ScriptDuration'), LayoutDuration: d('LayoutDuration'),
         RecalcStyleDuration: d('RecalcStyleDuration'), LayoutCount: d('LayoutCount'), RecalcStyleCount: d('RecalcStyleCount'),
         JSHeapUsedMB: +(m1.JSHeapUsedSize / 1048576).toFixed(1), Nodes: m1.Nodes, JSEventListeners: m1.JSEventListeners},
@@ -282,5 +283,6 @@ const r = result;
 const renderer = r.cpu.filter(p => p.type === 'renderer').sort((a, b) => b.cpuPct - a.cpuPct)[0];
 const browser = r.cpu.find(p => p.type === 'browser');
 console.log(`${opt.label} ${opt.page} 并发${opt.concurrent} 间隔${opt.interval}s：完成 ${r.server.completed} 个；`
-    + `渲染进程 ${renderer?.cpuPct ?? '?'}%（主线程 ${renderer?.topThread?.cpuPct ?? '?'}%），浏览器进程 ${browser?.cpuPct ?? '?'}%；`
+    + `渲染进程 ${renderer?.cpuPct ?? '?'}%（主线程 ${r.rendererMainThreadPct ?? '?'}%），浏览器进程 ${browser?.cpuPct ?? '?'}%；`
     + `长任务 ${r.page.longtasks.count} 个共 ${r.page.longtasks.totalMs} ms；最大交互 ${r.page.events.maxMs} ms；进程数 ${r.processes.length}`);
+if (r.log.pageerror.length || r.log.csp) process.exitCode = 1;

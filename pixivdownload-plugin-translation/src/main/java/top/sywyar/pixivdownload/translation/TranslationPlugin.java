@@ -40,7 +40,7 @@ public class TranslationPlugin implements PixivFeaturePlugin {
                 WebRouteContribution.admin("/api/translation/jobs/*/cancel").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("cancel", "permission.cancel"))),
                 WebRouteContribution.admin("/api/translation/novel").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("execute", "permission.execute"))),
                 WebRouteContribution.admin("/api/translation/series").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("execute", "permission.execute"))),
-                WebRouteContribution.visitorAndInvitedGuest("/pixiv-translation/**"));
+                WebRouteContribution.invitedGuest("/pixiv-translation/**"));
     }
     public List<StaticResourceContribution> staticResources() {
         return List.of(new StaticResourceContribution("classpath:/static/pixiv-translation/", "/pixiv-translation/"));

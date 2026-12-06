@@ -51,7 +51,7 @@ public final class AuthorBatchController {
     @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = "batch.not-found"))))
-    @KnownErrorCodes(status = "409", value = {"batch.exists", "batch.stopping"})
+    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping"})
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @Operation(extensions = @Extension(properties = @ExtensionProperty(name = "x-manual-batch-source", value = "user-new")))
     @PostMapping(value = "/api/pixiv/user/{userId}/downloads", produces = "application/json")

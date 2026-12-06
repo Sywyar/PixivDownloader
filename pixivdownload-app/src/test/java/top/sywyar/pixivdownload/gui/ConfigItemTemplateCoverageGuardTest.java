@@ -53,22 +53,13 @@ class ConfigItemTemplateCoverageGuardTest {
      *   <li>{@code plugin-catalog.repositories} —— 自定义仓库<b>列表</b>型配置，由「插件」分组的仓库列表编辑器
      *       （{@code PluginMarketConfigSection}，经 {@code PluginRepositoryConfigEditor} 结构化读写）管理，不入字段网格；</li>
      *   <li>{@code database.engine} —— 只供尚未保存 provider 的配置选择默认方言，GUI 直接选择 provider；</li>
-     *   <li>{@code multi-mode.*} —— 配置支持保留、但 GUI 不再提供设置页（配置页已移除该分组），
-     *       配置项仍由 {@code MultiModeConfig} / {@code RuntimeConfigReloadService} 承载，仅在需要调整时手工编辑
-     *       {@code config.yaml}。</li>
      * </ul>
      */
     private static final Set<String> TEMPLATE_KEYS_WITHOUT_GUI_FIELD = Set.of(
             "download.directory-template-version", // 内部迁移标记，不是用户选项。
             "local-import.presets", // 由本地导入工具中的预设编辑器管理。
             "app.language", "app.theme", "app.config-menu-expand-all", "app.gui-provider",
-            "plugin-catalog.repositories", "database.engine",
-            "multi-mode.quota.enabled", "multi-mode.quota.max-artworks", "multi-mode.quota.reset-period-hours",
-            "multi-mode.quota.archive-expire-minutes", "multi-mode.quota.limit-image",
-            "multi-mode.quota.max-proxy-requests", "multi-mode.quota.archive-max-concurrent",
-            "multi-mode.post-download-mode", "multi-mode.delete-after-hours",
-            "multi-mode.request-limit-minute", "multi-mode.static-resource-request-limit-minute",
-            "multi-mode.limit-page");
+            "plugin-catalog.repositories", "database.engine");
 
     /**
      * 有意不要求核心模板提供任何键的 {@code @ConfigurationProperties} 前缀：

@@ -28,8 +28,8 @@ Update procedure (paths relative to the repository root):
      INTEGRITY.txt and SOURCE.txt;
   3. update SDK_VERSION in pixivdownload-plugin-posthog/src/main/resources/
      static/pixiv-posthog/pixiv-posthog.js, then update the versioned resource
-     paths and SDK behavior checks in the PostHog and download-workbench tests;
-  4. run the PostHog tests (including real-posthog-sdk-identity.test.js),
-     the layout-feedback tests and DistributionPackagingBoundaryTest;
+     paths and SDK behavior checks in the PostHog tests;
+  4. run the PostHog tests (including real-posthog-sdk-identity.test.js)
+     and DistributionPackagingBoundaryTest;
   5. update plugin.version in pixivdownload-plugin-posthog/src/main/resources/
      plugin.properties before publishing a new immutable plugin release.

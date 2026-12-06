@@ -130,8 +130,14 @@ public final class ScheduleCredentialService {
 
     /** 只在已绑定策略仍有效且允许更换时修改凭据。 */
     public static void withMutableBinding(ScheduleCapabilityAccess capabilities, ScheduledTask task, Runnable change) {
-        try (var lease = preparePolicyLease(capabilities, task.credentialPolicyId())) {
-            if (lease == null || !task.credentialPolicyOwnerPluginId().equals(lease.owner().featurePluginId())
+        withMutableBinding(capabilities, task.credentialPolicyId(), task.credentialPolicyOwnerPluginId(),
+                task.sourceType(), task.definitionJson(), change);
+    }
+
+    public static void withMutableBinding(ScheduleCapabilityAccess capabilities, String policyId, String policyOwner,
+                                          String sourceType, String definitionJson, Runnable change) {
+        try (var lease = preparePolicyLease(capabilities, policyId)) {
+            if (lease == null || !policyOwner.equals(lease.owner().featurePluginId())
                     || !capabilities.activate(lease)) {
                 throw badRequest(
                         "schedule.error.credential-policy-unavailable",
@@ -139,7 +145,7 @@ public final class ScheduleCredentialService {
             }
             boolean fixed;
             try {
-                fixed = lease.capability().isBindingFixed(task.sourceType(), task.definitionJson());
+                fixed = lease.capability().isBindingFixed(sourceType, definitionJson);
             } catch (RuntimeException failure) {
                 throw badRequest("schedule.error.credential-policy-unavailable", "计划任务凭证策略当前不可用");
             }

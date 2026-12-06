@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pixiv作品图片下载器（Java后端版）
 // @namespace    http://tampermonkey.net/
-// @version      2.2.3
+// @version      2.2.4
 // @updateURL    https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E5%8D%95%E4%BD%9C%E5%93%81%E5%9B%BE%E7%89%87%E4%B8%8B%E8%BD%BD%E5%99%A8(Java%E5%90%8E%E7%AB%AF%E7%89%88).user.js
 // @downloadURL  https://raw.githubusercontent.com/Sywyar/PixivDownloader/master/Pixiv%20%E5%8D%95%E4%BD%9C%E5%93%81%E5%9B%BE%E7%89%87%E4%B8%8B%E8%BD%BD%E5%99%A8(Java%E5%90%8E%E7%AB%AF%E7%89%88).user.js
 // @description  通过Java后端服务下载 Pixiv 单个作品图片
@@ -48,7 +48,6 @@
     const KEY_SERVER_URL = 'pixiv_server_base';
     let serverBase = GM_getValue(KEY_SERVER_URL, DEFAULT_SERVER).replace(/\/$/, '');
 
-    const KEY_USER_UUID = 'pixiv_user_uuid';
     const KEY_BOOKMARK_AFTER_DL = 'pixiv_bookmark_after_dl';
     const KEY_SKIP_HISTORY = 'pixiv_single_skip_history';
     const KEY_VERIFY_HISTORY_FILES = 'pixiv_single_verify_history_files';
@@ -58,11 +57,8 @@
 
     // 动态 URL 计算
     const getBackendURL = () => serverBase + '/api/download/pixiv';
-    const getQuotaInitURL = () => serverBase + '/api/quota/init';
     const getDownloadedCheckBase = () => serverBase + '/api/downloaded';
 
-    let userUUID = GM_getValue(KEY_USER_UUID, null);
-    let quotaInfo = { enabled: false, artworksUsed: 0, maxArtworks: 50, resetSeconds: 0 };
 
     /* ========== PromptGuard：跨脚本一次性弹窗协调 ========== */
     // localStorage + BroadcastChannel 在同源页面下被所有用户脚本共享，借此让多个脚本
@@ -464,14 +460,6 @@
             'common.dialog.connect-notice': 'Pixiv download script first-run hint\n\nIf you use an external server instead of localhost, replace this userscript header line:\n  // @connect      YOUR_SERVER_HOST\nwith your real server IP or domain, for example:\n  // @connect      192.168.1.100\n\nPath: Tampermonkey dashboard -> target script -> Edit -> Save\n\nOr use the web UI directly:\n{serverBase}/login.html\n\n(This hint is shown only once)',
             'common.option.verify-history-files.tooltip': 'Checks all recorded illustration, manga and Ugoira pages. Missing or empty files are downloaded again; check failures are reported as errors. History is kept, and deleted works follow the re-download setting.',
             'common.option.redownload-deleted.tooltip': 'Works deleted from the gallery keep a deletion mark. When unchecked (default) they are treated as already downloaded and skipped; when checked they are re-downloaded and the mark is cleared on success.',
-            'common.archive.download-link': 'Download Archive',
-            'common.archive.expired': 'Download link expired',
-            'common.archive.preparing': 'Preparing downloaded files, please wait...',
-            'common.archive.ready': 'Archive is ready:',
-            'common.archive.empty': 'No files available for packaging',
-            'common.archive.validity': 'Valid for: {time}',
-            'common.quota.exceeded': 'Download limit reached',
-            'common.quota.summary': 'Quota: {used}/{max}',
             'single.title': 'Pixiv Downloader (Java Backend)',
             'single.action.collapse': 'Collapse',
             'single.fab.title': 'Pixiv Downloader (Java Backend)',
@@ -502,7 +490,6 @@
             'single.type.ugoira': 'Animated illustration (will be converted to WebP)',
             'single.type.images': 'Images: {count}',
             'single.type.novel': 'Novel ({format})',
-            'single.archive.download-limit': 'Download limit reached',
             'single.novel.title': 'Pixiv Novel Downloader (Java Backend)',
             'single.novel.status.ready': '⬇️ This novel can be downloaded',
             'single.novel.button.download': '📥 Download novel via Backend',
@@ -530,14 +517,6 @@
             'common.dialog.connect-notice': 'Pixiv 下载脚本初始化提示\n\n如果您使用外部服务器（非 localhost），需将脚本头部的：\n  // @connect      YOUR_SERVER_HOST\n替换为实际的服务器 IP 或域名，例如：\n  // @connect      192.168.1.100\n\n修改路径：Tampermonkey 管理面板 -> 对应脚本 -> 编辑 -> 保存\n\n或者直接通过网页端下载作品（无需脚本）：\n{serverBase}/login.html\n\n（此提示只显示一次）',
             'common.option.verify-history-files.tooltip': '检查已登记的插画、漫画和动图是否完整，缺页或空文件会重新下载，检测出错则报错。历史记录会保留，已删除作品按重下设置处理。',
             'common.option.redownload-deleted.tooltip': '通过画廊删除的作品会保留删除标记：不勾选（默认）时视为已下载而跳过；勾选后重新下载，成功后删除标记自动清除',
-            'common.archive.download-link': '下载压缩包',
-            'common.archive.expired': '下载链接已过期',
-            'common.archive.preparing': '正在打包已下载文件，请稍候...',
-            'common.archive.ready': '压缩包已就绪：',
-            'common.archive.empty': '暂无可打包文件',
-            'common.archive.validity': '有效期：{time}',
-            'common.quota.exceeded': '已达到下载限额',
-            'common.quota.summary': '配额：{used}/{max}',
             'single.title': 'Pixiv下载器 (Java后端)',
             'single.action.collapse': '收起',
             'single.fab.title': 'Pixiv 单作品下载器 (Java后端)',
@@ -568,7 +547,6 @@
             'single.type.ugoira': '动图（将合成为WebP）',
             'single.type.images': '图片数量: {count}张',
             'single.type.novel': '小说（{format}）',
-            'single.archive.download-limit': '已达到下载限额',
             'single.novel.title': 'Pixiv小说下载器 (Java后端)',
             'single.novel.status.ready': '⬇️ 可下载此小说',
             'single.novel.button.download': '📥 通过后端下载小说',
@@ -596,14 +574,6 @@
             'common.dialog.connect-notice': 'Pixiv 下載腳本首次執行提示\n\n如果你使用外部伺服器（非 localhost），需要將腳本標頭中的：\n  // @connect      YOUR_SERVER_HOST\n替換為實際的伺服器 IP 或網域，例如：\n  // @connect      192.168.1.100\n\n修改路徑：Tampermonkey 管理面板 → 對應腳本 → 編輯 → 儲存\n\n或直接透過網頁端下載作品（不需腳本）：\n{serverBase}/login.html\n\n（此提示只顯示一次）',
             'common.option.verify-history-files.tooltip': '檢查已登記的插畫、漫畫和動圖是否完整，缺頁或空檔案會重新下載，檢查出錯則回報錯誤。歷史記錄會保留，已刪除作品依重新下載設定處理。',
             'common.option.redownload-deleted.tooltip': '透過畫廊刪除的作品會保留刪除標記：未勾選（預設）時視為已下載並略過；勾選後重新下載，成功後自動清除刪除標記',
-            'common.archive.download-link': '下載壓縮檔',
-            'common.archive.expired': '下載連結已過期',
-            'common.archive.preparing': '正在封裝已下載檔案，請稍候…',
-            'common.archive.ready': '壓縮檔已就緒：',
-            'common.archive.empty': '目前沒有可封裝檔案',
-            'common.archive.validity': '有效期限：{time}',
-            'common.quota.exceeded': '已達到下載限額',
-            'common.quota.summary': '配額：{used}/{max}',
             'single.title': 'Pixiv 下載器（Java 後端）',
             'single.action.collapse': '收起',
             'single.fab.title': 'Pixiv 單一作品下載器（Java 後端）',
@@ -634,7 +604,6 @@
             'single.type.ugoira': '動圖（將合成為 WebP）',
             'single.type.images': '圖片數量：{count} 張',
             'single.type.novel': '小說（{format}）',
-            'single.archive.download-limit': '已達到下載限額',
             'single.novel.title': 'Pixiv 小說下載器（Java 後端）',
             'single.novel.status.ready': '⬇️ 可以下載此小說',
             'single.novel.button.download': '📥 透過後端下載小說',
@@ -662,14 +631,6 @@
             'common.dialog.connect-notice': 'Pixiv ダウンロードスクリプトの初回実行案内\n\nlocalhost 以外の外部サーバーを使う場合は、Userscript ヘッダーの次の行を：\n  // @connect      YOUR_SERVER_HOST\n実際のサーバー IP またはドメインに置き換えてください。例：\n  // @connect      192.168.1.100\n\n変更場所：Tampermonkey 管理画面 → 対象スクリプト → 編集 → 保存\n\nまたは Web 版から直接ダウンロードできます（スクリプト不要）：\n{serverBase}/login.html\n\n（この案内は 1 回だけ表示されます）',
             'common.option.verify-history-files.tooltip': '記録済みのイラスト・漫画・うごイラの全ページを確認します。ファイルの欠落や空ファイルがあれば再ダウンロードし、確認に失敗した場合はエラーを表示します。履歴は保持され、削除済みの作品は再ダウンロード設定に従います。',
             'common.option.redownload-deleted.tooltip': 'ギャラリーから削除した作品には削除マークが残ります。オフ（デフォルト）ではダウンロード済みとして扱いスキップし、オンにすると再ダウンロードして成功時にマークを消去します。',
-            'common.archive.download-link': 'アーカイブをダウンロード',
-            'common.archive.expired': 'ダウンロードリンクの有効期限が切れています',
-            'common.archive.preparing': 'ダウンロード済みファイルを準備中です。しばらくお待ちください…',
-            'common.archive.ready': 'アーカイブの準備ができました：',
-            'common.archive.empty': 'パッケージ化できるファイルがありません',
-            'common.archive.validity': '有効期限：{time}',
-            'common.quota.exceeded': 'ダウンロード上限に達しました',
-            'common.quota.summary': 'クォータ：{used}/{max}',
             'single.title': 'Pixiv ダウンローダー（Java バックエンド）',
             'single.action.collapse': '折りたたむ',
             'single.fab.title': 'Pixiv 単一作品ダウンローダー（Java バックエンド）',
@@ -700,7 +661,6 @@
             'single.type.ugoira': 'アニメーション（WebP に変換されます）',
             'single.type.images': '画像：{count} 枚',
             'single.type.novel': '小説（{format}）',
-            'single.archive.download-limit': 'ダウンロード上限に達しました',
             'single.novel.title': 'Pixiv 小説ダウンローダー（Java バックエンド）',
             'single.novel.status.ready': '⬇️ この小説をダウンロードできます',
             'single.novel.button.download': '📥 バックエンド経由で小説をダウンロード',
@@ -729,14 +689,6 @@
             'common.dialog.connect-notice': 'Pixiv 다운로드 스크립트 최초 실행 안내\n\nlocalhost가 아닌 외부 서버를 사용하는 경우 사용자 스크립트 헤더의 다음 줄을 실제 서버 IP 또는 도메인으로 바꾸세요:\n  // @connect      YOUR_SERVER_HOST\n예: \n  // @connect      192.168.1.100\n\n변경 경로: Tampermonkey 대시보드 → 대상 스크립트 → 편집 → 저장\n\n또는 웹 UI에서 직접 사용할 수 있습니다(스크립트 불필요):\n{serverBase}/login.html\n\n(이 안내는 한 번만 표시됩니다)',
             'common.option.verify-history-files.tooltip': '기록된 일러스트·만화·우고이라의 모든 페이지를 확인합니다. 파일이 없거나 비어 있으면 다시 다운로드하며, 확인에 실패하면 오류를 표시합니다. 기록은 유지되며 삭제된 작품은 다시 다운로드 설정에 따라 처리됩니다.',
             'common.option.redownload-deleted.tooltip': '갤러리에서 삭제한 작품은 삭제 표시가 유지됩니다. 선택하지 않으면(기본값) 이미 다운로드된 것으로 처리하여 건너뛰고, 선택하면 다시 다운로드한 후 성공 시 표시를 지웁니다.',
-            'common.archive.download-link': '압축 패키지 다운로드',
-            'common.archive.expired': '다운로드 링크가 만료되었습니다',
-            'common.archive.preparing': '다운로드한 파일을 준비하는 중입니다. 잠시 기다리세요...',
-            'common.archive.ready': '압축 패키지가 준비되었습니다:',
-            'common.archive.empty': '패키징할 파일이 없습니다',
-            'common.archive.validity': '유효 기간: {time}',
-            'common.quota.exceeded': '다운로드 한도에 도달했습니다',
-            'common.quota.summary': '할당량: {used}/{max}',
             'single.title': 'Pixiv 다운로드 도구(Java 백엔드)',
             'single.action.collapse': '접기',
             'single.fab.title': 'Pixiv 다운로드 도구(Java 백엔드)',
@@ -767,7 +719,6 @@
             'single.type.ugoira': '움직이는 이미지(WebP로 변환됨)',
             'single.type.images': '이미지: {count}개',
             'single.type.novel': '소설({format})',
-            'single.archive.download-limit': '다운로드 한도에 도달했습니다',
             'single.novel.title': 'Pixiv 소설 다운로드 도구(Java 백엔드)',
             'single.novel.status.ready': '⬇️ 이 소설을 다운로드할 수 있습니다',
             'single.novel.button.download': '📥 백엔드를 통해 소설 다운로드',
@@ -791,6 +742,70 @@
     // >>> SHARED:download-options-i18n.js
     PixivUserscriptI18n.register({
         'en-US': {
+            'packet.reason.retry-later': "The source is temporarily unavailable.",
+            'packet.reason.unknown': "This Packet needs attention before it can continue.",
+            'packet.resume': "Resume selected packet",
+            'packet.retry-finalization': "Retry post-download actions",
+            'packet.reason.schedule.work.finalizer-failed': "Some post-download actions failed. Resume the selected packet to retry them.",
+            'pixiv.novel.series-merge-failed': "The chapters were downloaded. Creating the collected edition failed.",
+            'pixiv.novel.series-merged': "Collected edition created.",
+            'download.rebuild.target-exists': "Cannot replace the output file. Check the existing file before retrying.",
+            'download.selection.layout-changed': "The source, page count, folder or output settings changed. Omit pages to rebuild the whole artwork.",
+            'download.selection.library-registered': "The artwork is registered. Read its saved pages or submit the whole work to replace its outputs.",
+            'download.rebuild.output-in-use': "Another work references a path this download needs to create, replace or remove, or a concurrent operation is using it. The download stopped and the existing files were kept.",
+            'packet.reason.batch.work-failed': "Some works failed to download. You can retry the failed works.",
+            'packet.reason.batch.work.capacity-exceeded': "This Packet has more works than a single Packet can hold. Narrow the source range and add it again.",
+            'packet.reason.batch.discovery-incomplete': "Some works have not been processed yet. Resume to keep downloading.",
+            'packet.reason.batch.credentials-required': "The app restarted, so acquisition credentials kept only in memory are no longer valid. Use the selected credentials to rebind them.",
+            'packet.reason.batch.account-changed': "The selected credentials do not match the account bound to this source.",
+            'packet.reason.batch.execution-failed': "The Packet hit an error while running. Check the server log.",
+            'packet.reason.batch.dispatch-failed': "The Packet could not start. Check the server log.",
+            'packet.reason.batch.operation-failed': "A Packet operation failed. Check the server log.",
+            'packet.reason.schedule.error.source-publication-changed': "The download source was updated, so this Packet cannot continue. Reload the page and add the works again.",
+            'packet.reason.schedule.error.execution-capability-unavailable': "The download source or its executor plugin is currently unavailable.",
+            'packet.reason.schedule.error.definition-invalid': "The source parameters of this Packet are invalid.",
+            'packet.reason.auth.program.forbidden': "The program key does not have permission to run this Packet.",
+            'pixiv.illust.fetch-failed': "Could not fetch artwork information. Try again.",
+            'pixiv.illust.access-unavailable': "The current credentials cannot access this artwork.",
+            'pixiv.illust.gone': "The artwork is unavailable or access is restricted.",
+            'pixiv.illust.http': "Pixiv returned HTTP {status} while fetching the artwork.",
+            'pixiv.illust.download-failed': "The artwork download did not finish. Try again.",
+            'pixiv.illust.images-empty': "Pixiv returned an incomplete list of images.",
+            'pixiv.illust.ugoira-empty': "Pixiv did not return a download URL for the animation.",
+            'pixiv.illust.page-selection-invalid': "The selected pages are unavailable for this artwork.",
+            'pixiv.illust.id-invalid': "The artwork ID is invalid.",
+            'pixiv.illust.payload-invalid': "Invalid artwork task data. Add the artwork again.",
+            'pixiv.novel.fetch-retryable': "Could not fetch the novel. Try again.",
+            'pixiv.novel.download-incomplete': "The novel download is incomplete.",
+            'pixiv.novel.download-retryable': "Could not download the novel. Try again.",
+            'pixiv.novel.not-found': "The novel is unavailable or access is restricted.",
+            'pixiv.novel.response-invalid': "Pixiv returned invalid novel data.",
+            'pixiv.novel.execution-lane-failed': "Could not run the novel download. Try again.",
+            'pixiv.credential.invalid': "Update your Pixiv credentials and try again.",
+            'packet.cleared': "Cleared {count} candidate packets.",
+            'packet.none-to-clear': "There are no candidate packets to clear. Manage submitted packets in their details.",
+            'packet.clear-processed': "Clear request processed. Check the candidate list.",
+            'packet.workbench': "Open backend queue",
+            'packet.source-unavailable': "Download source unavailable",
+            'packet.previous': "Previous works",
+            'packet.next': "Next works",
+            'packet.select': "Select a packet",
+            'packet.previous-packets': "Previous packets",
+            'packet.next-packets': "Next packets",
+            'packet.clear': "Clear the unsubmitted candidates?",
+            'packet.auto-idle': "Automatically submit when idle",
+            'packet.auto-busy': "Automatically submit additions while downloads are running",
+            'packet.state.candidate': "Candidate batch",
+            'packet.state.queued': "Queued",
+            'packet.state.running': "Running",
+            'packet.state.pausing': "Pausing",
+            'packet.state.paused': "Paused",
+            'packet.state.cancelling': "Cancelling",
+            'packet.state.cancelled': "Cancelled",
+            'packet.state.failed': "Failed",
+            'packet.state.completed': "Completed",
+            'packet.state.suspended': "Needs attention",
+            'packet.state.retry_later': "Waiting to retry",
             'download.options.title': 'More download options',
             'download.options.content': 'Content rating', 'download.options.all': 'All',
             'download.options.safe': 'All ages only', 'download.options.r18plus': 'R-18 + R-18G',
@@ -829,6 +844,70 @@
             'download.options.translate.STOPPED': 'Stopped checking translation status; check the backend'
         },
         'zh-CN': {
+            'packet.reason.retry-later': "来源暂时不可用。",
+            'packet.reason.unknown': "下载包需要处理后才能继续。",
+            'packet.resume': "继续所选下载包",
+            'packet.retry-finalization': "重试下载后操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下载后操作失败，可继续所选下载包以重试。",
+            'pixiv.novel.series-merge-failed': "章节已下载。系列合订失败。",
+            'pixiv.novel.series-merged': "系列合订完成。",
+            'download.rebuild.target-exists': "无法替换目标文件。请检查现有文件后重试。",
+            'download.selection.layout-changed': "选页下载的来源、页数、目录或输出设置已变更。请省略 pages，提交整部作品以重新下载。",
+            'download.selection.library-registered': "作品已登记。可直接读取保存的页面，需要重新输出时请提交整部作品。",
+            'download.rebuild.output-in-use': "要新建、替换或清理的路径已被其他作品引用，或正被另一项操作使用。本次下载已停止，已有文件已保留。",
+            'packet.reason.batch.work-failed': "部分作品下载失败，可以重试失败的作品。",
+            'packet.reason.batch.work.capacity-exceeded': "作品数量超过单个下载包的上限，请缩小来源范围后重新添加。",
+            'packet.reason.batch.discovery-incomplete': "还有作品没有处理完，继续即可接着下载。",
+            'packet.reason.batch.credentials-required': "应用重启后，只保存在内存中的采集凭据已失效，请使用当前凭据重新绑定。",
+            'packet.reason.batch.account-changed': "所选凭据与此来源绑定的账号不符。",
+            'packet.reason.batch.execution-failed': "下载包执行时出错，请查看服务端日志。",
+            'packet.reason.batch.dispatch-failed': "下载包未能启动，请查看服务端日志。",
+            'packet.reason.batch.operation-failed': "下载包操作失败，请查看服务端日志。",
+            'packet.reason.schedule.error.source-publication-changed': "下载来源已更新，此下载包无法继续，请刷新页面后重新添加作品。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "下载来源或执行插件当前不可用。",
+            'packet.reason.schedule.error.definition-invalid': "下载包的来源参数无效。",
+            'packet.reason.auth.program.forbidden': "程序密钥没有执行此下载包的权限。",
+            'pixiv.illust.fetch-failed': "获取插画信息失败，请重试。",
+            'pixiv.illust.access-unavailable': "当前凭据无法访问此作品。",
+            'pixiv.illust.gone': "作品不存在或无权查看。",
+            'pixiv.illust.http': "获取作品时 Pixiv 返回了 HTTP {status}。",
+            'pixiv.illust.download-failed': "作品下载未完成，请重试。",
+            'pixiv.illust.images-empty': "Pixiv 返回的图片列表不完整。",
+            'pixiv.illust.ugoira-empty': "Pixiv 未返回动图下载地址。",
+            'pixiv.illust.page-selection-invalid': "所选页不适用于此作品。",
+            'pixiv.illust.id-invalid': "作品 ID 无效。",
+            'pixiv.illust.payload-invalid': "插画任务数据无效，请重新添加作品。",
+            'pixiv.novel.fetch-retryable': "获取小说失败，请重试。",
+            'pixiv.novel.download-incomplete': "小说下载未完成。",
+            'pixiv.novel.download-retryable': "小说下载失败，请重试。",
+            'pixiv.novel.not-found': "小说不存在或无权查看。",
+            'pixiv.novel.response-invalid': "Pixiv 返回的小说数据无效。",
+            'pixiv.novel.execution-lane-failed': "无法执行小说下载任务，请重试。",
+            'pixiv.credential.invalid': "当前 Pixiv 凭据无效，请更新后重试。",
+            'packet.cleared': "已清空 {count} 个候选包。",
+            'packet.none-to-clear': "没有可清空的候选包。已经提交的下载包可在包详情中管理。",
+            'packet.clear-processed': "已处理清空请求。请查看候选包列表。",
+            'packet.workbench': "查看后端队列",
+            'packet.source-unavailable': "下载来源不可用",
+            'packet.previous': "上一页作品",
+            'packet.next': "下一页作品",
+            'packet.select': "选择工作包",
+            'packet.previous-packets': "上一页工作包",
+            'packet.next-packets': "下一页工作包",
+            'packet.clear': "清空尚未提交的候选包？",
+            'packet.auto-idle': "空闲时加入作品自动提交",
+            'packet.auto-busy': "入队时已有下载任务则自动提交",
+            'packet.state.candidate': "候选包",
+            'packet.state.queued': "排队中",
+            'packet.state.running': "下载中",
+            'packet.state.pausing': "正在暂停",
+            'packet.state.paused': "已暂停",
+            'packet.state.cancelling': "正在取消",
+            'packet.state.cancelled': "已取消",
+            'packet.state.failed': "失败",
+            'packet.state.completed': "已完成",
+            'packet.state.suspended': "等待处理",
+            'packet.state.retry_later': "等待重试",
             'download.options.title': '更多下载设置',
             'download.options.content': '内容分级', 'download.options.all': '不限',
             'download.options.safe': '仅全年龄', 'download.options.r18plus': 'R-18 + R-18G',
@@ -867,6 +946,70 @@
             'download.options.translate.STOPPED': '已停止查询翻译状态，请到后端查看'
         },
         'zh-Hant': {
+            'packet.reason.retry-later': "來源暫時無法使用。",
+            'packet.reason.unknown': "下載包需要處理後才能繼續。",
+            'packet.resume': "繼續所選下載包",
+            'packet.retry-finalization': "重試下載後操作",
+            'packet.reason.schedule.work.finalizer-failed': "部分下載後操作失敗，可繼續所選下載包以重試。",
+            'pixiv.novel.series-merge-failed': "章節已下載。系列合訂失敗。",
+            'pixiv.novel.series-merged': "系列合訂完成。",
+            'download.rebuild.target-exists': "無法取代目標檔案。請檢查現有檔案後重試。",
+            'download.selection.layout-changed': "選頁下載的來源、頁數、目錄或輸出設定已變更。請省略 pages，重新下載完整作品。",
+            'download.selection.library-registered': "作品已登錄。可直接讀取已儲存的頁面，需要重新輸出時請提交整部作品。",
+            'download.rebuild.output-in-use': "要建立、取代或清理的路徑已被其他作品引用，或正由另一項操作使用。已停止下載並保留現有檔案。",
+            'packet.reason.batch.work-failed': "部分作品下載失敗，可以重試失敗的作品。",
+            'packet.reason.batch.work.capacity-exceeded': "作品數量超過單一下載包的上限，請縮小來源範圍後重新加入。",
+            'packet.reason.batch.discovery-incomplete': "還有作品尚未處理完，繼續即可接著下載。",
+            'packet.reason.batch.credentials-required': "應用程式重新啟動後，只保存在記憶體中的擷取憑證已失效，請使用目前憑證重新綁定。",
+            'packet.reason.batch.account-changed': "所選憑證與此來源綁定的帳號不符。",
+            'packet.reason.batch.execution-failed': "下載包執行時發生錯誤，請查看伺服器日誌。",
+            'packet.reason.batch.dispatch-failed': "下載包無法啟動，請查看伺服器日誌。",
+            'packet.reason.batch.operation-failed': "下載包操作失敗，請查看伺服器日誌。",
+            'packet.reason.schedule.error.source-publication-changed': "下載來源已更新，此下載包無法繼續，請重新整理頁面後重新加入作品。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "下載來源或執行外掛目前無法使用。",
+            'packet.reason.schedule.error.definition-invalid': "下載包的來源參數無效。",
+            'packet.reason.auth.program.forbidden': "程式金鑰沒有執行此下載包的權限。",
+            'pixiv.illust.fetch-failed': "無法取得插畫資訊，請重試。",
+            'pixiv.illust.access-unavailable': "目前的憑證無法存取此作品。",
+            'pixiv.illust.gone': "作品不存在或無權檢視。",
+            'pixiv.illust.http': "取得作品時 Pixiv 傳回了 HTTP {status}。",
+            'pixiv.illust.download-failed': "作品下載未完成，請重試。",
+            'pixiv.illust.images-empty': "Pixiv 傳回的圖片清單不完整。",
+            'pixiv.illust.ugoira-empty': "Pixiv 未傳回動圖下載位址。",
+            'pixiv.illust.page-selection-invalid': "所選頁面不適用於此作品。",
+            'pixiv.illust.id-invalid': "作品 ID 無效。",
+            'pixiv.illust.payload-invalid': "插畫任務資料無效，請重新加入作品。",
+            'pixiv.novel.fetch-retryable': "無法取得小說，請重試。",
+            'pixiv.novel.download-incomplete': "小說下載未完成。",
+            'pixiv.novel.download-retryable': "小說下載失敗，請重試。",
+            'pixiv.novel.not-found': "小說不存在或無權檢視。",
+            'pixiv.novel.response-invalid': "Pixiv 傳回的小說資料無效。",
+            'pixiv.novel.execution-lane-failed': "無法執行小說下載任務，請重試。",
+            'pixiv.credential.invalid': "目前的 Pixiv 憑證無效，請更新後重試。",
+            'packet.cleared': "已清除 {count} 個候選包。",
+            'packet.none-to-clear': "沒有可清除的候選包。已送出的下載包可在詳細資料中管理。",
+            'packet.clear-processed': "已處理清除要求。請查看候選包清單。",
+            'packet.workbench': "查看後端佇列",
+            'packet.source-unavailable': "下載來源無法使用",
+            'packet.previous': "上一頁作品",
+            'packet.next': "下一頁作品",
+            'packet.select': "選擇工作包",
+            'packet.previous-packets': "上一頁工作包",
+            'packet.next-packets': "下一頁工作包",
+            'packet.clear': "清空尚未提交的候選包？",
+            'packet.auto-idle': "閒置時加入作品自動提交",
+            'packet.auto-busy': "下載進行時自動提交新加入的作品",
+            'packet.state.candidate': "候選包",
+            'packet.state.queued': "排隊中",
+            'packet.state.running': "下載中",
+            'packet.state.pausing': "正在暫停",
+            'packet.state.paused': "已暫停",
+            'packet.state.cancelling': "正在取消",
+            'packet.state.cancelled': "已取消",
+            'packet.state.failed': "失敗",
+            'packet.state.completed': "已完成",
+            'packet.state.suspended': "等待處理",
+            'packet.state.retry_later': "等待重試",
             'download.options.title': '更多下載設定',
             'download.options.content': '內容分級', 'download.options.all': '不限',
             'download.options.safe': '僅全年齡', 'download.options.r18plus': 'R-18 + R-18G',
@@ -905,6 +1048,70 @@
             'download.options.translate.STOPPED': '已停止查詢翻譯狀態，請到後端查看'
         },
         'ja-JP': {
+            'packet.reason.retry-later': "取得元が一時的に利用できません。",
+            'packet.reason.unknown': "この Packet は、対応してからでないと続行できません。",
+            'packet.resume': "選択したパケットを再開",
+            'packet.retry-finalization': "ダウンロード後の処理を再試行",
+            'packet.reason.schedule.work.finalizer-failed': "ダウンロード後の処理に失敗しました。選択したパケットを再開して再試行してください。",
+            'pixiv.novel.series-merge-failed': "各話はダウンロード済みです。シリーズの合本を作成できませんでした。",
+            'pixiv.novel.series-merged': "シリーズの合本を作成しました。",
+            'download.rebuild.target-exists': "出力先のファイルを置き換えられません。既存のファイルを確認してから再試行してください。",
+            'download.selection.layout-changed': "取得元、ページ数、保存先、または出力設定が変わりました。pages を省略して作品全体を再取得してください。",
+            'download.selection.library-registered': "この作品は登録済みです。保存済みのページを読み込むか、作品全体を指定して再取得してください。",
+            'download.rebuild.output-in-use': "作成、置換または削除するパスを別の作品が参照しているか、別の処理が使用中です。ダウンロードを停止し、既存のファイルを保持しました。",
+            'packet.reason.batch.work-failed': "一部の作品のダウンロードに失敗しました。失敗した作品を再試行できます。",
+            'packet.reason.batch.work.capacity-exceeded': "作品数が 1 つの Packet の上限を超えています。取得範囲を狭めてから追加し直してください。",
+            'packet.reason.batch.discovery-incomplete': "まだ処理されていない作品があります。再開するとダウンロードを続けます。",
+            'packet.reason.batch.credentials-required': "アプリの再起動により、メモリ上にだけ保存されていた取得用の認証情報が無効になりました。選択した認証情報で再設定してください。",
+            'packet.reason.batch.account-changed': "選択した認証情報は、この取得元に紐付けられたアカウントと一致しません。",
+            'packet.reason.batch.execution-failed': "Packet の実行中にエラーが発生しました。サーバーログを確認してください。",
+            'packet.reason.batch.dispatch-failed': "Packet を開始できませんでした。サーバーログを確認してください。",
+            'packet.reason.batch.operation-failed': "Packet の操作に失敗しました。サーバーログを確認してください。",
+            'packet.reason.schedule.error.source-publication-changed': "ダウンロード元が更新されたため、この Packet は続行できません。ページを再読み込みして作品を追加し直してください。",
+            'packet.reason.schedule.error.execution-capability-unavailable': "ダウンロード元または実行プラグインが現在利用できません。",
+            'packet.reason.schedule.error.definition-invalid': "この Packet の取得元パラメーターが無効です。",
+            'packet.reason.auth.program.forbidden': "このプログラム用キーには、この Packet を実行する権限がありません。",
+            'pixiv.illust.fetch-failed': "作品情報を取得できませんでした。もう一度お試しください。",
+            'pixiv.illust.access-unavailable': "現在の認証情報ではこの作品にアクセスできません。",
+            'pixiv.illust.gone': "作品が存在しないか、閲覧が制限されています。",
+            'pixiv.illust.http': "作品の取得時に Pixiv が HTTP {status} を返しました。",
+            'pixiv.illust.download-failed': "作品のダウンロードが完了しませんでした。もう一度お試しください。",
+            'pixiv.illust.images-empty': "Pixiv から受け取った画像一覧が不完全です。",
+            'pixiv.illust.ugoira-empty': "Pixiv からうごイラのダウンロード先を取得できませんでした。",
+            'pixiv.illust.page-selection-invalid': "この作品では選択したページを取得できません。",
+            'pixiv.illust.id-invalid': "作品 ID が無効です。",
+            'pixiv.illust.payload-invalid': "作品のタスクデータが無効です。作品を追加し直してください。",
+            'pixiv.novel.fetch-retryable': "小説を取得できませんでした。もう一度お試しください。",
+            'pixiv.novel.download-incomplete': "小説のダウンロードが完了していません。",
+            'pixiv.novel.download-retryable': "小説をダウンロードできませんでした。もう一度お試しください。",
+            'pixiv.novel.not-found': "小説が存在しないか、閲覧が制限されています。",
+            'pixiv.novel.response-invalid': "Pixiv から受け取った小説データが無効です。",
+            'pixiv.novel.execution-lane-failed': "小説のダウンロードを実行できませんでした。もう一度お試しください。",
+            'pixiv.credential.invalid': "Pixiv の認証情報を更新して、もう一度お試しください。",
+            'packet.cleared': "候補を {count} 件削除しました。",
+            'packet.none-to-clear': "削除できる候補はありません。送信済みのパケットは詳細画面で管理できます。",
+            'packet.clear-processed': "削除リクエストを処理しました。候補一覧を確認してください。",
+            'packet.workbench': "バックエンドのキューを開く",
+            'packet.source-unavailable': "ダウンロード元を利用できません",
+            'packet.previous': "前の作品",
+            'packet.next': "次の作品",
+            'packet.select': "パケットを選択",
+            'packet.previous-packets': "前のパケット",
+            'packet.next-packets': "次のパケット",
+            'packet.clear': "未送信の候補をクリアしますか？",
+            'packet.auto-idle': "待機中は追加した作品を自動送信",
+            'packet.auto-busy': "ダウンロード中は追加した作品を自動的に送信",
+            'packet.state.candidate': "候補パケット",
+            'packet.state.queued': "待機中",
+            'packet.state.running': "実行中",
+            'packet.state.pausing': "一時停止中",
+            'packet.state.paused': "一時停止",
+            'packet.state.cancelling': "キャンセル中",
+            'packet.state.cancelled': "キャンセル済み",
+            'packet.state.failed': "失敗",
+            'packet.state.completed': "完了",
+            'packet.state.suspended': "対応待ち",
+            'packet.state.retry_later': "再試行待ち",
             'download.options.title': 'その他のダウンロード設定',
             'download.options.content': '年齢制限', 'download.options.all': '指定なし',
             'download.options.safe': '全年齢のみ', 'download.options.r18plus': 'R-18 + R-18G',
@@ -943,6 +1150,70 @@
             'download.options.translate.STOPPED': '翻訳状態の確認を停止しました。バックエンドで確認してください'
         },
         'ko-KR': {
+            'packet.reason.retry-later': "소스를 일시적으로 사용할 수 없습니다.",
+            'packet.reason.unknown': "계속하려면 이 Packet에 조치가 필요합니다.",
+            'packet.resume': "선택한 패킷 계속",
+            'packet.retry-finalization': "다운로드 후 작업 다시 시도",
+            'packet.reason.schedule.work.finalizer-failed': "일부 다운로드 후 작업에 실패했습니다. 선택한 패킷을 계속하여 다시 시도하세요.",
+            'pixiv.novel.series-merge-failed': "각 장을 다운로드했습니다. 시리즈 합본을 만들지 못했습니다.",
+            'pixiv.novel.series-merged': "시리즈 합본을 만들었습니다.",
+            'download.rebuild.target-exists': "출력 파일을 교체할 수 없습니다. 기존 파일을 확인한 뒤 다시 시도하세요.",
+            'download.selection.layout-changed': "원본, 페이지 수, 저장 폴더 또는 출력 설정이 변경되었습니다. pages를 생략하고 작품 전체를 다시 다운로드하세요.",
+            'download.selection.library-registered': "이미 등록한 작품입니다. 저장된 페이지를 읽거나 작품 전체를 요청해 출력을 교체하세요.",
+            'download.rebuild.output-in-use': "만들거나 교체하거나 삭제할 경로를 다른 작품이 참조하거나 다른 작업이 사용 중입니다. 다운로드를 중단하고 기존 파일을 보존했습니다.",
+            'packet.reason.batch.work-failed': "일부 작품의 다운로드에 실패했습니다. 실패한 작품을 다시 시도할 수 있습니다.",
+            'packet.reason.batch.work.capacity-exceeded': "작품 수가 Packet 하나의 상한을 초과했습니다. 소스 범위를 좁힌 후 다시 추가하세요.",
+            'packet.reason.batch.discovery-incomplete': "아직 처리되지 않은 작품이 있습니다. 계속하면 다운로드를 이어 갑니다.",
+            'packet.reason.batch.credentials-required': "앱이 다시 시작되어 메모리에만 저장된 수집 인증 정보가 더 이상 유효하지 않습니다. 선택한 인증 정보로 다시 연결하세요.",
+            'packet.reason.batch.account-changed': "선택한 인증 정보가 이 소스에 연결된 계정과 일치하지 않습니다.",
+            'packet.reason.batch.execution-failed': "Packet 실행 중 오류가 발생했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.batch.dispatch-failed': "Packet을 시작하지 못했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.batch.operation-failed': "Packet 작업에 실패했습니다. 서버 로그를 확인하세요.",
+            'packet.reason.schedule.error.source-publication-changed': "다운로드 소스가 업데이트되어 이 Packet을 계속할 수 없습니다. 페이지를 새로 고친 후 작품을 다시 추가하세요.",
+            'packet.reason.schedule.error.execution-capability-unavailable': "다운로드 소스 또는 실행 플러그인을 현재 사용할 수 없습니다.",
+            'packet.reason.schedule.error.definition-invalid': "이 Packet의 소스 매개변수가 올바르지 않습니다.",
+            'packet.reason.auth.program.forbidden': "이 프로그램 키에는 이 Packet을 실행할 권한이 없습니다.",
+            'pixiv.illust.fetch-failed': "작품 정보를 가져오지 못했습니다. 다시 시도하세요.",
+            'pixiv.illust.access-unavailable': "현재 인증 정보로 이 작품에 접근할 수 없습니다.",
+            'pixiv.illust.gone': "작품이 없거나 열람 권한이 없습니다.",
+            'pixiv.illust.http': "작품을 가져오는 중 Pixiv가 HTTP {status}을(를) 반환했습니다.",
+            'pixiv.illust.download-failed': "작품 다운로드가 완료되지 않았습니다. 다시 시도하세요.",
+            'pixiv.illust.images-empty': "Pixiv가 반환한 이미지 목록이 불완전합니다.",
+            'pixiv.illust.ugoira-empty': "Pixiv가 우고이라 다운로드 주소를 반환하지 않았습니다.",
+            'pixiv.illust.page-selection-invalid': "이 작품에서 선택한 페이지를 가져올 수 없습니다.",
+            'pixiv.illust.id-invalid': "작품 ID가 올바르지 않습니다.",
+            'pixiv.illust.payload-invalid': "작품 작업 데이터가 올바르지 않습니다. 작품을 다시 추가하세요.",
+            'pixiv.novel.fetch-retryable': "소설을 가져오지 못했습니다. 다시 시도하세요.",
+            'pixiv.novel.download-incomplete': "소설 다운로드가 완료되지 않았습니다.",
+            'pixiv.novel.download-retryable': "소설을 다운로드하지 못했습니다. 다시 시도하세요.",
+            'pixiv.novel.not-found': "소설이 없거나 열람 권한이 없습니다.",
+            'pixiv.novel.response-invalid': "Pixiv가 반환한 소설 데이터가 올바르지 않습니다.",
+            'pixiv.novel.execution-lane-failed': "소설 다운로드 작업을 실행할 수 없습니다. 다시 시도하세요.",
+            'pixiv.credential.invalid': "Pixiv 인증 정보를 갱신한 뒤 다시 시도하세요.",
+            'packet.cleared': "후보 패킷 {count}개를 비웠습니다.",
+            'packet.none-to-clear': "비울 후보 패킷이 없습니다. 제출한 패킷은 상세 화면에서 관리할 수 있습니다.",
+            'packet.clear-processed': "비우기 요청을 처리했습니다. 후보 목록을 확인하세요.",
+            'packet.workbench': "백엔드 대기열 열기",
+            'packet.source-unavailable': "다운로드 소스를 사용할 수 없습니다",
+            'packet.previous': "이전 작품",
+            'packet.next': "다음 작품",
+            'packet.select': "패킷 선택",
+            'packet.previous-packets': "이전 패킷",
+            'packet.next-packets': "다음 패킷",
+            'packet.clear': "아직 제출하지 않은 후보를 비울까요?",
+            'packet.auto-idle': "대기 중에 추가한 작품 자동 제출",
+            'packet.auto-busy': "다운로드 중에 추가한 작품 자동 제출",
+            'packet.state.candidate': "후보 패킷",
+            'packet.state.queued': "대기 중",
+            'packet.state.running': "실행 중",
+            'packet.state.pausing': "일시 정지 처리 중",
+            'packet.state.paused': "일시 정지됨",
+            'packet.state.cancelling': "취소 중",
+            'packet.state.cancelled': "취소됨",
+            'packet.state.failed': "실패",
+            'packet.state.completed': "완료",
+            'packet.state.suspended': "조치 필요",
+            'packet.state.retry_later': "재시도 대기",
             'download.options.title': '추가 다운로드 설정',
             'download.options.content': '연령 등급', 'download.options.all': '제한 없음',
             'download.options.safe': '전체 연령만', 'download.options.r18plus': 'R-18 + R-18G',
@@ -988,7 +1259,7 @@
         const STORAGE_KEY = USERSCRIPT_DOWNLOAD_OPTIONS_KEY;
         let collection = null;
         const text = (key, args) => PixivUserscriptI18n.t('download.options.' + key, null, args);
-        const scope = () => serverBase + '\n' + (userUUID || '');
+        const scope = () => serverBase;
         const choice = (value, values, fallback) => values.includes(value) ? value : fallback;
         const number = value => value === '' || value == null || !Number.isSafeInteger(Number(value))
             || Number(value) < 0 ? null : Number(value);
@@ -1047,7 +1318,6 @@
         function request(path, base = serverBase) {
             return new Promise((resolve, reject) => {
                 const headers = {Accept: 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 GM_xmlhttpRequest({
                     method: 'GET', url: base + path, headers, timeout: 10000,
                     onload: response => {
@@ -1310,15 +1580,15 @@
         }
         function finish(item, watch, phase) {
             pending.delete(item);
-            if (!stopped && watch.base === serverBase && watch.uuid === userUUID && watch.current()) { item.translatePhase = phase; watch.update(); }
+            if (!stopped && watch.base === serverBase && watch.current()) { item.translatePhase = phase; watch.update(); }
         }
         async function poll(item, watch) {
-            if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped) { pending.delete(item); return; }
+            if (!watch.current() || watch.base !== serverBase || stopped) { pending.delete(item); return; }
             if (Date.now() - watch.started > 30 * 60 * 1000) { finish(item, watch, 'STOPPED'); return; }
             try {
                 const path = watch.waitDownload ? '/api/novel/status/' : '/api/novel/translate-status/';
                 const result = await UserscriptDownloadOptions.request(path + encodeURIComponent(watch.id), watch.base);
-                if (!watch.current() || watch.base !== serverBase || watch.uuid !== userUUID || stopped || pending.get(item) !== watch) return;
+                if (!watch.current() || watch.base !== serverBase || stopped || pending.get(item) !== watch) return;
                 if ([401, 403, 404].includes(result.status)) { finish(item, watch, 'UNAVAILABLE'); return; }
                 const status = result.data;
                 if (result.status !== 200 || !status) {
@@ -1357,7 +1627,7 @@
         }
         function watch(item, id, current, update, waitDownload = false) {
             if (stopped) return;
-            const entry = {id, current, update, waitDownload, base: serverBase, uuid: userUUID, started: Date.now(), missing: 0};
+            const entry = {id, current, update, waitDownload, base: serverBase, started: Date.now(), missing: 0};
             // ponytail: 每脚本最多观察 128 项；更大批次的完整观察交给后端工作台。
             if (pending.size >= 128 && !pending.has(item)) { finish(item, entry, 'STOPPED'); return; }
             item.translatePhase = 'QUEUED';
@@ -1912,7 +2182,6 @@
             if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
             const response = await new Promise((resolve, reject) => {
                 const headers = {Origin: new URL(requestedBase).origin, 'Content-Type': 'application/json'};
-                if (userUUID) headers['X-User-UUID'] = userUUID;
                 GM_xmlhttpRequest({
                     method: 'POST',
                     url: `${serverBase}/api/novel/download`,
@@ -1927,26 +2196,19 @@
                         }
                         if (res.status === 401) {
                             handleUnauthorized();
-                            reject(new Error(t('common.dialog.unauthorized')));
+                            reject(new Error(t('common.dialog.unauthorized'), {cause: res.status}));
                         } else if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                            reject(new Error(UserscriptDownloadOptions.text('unavailable')));
-                        } else if (res.status === 429 && data.quotaExceeded) {
-                            const err = new Error('quota_exceeded');
-                            err.quotaData = data;
-                            reject(err);
+                            reject(new Error(UserscriptDownloadOptions.text('unavailable'), {cause: res.status}));
                         } else if (res.status === 200) {
                             resolve(data);
                         } else {
-                            reject(new Error(data.message || UserscriptDownloadOptions.text('unavailable')));
+                            reject(new Error(data.message || UserscriptDownloadOptions.text('unavailable'), {cause: res.status}));
                         }
                     },
                     onerror: reject
                 });
             });
             if (requestedBase !== serverBase) throw new Error(UserscriptDownloadOptions.text('unavailable'));
-            if (quotaInfo.enabled) {
-                quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-            }
             createDownloadUI();
             if (body.other.autoTranslate && !response.alreadyDownloaded) {
                 const item = {novelId};
@@ -1970,14 +2232,18 @@
                 }
             }
         } catch (error) {
-            if (error.message === 'quota_exceeded' && error.quotaData) {
-                console.warn(t('log.download-limit-reached', '已达到下载限额'));
-                showQuotaExceededUI(error.quotaData);
-            } else {
-                console.error(t('log.novel-download-failed', '小说下载失败'), error);
-                alert(t('single.alert.download-failed', null, {message: error.message}));
-            }
+            logSingleDownloadFailure('Novel', novelId, error);
+            alert(t('single.alert.download-failed', null, {message: error.message}));
         }
+    }
+
+    function logSingleDownloadFailure(kind, workId, error) {
+        const status = error?.cause ?? error?.status;
+        let reason = 'operation-failed';
+        if (status === 0) reason = 'network';
+        else if (Number.isInteger(status) && status >= 400 && status <= 599) reason = 'http-' + status;
+        else if (status === 200 || error instanceof SyntaxError) reason = 'response-rejected';
+        console.error('%s download failed: workId=%s reason=%s', kind, workId, reason);
     }
 
     // 获取图片URL
@@ -2087,30 +2353,6 @@
         });
     }
 
-    // 初始化配额
-    function initQuota() {
-        const headers = {Origin: new URL(getQuotaInitURL()).origin, 'Content-Type': 'application/json'};
-        if (userUUID) headers['X-User-UUID'] = userUUID;
-        return new Promise((resolve) => {
-            GM_xmlhttpRequest({
-                method: 'POST',
-                url: getQuotaInitURL(),
-                headers,
-                onload: (res) => {
-                    try {
-                        const data = JSON.parse(res.responseText);
-                        if (data.uuid) {
-                            userUUID = data.uuid;
-                            GM_setValue(KEY_USER_UUID, userUUID);
-                        }
-                        resolve(data);
-                    } catch { resolve({}); }
-                },
-                onerror: () => resolve({}),
-                ontimeout: () => resolve({})
-            });
-        });
-    }
 
     // 发送下载请求到后端
     async function sendDownloadRequest(artworkId, title, imageUrls, other) {
@@ -2128,7 +2370,6 @@
                 other: other || {}
             };
             const headers = {Origin: new URL(requestedUrl).origin, 'Content-Type': 'application/json'};
-            if (userUUID) headers['X-User-UUID'] = userUUID;
 
             GM_xmlhttpRequest({
                 method: 'POST',
@@ -2139,26 +2380,22 @@
                     if (requestedUrl !== getBackendURL()) { reject(new Error(UserscriptDownloadOptions.text('unavailable'))); return; }
                     if (response.status === 401) {
                         handleUnauthorized();
-                        reject(new Error(t('common.dialog.unauthorized')));
+                        reject(new Error(t('common.dialog.unauthorized'), {cause: response.status}));
                         return;
                     }
                     try {
                         const data = JSON.parse(response.responseText);
                         if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                            reject(new Error(UserscriptDownloadOptions.text('unavailable')));
+                            reject(new Error(UserscriptDownloadOptions.text('unavailable'), {cause: response.status}));
                             return;
                         }
-                        if (response.status === 429 && data.quotaExceeded) {
-                            const err = new Error('quota_exceeded');
-                            err.quotaData = data;
-                            reject(err);
-                        } else if (response.status === 200 && data.success) {
+                        if (response.status === 200 && data.success) {
                             resolve(data);
                         } else {
-                            reject(new Error(data.message || UserscriptDownloadOptions.text('unavailable')));
+                            reject(new Error(data.message || UserscriptDownloadOptions.text('unavailable'), {cause: response.status}));
                         }
                     } catch (e) {
-                        reject(e);
+                        reject(new Error(e.message, {cause: response.status}));
                     }
                 },
                 onerror: function (error) {
@@ -2317,10 +2554,6 @@
             // 发送下载请求到后端
             const response = await sendDownloadRequest(artworkId, title, imageUrls, other);
 
-            // 刷新配额显示
-            if (quotaInfo.enabled) {
-                quotaInfo.artworksUsed = Math.min(quotaInfo.maxArtworks, quotaInfo.artworksUsed + 1);
-            }
             createDownloadUI();
 
             const typeHint = other.isUgoira
@@ -2342,13 +2575,8 @@
             }
 
         } catch (error) {
-            if (error.message === 'quota_exceeded' && error.quotaData) {
-                console.warn(t('log.download-limit-reached', '已达到下载限额'));
-                showQuotaExceededUI(error.quotaData);
-            } else {
-                console.error(t('log.download-failed', '下载失败'), error);
-                alert(t('single.alert.download-failed', null, { message: error.message }));
-            }
+            logSingleDownloadFailure('Artwork', artworkId, error);
+            alert(t('single.alert.download-failed', null, { message: error.message }));
         }
     }
 
@@ -2580,15 +2808,8 @@
             text-align: center;
         `;
 
-        // 配额栏
-        const quotaBarDiv = document.createElement('div');
-        quotaBarDiv.id = 'pixiv-single-quota-bar';
-        quotaBarDiv.style.cssText = 'display:none;margin-bottom:6px;padding:5px 6px;background:var(--pixiv-panel-surface, #f8f9fa);border-radius:4px;font-size:11px;color:var(--pixiv-panel-text, #555);';
 
         // 压缩包下载卡片
-        const archiveCardDiv = document.createElement('div');
-        archiveCardDiv.id = 'pixiv-single-archive-card';
-        archiveCardDiv.style.cssText = 'display:none;margin-bottom:8px;padding:8px;background:var(--pixiv-panel-warning-bg, #fff8e1);border:2px solid #ffc107;border-radius:4px;font-size:11px;';
 
         container.appendChild(titleRow);
         container.appendChild(statusDiv);
@@ -2606,8 +2827,6 @@
         container.appendChild(artworkIdDiv);
         container.appendChild(backendStatusDiv);
         container.appendChild(infoDiv);
-        container.appendChild(quotaBarDiv);
-        container.appendChild(archiveCardDiv);
         document.body.appendChild(container);
         if (isNovel && singleNovelTranslation && String(singleNovelTranslation.novelId) === String(artworkId)) {
             showUserscriptDownloadNotice(UserscriptNovelTranslation.label(singleNovelTranslation));
@@ -2627,14 +2846,7 @@
         // 重建面板时沿用当前折叠状态（初始值来自共享存储，跨脚本变更经 onChange 同步）
         applySinglePanelCollapsed();
 
-        // 渲染配额栏
-        if (quotaInfo.enabled) renderSingleQuotaBar();
 
-        // 恢复已有压缩包卡片（如果有）
-        const s = singleArchiveMonitor.snapshot();
-        if (s) {
-            renderSingleArchiveCard(s.token, s.expireSec, s.ready);
-        }
 
         // 检查后端状态
         const checkedBase = serverBase;
@@ -2648,176 +2860,10 @@
         });
     }
 
-    // 渲染配额栏
-    function renderSingleQuotaBar() {
-        const bar = document.getElementById('pixiv-single-quota-bar');
-        if (!bar || !quotaInfo.enabled) return;
-        const pct = Math.min(100, Math.round(quotaInfo.artworksUsed / quotaInfo.maxArtworks * 100));
-        const color = pct >= 90 ? '#dc3545' : pct >= 70 ? '#ffc107' : '#28a745';
-        bar.style.display = 'block';
-        bar.innerHTML = `<div style="display:flex;align-items:center;gap:5px;">
-          <span style="white-space:nowrap;">${t('common.quota.summary', '配额：{used}/{max}', { used: quotaInfo.artworksUsed, max: quotaInfo.maxArtworks })}</span>
-          <div style="flex:1;height:4px;background:var(--pixiv-panel-line, #e0e0e0);border-radius:2px;overflow:hidden;">
-            <div style="height:100%;width:${pct}%;background:${color};border-radius:2px;"></div>
-          </div>
-          <span style="color:var(--pixiv-panel-muted, #888);">${pct}%</span>
-        </div>`;
-    }
 
-    // >>> SHARED:archive-monitor.js
-    class UserscriptArchiveMonitor {
-        constructor() {
-            this.current = null;
-            this.timer = null;
-            this.request = null;
-            this.hidden = false;
-            window.addEventListener('pagehide', () => {
-                this.hidden = true;
-                this.stop();
-            });
-            window.addEventListener('pageshow', () => {
-                this.hidden = false;
-                this.resume();
-            });
-        }
 
-        stop() {
-            clearTimeout(this.timer);
-            this.timer = null;
-            const request = this.request;
-            this.request = null;
-            try { request?.handle?.abort(); } catch { /* 旧回调已失效。 */ }
-        }
 
-        watch(token, expireSeconds, ready, update, countdown) {
-            this.stop();
-            if (!this.current || this.current.token !== token || this.current.base !== serverBase) {
-                this.current = {token, base: serverBase, status: 'pending', seconds: expireSeconds};
-            }
-            if (ready && this.current.status === 'pending') this.markReady(this.current, expireSeconds);
-            Object.assign(this.current, {update, countdown});
-            this.resume();
-        }
 
-        markReady(state, expireSeconds) {
-            const seconds = Number.parseInt(expireSeconds, 10);
-            state.status = 'ready';
-            state.deadline = Date.now() + (Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * 1000;
-        }
-
-        snapshot() {
-            const state = this.current;
-            return state && state.base === serverBase ? {
-                token: state.token, expireSec: state.seconds, ready: state.status === 'ready'
-            } : null;
-        }
-
-        resume() {
-            const state = this.current;
-            if (!state || this.hidden || state.base !== serverBase) return;
-            this.stop();
-            if (state.status === 'ready' && Date.now() >= state.deadline) state.status = 'expired';
-            state.update(state.status, state.token, state.base);
-            if (state.status === 'ready') this.countdown(state);
-            else if (state.status === 'pending') this.timer = setTimeout(() => this.poll(state), 2000);
-        }
-
-        countdown(state) {
-            const remaining = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
-            state.countdown(remaining);
-            this.timer = setTimeout(() => {
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (Date.now() >= state.deadline) {
-                    state.status = 'expired';
-                    state.update('expired', state.token, state.base);
-                    this.timer = null;
-                } else this.countdown(state);
-            }, 1000);
-        }
-
-        poll(state) {
-            if (this.current !== state || this.hidden || state.base !== serverBase) return;
-            this.timer = null;
-            const request = {};
-            this.request = request;
-            const finish = data => {
-                if (this.request !== request) return;
-                this.request = null;
-                if (this.current !== state || this.hidden || state.base !== serverBase) return;
-                if (['ready', 'expired', 'empty'].includes(data?.status)) {
-                    if (data.status === 'ready') this.markReady(state, data.expireSeconds ?? state.seconds);
-                    else state.status = data.status;
-                    this.resume();
-                } else this.timer = setTimeout(() => this.poll(state), 2000);
-            };
-            try {
-                request.handle = GM_xmlhttpRequest({
-                    method: 'GET', url: state.base + '/api/archive/status/' + encodeURIComponent(state.token),
-                    timeout: 10000,
-                    onload: response => {
-                        let data;
-                        try { if (response.status === 200) data = JSON.parse(response.responseText); } catch {}
-                        finish(data);
-                    },
-                    onerror: () => finish(), ontimeout: () => finish(), onabort: () => finish()
-                });
-            } catch { finish(); }
-        }
-    }
-    // <<< SHARED:archive-monitor.js
-    const singleArchiveMonitor = new UserscriptArchiveMonitor();
-
-    function renderSingleArchiveCard(token, expireSec, ready) {
-        const card = document.getElementById('pixiv-single-archive-card');
-        if (card) {
-            card.style.display = 'block';
-            card.innerHTML = `<div style="font-weight:bold;color:var(--pixiv-panel-warning, #856404);margin-bottom:4px;">${t('single.archive.download-limit', '已达到下载限额')}</div>
-          <div id="pixiv-single-ac-status" style="color:var(--pixiv-panel-muted, #666);">${ready ? t('common.archive.ready', '压缩包已就绪：') : t('common.archive.preparing', '正在打包已下载文件，请稍候...')}</div>
-          <div id="pixiv-single-ac-dl" style="display:${ready ? 'block' : 'none'};margin-top:4px;"></div>
-          <div id="pixiv-single-ac-expired" style="display:none;color:var(--pixiv-panel-danger, #dc3545);font-weight:bold;">${t('common.archive.expired', '下载链接已过期')}</div>`;
-        }
-        singleArchiveMonitor.watch(token, expireSec, ready, (status, currentToken, base) => {
-            const statusEl = document.getElementById('pixiv-single-ac-status');
-            const expired = document.getElementById('pixiv-single-ac-expired');
-            const download = document.getElementById('pixiv-single-ac-dl');
-            if (status === 'ready') activateSingleArchiveDl(currentToken, base);
-            else if (status === 'expired') {
-                if (expired) expired.style.display = 'block';
-                if (download) download.style.display = 'none';
-                if (statusEl) statusEl.textContent = '';
-            } else if (status === 'empty' && statusEl) {
-                statusEl.textContent = t('common.archive.empty', '暂无可打包文件');
-            }
-        }, remaining => {
-            const hours = Math.floor(remaining / 3600);
-            const minutes = String(Math.floor(remaining % 3600 / 60)).padStart(2, '0');
-            const seconds = String(remaining % 60).padStart(2, '0');
-            const time = hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : `${minutes}:${seconds}`;
-            const countdown = document.getElementById('pixiv-single-ac-countdown');
-            if (countdown) countdown.textContent = t('common.archive.validity', '有效期：{time}', {time});
-        });
-    }
-
-    function activateSingleArchiveDl(token, base) {
-        const statusEl = document.getElementById('pixiv-single-ac-status');
-        const dlEl = document.getElementById('pixiv-single-ac-dl');
-        if (statusEl) statusEl.textContent = t('common.archive.ready', '压缩包已就绪：');
-        if (dlEl) {
-            dlEl.style.display = 'block';
-            const filename = 'pixiv_download_' + token.substring(0, 8) + '.zip';
-            dlEl.innerHTML = `<a href="${base}/api/archive/download/${token}" download="${filename}"
-              style="display:inline-block;padding:4px 10px;background:#28a745;color:white;
-                     border-radius:4px;text-decoration:none;font-size:11px;font-weight:bold;">
-              ${t('common.archive.download-link', '下载压缩包')}
-            </a>
-            <span id="pixiv-single-ac-countdown" style="font-size:10px;color:var(--pixiv-panel-muted, #888);margin-left:6px;"></span>`;
-        }
-    }
-
-    function showQuotaExceededUI(data) {
-        renderSingleArchiveCard(data.archiveToken, data.archiveExpireSeconds ?? 3600, false);
-        if (!document.getElementById('pixiv-single-archive-card')) createDownloadUI();
-    }
 
     // 面板收起/展开：收起态显示 Mini FAB，展开态显示面板
     function applySinglePanelCollapsed() {
@@ -2925,23 +2971,6 @@
         const authed = await checkLoginStatus();
         if (!authed) return;
 
-        // 初始化配额信息
-        initQuota().then(data => {
-            if (data && data.enabled) {
-                quotaInfo = {
-                    enabled: true,
-                    artworksUsed: data.artworksUsed || 0,
-                    maxArtworks: data.maxArtworks || 50,
-                    resetSeconds: data.resetSeconds || 0
-                };
-                // 恢复已有压缩包
-                if (data.archive && data.archive.token) {
-                    renderSingleArchiveCard(data.archive.token, data.archive.expireSeconds ?? 3600,
-                        data.archive.status === 'ready');
-                }
-                renderSingleQuotaBar();
-            }
-        });
 
         // 启动初始化
         initDownloadUI();

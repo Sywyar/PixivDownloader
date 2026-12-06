@@ -62,10 +62,10 @@ class DownloadWorkbenchExternalCompileProbeTest {
                     public PluginKind kind() { return PluginKind.FEATURE; }
                     public List<WebRouteContribution> routes() {
                         return List.of(
-                                WebRouteContribution.visitor("/pixiv-batch.html"),
-                                WebRouteContribution.visitor("/pixiv-batch/**"),
-                                WebRouteContribution.visitor("/api/download/pixiv"),
-                                WebRouteContribution.visitor("/api/download/extensions"));
+                                WebRouteContribution.admin("/pixiv-batch.html"),
+                                WebRouteContribution.admin("/pixiv-batch/**"),
+                                WebRouteContribution.admin("/api/download/pixiv"),
+                                WebRouteContribution.admin("/api/download/extensions"));
                     }
                     public List<StaticResourceContribution> staticResources() {
                         return List.of(new StaticResourceContribution("classpath:/static/pixiv-batch/", "/pixiv-batch/"));
@@ -75,7 +75,7 @@ class DownloadWorkbenchExternalCompileProbeTest {
                     }
                     public List<NavigationContribution> navigation() {
                         return List.of(new NavigationContribution(id(), NavigationPlacements.APP_TOP,
-                                "batch", "nav.label", "/pixiv-batch.html", "download", AccessPolicy.VISITOR, 10));
+                                "batch", "nav.label", "/pixiv-batch.html", "download", AccessPolicy.ADMIN, 10));
                     }
                     public List<I18nContribution> i18n() {
                         return List.of(new I18nContribution("batch", "i18n.web.batch", 5));
@@ -86,7 +86,7 @@ class DownloadWorkbenchExternalCompileProbeTest {
                     }
                     public List<DownloadTypeDescriptor> downloadTypes() {
                         DownloadTypeDescriptor descriptor = new DownloadTypeDescriptor(
-                                DownloadTypeDescriptor.CURRENT_CONTRACT_VERSION,
+                                DownloadTypeDescriptor.PACKET_CONTRACT_VERSION,
                                 "illust", "batch", "batch.user.kind-illust", 10,
                                 "download", "pixiv", "/pixiv-batch/pixiv-queue-type.js", List.of(),
                                 false, List.of(), List.of(), "batch");

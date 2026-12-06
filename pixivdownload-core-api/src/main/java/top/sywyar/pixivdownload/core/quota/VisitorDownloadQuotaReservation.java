@@ -8,6 +8,7 @@ package top.sywyar.pixivdownload.core.quota;
  * @param maxQuotaUnits 当前允许的配额单位上限
  * @param resetSeconds 距离配额重置的剩余秒数
  */
+@Deprecated(forRemoval = true)
 public record VisitorDownloadQuotaReservation(
         boolean allowed,
         int quotaUnitsUsed,

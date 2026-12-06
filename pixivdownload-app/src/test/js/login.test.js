@@ -13,8 +13,9 @@ const runtimeModule = import('data:text/javascript;base64,' + Buffer.from(runtim
 const source = fs.readFileSync(path.join(__dirname, '../../main/resources/static/login/login.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function page(redirect = '', valid = false) {
+async function page(redirect = '', valid = false, hash = '') {
     let url = new URL('https://app.example.test/login.html?redirect=' + encodeURIComponent(redirect));
+    url.hash = hash;
     const nodes = new Map();
     const listeners = new Map();
     const posts = [];
@@ -98,7 +99,7 @@ test('登录后的回跳按浏览器URL语义限制在当前来源', async () =>
         '//outside.example.test/', 'https://outside.example.test/', 'javascript:alert(1)', '/\\[invalid'];
     for (const valid of [false, true]) {
         for (const redirect of [...blocked, '/gallery?title=%E4%BD%9C%E5%93%81#page', '/a/..//nested']) {
-            const s = await page(redirect, valid);
+            const s = await page(redirect, valid, '#section');
             if (!valid) {
                 const login = s.actions.doLogin();
                 await settle();
@@ -108,7 +109,8 @@ test('登录后的回跳按浏览器URL语义限制在当前来源', async () =>
             const target = new URL(s.location.href);
             assert.equal(target.origin, 'https://app.example.test', redirect);
             if (blocked.includes(redirect)) assert.equal(target.pathname, '/redirect');
-            else assert.equal(target.href, new URL(redirect, 'https://app.example.test').href);
+            else assert.equal(target.href, new URL(redirect.includes('#') ? redirect : redirect + '#section',
+                'https://app.example.test').href);
         }
     }
 });

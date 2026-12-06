@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -20,6 +21,8 @@ import java.util.stream.Collectors;
  */
 public record MigrationSchema(int formatVersion, List<TableSpec> tables, List<Seed> seeds,
                               List<Reference> references) {
+    private static final Pattern IDENTIFIER = Pattern.compile("[a-z_][a-z0-9_]*");
+
     /**
      * 复制并校验声明，拒绝无法交换的类型和结构。
      * @param formatVersion 交换格式版本
@@ -92,7 +95,7 @@ public record MigrationSchema(int formatVersion, List<TableSpec> tables, List<Se
      * @return 校验后的原值
      */
     public static String identifier(String value) {
-        if (value == null || !value.matches("[a-z_][a-z0-9_]*")) throw invalid();
+        if (value == null || !IDENTIFIER.matcher(value).matches()) throw invalid();
         return value;
     }
     private static TableSpec find(List<TableSpec> tables, String name) {

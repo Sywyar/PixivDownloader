@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentMap;
  */
 public class ScheduleRunQueue {
 
+    public static final String STATUS_CANCELLED = "cancelled";
     public static final String STATUS_PENDING = "pending";
     public static final String STATUS_PAUSED = "paused";
     public static final String STATUS_DOWNLOADED = "downloaded";
@@ -88,6 +89,9 @@ public class ScheduleRunQueue {
         public boolean alreadyResolved(ScheduledWorkKey key) {
             return false;
         }
+
+        /** A batch can independently cancel one discovered work. */
+        public boolean workCancelled(ScheduledWorkKey key) { return false; }
 
         /** 发现一个作品（按发现顺序追加，重复复合身份幂等）；超过上限只置 truncated、不再记录。 */
         public synchronized void discovered(

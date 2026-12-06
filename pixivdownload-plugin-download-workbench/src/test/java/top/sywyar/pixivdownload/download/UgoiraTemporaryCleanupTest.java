@@ -65,7 +65,7 @@ class UgoiraTemporaryCleanupTest {
     @DisplayName("子项删除尚未可见时等待并只重试目录删除")
     void retriesPendingDirectoryOnly() throws Exception {
         when(provider.deleteIfExists(path)).thenThrow(new DirectoryNotEmptyException("fixture")).thenReturn(true);
-        UgoiraService.deleteTemporaryPath(path);
+        DownloadTemporaryFiles.deleteIfExists(path);
         verify(provider, times(2)).deleteIfExists(path);
         verifyNoMoreInteractions(provider);
     }
@@ -74,7 +74,7 @@ class UgoiraTemporaryCleanupTest {
     @DisplayName("持续非空有界失败且不遍历删除新增条目")
     void rejectsPersistentContents() throws Exception {
         when(provider.deleteIfExists(path)).thenThrow(new DirectoryNotEmptyException("fixture"));
-        assertThatThrownBy(() -> UgoiraService.deleteTemporaryPath(path)).isInstanceOf(DirectoryNotEmptyException.class);
+        assertThatThrownBy(() -> DownloadTemporaryFiles.deleteIfExists(path)).isInstanceOf(DirectoryNotEmptyException.class);
         int attempts = System.getProperty("os.name", "").startsWith("Windows") ? 10 : 1;
         verify(provider, times(attempts)).deleteIfExists(path);
         verifyNoMoreInteractions(provider);
@@ -84,7 +84,7 @@ class UgoiraTemporaryCleanupTest {
     @DisplayName("权限错误立即传播")
     void rejectsDeniedDeletion() throws Exception {
         when(provider.deleteIfExists(path)).thenThrow(new AccessDeniedException("fixture"));
-        assertThatThrownBy(() -> UgoiraService.deleteTemporaryPath(path)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> DownloadTemporaryFiles.deleteIfExists(path)).isInstanceOf(AccessDeniedException.class);
         verify(provider).deleteIfExists(path);
         verifyNoMoreInteractions(provider);
     }
@@ -96,7 +96,7 @@ class UgoiraTemporaryCleanupTest {
         when(provider.deleteIfExists(path)).thenThrow(new DirectoryNotEmptyException("fixture"));
         Thread.currentThread().interrupt();
         try {
-            assertThatThrownBy(() -> UgoiraService.deleteTemporaryPath(path))
+            assertThatThrownBy(() -> DownloadTemporaryFiles.deleteIfExists(path))
                     .isInstanceOf(IOException.class).hasCauseInstanceOf(InterruptedException.class);
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
             verify(provider).deleteIfExists(path);

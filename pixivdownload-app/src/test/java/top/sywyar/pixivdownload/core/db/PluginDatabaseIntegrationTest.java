@@ -197,6 +197,15 @@ class PluginDatabaseIntegrationTest {
                 TestI18nBeans.appMessages(), event -> {});
         initializer.initialize();
         createSessions();
+        assertThat(jdbc.queryForObject("SELECT interval_ms FROM download_queue_settings WHERE id=1", Long.class))
+                .isEqualTo(800L);
+        assertThat(jdbc.queryForObject("SELECT p.definition_json FROM download_packets p JOIN download_packet_items i"
+                + " ON i.packet_id=p.packet_id WHERE i.work_id='12370' AND i.status='downloaded'", String.class))
+                .isEqualTo("{\"ids\":[\"12370\"]}");
+        assertThat(jdbc.queryForObject("SELECT r.added FROM download_packet_receipts r JOIN download_packet_selection s"
+                + " ON r.packet_id=s.packet_id WHERE r.request_id='70707070-0000-4000-8000-000000000002'"
+                + " AND s.work_type='example-download' AND s.work_id='12370' AND s.signature='fixture-work-signature'", Long.class))
+                .isOne();
         Object novel = novelDatabase(mapper());
         call(novel, "init");
         for (String term : List.of("冒险旅程", "école", "%", "_")) {

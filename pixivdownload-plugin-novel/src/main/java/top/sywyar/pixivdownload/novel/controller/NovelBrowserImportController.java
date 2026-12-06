@@ -31,7 +31,6 @@ import top.sywyar.pixivdownload.novel.response.NovelErrorResponse;
 import top.sywyar.pixivdownload.novel.schedule.PixivNovelMetadata;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginManagedBean;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
-import top.sywyar.pixivdownload.setup.ApplicationModeProvider;
 import top.sywyar.pixivdownload.web.LocalRequestTrust;
 
 import java.io.IOException;
@@ -65,7 +64,6 @@ public class NovelBrowserImportController {
 
     private final ObjectMapper objectMapper;
     private final NovelBrowserFetchTicketStore ticketStore;
-    private final ApplicationModeProvider applicationModeProvider;
     private final MessageResolver messages;
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ImportTokenResponse.class)))
@@ -251,8 +249,7 @@ public class NovelBrowserImportController {
     }
 
     private boolean availableTo(HttpServletRequest request) {
-        return "solo".equals(applicationModeProvider.getMode())
-                && LocalRequestTrust.isLocalRequest(
+        return LocalRequestTrust.isLocalRequest(
                 request.getRemoteAddr(),
                 request.getHeader("Host"),
                 request.getHeader("X-Forwarded-For"),

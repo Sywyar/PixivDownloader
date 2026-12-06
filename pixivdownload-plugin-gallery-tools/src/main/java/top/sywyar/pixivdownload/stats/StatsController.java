@@ -9,8 +9,7 @@ import top.sywyar.pixivdownload.plugin.api.plugin.PluginManagedBean;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 
 /**
- * 统计仪表盘的只读聚合接口。路径 {@code /api/stats/**} 在 {@code AuthFilter} 中按 monitor
- * 语义保护——solo / multi 两种模式下都仅限已登录管理员访问（不在访客邀请白名单内）。
+ * 统计仪表盘的只读聚合接口。浏览器访问 {@code /api/stats/**} 需要管理员会话。
  * <p>
  * {@code @RestController} 仅供 Spring MVC handler 检测；Bean 本身被
  * {@code @PluginManagedBean} 排除出根包扫描，由 {@link StatsPluginConfiguration} 提供。

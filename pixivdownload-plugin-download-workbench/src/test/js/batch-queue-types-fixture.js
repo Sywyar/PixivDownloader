@@ -10,13 +10,6 @@ const SOURCE = [
     'batch-queue-types-runtime.js',
     'batch-queue-types.js'
 ].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
-const SETTINGS_SOURCE = ['settings-context.js', 'batch-settings.js'].map(name => fs.readFileSync(path.join(STATIC, name), 'utf8')).join('\n');
-const DOWNLOAD_SOURCE = [
-    'batch-archive.js', 'batch-download-quota.js', 'filename-template.js', 'batch-artwork-requests.js', 'batch-download-artwork.js',
-    'download-workers.js', 'batch-download-workers.js', 'batch-download.js'
-].map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
-const SSE_SOURCE = ['download-sse.js', 'batch-sse.js']
-    .map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 
 class El {
     constructor(tag) {
@@ -88,7 +81,7 @@ class El {
 
 function typeDescriptor(overrides = {}) {
     const defaults = {
-        contractVersion: 1,
+        contractVersion: 2,
         type: 'demo',
         displayNamespace: 'demo',
         displayI18nKey: 'type.demo',
@@ -337,7 +330,8 @@ const BASIC_INITIALIZER = `(function (context) {
     testState.contexts.push(context);
     return {
         descriptor: {
-            process: function () { return 'v' + context.manifest.pluginGeneration; },
+            contractVersion: 2,
+            packetSource: 'demo.ids', packetDefinition: function () { return 'v' + context.manifest.pluginGeneration; },
             slots: {'cookie-tools': '<span data-slot-generation="' + context.manifest.pluginGeneration + '"></span>'},
             scheduledSse: false,
             scheduledQueueItem: function (item) {
@@ -352,8 +346,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     fetchIds: function () { return []; },
                     cardsEndpoint: function () { return '/api/demo/cards'; },
                     queueId: function (item) { return String(item.id); },
-                    cardId: function (index) { return 'demo-user-' + index; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     buildQueueMetaFromId: function () { return {}; }
                 },
@@ -376,7 +368,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     buildRangeRequest: function () { return {endpoint: '/api/demo/search/range'}; },
                     formatStats: function (metric, stats) { return metric + ':' + stats.count; },
                     queueId: function (item) { return String(item.id); },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     run: function () { testState.searchRuns = (testState.searchRuns || 0) + 1; }
                 },
@@ -386,8 +377,6 @@ const BASIC_INITIALIZER = `(function (context) {
                     resolveSeriesId: function () { return 1; },
                     typeLabel: function () { return 'demo'; },
                     queueId: function (item) { return String(item.id); },
-                    cardId: function (index) { return 'demo-series-' + index; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; },
                     run: function () { return 'series'; },
                     asyncRun: function () {
@@ -396,9 +385,6 @@ const BASIC_INITIALIZER = `(function (context) {
                 },
                 quick: {
                     queueId: function (item) { return String(item.id); },
-                    gridCardId: function (_prefix, index) { return 'demo-quick-' + index; },
-                    innerCardHtml: function () { return ''; },
-                    render: function () {},
                     buildQueueMeta: function () { return {}; }
                 }
             }
@@ -479,31 +465,6 @@ const PENDING_INITIALIZER = `(function (context) {
     return new Promise(function () {});
 })`;
 
-const IN_FLIGHT_PROCESS_INITIALIZER = `(function (context) {
-    testState.contexts.push(context);
-    return {descriptor: {process: function (item, invocation) {
-        testState.processInvocations = testState.processInvocations || [];
-        testState.processInvocations.push(invocation);
-        item.started = true;
-        return new Promise(function (resolve, reject) {
-            var abort = function () {
-                try { invocation.assertActive(); }
-                catch (error) { reject(error); }
-            };
-            if (invocation.signal.aborted) abort();
-            else invocation.signal.addEventListener('abort', abort, {once: true});
-        });
-    }}};
-})`;
-
-const PATCH_PROCESS_INITIALIZER = `(function () {
-    return {descriptor: {process: function (item, invocation) {
-        testState.patchItem = item;
-        testState.patchInvocation = invocation;
-        return invocation.type;
-    }}};
-})`;
-
 const LATE_QUEUE_INITIALIZER = `(function (context) {
     testState.lateQueueContext = context;
     return new Promise(function (resolve) {
@@ -516,7 +477,7 @@ const LATE_QUEUE_INITIALIZER = `(function (context) {
                 testState.lateQueueCleanupRejected = (testState.lateQueueCleanupRejected || 0) + 1;
             }
             resolve({
-                descriptor: {process: function () {}},
+                descriptor: {contractVersion: 2, packetSource: "demo.ids", packetDefinition: function () { return {}; }},
                 dispose: function () {
                     testState.lateQueueDispose = (testState.lateQueueDispose || 0) + 1;
                 }
@@ -566,9 +527,6 @@ const LATE_UI_INITIALIZER = `(function (context) {
 })`;
 
 module.exports = {
-    SETTINGS_SOURCE,
-    DOWNLOAD_SOURCE,
-    SSE_SOURCE,
     El,
     typeDescriptor,
     uiSlotDescriptor,
@@ -586,8 +544,6 @@ module.exports = {
     REQUEST_OWNER_INITIALIZER,
     FAILING_INITIALIZER,
     PENDING_INITIALIZER,
-    IN_FLIGHT_PROCESS_INITIALIZER,
-    PATCH_PROCESS_INITIALIZER,
     LATE_QUEUE_INITIALIZER,
     UI_INITIALIZER,
     quickActionInitializer,

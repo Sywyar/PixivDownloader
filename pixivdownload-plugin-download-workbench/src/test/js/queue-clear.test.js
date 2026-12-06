@@ -1,67 +1,78 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {test} = require('node:test');
-const {readFileSync} = require('node:fs');
-const {resolve} = require('node:path');
-const vm = require('node:vm');
+const test = require('node:test');
+const {fixture, header, work, endpoint} = require('./packet-client-fixture');
 
-const root = resolve(__dirname, '../../main/resources/static');
-for (const alt of [false, true]) {
-    for (const backend of ['pending', 'rejected', 'http-error']) {
-        test(`${alt ? '新版' : '经典'}清空立即释放本页等待并保留后端${backend}语义`, async () => {
-            const calls = [];
-            const queue = [{id: 'a', status: 'paused'}, {id: 'b', status: 'downloading'}];
-            const state = {queue, stats: {success: 4, active: 2}, isRunning: true, isPaused: true,
-                sseListeners: {a: [notify('a1'), notify('a2')], b: [notify('b')], empty: null}};
-            function notify(id) {
-                return value => {
-                    assert.equal(value.cancelled, true);
-                    assert.equal(state.stopRequested, true);
-                    assert.equal(state.isRunning, false);
-                    assert.equal(state.isPaused, false);
-                    calls.push(id);
-                };
-            }
-            let settle;
-            const request = new Promise((resolve, reject) => {
-                settle = () => backend === 'rejected' ? reject(new Error('offline')) : resolve({ok: false, status: 503});
-            });
-            if (backend !== 'pending') settle();
-            const c = vm.createContext({state, BASE: '', console, AbortController,
-                window: {PixivBatch: {}, PixivBatchAlt: {engine: {}}},
-                fetch(url, options) {
-                    assert.equal(url, '/api/download/queue/clear');
-                    assert.equal(options.method, 'POST');
-                    assert.equal(options.credentials, 'same-origin');
-                    calls.push('request');
-                    return request;
-                }});
-            for (const name of ['start', 'sendDownload', 'processSingle', 'processIllustItem',
-                'ensureSharedSSE', 'closeAllSSE', 'closeSSE', 'openSSE', 'initQuota', 'showArchiveCard', 'triggerAdminPack']) c[name] = () => {};
-            for (const file of ['pixiv-batch/download-workers.js', alt
-                ? 'pixiv-batch-alt/alt-engine-workers.js' : 'pixiv-batch/batch-download.js']) {
-                vm.runInContext(readFileSync(resolve(root, file), 'utf8'), c, {filename: file});
-            }
-            for (const name of ['endPathActionBatch', 'closeAllSSE', 'clearSavedQueue',
-                'renderQueue', 'updateButtonsState', 'updateStats', 'syncAllResultsQueueState']) {
-                c[name] = () => calls.push(name);
-            }
-            c.setStatus = c.setDockStatus = (message, tone) => {
-                assert.equal(message.key, 'status.queue-cleared'); assert.equal(tone, 'info'); calls.push('status');
-            };
-            const facade = alt ? c.window.PixivBatchAlt.engine : c.window.PixivBatch.download;
-            assert.equal(facade.stopAndClear(), undefined);
-            assert.equal(state.queue.length, 0);
-            assert.notEqual(state.queue, queue);
-            assert.deepEqual(JSON.parse(JSON.stringify(state.stats)), {success: 0, failed: 0, active: 0, skipped: 0});
-            const expected = ['endPathActionBatch', 'a1', 'a2', 'b', 'closeAllSSE',
-                'clearSavedQueue', 'renderQueue',
-                'updateButtonsState', 'updateStats', 'syncAllResultsQueueState', 'status'];
-            assert.deepEqual(calls, expected);
-            if (backend === 'pending') settle();
-            await new Promise(resolve => setImmediate(resolve));
-            assert.deepEqual(calls, [...expected, 'request']);
-        });
-    }
-}
+for (const accepted of [false, true]) test('reimport removes previous packets only after acceptance: ' + accepted, async () => {
+    const f = fixture();
+    f.queue.packets.push(header('previous', {state: 'COMPLETED'}));
+    f.owners.set('demo', {packetSource: 'demo.ids', packetDefinition: rows => ({ids: rows.map(row => row.id)})});
+    await f.mount();
+    f.respond((req, read) => req.method === 'POST' && !accepted
+        ? Response.json({error: 'source unavailable'}, {status: 409}) : read(req));
+    const errors = [];
+    assert.equal(await f.api.enqueue([{kind: 'demo', id: '42'}], {
+        replace: true, onError: error => errors.push(error.message)
+    }), accepted ? 1 : 0);
+    assert.deepEqual(f.writes().map(req => [req.method, req.url]), accepted
+        ? [['POST', endpoint], ['DELETE', endpoint + '/previous']] : [['POST', endpoint]]);
+    assert.deepEqual(errors, accepted ? [] : ['source unavailable']);
+    f.api.close();
+});
+
+for (const accepted of [false, true]) test('reimport replaces the observed candidates in one enqueue request: ' + accepted, async () => {
+    const f = fixture();
+    const packet = header('candidate', {state: 'CANDIDATE'});
+    f.queue.packets.push(header('submitted', {state: 'COMPLETED'}));
+    f.owners.set('demo', {packetSource: 'demo.ids', packetDefinition: () => ({ids: ['42']})});
+    await f.mount();
+    f.c.URLSearchParams = URLSearchParams;
+    f.c.setDockStatus = (message, tone) => f.messages.push({message, tone});
+    f.window.PixivBatch.candidates = {submissionId: () => 'submission', invalidate() {}, close() {}};
+    const snapshot = 'a'.repeat(64);
+    f.respond((req, read) => {
+        if (req.url.includes('?offset=0&limit=1')) return {candidateSnapshot: snapshot};
+        if (req.url.includes('/queue/enqueue?')) return accepted ? {packet, added: 0} : Response.json({error: 'changed'}, {status: 409});
+        return read(req);
+    });
+    const receipts = [], errors = [];
+    assert.equal(await f.api.enqueue([{kind: 'demo', id: '42'}], {
+        replace: true, onAccepted: receipt => receipts.push(receipt.id), onError: error => errors.push(error.message)
+    }), 0);
+    assert.deepEqual(f.writes().map(req => [req.method, req.url.split('?')[0]]), [['POST', endpoint + '/queue/enqueue']]);
+    const params = new URL(f.writes()[0].url, 'http://localhost').searchParams;
+    assert.equal(params.get('replaceCandidateSnapshot'), snapshot);
+    assert.equal(params.get('submissionId'), 'submission');
+    assert.deepEqual(receipts, accepted ? ['candidate'] : []);
+    assert.deepEqual(errors, accepted ? [] : ['changed']);
+    f.api.close();
+});
+
+test('cancels active packets and deletes their exact identities after stopping', async () => {
+    const f=fixture();
+    f.queue.packets.push(header('a',{state:'RUNNING'}),header('b',{state:'COMPLETED'}));
+    await f.mount();
+    f.respond((req,read) => req.url.endsWith('/a/cancel') ? {state:'CANCELLED'} : read(req));
+    assert.equal(await f.api.clear(),true);
+    assert.deepEqual(f.writes().map(r=>[r.method,r.url]),[
+        ['POST',endpoint+'/a/cancel'],['DELETE',endpoint+'/a'],['DELETE',endpoint+'/b']]);
+    assert.ok(f.writes().every(r=>r.credentials==='same-origin'));
+    f.api.close();
+});
+for (const failure of ['network','server']) test('interrupted clear retains work ' + failure, async () => {
+    const f=fixture();
+    f.queue.packets.push(header('a',{state:'RUNNING'}));
+    f.queue.items.set('a',[work('9','running')]);
+    await f.mount();
+    f.respond((req,read)=>{
+        if (req.method==='GET') return read(req);
+        if (failure==='network') throw Error('offline');
+        return Response.json({error:'busy'},{status:409});
+    });
+    assert.equal(await f.api.clear(),false);
+    assert.equal(f.state.queue.length,1);
+    assert.deepEqual(f.writes().map(r=>r.method),['POST']);
+    assert.equal(f.messages.at(-1).message,failure==='network'?'offline':'busy');
+    f.api.close();
+});

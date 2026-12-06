@@ -6,7 +6,6 @@ function createIllustExactCancelClient(options) {
     const MAX_WORK_KEY_LENGTH = 4096;
     const MAX_OWNER_ID_LENGTH = 512;
     const REQUEST_TIMEOUT_MS = 5000;
-    const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
     const settings = options || {};
     const request = settings.request;
     if (typeof request !== 'function') {
@@ -17,9 +16,6 @@ function createIllustExactCancelClient(options) {
     const currentServerBase = typeof settings.currentServerBase === 'function'
         ? settings.currentServerBase
         : () => settings.initialServerBase;
-    const currentOwnerUuid = typeof settings.currentOwnerUuid === 'function'
-        ? settings.currentOwnerUuid
-        : () => null;
     const onFailure = typeof settings.onFailure === 'function'
         ? settings.onFailure
         : () => {};
@@ -129,8 +125,6 @@ function createIllustExactCancelClient(options) {
                 'Accept': 'application/json',
                 'Content-Type': 'application/json'
             };
-            const ownerUuid = text(currentOwnerUuid());
-            if (UUID_PATTERN.test(ownerUuid)) headers['X-User-UUID'] = ownerUuid;
             const response = await send({
                 method: 'POST',
                 url: capturedServerBase + '/api/download/queue/' + QUEUE_TYPE + '/cancel',

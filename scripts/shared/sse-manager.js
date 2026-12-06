@@ -25,7 +25,6 @@ class SSEManager {
         if (!this.batchActive) {
             this.url = CONFIG.SSE_BASE;
             this.closeUrl = CONFIG.SSE_CLOSE_BASE;
-            this.uuid = userUUID;
         }
         this.batchActive = true;
         this.closing = false;
@@ -59,7 +58,6 @@ class SSEManager {
         this.closing = false;
         this._buffer = '';
         const headers = {};
-        if (this.uuid) headers['X-User-UUID'] = this.uuid;
         try {
             const handle = GM_xmlhttpRequest({
                 method: 'GET',
@@ -193,7 +191,6 @@ class SSEManager {
 
     _notifyAggregatedClose(connectionId) {
         const headers = {};
-        if (this.uuid) headers['X-User-UUID'] = this.uuid;
         try {
             headers.Origin = new URL(this.closeUrl).origin;
             GM_xmlhttpRequest({

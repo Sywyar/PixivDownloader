@@ -1,0 +1,525 @@
+const packetUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+// A browser session observes one page of backend work. Closing it only releases reads.
+class UserscriptPacketQueue {
+    constructor(ui) {
+        this.ui = ui;
+        this.queue = [];
+        this.finishedTranslations = new Map();
+        this._queueController = new AbortController();
+        this.packetId = null;
+        this.packetBase = serverBase;
+        this.packetOffset = 0;
+        this.pageOffset = 0;
+        this.isRunning = false;
+        this.isPaused = true;
+        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
+        this.timer = null;
+        this.revision = 0;
+        this.suspended = false;
+        window.addEventListener('pagehide', () => { this.suspended = true; this.resetObservation(); });
+        window.addEventListener('pageshow', event => { if (event.persisted) { this.suspended = false; this.refresh(); } });
+    }
+    resetObservation() {
+        clearTimeout(this.timer);
+        this.timer = null;
+        this.revision++;
+        this.finishedTranslations.clear();
+        this.thumbnailMembership = null;
+        this._queueController.abort();
+        this._queueController = new AbortController();
+    }
+    targetChanged() {
+        this.resetObservation();
+        this.packetBase = serverBase;
+        this.packetId = null;
+        this.packetOffset = this.pageOffset = 0;
+        this.fingerprint = this.currentDigest = this.summary = null;
+        this.queue = [];
+        this.stats = {success: 0, failed: 0, pending: 0, active: 0, skipped: 0, paused: 0, cancelled: 0};
+        this.isPaused = true;
+        this.isRunning = false;
+        if (this.ui.elements?.startBtn) {
+            this.ui.renderQueue([]);
+            this.ui.setCurrent(null);
+            this.ui.updateStats(this.stats);
+            this.ui.updateButtonsState(false, true);
+            this.pageControls?.remove();
+        }
+        return this.refresh();
+    }
+    async request(base, path, method = 'GET', data, extra = {}, signal = this._queueController.signal) {
+        if (base !== serverBase || signal.aborted) throw new DOMException('Target changed', 'AbortError');
+        return new Promise((resolve, reject) => {
+            const stale = () => signal.aborted || base !== serverBase;
+            const target = new URL(base.replace(/\/$/, '') + path);
+            const headers = {Accept: 'application/json', ...extra};
+            if (method !== 'GET') headers.Origin = target.origin;
+            if (data !== undefined) headers['Content-Type'] = 'application/json';
+            const aborted = () => new DOMException('Target changed', 'AbortError');
+            const abort = () => { reject(aborted()); operation?.abort?.(); };
+            const failed = () => {
+                signal.removeEventListener('abort', abort);
+                reject(stale() ? aborted() : new Error(UserscriptDownloadOptions.text('unavailable')));
+            };
+            let operation;
+            operation = GM_xmlhttpRequest({method, url: target.href, headers, data: JSON.stringify(data), timeout: 15000,
+                onload: response => {
+                    signal.removeEventListener('abort', abort);
+                    if (stale()) return reject(new DOMException('Target changed', 'AbortError'));
+                    try {
+                        if (response.status < 200 || response.status >= 300) {
+                            let reason;
+                            try {
+                                const body = JSON.parse(response.responseText);
+                                reason = [body?.error || body?.message || body?.code, body?.field, body?.reason]
+                                    .filter(value => typeof value === 'string' && value).join(' · ');
+                            }
+                            catch (_) { /* The backend may return an empty error response. */ }
+                            const error = new Error(reason || 'HTTP ' + response.status);
+                            error.status = response.status;
+                            throw error;
+                        }
+                        if (response.status === 204) return resolve(null);
+                        const body = JSON.parse(response.responseText);
+                        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(UserscriptDownloadOptions.text('unavailable'));
+                        resolve(body);
+                    } catch (error) { reject(error); }
+                },
+                onerror: failed, ontimeout: failed, onabort: failed
+            });
+            if (signal.aborted) abort();
+            else signal.addEventListener('abort', abort, {once: true});
+        });
+    }
+    error(failure) {
+        if (failure.name === 'AbortError') return;
+        if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
+        this.ui.setStatus(failure.message, 'error');
+    }
+    async submit(sourceType, kind, source, startImmediately = false) {
+        const base = serverBase;
+        if (this.packetBase !== base) this.targetChanged();
+        const signal = this._queueController.signal;
+        const cfg = {...(this.globalSettings || this)};
+        const imageDelayMs = this.getImageDelayMs();
+        const filter = UserscriptDownloadOptions.read(cfg.r18Only);
+        const optionsKind = kind === 'novel' || source.works?.some(w => w.kind === 'novel') ? 'novel' : 'illust';
+        let options;
+        try { options = await UserscriptDownloadOptions.other(optionsKind); }
+        catch (error) {
+            if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
+            throw error;
+        }
+        const [catalog, library] = await Promise.all([
+            this.request(base, '/api/schedule/sources', 'GET', undefined, {}, signal),
+            this.request(base, '/api/acquisition/credentials', 'GET', undefined, {}, signal)
+        ]);
+        const descriptor = catalog.sources.find(s => s.sourceType === sourceType);
+        if (!descriptor?.activationToken) throw new Error(t('packet.source-unavailable'));
+        const tags = value => value.split(/[,，\n]/).map(term => term.trim()).filter(Boolean);
+        const filters = {content: filter.content, aiFilter: filter.ai, typeFilter: filter.type,
+            tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
+            pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
+            wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
+        const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
+            redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
+            novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
+            novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
+            fileNameTemplate: options.fileNameTemplate || undefined, collectionId: options.collectionId || undefined,
+            novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
+            novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
+            novelTranslateMergeFormat: options.autoTranslateMergeFormat};
+        const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
+            whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
+        query.set('submissionId', crypto.randomUUID());
+        const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
+            sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
+            library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
+        if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added))
+            throw new Error(UserscriptDownloadOptions.text('unavailable'));
+        this.packetId = receipt.packet.id;
+        this.packetOffset = null;
+        this.pageOffset = 0;
+        await this.refresh();
+        if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
+        return receipt;
+    }
+    async addItemsToQueue(ids, kind = 'illust') {
+        return this.explicit(ids.map(id => ({kind, id: String(id).replace(/^n/, '')})));
+    }
+    async explicit(works) {
+        if (!works.length) return 0;
+        try {
+            return (await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works})).added;
+        } catch (error) { this.error(error); return 0; }
+    }
+    pageItems(page) {
+        if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
+        return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
+    }
+    project(item, packet) {
+        const {workType: kind, id} = item.key;
+        const status = item.status === 'downloaded' ? 'completed' : item.status.startsWith('skipped') ? 'skipped'
+            : item.status === 'held' ? 'paused'
+                : ['running', 'pausing', 'cancelling'].includes(item.status) ? 'downloading' : item.status;
+        const url = /^\d+$/.test(id) && (kind === 'novel' ? 'https://www.pixiv.net/novel/show.php?id=' + id
+            : kind === 'illust' ? 'https://www.pixiv.net/artworks/' + id : null);
+        const attrs = item.result?.attributes || {};
+        return {id: kind === 'novel' ? 'n' + id : kind === 'illust' ? id : kind + ':' + id, url, novelId: kind === 'novel' ? id : null,
+            translationJobId: kind === 'novel' && url && packetUuid.test(attrs.translationJobId) ? attrs.translationJobId : undefined,
+            totalImages: kind === 'illust' ? Number(attrs.totalImages) || 0 : 0,
+            downloadedCount: kind === 'illust' ? Number(attrs.downloadedCount) || 0 : 0,
+            bookmarkResult: url && attrs.bookmarkStatus ? {status: attrs.bookmarkStatus} : undefined,
+            collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
+            filterSkipped: item.status === 'skipped-filter',
+            removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
+            kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
+    }
+    async allWorks() {
+        const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
+        if (!id) return [];
+        const rows = [];
+        try {
+            for (let offset = 0; ; offset += 200) {
+                const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
+                    'GET', undefined, {}, signal);
+                if (id !== this.packetId) return null;
+                rows.push(...this.pageItems(page).map(item => this.project(item)));
+                if (offset + 200 >= page.total) return rows;
+            }
+        } catch (error) { this.error(error); return null; }
+    }
+    async readProgress(rows, runIdentity, base, revision) {
+        if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
+        const active = rows.filter(row => row.status === 'downloading' && row.url);
+        // Poll the running works shown on this page or in the current-work panel.
+        for (const row of active) {
+            if (revision !== this.revision) return;
+            const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
+            try {
+                const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
+                if (revision !== this.revision || !status?.success) continue;
+                if (status.title) row.title = status.title;
+                if (row.kind === 'novel') {
+                    row.stage = status.stage;
+                    row.embeddedDone = status.embeddedDone;
+                    row.embeddedTotal = status.embeddedTotal;
+                    row.coverDownloadedBytes = status.coverDownloadedBytes;
+                    row.coverTotalBytes = status.coverTotalBytes;
+                } else {
+                    row.imageProgress = status.imageProgress;
+                    row.ugoiraProgress = status.ugoiraProgress;
+                    row.totalImages = status.totalImages;
+                    row.downloadedCount = status.downloadedCount;
+                }
+            } catch (error) {
+                if (revision !== this.revision) return;
+                this.error(error);
+                return;
+            }
+        }
+    }
+    async readTranslations(rows, base, revision) {
+        const jobs = rows.filter(row => row.translationJobId);
+        const visible = new Set(jobs.map(row => row.translationJobId));
+        for (const id of this.finishedTranslations.keys()) if (!visible.has(id)) this.finishedTranslations.delete(id);
+        for (const row of jobs) {
+            if (revision !== this.revision) return;
+            const jobId = row.translationJobId;
+            if (this.finishedTranslations.has(jobId)) {
+                row.translation = this.finishedTranslations.get(jobId);
+                continue;
+            }
+            try {
+                const status = await this.request(base, '/api/novel/translate-status/' + row.key.id + '?jobId=' + encodeURIComponent(jobId));
+                if (revision !== this.revision) return;
+                const phase = status?.failed ? 'FAILED' : status?.done && status.phase !== 'SAME_LANGUAGE' ? 'DONE' : status?.phase;
+                const known = ['QUEUED', 'WAITING_SERIES', 'RESOLVING', 'TRANSLATING', 'MERGING', 'DONE', 'SAME_LANGUAGE', 'FAILED'];
+                row.translation = {phase: known.includes(phase) ? phase : 'UNAVAILABLE',
+                    seconds: Math.max(0, Number(status?.elapsedSeconds) || 0), pending: Math.max(0, Number(status?.seriesPending) || 0)};
+                if (!status || status.done || status.failed || ['DONE','SAME_LANGUAGE','FAILED'].includes(phase))
+                    this.finishedTranslations.set(jobId, row.translation);
+            } catch (error) {
+                if (revision !== this.revision) return;
+                row.translation = {phase: 'UNAVAILABLE'};
+                this.error(error);
+                return;
+            }
+        }
+    }
+    async refresh() {
+        if (this.suspended || !this.ui?.elements?.startBtn) return;
+        if (this.packetBase !== serverBase) return this.targetChanged();
+        const base = this.packetBase, revision = ++this.revision;
+        clearTimeout(this.timer);
+        try {
+            const offset = this.packetOffset || 0;
+            const queue = await this.request(base, '/api/download/batches?limit=20&offset=' + offset);
+            if (revision !== this.revision) return;
+            const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
+            this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
+            if (this.packetOffset !== offset) return this.refresh();
+            this.hasCandidates = !!queue.candidates?.length;
+            if (offset === 0 && this.hasCandidates) queue.packets = [...queue.candidates, ...queue.packets];
+            this.isRunning = !!queue.downloading;
+            this.isPaused = queue.paused;
+            this.serverSettings = queue.settings;
+            const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
+            const unit = this.globalSettings?.intervalUnit || intervalUnitBtn?.textContent || 's';
+            const amount = queue.settings.intervalMs / (unit === 's' ? 1000 : 1);
+            if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: queue.settings.concurrency});
+            if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
+            if (interval && document.activeElement !== interval) interval.value = amount;
+            const selected = this.packetId || queue.packets[0]?.id;
+            let rows = [], packet = null, offPageActive = null, total = 0;
+            if (selected) {
+                const listed = queue.packets.find(packet => packet.id === selected);
+                const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
+                    this.request(base, '/api/download/batches/' + selected + '/items?limit=50&offset=' + this.pageOffset)]);
+                if (revision !== this.revision) return;
+                this.packetId = selected;
+                packet = header;
+                total = page.total;
+                if (this.pageOffset > 0 && this.pageOffset >= total) {
+                    this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
+                    return this.refresh();
+                }
+                rows = this.pageItems(page).map(item => this.project(item, packet));
+                if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
+            }
+            await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
+            if (revision !== this.revision) return;
+            await this.readTranslations(rows, base, revision);
+            if (revision !== this.revision) return;
+            const fingerprint = JSON.stringify([selected, rows]);
+            this.renderedPacketId = selected;
+            if (this.fingerprint !== fingerprint) { this.fingerprint = fingerprint; this.queue = rows; this.ui.renderQueue(rows); }
+            this.stats = {success: packet?.completed || 0, failed: packet?.failed || 0, skipped: packet?.skipped || 0,
+                pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
+                cancelled: packet?.cancelled || 0};
+            this.syncThumbnailMembership?.(packet, total, rows);
+            const current = rows.find(item => item.status === 'downloading') || offPageActive;
+            const currentDigest = JSON.stringify(current);
+            if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
+            const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
+            if (this.summary !== summary) {
+                this.ui.updateStats(this.stats);
+                this.ui.updateButtonsState(this.isRunning, this.isPaused);
+                this.summary = summary;
+            }
+            this.pager(total, packet, queue);
+        } catch (error) {
+            if (revision !== this.revision) return;
+            if (error.status === 404 && this.packetId) {
+                this.packetId = null;
+                this.pageOffset = 0;
+                return this.refresh();
+            }
+            this.error(error);
+        }
+        finally { if (revision === this.revision && !this.suspended) this.timer = setTimeout(() => this.refresh(), 5000); }
+    }
+    pager(total, packet, queue) {
+        const anchor = this.ui.elements.startBtn;
+        if (!this.pageControls?.isConnected) {
+            const controls = document.createElement('span');
+            const link = document.createElement('a');
+            link.textContent = t('packet.workbench');
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            controls.append(link);
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', t('packet.select'));
+            select.addEventListener('change', () => {
+                this.packetId = select.value;
+                this.pageOffset = 0;
+                this.refresh();
+            });
+            controls.append(select);
+            for (const [scope, direction, label] of [['packet',-1,'«'],['packet',1,'»'],['work',-1,'‹'],['work',1,'›']]) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = label;
+                const key = direction < 0 ? 'packet.previous' : 'packet.next';
+                button.setAttribute('aria-label', t(scope === 'packet' ? key + '-packets' : key));
+                button.addEventListener('click', () => {
+                    if (scope === 'packet') { this.packetOffset += direction * 20; this.packetId = null; this.pageOffset = 0; }
+                    else this.pageOffset += direction * 50;
+                    this.refresh();
+                });
+                controls.append(button);
+            }
+            const outcome = document.createElement('span');
+            outcome.setAttribute('role', 'status');
+            controls.append(outcome);
+            const resumePacket = document.createElement('button');
+            resumePacket.type = 'button';
+            resumePacket.onclick = async () => {
+                if (resumePacket.hidden || resumePacket.disabled || this.packetId !== this.renderedPacketId) return;
+                const signal = this._queueController.signal;
+                const startQueue = resumePacket.dataset.finalization === 'true';
+                resumePacket.disabled = true;
+                try {
+                    if (await this.command('resume') && startQueue && !signal.aborted && this.packetBase === serverBase && this.isPaused) {
+                        await this.resume();
+                    }
+                } finally {
+                    resumePacket.disabled = false;
+                }
+            };
+            controls.append(resumePacket);
+            for (const [pref, key] of [['packetStartIdle','packet.auto-idle'], ['packetStartBusy','packet.auto-busy']]) {
+                const label = document.createElement('label');
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.checked = GM_getValue(pref, false);
+                box.addEventListener('change', () => GM_setValue(pref, box.checked));
+                const caption = document.createElement('span');
+                caption.textContent = t(key);
+                label.append(box, caption);
+                controls.append(label);
+            }
+            anchor.after(controls);
+            this.pageControls = controls;
+        }
+        const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
+        const packets = queue.packets.slice();
+        if (packet && !packets.some(entry => entry.id === packet.id)) packets.push(packet);
+        const existing = new Map(Array.from(select.options, option => [option.value, option]));
+        packets.forEach((entry, index) => {
+            const option = existing.get(entry.id) || document.createElement('option');
+            existing.delete(entry.id);
+            option.value = entry.id;
+            const state = t('packet.state.' + entry.state.toLowerCase(), entry.state);
+            const label = entry.name + ' · ' + state;
+            if (option.textContent !== label) option.textContent = label;
+            if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null);
+        });
+        existing.forEach(option => option.remove());
+        select.value = this.packetId || '';
+        older.disabled = this.packetOffset === 0;
+        newer.disabled = this.packetOffset + 20 >= queue.total;
+        const reason = packet?.code && t('packet.reason.' + packet.code,
+            t(packet.code, t('packet.reason.unknown')));
+        const detail = [reason, packet?.field, packet?.reason, packet?.programPermission].filter(Boolean).join(' · ');
+        if (outcome.textContent !== detail) outcome.textContent = detail;
+        const finalization = packet?.state === 'FAILED' && packet.code === 'schedule.work.finalizer-failed'
+            && !(packet.failed || packet.pending || packet.paused);
+        resumePacket.hidden = !finalization && !(packet?.state === 'FAILED' && packet.canResume === true);
+        resumePacket.dataset.finalization = String(finalization);
+        resumePacket.textContent = t(finalization ? 'packet.retry-finalization' : 'packet.resume');
+        const label = t('packet.workbench');
+        if (link.textContent !== label) link.textContent = label;
+        link.href = serverBase + '/pixiv-batch-alt.html';
+        previous.disabled = this.pageOffset === 0;
+        next.disabled = this.pageOffset + 50 >= total;
+    }
+    async command(action, item) {
+        const base = this.packetBase;
+        try {
+            const route = '/api/download/batches/';
+            const packetId = this.packetId;
+            if (!action.startsWith('queue/') && !packetId) return false;
+            const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
+            const signal = this._queueController.signal;
+            let body = item?.key;
+            if (action === 'queue/submit') {
+                const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
+                body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
+            }
+            const clearing = action === 'queue/clear-candidates';
+            const result = await this.request(base, route + path, 'POST', body, clearing ? {Prefer: 'return=representation'} : {}, signal);
+            if (clearing) {
+                const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
+                this.ui.setStatus(t(key, null, {count: result?.cleared}));
+            } else if (action === 'delete' && item && result === null && !signal.aborted && this.packetId === packetId) {
+                this.packetId = null;
+                this.pageOffset = 0;
+            }
+            await this.refresh();
+            return true;
+        } catch (error) { this.error(error); return false; }
+    }
+    start() { return this.command('queue/submit'); }
+    pause() { return this.command('queue/pause'); }
+    resume() { return this.command('queue/start'); }
+    retry() { return this.command('queue/retry'); }
+    async stopAndClear() {
+        this.resetObservation();
+        return this.command('queue/clear-candidates');
+    }
+    removeFromQueue(id) {
+        const item = this.queue.find(row => row.id === id);
+        return item?.removable && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
+    }
+    async savePacing(concurrency, intervalMs) {
+        const base = this.packetBase, signal = this._queueController.signal;
+        const update = async () => {
+            try {
+                await this.request(base, '/api/download/batches/queue/settings', 'PUT', {concurrency, intervalMs}, {}, signal);
+                await this.refresh();
+            } catch (error) { this.error(error); }
+        };
+        this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
+        return this.pacingWrite;
+    }
+}
+
+function renderPacketRows(node, rows, createRow) {
+    if (!node.packetList) {
+        const header = document.createElement('div');
+        header.style.fontWeight = 'bold';
+        header.textContent = t('common.queue.label');
+        const empty = document.createElement('div');
+        empty.textContent = t('common.queue.empty');
+        const list = document.createElement('div');
+        node.append(header, empty, list);
+        node.packetList = {empty, list, rows: new Map()};
+    }
+    const view = node.packetList;
+    view.empty.hidden = !!rows.length;
+    const next = new Map();
+    rows.forEach((row, index) => {
+        const key = JSON.stringify([row.key.workType, row.key.id]);
+        const digest = JSON.stringify(row);
+        let cached = view.rows.get(key);
+        if (!cached || cached.digest !== digest) {
+            const element = createRow(row);
+            if (cached) cached.element.replaceWith(element);
+            cached = {element, digest};
+        }
+        if (view.list.children[index] !== cached.element) view.list.insertBefore(cached.element, view.list.children[index] || null);
+        next.set(key, cached);
+    });
+    view.rows.forEach((entry, key) => { if (!next.has(key)) entry.element.remove(); });
+    view.rows = next;
+}
+
+function packetStatusDescription(row, label) {
+    const message = row.lastMessage;
+    if (!message || row.status === 'completed'
+        && !['pixiv.novel.series-merged', 'pixiv.novel.series-merge-failed'].includes(message)) return label;
+    let detail;
+    if (/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(message)) {
+        const http = /^(.*\.http)-(\d{3})$/.exec(message);
+        detail = http ? t(http[1], '', {status: http[2]}) : t(message, '');
+    } else {
+        detail = translateStatusText(message);
+    }
+    return detail ? label + ' · ' + detail : label;
+}
+
+function packetWorkProgressHtml(item) {
+    if (item.kind !== 'novel' || !item.stage) return '';
+    const label = novelStageLabel(item.stage);
+    if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {
+        return miniProgressHtml(label, item.embeddedDone + ' / ' + item.embeddedTotal,
+            100 * item.embeddedDone / item.embeddedTotal, '#0ea5e9');
+    }
+    if (item.stage === 'downloading-cover' && item.coverTotalBytes > 0) {
+        return miniProgressHtml(label, formatBytes(item.coverDownloadedBytes) + ' / ' + formatBytes(item.coverTotalBytes),
+            100 * item.coverDownloadedBytes / item.coverTotalBytes, '#0ea5e9');
+    }
+    return miniProgressHtml(label, '', null, '#0ea5e9');
+}

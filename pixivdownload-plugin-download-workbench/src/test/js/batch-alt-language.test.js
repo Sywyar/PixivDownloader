@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
-const {MiniElement} = require('./pixiv-layout-feedback-test-dom');
+const {MiniElement} = require('./workbench-test-dom');
 
 const resources = resolve(__dirname, '../../main/resources');
 function client(lang) {
@@ -25,7 +25,7 @@ function client(lang) {
     }};
 }
 
-function harness(alt = true) {
+function harness() {
     const c = vm.createContext({console, setTimeout, clearTimeout, Map, Set, AbortController,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
         document: {createElement: tag => new MiniElement(tag), getElementById: () => null, addEventListener() {}},
@@ -35,178 +35,31 @@ function harness(alt = true) {
     c.load = name => vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch-alt', name), 'utf8'), c);
     c.run = code => vm.runInContext(code, c);
     c.load('../pixiv-batch/queue-display.js');
-    vm.runInContext(readFileSync(resolve(resources, 'static', alt ? 'pixiv-batch-alt/alt-core.js'
-        : 'pixiv-batch/batch-core.js'), 'utf8'), c);
+    vm.runInContext(readFileSync(resolve(resources, 'static', 'pixiv-batch-alt/alt-core.js'), 'utf8'), c);
     return c;
 }
 
-for (const alt of [false, true]) {
-    test(`${alt ? '新版' : '经典'}配额超限保存消息键，重载及语言切换显示当前译文`, () => {
-        const c = harness(alt), saved = [], archives = [];
-        Object.assign(c, {state: {queue: [], isRunning: true}, dockState: {quota: {enabled: false}},
-            addEventListener() {}, setInterval, clearInterval, queueItemCanonicalUrl: () => '', statusColor: () => 'color',
-            QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import'});
-        c.load('../pixiv-batch/batch-archive.js');
-        c.load(alt ? 'alt-engine.js' : '../pixiv-batch/batch-download-quota.js');
-        c.load(alt ? 'alt-queue-model.js' : '../pixiv-batch/batch-queue-model.js');
-        if (!alt) c.load('../pixiv-batch/batch-queue-view.js');
-        for (const name of ['renderQuotaBar', 'updateStats', 'renderQueue', 'updateButtonsState', 'setStatus', 'setDockStatus']) {
-            c[name] = () => {};
-        }
-        c.saveQueue = () => saved.push(JSON.parse(JSON.stringify(c.state.queue)));
-        c.showArchiveCard = (...args) => archives.push(args);
-        c.client = client('zh-CN'); c.run('pageI18n=client');
-        c.state.queue = ['pending', 'idle', 'paused', 'downloading', 'completed', 'skipped'].map((status, id) => ({
-            id: String(id), kind: 'illust', status, lastMessage: 'previous',
-            statusMessageKey: 'batch:queue.message.type-unavailable', lastMessageParts: [{text: 'old', tone: 'info'}]
-        }));
-        const untouched = JSON.parse(JSON.stringify(c.state.queue.slice(3)));
-        c.handleQuotaExceeded({artworksUsed: 5, archiveToken: 'quota', archiveExpireSeconds: 60});
-        assert.equal(saved.length, 1);
-        assert.equal(c.state.stopRequested, true);
-        assert.equal(c.state.isRunning, false);
-        assert.deepEqual(JSON.parse(JSON.stringify(c.state.queue.slice(3))), untouched);
-        assert.deepEqual(archives[0], ['quota', 60, false]);
-        for (const locale of ['en-US', 'zh-CN']) {
-            c.client = client(locale); c.run('pageI18n=client');
-            for (const item of saved[0].slice(0, 3)) {
-                assert.equal(item.status, 'failed');
-                assert.ok(item.endTime);
-                const displayed = alt ? c.queueItemMessage(item) : c.queueItemModel(item).message.map(p => p.text).join('');
-                assert.equal(displayed, c.client.t('batch:queue.message.failed-quota'));
-                assert.equal(item.statusMessageKey, 'batch:queue.message.failed-quota');
-                assert.equal(item.lastMessage, '');
-                assert.equal(item.lastMessageParts, null);
-            }
-        }
-    });
-}
-
-test('经典筛选摘要保存本次计数，热切语言更新全部片段且不重新筛选', async () => {
-    const c = harness(false);
-    const status = new MiniElement('p'); status.style = {};
-    c.document.getElementById = id => id === 'status-bar' ? status : null;
-    vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/modes/series-view.js'), 'utf8'), c);
-    let filterCalls = 0;
-    c.searchState = {};
-    c.seriesState = {kind: 'fixture', filterSeq: 0, rawItems: [{id: '1'}, {id: '2'}]};
-    c.normalizeSearchFilters = value => value; c.getSearchFiltersFromUI = () => ({});
-    c.saveSearchFilterPrefs = c.renderSeriesResults = c.updateSeriesQueueButtons = () => {};
-    c.hasBookmarkFilter = () => false; c.hasExtraSearchFilter = () => true;
-    c.computeFilteredItems = async () => {
-        filterCalls++;
-        return {filtered: [{id: '1'}], stats: {rawCount: 2, filteredCount: 1, bookmarkMetaMissing: 1}};
-    };
+test(`新版整批完成状态保留语言键并随当前语言重绘`, () => {
+    const c = harness();
+    const status = new MiniElement('p');
+    status.style = {};
+    c.document.getElementById = id => ['abDockStatus', 'status-bar'].includes(id) ? status : null;
+    c.load('../pixiv-batch/batch-download-defaults.js'); c.load('../pixiv-batch/state-storage.js'); c.load('alt-state.js');
+    c.load('alt-queue-model.js'); c.load('alt-queue.js');
+    const setStatus = c.setDockStatus;
     c.client = client('zh-CN'); c.run('pageI18n=client');
-    await c.applySeriesFilters({setStatus: true});
-    const before = status.textContent;
-    c.seriesState.rawItems = [];
-    c.client = client('en-US'); c.run('pageI18n=client'); c.renderStatus();
-    assert.notEqual(status.textContent, before);
-    assert.equal(status.textContent, c.bt('status.search-filters-applied') + [
-        c.bt('search.summary.current-page', '', {count: 2}),
-        c.bt('search.summary.extra-filtered', '', {count: 1}),
-        c.bt('search.summary.bookmark-missing', '', {count: 1})
-    ].join(c.punct('enum')));
-    assert.equal(filterCalls, 1);
+    setStatus({key: 'batch:packet.state.completed'}, 'success');
+    assert.equal(status.textContent, c.client.t('batch:packet.state.completed'));
+    c.client = client('en-US'); c.run('pageI18n=client');
+    c.renderDockStatus();
+    assert.equal(status.textContent, c.client.t('batch:packet.state.completed'));
+    setStatus({key: 'status.start-download', args: {concurrent: 2, intervalMs: 300}}, 'warning');
+    assert.equal(status.textContent, c.client.t(('batch-alt:') + 'status.start-download', null,
+        {concurrent: 2, intervalMs: 300}));
+    setStatus('upstream diagnostic', 'error');
+    c.renderDockStatus();
+    assert.equal(status.textContent, 'upstream diagnostic');
 });
-
-test('来源状态热切时重译原始计数，换代后不调用旧或替代来源', () => {
-    const c = harness(false);
-    const status = new MiniElement('p'); status.style = {};
-    c.document.getElementById = id => id === 'status-bar' ? status : null;
-    c.defaultSearchFilters = () => ({});
-    vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/modes/search.js'), 'utf8'), c);
-    let owner = {pluginId: 'fixture', generation: 1, publicationId: 1};
-    let calls = 0;
-    c.PixivBatch.queueTypes = {
-        manifestDescriptor: () => ({owner}),
-        acquisition: () => ({formatStats(metric, facts) {
-            calls++;
-            assert.equal(metric, 'total'); assert.equal(facts.count, 23);
-            return c.bt('search.summary.pixiv-total', '', {count: facts.count});
-        }})
-    };
-    c.run("searchState.kind='fixture'; searchState.submode='search'");
-    c.client = client('zh-CN'); c.run('pageI18n=client');
-    const message = JSON.parse(JSON.stringify(c.searchStatMessage('total', 23)));
-    c.setStatus(message);
-    c.client = client('en-US'); c.run('pageI18n=client'); c.renderStatus();
-    assert.equal(status.textContent, c.bt('search.summary.pixiv-total', '', {count: 23}));
-    assert.equal(calls, 2);
-    owner = {...owner, publicationId: 2};
-    c.renderStatus();
-    assert.equal(calls, 2);
-    assert.equal(status.textContent, c.bt('search.summary.source-total', '', {count: '23'}));
-    c.PixivBatch.queueTypes.manifestDescriptor = () => null;
-    c.renderStatus();
-    assert.equal(calls, 2);
-});
-
-test('Cookie 校验的嵌套原因与警告跟随语言，原始解析错误保留', () => {
-    const c = harness(false);
-    const status = new MiniElement('p'); status.style = {};
-    c.document.getElementById = id => id === 'cookie-status' ? status : null;
-    vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/cookie-storage.js'), 'utf8'), c);
-    vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-cookie.js'), 'utf8'), c);
-    c.client = client('zh-CN'); c.run('pageI18n=client');
-    const invalid = c.validateAndParseCookie('[]', 'json');
-    c.setCookieStatus({key: 'status.cookie-save-failed', args: {message: invalid.errorMessage}}, 'error');
-    c.client = client('en-US'); c.run('pageI18n=client'); c.renderCookieStatus();
-    assert.equal(status.textContent, c.bt('status.cookie-save-failed', '', {
-        message: c.bt('cookie.error.parse-failed', '', {message: c.bt('cookie.error.invalid-json')})
-    }));
-    c.client = client('zh-CN'); c.run('pageI18n=client');
-    const result = c.validateAndParseCookie('fixture=value', 'header');
-    c.setCookieStatus({key: 'status.cookie-saved-warning', args: {
-        count: result.count, warnings: {parts: result.warningMessages, separator: 'semicolon'}
-    }}, 'warning');
-    c.client = client('en-US'); c.run('pageI18n=client'); c.renderCookieStatus();
-    assert.equal(status.textContent, c.bt('status.cookie-saved-warning', '', {
-        count: 1, warnings: c.bt('cookie.warning.no-phpsessid')
-    }));
-    const parseError = c.validateAndParseCookie('{broken', 'json');
-    assert.equal(typeof parseError.errorMessage.args.message, 'string');
-    assert.ok(parseError.error.includes(parseError.errorMessage.args.message));
-});
-
-for (const alt of [false, true]) {
-    test(`${alt ? '新版' : '经典'}整批完成状态保留语言键并随当前语言重绘`, () => {
-        const c = harness(alt);
-        const status = new MiniElement('p');
-        status.style = {};
-        c.document.getElementById = id => ['abDockStatus', 'status-bar'].includes(id) ? status : null;
-        for (const name of ['sendDownload', 'ensureSharedSSE', 'closeAllSSE', 'openSSE', 'closeSSE',
-            'initQuota', 'showArchiveCard', 'triggerAdminPack']) c[name] = () => {};
-        if (alt) {
-            c.load('../pixiv-batch/batch-download-defaults.js'); c.load('../pixiv-batch/state-storage.js'); c.load('alt-state.js');
-            c.load('alt-queue-model.js');
-            c.load('alt-queue.js');
-            c.load('../pixiv-batch/download-workers.js');
-            c.load('alt-engine-workers.js');
-        } else {
-            c.state = {queue: [], isRunning: true};
-            c.quotaInfo = {enabled: false};
-            vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-download-workers.js'), 'utf8'), c);
-        }
-        for (const name of ['endPathActionBatch', 'closeAllSSE', 'saveQueue', 'updateButtonsState']) c[name] = () => {};
-        c.client = client('zh-CN'); c.run('pageI18n=client');
-        c.finishBatch();
-        assert.equal(status.textContent, c.client.t('batch:status.batch-finished'));
-        c.client = client('en-US'); c.run('pageI18n=client');
-        if (alt) c.renderDockStatus();
-        else c.renderStatus();
-        assert.equal(status.textContent, c.client.t('batch:status.batch-finished'));
-        const setStatus = alt ? c.setDockStatus : c.setStatus;
-        setStatus({key: 'status.start-download', args: {concurrent: 2, intervalMs: 300}}, 'warning');
-        assert.equal(status.textContent, c.client.t((alt ? 'batch-alt:' : 'batch:') + 'status.start-download', null,
-            {concurrent: 2, intervalMs: 300}));
-        setStatus('upstream diagnostic', 'error');
-        if (alt) c.renderDockStatus();
-        else c.renderStatus();
-        assert.equal(status.textContent, 'upstream diagnostic');
-    });
-}
 
 test('新版工作台共享键回退既有 batch 词典，显式 namespace 和参数不被重写', () => {
     const c = harness();
@@ -274,67 +127,62 @@ test('扩展词典加载与切换语言并发时保留最新语言和扩展 name
     assert.equal(clients[1].disposed, false);
 });
 
-for (const alt of [false, true]) {
-    for (const outcome of ['completed', 'confirmed', 'quota']) {
-        const confirmed = outcome === 'confirmed', quota = outcome === 'quota';
-        test(`${alt ? '新版' : '经典'}插画处理结果保存消息键并在重载后按当前语言显示：${outcome}`, async () => {
-            const c = harness();
-            c.client = client('zh-CN'); c.run('pageI18n=client');
-            const result = {completed: true, downloadedCount: 2,
-                bookmarkResult: {status: 'success'}, collectionResult: {status: 'exists'}};
-            Object.assign(c, {state: {settings: {}}, quotaInfo: {enabled: false},
-                dockState: {quota: {enabled: false}}, STATUS_TIMEOUT_MS: 1000,
-                getArtworkMeta: async () => ({illustTitle: 'fixture', illustType: 0}),
-                getArtworkPages: async () => ['image1', 'image2'], normalizeAuthorId: value => value,
-                evaluateDownloadFilterSkip: () => null, sendDownload: async () => {
-                    if (quota) throw new Error('quota_exceeded');
-                    return {};
-                },
-                waitForFinalStatusBySSE: async () => confirmed ? null : result,
-                getDownloadStatus: async () => result, mergeUgoiraProgress: () => null,
-                handlePathActionError: () => false, assertProcessInvocation() {}});
-            for (const name of ['renderQueue', 'setCurrent', 'setStatus', 'setDockStatus', 'saveQueue',
-                'openSSE', 'closeSSE', 'ensureSharedSSE', 'closeAllSSE', 'initQuota', 'showArchiveCard',
-                'triggerAdminPack', 'updateStats', 'renderCurrent', 'notifyFirstDownloadCompleted',
-                'loadQueueForMode', 'clearSavedQueue', 'ensureDockVue', 'altQueueVueActive']) c[name] = () => {};
-            vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/download-workers.js'), 'utf8'), c);
-            vm.runInContext(readFileSync(resolve(resources, 'static', alt ? 'pixiv-batch-alt/alt-engine-workers.js'
-                : 'pixiv-batch/batch-download-workers.js'), 'utf8'), c);
-            const item = {id: '42', status: 'downloading', statusMessageKey: 'stale:key'};
-            await c.processIllustItem(item);
-            const restored = JSON.parse(JSON.stringify(item));
-            assert.equal(restored.status, quota ? 'failed' : 'completed');
-            assert.equal(restored.statusMessageKey, 'batch:queue.message.' + (quota ? 'failed-quota'
-                : confirmed ? 'completed-confirmed' : 'completed-images'));
-            assert.equal(restored.lastMessage, '');
-            c.client = client('en-US'); c.run('pageI18n=client');
-            const expected = c.client.t(restored.statusMessageKey, '', {count: 2});
-            if (alt) {
-                c.load('alt-queue-model.js');
-                c.load('alt-queue.js');
-                assert.equal(c.queueItemMessage(restored), expected);
-            } else {
-                vm.runInContext(readFileSync(resolve(resources, 'static/pixiv-batch/batch-queue-model.js'), 'utf8'), c);
-                c.statusColor = () => 'color'; c.punct = () => '; ';
-                const parts = c.queueMessageModel(restored, expected);
-                if (quota) {
-                    assert.equal(parts[0].text, expected);
-                    assert.equal(parts.length, 1);
-                } else {
-                    assert.equal(parts[0].text, expected + '; ');
-                    assert.equal(parts[1].text, c.bt('queue.outcome.pixiv-bookmark.success') + '; ');
-                    assert.equal(parts[2].text, c.bt('queue.outcome.collection.exists'));
-                }
-            }
-            c.PixivBatch.queueTypes = {get: () => ({process: async value => {
-                value.statusMessageKey = 'batch:queue.message.completed';
-                throw Object.assign(new Error('withdrawn'), {code: 'STALE_QUEUE_TYPE'});
-            }})};
-            c.updateStats = () => {}; c.renderQueue = () => {}; c.saveQueue = () => {};
-            await c.processSingle(restored);
-            assert.equal(restored.status, 'paused');
-            assert.equal(restored.statusMessageKey, null);
-            assert.equal(restored.lastMessage, c.bt('queue.message.type-unavailable'));
-        });
-    }
-}
+test(('新版') + '后端队列终态按当前语言重绘并保留原始机器状态', async () => {
+    const c = harness();
+    const items = ['downloaded', 'skipped-filter', 'cancelled', 'failed'].map((status, index) =>
+        ({key: {workType: 'illust', id: String(index + 1)}, status,
+            message: status === 'failed' ? 'provider.unavailable' : null,
+            result: status === 'downloaded' ? {attributes: {bookmarkStatus: 'success',
+                collectionStatus: 'exists', downloadedCount: '2', totalImages: '2'}} : null}));
+    const packet = {id: 'P', sourceType: 'work-list', runIdentity: 'R', state: 'COMPLETED'};
+    let rendered;
+    const firstRender = new Promise(resolve => { rendered = resolve; });
+    Object.assign(c, {EventSource: class {addEventListener() {} close() {}}, addEventListener() {},
+        state: {queue: [], settings: {}}, renderQueue: rendered, updateStats() {},
+        updateButtonsState() {}, syncAllResultsQueueState() {},
+        setDockStatus: message => assert.fail(message), queueStatusText: status => c.bt('queue.status.' + status),
+        fetch: async url => {
+            const response = url.includes('/P/items?') ? {total: items.length, items}
+                : {total: 1, paused: true, packets: [packet], settings: {concurrency: 1, intervalMs: 0}};
+            return {ok: true, headers: {get: () => null}, text: async () => JSON.stringify(response)};
+        }});
+    let descriptor;
+    c.PixivBatch.queueTypes = {
+        registerModule(initializer) { descriptor = initializer({type: 'illust', onCleanup() {}}).descriptor; },
+        manifestDescriptor: () => ({}), scheduledQueueItem: (kind, item, context) => ({
+            ...descriptor.scheduledQueueItem(item, context), queueKey: kind + ':' + item.workId,
+            resultAttributes: item.resultAttributes
+        })
+    };
+    Object.assign(c, {renderPixivSearchResults() {}, renderQuickIllustGrid() {}, pixivQuickInnerCard() {},
+        QUICK_PAGE_SIZE_ILLUST: 60, QUICK_PAGE_SIZE_NOVEL: 24});
+    c.load('../pixiv-batch/pixiv-queue-type.js');
+
+    c.load('../pixiv-batch/packet-queue.js');
+    c.load('alt-queue-model.js');
+    c.load('alt-schedule.js');
+    c.load('alt-schedule-actions.js');
+    c.altQueueTypes = () => c.PixivBatch.queueTypes;
+    Object.assign(c, {renderQueue: rendered, updateButtonsState() {}, updateStats() {}});
+    c.client = client('zh-CN'); c.run('pageI18n=client');
+    c.PixivBatch.packets.open();
+    try {
+        await firstRender;
+        const rows = await c.PixivBatch.packets.allWorks();
+        assert.deepEqual(Array.from(rows, row => row.rawStatus), items.map(item => item.status));
+        assert.equal(rows[0].downloadedCount, 2);
+        assert.equal(rows[0].bookmarkResult.status, 'success');
+        assert.equal(rows[0].collectionResult.status, 'exists');
+        for (const lang of ['zh-CN', 'en-US']) {
+            c.client = client(lang); c.run('pageI18n=client');
+            const message = row => c.queueItemMessage(row);
+            assert.ok(message(rows[0]).includes(c.bt('queue.message.completed')));
+            assert.ok(message(rows[0]).includes(c.bt('queue.outcome.pixiv-bookmark.success')));
+            assert.ok(message(rows[0]).includes(c.bt('queue.outcome.collection.exists')));
+            assert.equal(message(rows[1]), c.bt('schedule.queue.status.skipped-filter'));
+            assert.equal(message(rows[2]), c.bt('queue.stage.cancelled'));
+            assert.equal(message(rows[3]), c.bt('queue.status.failed'));
+            assert.equal(rows[3].failureCode, 'provider.unavailable');
+        }
+    } finally { c.PixivBatch.packets.close(); }
+});

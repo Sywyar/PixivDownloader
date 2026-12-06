@@ -8,7 +8,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
-import top.sywyar.pixivdownload.core.appconfig.MultiModeConfig;
 import top.sywyar.pixivdownload.setup.guest.config.GuestInviteConfig;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,15 +15,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("StaticResourceRateLimitService 单元测试")
 class StaticResourceRateLimitServiceTest {
 
-    private MultiModeConfig multiModeConfig;
     private GuestInviteConfig guestInviteConfig;
     private StaticResourceRateLimitService service;
 
     @BeforeEach
     void setUp() {
-        multiModeConfig = new MultiModeConfig();
         guestInviteConfig = new GuestInviteConfig();
-        service = new StaticResourceRateLimitService(multiModeConfig, guestInviteConfig);
+        service = new StaticResourceRateLimitService(guestInviteConfig);
     }
 
     @Nested
@@ -33,32 +30,32 @@ class StaticResourceRateLimitServiceTest {
 
         @BeforeEach
         void setLimit() {
-            multiModeConfig.setStaticResourceRequestLimitMinute(3);
+            guestInviteConfig.setStaticResourceRequestLimitMinute(3);
         }
 
         @Test
-        @DisplayName("同一 IP 超出每分钟限制后应拒绝")
+        @DisplayName("同一 邀请码 超出每分钟限制后应拒绝")
         void shouldDenyRequestsAfterLimitExceeded() {
-            String ip = "203.0.113.10";
+            String invite = "invite:a";
 
-            assertThat(service.isAllowed(ip)).isTrue();
-            assertThat(service.isAllowed(ip)).isTrue();
-            assertThat(service.isAllowed(ip)).isTrue();
-            assertThat(service.isAllowed(ip)).isFalse();
+            assertThat(service.isAllowedForInvite(invite)).isTrue();
+            assertThat(service.isAllowedForInvite(invite)).isTrue();
+            assertThat(service.isAllowedForInvite(invite)).isTrue();
+            assertThat(service.isAllowedForInvite(invite)).isFalse();
         }
 
         @Test
-        @DisplayName("不同 IP 的计数应互相独立")
-        void shouldTrackCountersPerIp() {
-            String ip1 = "203.0.113.10";
-            String ip2 = "203.0.113.11";
+        @DisplayName("不同 邀请码 的计数应互相独立")
+        void shouldTrackCountersPerInvite() {
+            String invite1 = "invite:a";
+            String invite2 = "invite:b";
 
-            service.isAllowed(ip1);
-            service.isAllowed(ip1);
-            service.isAllowed(ip1);
+            service.isAllowedForInvite(invite1);
+            service.isAllowedForInvite(invite1);
+            service.isAllowedForInvite(invite1);
 
-            assertThat(service.isAllowed(ip1)).isFalse();
-            assertThat(service.isAllowed(ip2)).isTrue();
+            assertThat(service.isAllowedForInvite(invite1)).isFalse();
+            assertThat(service.isAllowedForInvite(invite2)).isTrue();
         }
     }
 
@@ -69,59 +66,40 @@ class StaticResourceRateLimitServiceTest {
         @Test
         @DisplayName("配置为 0 时应全部放行")
         void shouldAllowAllRequestsWhenLimitIsZero() {
-            multiModeConfig.setStaticResourceRequestLimitMinute(0);
+            guestInviteConfig.setStaticResourceRequestLimitMinute(0);
 
             for (int i = 0; i < 1000; i++) {
-                assertThat(service.isAllowed("203.0.113.10")).isTrue();
+                assertThat(service.isAllowedForInvite("invite:a")).isTrue();
             }
         }
 
         @Test
         @DisplayName("配置为负数时应全部放行")
         void shouldAllowAllRequestsWhenLimitIsNegative() {
-            multiModeConfig.setStaticResourceRequestLimitMinute(-1);
+            guestInviteConfig.setStaticResourceRequestLimitMinute(-1);
 
             for (int i = 0; i < 10; i++) {
-                assertThat(service.isAllowed("203.0.113.10")).isTrue();
+                assertThat(service.isAllowedForInvite("invite:a")).isTrue();
             }
         }
     }
 
-    @Nested
-    @DisplayName("邀请访客限流（按邀请码、guest-invite 上限）")
-    class WhenInviteGuest {
-
-        @Test
-        @DisplayName("邀请访客使用 guest-invite 上限，与多人模式 IP 上限互不影响")
-        void shouldUseGuestInviteLimitIndependentlyFromMultiMode() {
-            guestInviteConfig.setStaticResourceRequestLimitMinute(2);
-            multiModeConfig.setStaticResourceRequestLimitMinute(0); // 多人模式 IP 不限流
-
-            String inviteKey = "invite:ABC123";
-            assertThat(service.isAllowedForInvite(inviteKey)).isTrue();
-            assertThat(service.isAllowedForInvite(inviteKey)).isTrue();
-            assertThat(service.isAllowedForInvite(inviteKey)).isFalse();
-
-            // IP 路径不受 guest-invite 上限影响
-            assertThat(service.isAllowed("203.0.113.10")).isTrue();
-        }
-    }
 
     @Nested
-    @DisplayName("跟踪 IP 数量上限")
-    class WhenTrackedIpsAtCapacity {
+    @DisplayName("跟踪 邀请码 数量上限")
+    class WhenTrackedInvitesAtCapacity {
 
         @Test
-        @DisplayName("达到上限后新 IP 应被拒绝，已记录 IP 仍正常计数")
-        void shouldDenyNewIpsAtCapacityButKeepExistingTracked() {
-            multiModeConfig.setStaticResourceRequestLimitMinute(1000);
+        @DisplayName("达到上限后新 邀请码 应被拒绝，已记录 邀请码 仍正常计数")
+        void shouldDenyNewInvitesAtCapacityButKeepExistingTracked() {
+            guestInviteConfig.setStaticResourceRequestLimitMinute(1000);
 
-            for (int i = 0; i < StaticResourceRateLimitService.MAX_TRACKED_IPS; i++) {
-                assertThat(service.isAllowed("10.0." + (i >>> 8) + "." + (i & 0xFF))).isTrue();
+            for (int i = 0; i < StaticResourceRateLimitService.MAX_TRACKED_INVITES; i++) {
+                assertThat(service.isAllowedForInvite("invite:" + i)).isTrue();
             }
 
-            assertThat(service.isAllowed("203.0.113.99")).isFalse();
-            assertThat(service.isAllowed("10.0.0.0")).isTrue();
+            assertThat(service.isAllowedForInvite("invite:new")).isFalse();
+            assertThat(service.isAllowedForInvite("invite:0")).isTrue();
 
             Logger logger = (Logger) LoggerFactory.getLogger(StaticResourceRateLimitService.class);
             ListAppender<ILoggingEvent> captured = new ListAppender<>();

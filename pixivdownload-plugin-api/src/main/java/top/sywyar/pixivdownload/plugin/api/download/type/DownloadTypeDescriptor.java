@@ -6,7 +6,7 @@ import java.util.List;
  * 插件声明的下载工作台作品类型。宿主为 descriptor 盖上可信 owner 与 publication 身份，插件不在纯数据契约中
  * 自报 owner；下载页 UI 槽位则由独立的 Web UI slot contribution 声明。
  *
- * @param contractVersion  前端行为模块契约版本，当前为 1
+ * @param contractVersion  前端行为模块契约版本，Packet 模块使用 {@link #PACKET_CONTRACT_VERSION}
  * @param type             全局唯一作品类型 id
  * @param displayNamespace 展示名 i18n namespace
  * @param displayI18nKey   展示名 i18n key（纯 key）
@@ -37,9 +37,15 @@ public record DownloadTypeDescriptor(
 ) {
 
     /**
-     * 当前契约版本。
+     * 使用浏览器处理下载的前端行为模块契约版本。
+     *
+     * @deprecated Packet 工作台只接受 {@link #PACKET_CONTRACT_VERSION}。
      */
+    @Deprecated
     public static final int CURRENT_CONTRACT_VERSION = 1;
+
+    /** 由前端声明 Packet 来源并构造任务定义的行为模块契约版本。 */
+    public static final int PACKET_CONTRACT_VERSION = 2;
 
     /**
      * 创建 {@code DownloadTypeDescriptor} 实例。
