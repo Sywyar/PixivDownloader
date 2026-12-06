@@ -146,7 +146,7 @@ public class PacketStore {
                                 java.util.Set<UUID> replaced, DatabaseSession.Work<T> savePacket) {
         String id = packet.toString();
         return database.transaction(session -> {
-            deleteAll(session, replaced);
+            deletePackets(replaced).run(session);
             if (request != null) {
                 var count = new Query(RECEIPTS, Map.of("n", call(COUNT)), eq(RECEIPTS, "packet_id", id), List.of(), List.of(), 1, 0);
                 if ((Long) session.query(count).getFirst().get("n") >= BatchWorkLedger.MAX_ITEMS) {
@@ -214,7 +214,7 @@ public class PacketStore {
     boolean initialStatus(UUID packet, ScheduledWorkKey key, String status, Header completed) {
         return database.transaction(s -> {
             if (s.update(SELECTION, Map.of("initial_status", value(status)), selectionKey(packet, key)) == 0) return false;
-            if (completed != null) updateState(s, completed);
+            if (completed != null) updateState(completed).run(s);
             return true;
         });
     }
@@ -304,21 +304,21 @@ public class PacketStore {
 
     void saveAll(List<Header> headers) {
         database.transaction(s -> {
-            for (var h : headers) updateState(s, h);
+            for (var h : headers) updateState(h).run(s);
             return null;
         });
     }
 
     void save(Header header) {
         database.transaction(s -> {
-            updateState(s, header);
-            if (header.state() == ManualBatchService.State.CANCELLED) cancelRemaining(s, header.id());
+            updateState(header).run(s);
+            if (header.state() == ManualBatchService.State.CANCELLED) cancelRemaining(header.id()).run(s);
             return null;
         });
     }
 
-    private void updateState(DatabaseSession session, Header header) throws java.sql.SQLException {
-        session.update(PACKETS, Map.of("state_json", value(json.writeValueAsString(header))),
+    private DatabaseSession.Work<Integer> updateState(Header header) {
+        return session -> session.update(PACKETS, Map.of("state_json", value(json.writeValueAsString(header))),
                 eq(PACKETS, "packet_id", header.id().toString()));
     }
 
@@ -343,16 +343,16 @@ public class PacketStore {
     }
 
     void deleteAll(List<UUID> ids) {
-        database.transaction(s -> {
-            deleteAll(s, ids);
-            return null;
-        });
+        database.transaction(deletePackets(ids));
     }
 
-    private static void deleteAll(DatabaseSession session, java.util.Collection<UUID> ids) throws java.sql.SQLException {
-        for (var id : ids)
-            for (var table : List.of(RECEIPTS, SELECTION, ITEMS, PACKETS))
-                session.delete(table, eq(table, "packet_id", id.toString()));
+    private static DatabaseSession.Work<Void> deletePackets(java.util.Collection<UUID> ids) {
+        return session -> {
+            for (var id : ids)
+                for (var table : List.of(RECEIPTS, SELECTION, ITEMS, PACKETS))
+                    session.delete(table, eq(table, "packet_id", id.toString()));
+            return null;
+        };
     }
 
     void discover(UUID id, int ordinal, ScheduledWork work, ScheduleRunQueue.Item item) {
@@ -399,7 +399,7 @@ public class PacketStore {
         database.transaction(s -> {
             s.update(ITEMS, Map.of("item_json", value(json.writeValueAsString(item)),
                     "status", value(item.status()), "pending_json", value(null)), key(id, item.key()));
-            if (header != null) updateState(s, header);
+            if (header != null) updateState(header).run(s);
             return null;
         });
     }
@@ -588,16 +588,19 @@ public class PacketStore {
     }
 
     /** 取消下载包：未得到结果的作品和尚未发现的选择都记为已取消。 */
-    private static void cancelRemaining(DatabaseSession session, UUID id) throws java.sql.SQLException {
-        var remaining = BatchWorkLedger.REMAINING.stream().sorted().map(status -> (Expression) value(status)).toList();
-        var statuses = new java.util.ArrayList<Expression>();
-        statuses.add(column(ITEMS, "status"));
-        statuses.addAll(remaining);
-        var initial = column(SELECTION, "initial_status");
-        session.update(ITEMS, Map.of("status", value(ScheduleRunQueue.STATUS_CANCELLED)),
-                call(AND, eq(ITEMS, "packet_id", id.toString()), call(IN, statuses.toArray(Expression[]::new))));
-        session.update(SELECTION, Map.of("initial_status", value(ScheduleRunQueue.STATUS_CANCELLED)),
-                call(AND, eq(SELECTION, "packet_id", id.toString()), call(OR, call(IS_NULL, initial), call(EQUAL, initial, value("held")))));
+    private static DatabaseSession.Work<Void> cancelRemaining(UUID id) {
+        return session -> {
+            var remaining = BatchWorkLedger.REMAINING.stream().sorted().map(status -> (Expression) value(status)).toList();
+            var statuses = new java.util.ArrayList<Expression>();
+            statuses.add(column(ITEMS, "status"));
+            statuses.addAll(remaining);
+            var initial = column(SELECTION, "initial_status");
+            session.update(ITEMS, Map.of("status", value(ScheduleRunQueue.STATUS_CANCELLED)),
+                    call(AND, eq(ITEMS, "packet_id", id.toString()), call(IN, statuses.toArray(Expression[]::new))));
+            session.update(SELECTION, Map.of("initial_status", value(ScheduleRunQueue.STATUS_CANCELLED)),
+                    call(AND, eq(SELECTION, "packet_id", id.toString()), call(OR, call(IS_NULL, initial), call(EQUAL, initial, value("held")))));
+            return null;
+        };
     }
 
     Map<String, Long> counts(UUID id) {
