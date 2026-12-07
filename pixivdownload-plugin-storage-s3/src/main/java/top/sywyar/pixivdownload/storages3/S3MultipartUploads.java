@@ -58,7 +58,7 @@ final class S3MultipartUploads implements AutoCloseable {
                 List.of(new IndexSpec("idx_multipart_uploads_due", IndexOrigin.CREATE_INDEX, false, List.of("due_at"))));
     }
 
-    void start(PluginRuntimeTaskRegistrar tasks, S3Storage.Clients clients, Runnable cleanCache) {
+    void start(PluginRuntimeTaskRegistrar tasks, S3Storage.Clients clients, Runnable maintenance) {
         // A slow endpoint must not block the heartbeat of unrelated transfers.
         executor = new ScheduledThreadPoolExecutor(2, task -> {
             Thread thread = new Thread(task, "s3-multipart-recovery");
@@ -67,8 +67,10 @@ final class S3MultipartUploads implements AutoCloseable {
         });
         try {
             schedule(tasks, this::heartbeat, INTERVAL_SECONDS);
-            schedule(tasks, () -> recover(clients), 0);
-            if (cleanCache != null) schedule(tasks, cleanCache, 0);
+            schedule(tasks, () -> {
+                recover(clients);
+                if (maintenance != null) maintenance.run();
+            }, 0);
         } catch (RuntimeException failure) {
             close();
             throw failure;

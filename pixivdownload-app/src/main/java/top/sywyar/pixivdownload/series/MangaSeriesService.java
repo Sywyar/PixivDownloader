@@ -13,6 +13,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestTemplate;
 import top.sywyar.pixivdownload.author.AuthorService;
+import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
+import top.sywyar.pixivdownload.core.work.model.WorkType;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 import top.sywyar.pixivdownload.core.pixiv.PixivCoverDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivDescriptionHtml;
 import top.sywyar.pixivdownload.common.PixivRequestHeaders;
@@ -25,7 +30,6 @@ import top.sywyar.pixivdownload.core.database.DatabaseUnavailableException;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
@@ -61,6 +65,7 @@ public class MangaSeriesService {
     private final PixivCoverDownloader coverDownloader;
     private final PathPrefixCodec pathPrefixCodec;
     private final DatabaseInitializer databaseInitializer;
+    private final WorkFileOperations workFiles;
 
     public MangaSeriesService(MangaSeriesMapper mangaSeriesMapper,
                               AuthorService authorService,
@@ -71,7 +76,8 @@ public class MangaSeriesService {
                               DownloadConfig downloadConfig,
                               PixivCoverDownloader coverDownloader,
                               PathPrefixCodec pathPrefixCodec,
-                              DatabaseInitializer databaseInitializer) {
+                              DatabaseInitializer databaseInitializer,
+                              @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles) {
         this.mangaSeriesMapper = mangaSeriesMapper;
         this.authorService = authorService;
         this.pixivDatabase = pixivDatabase;
@@ -82,6 +88,7 @@ public class MangaSeriesService {
         this.coverDownloader = coverDownloader;
         this.pathPrefixCodec = pathPrefixCodec;
         this.databaseInitializer = databaseInitializer;
+        this.workFiles = workFiles;
     }
 
     private MangaSeries resolveSeries(MangaSeries series) {
@@ -230,7 +237,7 @@ public class MangaSeriesService {
                                     String description, String coverUrl, String cookie) {
         requireDatabase();
         if (seriesId <= 0) return;
-        try {
+        try (var ignored = WorkFileLock.acquireSeries(WorkType.ARTWORK, seriesId)) {
             observe(seriesId, title, authorId);
             MangaSeries existing = resolveSeries(mangaSeriesMapper.findById(seriesId));
             if (existing == null) return;
@@ -238,25 +245,18 @@ public class MangaSeriesService {
             String desiredDescription = description != null && !description.isBlank()
                     ? PixivDescriptionHtml.normalizeLinks(description)
                     : existing.description();
-            String coverExt = existing.coverExt();
-            String coverFolder = existing.coverFolder();
-            if ((coverExt == null || coverExt.isBlank())
+            boolean coverPublished = false;
+            if ((existing.coverExt() == null || existing.coverExt().isBlank())
                     && coverUrl != null && !coverUrl.isBlank()) {
                 Path coverDir = resolveCoverDir(seriesId);
                 requireDatabase();
-                String downloadedExt = coverDownloader.download(coverUrl, coverDir, "cover", cookie);
-                if (downloadedExt != null) {
-                    coverExt = downloadedExt;
-                    coverFolder = coverDir.toString();
-                }
+                coverPublished = SeriesCoverFiles.publish(RuntimeFiles.seriesCoverStagingDirectory(), coverDir,
+                        stage -> coverDownloader.download(coverUrl, stage, "cover", cookie), workFiles,
+                        ext -> mangaSeriesMapper.updateMetadata(seriesId, desiredDescription, ext, pathPrefixCodec.encode(coverDir.toString())));
             }
-            // 只在数据真有变化时才写库，避免空 UPDATE 风暴。
-            boolean descChanged = !java.util.Objects.equals(desiredDescription, existing.description());
-            boolean coverChanged = !java.util.Objects.equals(coverExt, existing.coverExt())
-                    || !java.util.Objects.equals(coverFolder, existing.coverFolder());
-            if (descChanged || coverChanged) {
-                mangaSeriesMapper.updateMetadata(seriesId, desiredDescription, coverExt,
-                        pathPrefixCodec.encode(PathPrefixCodec.stripTrailingSeparators(coverFolder)));
+            if (!coverPublished && !java.util.Objects.equals(desiredDescription, existing.description())) {
+                mangaSeriesMapper.updateMetadata(seriesId, desiredDescription, existing.coverExt(),
+                        pathPrefixCodec.encode(PathPrefixCodec.stripTrailingSeparators(existing.coverFolder())));
             }
         } catch (DatabaseUnavailableException unavailable) {
             throw unavailable;
@@ -270,8 +270,7 @@ public class MangaSeriesService {
      * 始终返回绝对路径，方便落盘后存入 {@code manga_series.cover_folder}。
      */
     public Path resolveCoverDir(long seriesId) {
-        return Paths.get(downloadConfig.getRootFolder(), "artwork-series-" + seriesId)
-                .toAbsolutePath().normalize();
+        return SeriesCoverFiles.folder(WorkType.ARTWORK, seriesId, null, downloadConfig.getRootFolder());
     }
 
     public void asyncLookupMissingSeries(long artworkId, String cookie) {

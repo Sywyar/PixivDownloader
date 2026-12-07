@@ -41,6 +41,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     private final S3ReadCache cache;
     private final S3MultipartUploads multipart;
     private final MessageResolver messages;
+    private String lastRecoveryLocation = "";
 
     private static final class Publication {
         final UUID id = UUID.randomUUID();
@@ -62,11 +63,38 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     }
 
     void startRecovery(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar tasks) {
-        multipart.start(tasks, clients, cache::cleanExpired);
+        multipart.start(tasks, clients, () -> {
+            cache.cleanExpired();
+            recoverPublication();
+        });
+    }
+
+    void recoverPublication() {
+        try {
+            String stored = database.read(s -> S3Index.nextLocation(s, lastRecoveryLocation));
+            if (stored == null) { lastRecoveryLocation = ""; return; }
+            lastRecoveryLocation = stored;
+            URI location = URI.create(stored);
+            boolean due = database.read(s -> !S3Paths.due(s, location).isEmpty() || !S3Index.due(s, location, System.currentTimeMillis()).isEmpty());
+            if (!due) return;
+            var target = S3Target.resolve(location);
+            try (var client = clients.open(target)) { collect(location, target, client, List.of(), null); }
+        } catch (IOException | RuntimeException failure) {
+            long occurrences = recoveryWarnings.record(1);
+            if (occurrences > 0) LOG.warn(messages.getForLog("log.path.unavailable", "s3", null, null, diagnosticReason(failure), occurrences));
+        }
     }
 
     @Override public void close() throws IOException {
         try { multipart.close(); } finally { cache.close(); }
+    }
+
+    @Override public void removeVerified(WorkStorageReference ref, String sha256) throws IOException {
+        var target = S3Target.resolve(ref.location());
+        try (var client = clients.open(target)) {
+            paths.removeVerified(client, target, ref, sha256);
+        } catch (SdkException failure) { throw failure(failure); }
+        catch (UncheckedIOException failure) { throw failure.getCause(); }
     }
 
     @Override public String scheme() { return S3Target.SCHEME; }
@@ -541,7 +569,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
         return new WorkStorageUnavailableException("s3", reason(e), null);
     }
 
-    private static String digest(InputStream input, long size, String key) throws IOException {
+    static String digest(InputStream input, long size, String key) throws IOException {
         try {
             var hash = MessageDigest.getInstance("SHA-256");
             var digest = new DigestOutputStream(OutputStream.nullOutputStream(), hash);

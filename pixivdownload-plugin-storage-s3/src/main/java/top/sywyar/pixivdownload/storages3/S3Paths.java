@@ -39,7 +39,7 @@ record S3Paths(String id, String work, String token, String pending) {
     }
 
     static List<S3Paths> due(DatabaseSession s, URI location) throws SQLException {
-        var filter = call(AND, eq("location_uri", location.toASCIIString()), call(NOT_EQUAL, column(TABLE, "pending"), value("")));
+        var filter = call(AND, eq("location_uri", location.toASCIIString()), call(GREATER, column(TABLE, "pending"), value("")));
         return s.query(new Query(TABLE, COLUMNS, filter, List.of(), List.of(), 32, 0)).stream().map(S3Paths::from).toList();
     }
 
@@ -72,6 +72,10 @@ record S3Paths(String id, String work, String token, String pending) {
     /** Updating first holds the row lock across the bucket operation, including deletion and re-creation. */
     boolean lock(DatabaseSession s) throws SQLException {
         return s.update(TABLE, Map.of("pending", value(pending)), matches()) == 1;
+    }
+
+    boolean release(DatabaseSession s) throws SQLException {
+        return s.delete(TABLE, matches()) == 1;
     }
 
     void finish(DatabaseSession s) throws SQLException {

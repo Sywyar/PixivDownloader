@@ -64,6 +64,8 @@ import top.sywyar.pixivdownload.novelgallery.NovelOwnedWorkSearch;
 import top.sywyar.pixivdownload.novelgallery.controller.NovelGalleryController;
 import top.sywyar.pixivdownload.plugin.ConditionalOnPluginEnabled;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import top.sywyar.pixivdownload.core.work.service.AuthorObservationService;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.work.service.WorkDeletionService;
@@ -142,8 +144,10 @@ public class NovelPluginConfiguration {
                                                  DownloadSettings downloadConfig,
                                                  PixivImageDownloader pixivImageDownloader,
                                                  @Qualifier("novelPluginMessages") MessageResolver messages,
-                                                 top.sywyar.pixivdownload.core.database.DatabaseAvailability database) {
-        return new NovelSeriesService(novelDatabase, downloadConfig, pixivImageDownloader, messages, database);
+                                                 top.sywyar.pixivdownload.core.database.DatabaseAvailability database,
+                                                 @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles,
+                                                 RuntimePathProvider runtimePaths) {
+        return new NovelSeriesService(novelDatabase, downloadConfig, pixivImageDownloader, messages, database, workFiles, runtimePaths);
     }
 
     @Bean
@@ -151,16 +155,16 @@ public class NovelPluginConfiguration {
     public NovelMergeService novelMergeService(DownloadSettings downloadConfig,
                                                NovelDatabase novelDatabase,
                                                WorkQueryService workQueryService,
-                                               @Qualifier("novelPluginMessages") MessageResolver messages) {
-        return new NovelMergeService(downloadConfig, novelDatabase, workQueryService, messages);
+                                               @Qualifier("novelPluginMessages") MessageResolver messages, WorkStorageAccess storage) {
+        return new NovelMergeService(downloadConfig, novelDatabase, workQueryService, messages, storage);
     }
 
     @Bean
     @ConditionalOnPluginEnabled("novel")
     public top.sywyar.pixivdownload.novel.export.NovelExportService novelExportService(
             NovelDatabase novels, WorkMetadataRepository works, WorkAssetService assets,
-            @Qualifier("novelPluginMessages") MessageResolver messages) {
-        return new top.sywyar.pixivdownload.novel.export.NovelExportService(novels, works, assets, messages);
+            @Qualifier("novelPluginMessages") MessageResolver messages, WorkStorageAccess storage) {
+        return new top.sywyar.pixivdownload.novel.export.NovelExportService(novels, works, assets, messages, storage);
     }
 
     @Bean

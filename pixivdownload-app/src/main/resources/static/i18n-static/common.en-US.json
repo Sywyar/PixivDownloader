@@ -160,6 +160,8 @@
     "side-modules.type.pack": "Artwork pack",
     "side-modules.works": "{works} works",
     "side-modules.works-files": "{works} works · {files} files",
-    "status.loading": "Loading..."
+    "status.loading": "Loading...",
+    "storage.migration.copy-source": "Read and checksum the source file",
+    "storage.migration.verify-target": "Verify the destination copy"
   }
 }

@@ -228,10 +228,10 @@ public class ArtworkFileLocator {
         return archiveSources(artwork, false);
     }
 
-    /** A previously verified remote-only archive can recheck recorded outputs after its locations are removed. */
-    public Set<Path> archiveSources(ArtworkRecord artwork, boolean remoteSourcesRemoved) throws IOException {
+    /** 迁移和远端归档复核按登记的逐页产物寻址，允许本地没有对应目录。 */
+    public Set<Path> archiveSources(ArtworkRecord artwork, boolean allowMissingLocalDirectory) throws IOException {
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || (!remoteSourcesRemoved && !hasRemoteFiles(directory)))
+        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || (!allowMissingLocalDirectory && !hasRemoteFiles(directory)))
             PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
         return recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
     }
@@ -318,8 +318,8 @@ public class ArtworkFileLocator {
         return new WorkDeletionException(WorkDeletionException.Reason.INCOMPLETE_FILE_OWNERSHIP, WorkType.ARTWORK, artwork.artworkId());
     }
 
-    private static void addExistingSidecar(Set<Path> files, Path path) {
-        if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) files.add(path);
+    private void addExistingSidecar(Set<Path> files, Path path) {
+        if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(path)) files.add(path);
     }
 
     public String resolveStoredFileBaseName(ArtworkRecord artwork, int page) {

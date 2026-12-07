@@ -191,6 +191,12 @@ final class AppDesktopUiHost implements DesktopUiHost {
     @Override public Optional<top.sywyar.pixivdownload.plugin.api.gui.DesktopEnvironmentTransfer> environmentTransfer() {
         return Optional.ofNullable(environmentTransfer);
     }
+    @Override public Optional<top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration> workStorageMigration() {
+        try {
+            return Optional.of(BackendLifecycleManager.requiredBean(top.sywyar.pixivdownload.gui.config.StorageMigrationJobs.class));
+        } catch (IllegalStateException stopped) { return Optional.empty(); }
+    }
+
     @Override public Optional<top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings> databaseSettings() {
         return Optional.of(databaseSettings);
     }

@@ -892,6 +892,8 @@ public final class ComposeDesktopUiModel implements DesktopUiModel, AutoCloseabl
         }
     }
 
+    void refreshStorageMigration() { configuration.storageMigration.refresh(); }
+
     void refreshOnboarding() {
         onboarding.refreshState();
     }

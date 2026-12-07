@@ -160,6 +160,8 @@
     "side-modules.type.pack": "작품 패키징",
     "side-modules.works": "{works}개 작품",
     "side-modules.works-files": "{works}개 작품 · {files}개 파일",
-    "status.loading": "로드 중…"
+    "status.loading": "로드 중…",
+    "storage.migration.copy-source": "원본 파일 읽기 및 체크섬 계산",
+    "storage.migration.verify-target": "대상 사본 검증"
   }
 }

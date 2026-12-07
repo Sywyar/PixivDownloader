@@ -339,7 +339,11 @@ class S3WorkStorageTest {
                     exchange.sendResponseHeaders(403, head ? -1 : body.length);
                     if (!head) exchange.getResponseBody().write(body);
                 }
-            } else serve(exchange, objects, owners);
+            } else {
+                if ("CHANGE_BEFORE_DELETE".equals(deniedMethod.get()) && "DELETE".equals(exchange.getRequestMethod()))
+                    objects.put(exchange.getRequestURI().getPath(), new byte[]{0});
+                serve(exchange, objects, owners);
+            }
         });
         server.start();
         String previousData = System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, dir.resolve("data").toString());
@@ -604,7 +608,7 @@ class S3WorkStorageTest {
                 assertThat(sql.queryForObject(pendingCleanup, Integer.class, location)).isPositive();
                 reopened.publishFiles(Map.of(first, staged), () -> {});
                 assertThat(logs.getAll().lines().filter(line -> line.contains("S3_CLEANUP_DEFERRED"))).singleElement()
-                        .asString().contains("WARN", "retry=NEXT_PUBLICATION", "reason=ACCESS_DENIED");
+                        .asString().contains("WARN", "retry=BACKGROUND_OR_PUBLICATION", "reason=ACCESS_DENIED");
                 assertThat(logs.getAll()).doesNotContain("private-service-detail");
                 deniedMethod.set(null);
                 assertThat(objects.get(firstObject)).isEqualTo(large);
@@ -689,6 +693,46 @@ class S3WorkStorageTest {
                 var noCredentials = new S3Storage(selected::get, S3StorageConfiguration.clients(new MockEnvironment(),
                         new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart, dir.resolve("missing-credentials-cache"), 30);
                 var reference = locations.find(next).orElseThrow();
+                var transfer = new WorkStorageTransfer(storage);
+                var migrated = WorkStorage.newReference(selected.get().location(), next);
+                var checksums = new AtomicReference<Map<Path, String>>();
+                transfer.copy(Map.of(next, reference), Map.of(next, migrated), checksums::set);
+                String hash = checksums.get().get(next);
+                String migratedKey = "/first-bucket/" + WorkStoragePath.of(next, dir);
+                String sourceKey = "/second-bucket/" + WorkStoragePath.of(next, dir);
+                transfer.verify(migrated, hash);
+                assertThat(objects.get(migratedKey)).isEqualTo(objects.get(sourceKey));
+                deniedMethod.set("CHANGE_BEFORE_DELETE");
+                assertThatThrownBy(() -> transfer.remove(migrated, hash, () -> fail("Changed source was deleted")))
+                        .isInstanceOf(IOException.class);
+                assertThat(objects.get(migratedKey)).containsExactly(0);
+                objects.put(migratedKey, objects.get(sourceKey));
+                deniedMethod.set("DELETE");
+                assertThatThrownBy(() -> transfer.remove(migrated, hash, () -> fail("Acknowledged failed deletion")))
+                        .isInstanceOf(IOException.class);
+                deniedMethod.set(null);
+                objects.remove(migratedKey);
+                transfer.remove(migrated, hash, () -> {});
+                // 源对象已经消失时，提供方仍要释放其命名路径。
+                var newOwner = WorkStorage.newReference(migrated.location(), next);
+                transfer.copy(Map.of(next, reference), Map.of(next, newOwner), checksums::set);
+                transfer.remove(newOwner, hash, () -> {});
+                assertThat(objects).doesNotContainKey(migratedKey).containsKey(sourceKey);
+
+                String activeBlob = S3Paths.STAGING + UUID.randomUUID();
+                String retiredBlob = S3Paths.STAGING + UUID.randomUUID();
+                objects.put("/first-bucket/" + activeBlob, archivedBytes);
+                objects.put("/second-bucket/" + retiredBlob, archivedBytes);
+                ownerDb.transaction(s -> {
+                    S3Index.enqueue(s, selected.get().location(), activeBlob, 0L);
+                    S3Index.enqueue(s, second.location(), retiredBlob, 0L);
+                    return null;
+                });
+                deniedMethod.set("DELETE");
+                engine.recoverPublication();
+                deniedMethod.set(null);
+                engine.recoverPublication();
+                assertThat(objects).containsKey("/first-bucket/" + activeBlob).doesNotContainKey("/second-bucket/" + retiredBlob);
                 assertThatThrownBy(() -> noCredentials.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
                         failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS));
                 server.stop(0);
@@ -799,7 +843,11 @@ class S3WorkStorageTest {
                         xml(x, "<CopyObjectResult><ETag>" + tag + "</ETag></CopyObjectResult>");
                     }
                 }
-                case "DELETE" -> { objects.remove(key); owners.remove(key); x.sendResponseHeaders(204,-1); }
+                case "DELETE" -> {
+                    String expected = x.getRequestHeaders().getFirst("If-Match");
+                    if (expected != null && !expected.equals(tag)) { x.sendResponseHeaders(412, -1); return; }
+                    objects.remove(key); owners.remove(key); x.sendResponseHeaders(204,-1);
+                }
                 case "HEAD", "GET" -> {
                     byte[] bytes = objects.get(key);
                     if (bytes == null) { x.sendResponseHeaders(404,-1); return; }

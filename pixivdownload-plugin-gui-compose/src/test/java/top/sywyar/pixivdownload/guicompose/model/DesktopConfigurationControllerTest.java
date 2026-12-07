@@ -839,6 +839,43 @@ class DesktopConfigurationControllerTest {
         } finally { Locale.setDefault(previous); }
     }
 
+    @Test
+    void storageMigrationRequiresExplicitConfirmationAndDoesNotSaveSettings() throws Exception {
+        var stored = new HashMap<>(Map.of(DesktopUiHost.WORK_STORAGE_SELECTOR, "file:/"));
+        var token = java.util.UUID.randomUUID();
+        var starts = new java.util.concurrent.atomic.AtomicInteger();
+        var migration = new top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration() {
+            public Plan preview() { return new Plan(token, "file:/", 0, 0, 1); }
+            public Task start(java.util.UUID submitted) {
+                assertEquals(token, submitted);
+                starts.incrementAndGet();
+                return new Task(java.util.UUID.randomUUID(), State.RUNNING, 0, 0, 0, null, "");
+            }
+            public Optional<Task> current() { return Optional.empty(); }
+            public Task cancel(java.util.UUID id) { throw new AssertionError(); }
+        };
+        var field = new GuiConfigFieldContribution(DesktopUiHost.WORK_STORAGE_SELECTOR, "work-storage", "Target", "", null,
+                GuiConfigFieldType.ENUM, "file:/", 0, false, top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect.PROCESS_RESTART,
+                List.of("file:/"), List.of(), List.of(), null, null);
+        try (var model = model(stored, Map.of(
+                "coreConfigGroups", args -> List.of(new GuiConfigGroupContribution("work-storage", "Storage", 1)),
+                "coreConfigFields", args -> List.of(field),
+                "workStorageMigration", args -> Optional.of(migration)))) {
+            activate(model, "storage.migration.preview");
+            DesktopSnapshotAwaiter.awaitEnabled(model, "storage.migration.start");
+            assertEquals(0, starts.get());
+            activate(model, "storage.migration.dismiss");
+            activate(model, "storage.migration.preview");
+            DesktopSnapshotAwaiter.awaitEnabled(model, "storage.migration.start");
+            activate(model, "storage.migration.start");
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                while (model.busy() || starts.get() == 0) Thread.sleep(10);
+            });
+            assertEquals(1, starts.get());
+            assertEquals(Map.of(DesktopUiHost.WORK_STORAGE_SELECTOR, "file:/"), stored);
+        }
+    }
+
     private static void activate(ComposeDesktopUiModel model, String id) {
         dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.ACTIVATE, id, DesktopUiNode.Value.empty()));
     }

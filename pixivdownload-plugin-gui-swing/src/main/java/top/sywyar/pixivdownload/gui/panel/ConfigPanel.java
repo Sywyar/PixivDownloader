@@ -114,6 +114,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     private boolean expandAllConfigMenus;
     private InterfacePreferencesPanel interfacePreferencesPanel;
     private top.sywyar.pixivdownload.gui.panel.configtab.DatabaseSettingsPanel databasePanel;
+    private top.sywyar.pixivdownload.gui.panel.configtab.StorageMigrationPanel storageMigration;
+    private AutoCloseable storageSubscription;
 
     /** 调试模式解锁监听：彩蛋触发后在 EDT 上刷新可见性并提示。面板加入/移出窗口时随之注册/注销，避免泄漏。 */
     private final Runnable debugUnlockListener = () -> SwingUtilities.invokeLater(this::onDebugUnlocked);
@@ -237,11 +239,20 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     public void addNotify() {
         super.addNotify();
         DebugUnlockState.addListener(debugUnlockListener);
+        if (storageMigration != null) {
+            storageSubscription = SwingHost.host().subscribeBackend(state -> SwingUtilities.invokeLater(() -> {
+                if (isDisplayable()) storageMigration.refresh();
+            }));
+        }
     }
 
     @Override
     public void removeNotify() {
         DebugUnlockState.removeListener(debugUnlockListener);
+        if (storageSubscription != null) {
+            try { storageSubscription.close(); } catch (Exception ignored) {}
+            storageSubscription = null;
+        }
         noticeRevision++;
         noticeTimer.stop();
         noticeBar.setVisible(false);
@@ -431,6 +442,10 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 addFields(body, allFields.stream().filter(group.scope()::includesField)
                         .filter(field -> matchesGroup(field, group.spec()) && !claimed.contains(field.key()))
                         .filter(field -> !renderedFields.containsKey(field.key())).toList());
+            }
+            if (GuiConfigGroups.WORK_STORAGE.equals(group.spec().id()) && group.scope() == ConfigScope.HOST) {
+                storageMigration = new top.sywyar.pixivdownload.gui.panel.configtab.StorageMigrationPanel(SwingHost.host());
+                body.add(storageMigration);
             }
             body.add(Box.createVerticalStrut(8));
         }

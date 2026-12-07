@@ -15,6 +15,7 @@ import top.sywyar.pixivdownload.gui.i18n.GuiMessages;
 import top.sywyar.pixivdownload.guiswing.SwingHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiContext;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
+import top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigEffect;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionContribution;
@@ -60,6 +61,7 @@ class ConfigPanelRestartTest {
     @TempDir
     Path tempDir;
     private top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings databaseSettings;
+    private DesktopWorkStorageMigration storageMigration;
     private java.util.function.Supplier<DesktopUiHost.GuiResponse> reloadResponse = DesktopUiHost.GuiResponse::unreachable;
     private java.util.function.Consumer<Map<?, ?>> actionPayload = body -> {};
     private boolean requireConfigBeforeCredentialLock;
@@ -147,6 +149,34 @@ class ConfigPanelRestartTest {
             assertThat(panel.currentFieldValue("fixture.region")).isEqualTo("cn-shanghai");
             assertThat(panel.currentFieldValue("download.storage-location")).isEqualTo("cloud://fixture");
         });
+    }
+
+    @Test
+    @DisplayName("后端提供迁移时，即使只剩本地目标也可显式迁移")
+    void singleLocalDestinationStillOffersMigration() throws Exception {
+        var inspected = new java.util.concurrent.CountDownLatch(1);
+        storageMigration = new DesktopWorkStorageMigration() {
+            public Optional<Task> current() { return Optional.empty(); }
+            public Plan preview() { inspected.countDown(); return new Plan(java.util.UUID.randomUUID(), "file:/", 1, 1, 0); }
+            public Task start(java.util.UUID token) { throw new AssertionError("未确认的迁移"); }
+            public Task cancel(java.util.UUID id) { throw new AssertionError(); }
+        };
+        SwingUtilities.invokeAndWait(() -> {
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"));
+            String group = GuiConfigGroups.WORK_STORAGE;
+            var selector = ConfigFieldSpec.builder(DesktopUiHost.WORK_STORAGE_SELECTOR, "Storage", FieldType.ENUM, group)
+                    .enumValues("file:/").defaultValue("file:/").build();
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    ConfigFieldSnapshot.withGroupSpecs(List.of(new ConfigGroupSpec(group, group, 1, true)),
+                            List.of(selector), List.of(), List.of()), null, null, new LinkedHashMap<>());
+            var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+            assertThat(tabs.indexOfTab("Work storage")).isNotNegative();
+            var button = findButton(panel, "storage.migration.title");
+            assertThat(button.isEnabled()).isTrue();
+            assertThat(inspected.getCount()).isEqualTo(1);
+            button.doClick();
+        });
+        assertThat(inspected.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -1373,6 +1403,7 @@ class ConfigPanelRestartTest {
                     case "applicationConfig" -> config;
                     case "workStorageProvider" -> Optional.ofNullable(java.net.URI.create((String) args[0]).getHost());
                     case "databaseSettings" -> Optional.ofNullable(databaseSettings);
+                    case "workStorageMigration" -> Optional.ofNullable(storageMigration);
                     case "pluginConfig" -> plugin == null ? config : plugin;
                     case "coreConfigGroups", "coreConfigSections", "coreConfigFields" -> List.of();
                     case "visibleLocales" -> List.of(locale);

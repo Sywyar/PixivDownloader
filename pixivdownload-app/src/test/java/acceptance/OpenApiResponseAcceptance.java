@@ -598,6 +598,13 @@ public class OpenApiResponseAcceptance {
                         throw new AssertionError("Missing " + code + " on " + endpoint + " in " + locale.getKey());
                 }
             }
+            var storagePreview = operations.required("/api/settings/storage/migration-previews").requiredAt("/post/responses");
+            for (var errors : Map.of("409", List.of("STORAGE_MIGRATION_BUSY", "STORAGE_TARGET_CHANGED", "STORAGE_INCOMPLETE_WORK"),
+                    "500", List.of("STORAGE_MIGRATION_FAILED"), "503", List.of("WORK_STORAGE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DATABASE_BUSY")).entrySet()) {
+                var schema = storagePreview.required(errors.getKey()).requiredAt("/content/application~1json/schema");
+                for (String code : errors.getValue())
+                    if (!declaresCode(document, schema, code)) throw new AssertionError("Missing storage migration preview error: " + code);
+            }
             var cancel = operations.required("/api/tools/ffmpeg/tasks/{executionId}/cancel").required("post");
             String repairColumn = document.requiredAt("/components/schemas/top.sywyar.pixivdownload.plugin.api.gui.DesktopUiToolHost.FolderArtwork/properties/moved/description").asString();
             if (!repairColumn.contains("move_folder") || !repairColumn.contains("true") || !repairColumn.contains("false"))

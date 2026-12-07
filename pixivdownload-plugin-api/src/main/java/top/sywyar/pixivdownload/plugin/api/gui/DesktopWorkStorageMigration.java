@@ -1,0 +1,73 @@
+package top.sywyar.pixivdownload.plugin.api.gui;
+
+import java.io.IOException;
+import java.util.Optional;
+import java.util.UUID;
+
+/** 将登记的作品迁移到当前运行中的存储目标。普通配置保存与此操作相互独立。 */
+public interface DesktopWorkStorageMigration {
+    /** @return 当前目标、待迁作品与文件数量，以及待恢复的清理数量
+     * @throws IOException 无法读取目标或登记记录 */
+    Plan preview() throws IOException;
+
+    /** @param token 预览返回的确认令牌
+     * @return 此次执行的回执，完成情况由状态查询给出 */
+    Task start(UUID token);
+
+    /** @return 此后端实例最近一次执行的状态 */
+    Optional<Task> current();
+
+    /** @param id 要取消的执行身份
+     * @return 当前状态，后端会在安全边界停止，已迁作品继续使用新位置 */
+    Task cancel(UUID id);
+
+    /** @param failure 宿主返回的稳定错误码
+     * @return 可向用户展示的错误说明键 */
+    static String errorKey(String failure) {
+        return switch (String.valueOf(failure)) {
+            case "DATABASE_BUSY" -> "error.database.busy";
+            case "DATABASE_UNAVAILABLE" -> "gui.config.database.unavailable";
+            case "WORK_STORAGE_UNAVAILABLE", "STORAGE_SOURCE_MISSING", "STORAGE_TARGET_EXISTS",
+                 "STORAGE_TARGET_CHANGED", "STORAGE_MIGRATION_BUSY", "STORAGE_INCOMPLETE_WORK",
+                 "STORAGE_REFERENCE_CHANGED", "STORAGE_CHECKSUM_MISMATCH", "STORAGE_CLEANUP_PENDING", "STORAGE_MIGRATION_EXPIRED" -> "storage.migration." + failure;
+            default -> "storage.migration.STORAGE_MIGRATION_FAILED";
+        };
+    }
+
+    /** @param token 确认此目标的令牌
+     * @param target 实际写入目标标识
+     * @param works 待迁工作组数
+     * @param files 待迁文件数
+     * @param pendingCleanup 待恢复的清理记录数 */
+    record Plan(UUID token, String target, long works, long files, long pendingCleanup) {}
+
+    /** 当前执行阶段。 */
+    enum State { RUNNING, CANCELLING, CANCELLED, SUCCEEDED, FAILED }
+
+    /** @param label 已按读取方语言解析的步骤名称
+     * @param detail 提供方给出的格式或页码
+     * @param unit 计量单位
+     * @param completed 已完成量
+     * @param total 预计总量，零表示未知 */
+    record Step(String label, String detail, String unit, long completed, long total) {
+        /** @return 带实测数量与单位的步骤说明 */
+        public String text() {
+            String suffix = switch (unit) { case "BYTES" -> " B"; case "MILLISECONDS" -> " ms"; default -> ""; };
+            return label + (detail.isBlank() ? "" : " · " + detail) + "   " + completed + suffix
+                    + (total == 0 ? "" : " / " + total + suffix);
+        }
+    }
+
+    /** @param id 执行身份
+     * @param state 当前执行阶段
+     * @param works 已切换的工作组数
+     * @param files 已切换的文件数
+     * @param totalWorks 确认时待迁移的工作组数
+     * @param step 当前实测步骤，空表示暂无测量
+     * @param error 失败时的稳定错误码，其余阶段为空字符串 */
+    record Task(UUID id, State state, long works, long files, long totalWorks,
+                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Step step, String error) {
+        /** @return 正在运行或等待安全取消 */
+        public boolean active() { return state == State.RUNNING || state == State.CANCELLING; }
+    }
+}

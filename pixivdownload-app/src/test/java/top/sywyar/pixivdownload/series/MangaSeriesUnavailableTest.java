@@ -24,7 +24,7 @@ class MangaSeriesUnavailableTest {
         var scheduler = mock(TaskScheduler.class);
         var covers = mock(PixivCoverDownloader.class);
         var service = new MangaSeriesService(mapper, authors, database, network, scheduler,
-                null, null, covers, null, null);
+                null, null, covers, null, null, null);
         when(database.isUnavailable()).thenReturn(true);
         assertThatThrownBy(() -> service.observe(1, "name", 2L)).isInstanceOf(DatabaseUnavailableException.class);
         assertThatThrownBy(() -> service.observeWithMetadata(1, "name", 2L, "text", "url", "fixture"))

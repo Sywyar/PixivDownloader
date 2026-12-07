@@ -4,6 +4,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import top.sywyar.pixivdownload.core.pixiv.PixivDescriptionHtml;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
+import top.sywyar.pixivdownload.core.work.model.WorkType;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
+import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageDownloader;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.core.database.DatabaseAvailability;
@@ -16,7 +21,6 @@ import top.sywyar.pixivdownload.novel.db.NovelSeries;
 
 import java.net.URI;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 
 /**
@@ -33,17 +37,21 @@ public class NovelSeriesService {
     private final PixivImageDownloader imageDownloader;
     private final MessageResolver messages;
     private final DatabaseAvailability database;
+    private final WorkFileOperations workFiles;
+    private final RuntimePathProvider runtimePaths;
 
     public NovelSeriesService(NovelDatabase novelDatabase,
                               DownloadSettings downloadConfig,
                               PixivImageDownloader imageDownloader,
                               MessageResolver messages,
-                              DatabaseAvailability database) {
+                              DatabaseAvailability database, WorkFileOperations workFiles, RuntimePathProvider runtimePaths) {
         this.novelDatabase = novelDatabase;
         this.downloadConfig = downloadConfig;
         this.imageDownloader = imageDownloader;
         this.messages = messages;
         this.database = database;
+        this.workFiles = workFiles;
+        this.runtimePaths = runtimePaths;
     }
 
     /**
@@ -63,7 +71,7 @@ public class NovelSeriesService {
                                     long maximumCoverBytes) {
         database.requireAvailable();
         if (seriesId <= 0) return;
-        try {
+        try (var ignored = WorkFileLock.acquireSeries(WorkType.NOVEL, seriesId)) {
             novelDatabase.observeSeries(seriesId, StringUtils.hasText(title) ? title : null, authorId);
             NovelSeries existing = novelDatabase.getSeries(seriesId);
             database.requireAvailable();
@@ -72,24 +80,17 @@ public class NovelSeriesService {
             String desiredDescription = description != null && !description.isBlank()
                     ? PixivDescriptionHtml.normalizeLinks(description)
                     : existing.description();
-            String coverExt = existing.coverExt();
-            String coverFolder = existing.coverFolder();
-            if ((coverExt == null || coverExt.isBlank())
+            boolean coverPublished = false;
+            if ((existing.coverExt() == null || existing.coverExt().isBlank())
                     && coverUrl != null && !coverUrl.isBlank()) {
                 Path coverDir = resolveCoverDir(seriesId);
-                String downloadedExt = downloadCover(
-                        seriesId, coverUrl, coverDir, cookie, maximumCoverBytes);
-                if (downloadedExt != null) {
-                    coverExt = downloadedExt;
-                    coverFolder = coverDir.toString();
-                }
+                coverPublished = SeriesCoverFiles.publish(runtimePaths.dataDirectory().resolve("temp/download-staging"), coverDir,
+                        stage -> downloadCover(seriesId, coverUrl, stage, cookie, maximumCoverBytes), workFiles,
+                        ext -> novelDatabase.updateSeriesMetadata(seriesId, desiredDescription, ext, coverDir.toString()));
             }
-            boolean descChanged = !java.util.Objects.equals(desiredDescription, existing.description());
-            boolean coverChanged = !java.util.Objects.equals(coverExt, existing.coverExt())
-                    || !java.util.Objects.equals(coverFolder, existing.coverFolder());
-            if (descChanged || coverChanged) {
+            if (!coverPublished && !java.util.Objects.equals(desiredDescription, existing.description())) {
                 database.requireAvailable();
-                novelDatabase.updateSeriesMetadata(seriesId, desiredDescription, coverExt, coverFolder);
+                novelDatabase.updateSeriesMetadata(seriesId, desiredDescription, existing.coverExt(), existing.coverFolder());
             }
 
             if (tags != null && !tags.isEmpty()) {
@@ -109,8 +110,7 @@ public class NovelSeriesService {
      * 始终返回绝对路径，方便落盘后存入 {@code novel_series.cover_folder}。
      */
     public Path resolveCoverDir(long seriesId) {
-        return Paths.get(downloadConfig.getRootFolder(), "novel-series-" + seriesId)
-                .toAbsolutePath().normalize();
+        return SeriesCoverFiles.folder(WorkType.NOVEL, seriesId, null, downloadConfig.getRootFolder());
     }
 
     private String downloadCover(long seriesId, String coverUrl, Path coverDir, String cookie,

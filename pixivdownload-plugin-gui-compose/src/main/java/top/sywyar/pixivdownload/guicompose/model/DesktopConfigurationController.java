@@ -86,6 +86,7 @@ final class DesktopConfigurationController {
     final Map<FieldKey, Long> credentialRevisions = new ConcurrentHashMap<>();
     final Set<FieldKey> clearedCredentials = ConcurrentHashMap.newKeySet();
     final DesktopDatabaseSettingsView database = new DesktopDatabaseSettingsView(this);
+    final DesktopStorageMigrationView storageMigration = new DesktopStorageMigrationView(this);
     final DesktopEnvironmentTransferView transfer = new DesktopEnvironmentTransferView(this);
 
     DesktopConfigurationController(

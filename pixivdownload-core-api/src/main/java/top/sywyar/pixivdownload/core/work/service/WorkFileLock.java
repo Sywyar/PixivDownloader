@@ -49,6 +49,16 @@ public final class WorkFileLock implements AutoCloseable {
     }
 
     /**
+     * 在独立于作品 ID 的命名空间内串行化系列封面的登记、写入和迁移。
+     * @param type 系列的作品类型
+     * @param id 系列标识
+     * @return 当前线程应关闭的锁句柄
+     */
+    public static WorkFileLock acquireSeries(WorkType type, long id) {
+        return new WorkFileLock(Objects.requireNonNull(type).name() + ":series:" + id);
+    }
+
+    /**
      * 多作品操作按固定顺序取得全部锁；调用方必须在取得其它作品锁之前调用。
      * @param type 作品类型
      * @param ids 作品标识集合，忽略空值并去重

@@ -432,7 +432,8 @@ class NovelBatchServiceTest {
         when(novels.getNovelImageExt(7, "7")).thenReturn("png");
         var renderer = new top.sywyar.pixivdownload.novel.export.NovelExportService(novels,
                 workMetadataRepository, workAssetService,
-                top.sywyar.pixivdownload.novel.testsupport.NovelTestMessages.messageResolver());
+                top.sywyar.pixivdownload.novel.testsupport.NovelTestMessages.messageResolver(),
+                org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
         service = new NovelBatchService(novelGalleryService, workMetadataRepository, novelWorkDetailsRepository,
                 workAssetService, workCollectionMembership, archiveExportService, JsonMapper.builderWithJackson2Defaults().build(), renderer);
 

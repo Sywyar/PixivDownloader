@@ -321,6 +321,15 @@ public class CorePlugin implements PixivFeaturePlugin {
                 WebRouteContribution.admin("/api/tools/file-import/**"),
                 WebRouteContribution.admin("/api/settings/database").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("database.read", "program.permission.database.read"))),
                 WebRouteContribution.admin("/api/settings/database/**"),
+                WebRouteContribution.admin("/api/settings/storage/migration-previews").withProgramPermissions(Map.of(
+                        HttpMethod.POST, new ProgramPermission("storage-migration.preview", "program.permission.storage-migration.preview"))),
+                WebRouteContribution.admin("/api/settings/storage/migrations").withProgramPermissions(Map.of(
+                        HttpMethod.POST, new ProgramPermission("storage-migration.start", "program.permission.storage-migration.start"),
+                        HttpMethod.GET, new ProgramPermission("storage-migration.read", "program.permission.storage-migration.read"))),
+                WebRouteContribution.admin("/api/settings/storage/migrations/*").withProgramPermissions(Map.of(
+                        HttpMethod.GET, new ProgramPermission("storage-migration.read", "program.permission.storage-migration.read"))),
+                WebRouteContribution.admin("/api/settings/storage/migrations/*/cancel").withProgramPermissions(Map.of(
+                        HttpMethod.POST, new ProgramPermission("storage-migration.cancel", "program.permission.storage-migration.cancel"))),
                 WebRouteContribution.admin("/api/settings/repositories").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("repositories.read", "program.permission.repositories.read"), HttpMethod.PUT, new ProgramPermission("repositories.write", "program.permission.repositories.write"))),
                 WebRouteContribution.admin("/api/settings/environment/**"),
                 WebRouteContribution.admin("/api/settings/environment/preview").withProgramPermissions(Map.of(HttpMethod.POST, new ProgramPermission("environment.preview", "program.permission.environment.preview"))),

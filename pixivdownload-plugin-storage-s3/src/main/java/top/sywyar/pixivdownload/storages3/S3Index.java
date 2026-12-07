@@ -38,6 +38,22 @@ final class S3Index {
                 List.of(new Query.Order(column(GARBAGE, "expires_at"), false, false)), 32, 0))
                 .stream().map(row -> (String)row.get("generation")).toList();
     }
+
+    /** 每轮按索引定位一个桶，也覆盖仅剩过期暂存对象的旧桶。 */
+    static String nextLocation(DatabaseSession s, String after) throws SQLException {
+        String path = nextLocation(s, S3Paths.TABLE, after);
+        String garbage = nextLocation(s, GARBAGE, after);
+        if (path == null) return garbage;
+        return garbage == null || path.compareTo(garbage) < 0 ? path : garbage;
+    }
+
+    private static String nextLocation(DatabaseSession s, String table, String after) throws SQLException {
+        var location = column(table, "location_uri");
+        var rows = s.query(new Query(table, Map.of("location", location),
+                call(GREATER, location, value(after)), List.of(),
+                List.of(new Query.Order(location, false, false)), 1, 0));
+        return rows.isEmpty() ? null : (String) rows.getFirst().get("location");
+    }
     static int claim(DatabaseSession s, String blob) throws SQLException {
         return s.update(GARBAGE, Map.of("collecting", value(1L)), generation(blob));
     }

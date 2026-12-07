@@ -11,6 +11,7 @@ import top.sywyar.pixivdownload.core.db.TagDto;
 import top.sywyar.pixivdownload.core.metadata.query.WorkQueryPredicates;
 import top.sywyar.pixivdownload.core.work.query.WorkQuery;
 import top.sywyar.pixivdownload.plugin.api.storage.relational.*;
+import java.nio.file.Path;
 import java.util.*;
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.*;
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.Operator.*;
@@ -18,6 +19,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 /** 核心只读取小说共享事实的窄投影；正文及其派生状态仍由小说插件维护。 */
 @Repository
 public class NovelMetadataRepository {
+    private static final String STORAGE_FILES = "novel_storage_files";
     private final MainDatabase database;
     private final PathPrefixCodec paths;
     public NovelMetadataRepository(MainDatabase database, PathPrefixCodec paths) {
@@ -48,6 +50,32 @@ public class NovelMetadataRepository {
     public List<String> getImageFileNames(long id) {
         return rows("novel_images", equal("novel_images", "novel_id", id), "image_id", "ext").stream()
                 .map(row -> "embed_" + row.get("image_id") + "." + row.get("ext")).toList();
+    }
+    public List<Path> storageFiles(long id, Path directory) {
+        return rows(STORAGE_FILES, equal(STORAGE_FILES, "novel_id", id), "relative_path").stream()
+                .map(row -> {
+                    String name = (String) row.get("relative_path");
+                    Path path = directory.resolve(name).normalize();
+                    if (!relativeStoragePath(directory, path).equals(name)) throw new IllegalStateException("Invalid novel file path");
+                    return path;
+                }).toList();
+    }
+    public void replaceStorageFiles(long id, Path directory, Collection<Path> files) {
+        if (files.isEmpty()) throw new IllegalArgumentException("Empty novel file inventory");
+        var names = files.stream().map(path -> relativeStoragePath(directory, path)).distinct().toList();
+        database.transaction(session -> {
+            session.delete(STORAGE_FILES, equal(STORAGE_FILES, "novel_id", id));
+            for (var name : names) session.insert(STORAGE_FILES, Map.of("novel_id", id, "relative_path", name),
+                    DatabaseSession.Conflict.error());
+            return null;
+        });
+    }
+    private static String relativeStoragePath(Path directory, Path file) {
+        if (!directory.isAbsolute() || !file.equals(file.normalize()) || !file.startsWith(directory) || file.equals(directory))
+            throw new IllegalArgumentException("Novel file outside its directory");
+        String name = directory.relativize(file).toString().replace(java.io.File.separatorChar, '/');
+        if (name.contains("\\")) throw new IllegalArgumentException("Invalid novel file path");
+        return name;
     }
     private boolean exists(Expression where) {
         return !database.read(s -> s.query(new Query("novels", Map.of("found", value(1)), where,
@@ -167,8 +195,11 @@ public class NovelMetadataRepository {
     /** 仅标记共享主行；正文和派生数据的清理仍归声明其行为的 owner。 */
     @Transactional
     public void markNovelDeleted(long novelId) {
-        database.transaction(s -> s.update("novels", Map.of("deleted", value(1), "metadata_json", value(null)),
-                equal("novels", "novel_id", novelId)));
+        database.transaction(s -> {
+            s.delete(STORAGE_FILES, equal(STORAGE_FILES, "novel_id", novelId));
+            return s.update("novels", Map.of("deleted", value(1), "metadata_json", value(null)),
+                    equal("novels", "novel_id", novelId));
+        });
     }
     private static TagDto tag(Map<String, Object> row) {
         var tag = new TagDto((String) row.get("name"), (String) row.get("translated_name"));

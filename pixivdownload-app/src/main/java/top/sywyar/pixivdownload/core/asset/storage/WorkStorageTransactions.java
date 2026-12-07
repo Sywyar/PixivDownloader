@@ -63,6 +63,10 @@ public final class WorkStorageTransactions implements WorkFileOperations {
                                     Map<Path, String> hashes, Runnable records) throws IOException {
         var targets = new LinkedHashSet<>(writes.keySet());
         targets.addAll(deletes);
+        Path existing = WorkStoragePath.EXISTING_OUTPUT.isBound() ? WorkStoragePath.EXISTING_OUTPUT.get() : null;
+        boolean hintOnly = existing != null && targets.add(existing);
+        storage.locations().requireNoPending(targets);
+        if (hintOnly) targets.remove(existing);
         var references = new HashMap<Path, WorkStorageReference>();
         var destinations = new HashSet<URI>();
         boolean local = false;
@@ -73,7 +77,6 @@ public final class WorkStorageTransactions implements WorkFileOperations {
                 destinations.add(ref.get().location());
             } else if (java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) local = true;
         }
-        Path existing = WorkStoragePath.EXISTING_OUTPUT.isBound() ? WorkStoragePath.EXISTING_OUTPUT.get() : null;
         if (existing != null && !writes.isEmpty()) {
             var ref = storage.locations().find(existing);
             if (ref.isPresent()) destinations.add(ref.get().location());
@@ -93,10 +96,7 @@ public final class WorkStorageTransactions implements WorkFileOperations {
             Path target = entry.getKey();
             var ref = references.get(target);
             if (ref == null) {
-                String name = target.getFileName().toString();
-                int dot = name.lastIndexOf('.');
-                String key = UUID.randomUUID() + (dot < 0 ? "" : name.substring(dot));
-                ref = new WorkStorageReference(location, key);
+                ref = WorkStorage.newReference(location, target);
                 added.put(target, ref);
             } else if (createOnly.contains(target)) {
                 throw new java.nio.file.FileAlreadyExistsException(target.toAbsolutePath().normalize().toString());

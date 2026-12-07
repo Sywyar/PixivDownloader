@@ -6,6 +6,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import top.sywyar.pixivdownload.config.DownloadSettings;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.novel.db.NovelSeries;
 import top.sywyar.pixivdownload.core.work.service.WorkQueryService;
 import top.sywyar.pixivdownload.novel.db.NovelDatabase;
 import top.sywyar.pixivdownload.novel.db.NovelRecord;
@@ -36,8 +39,30 @@ class NovelMergeServiceTest {
     @TempDir Path root;
     private final NovelDatabase database = mock(NovelDatabase.class);
     private final DownloadSettings settings = mock(DownloadSettings.class);
+    private final WorkStorageAccess storage = mock(WorkStorageAccess.class);
     private final NovelMergeService service = new NovelMergeService(settings, database,
-            mock(WorkQueryService.class), NovelTestMessages.messageResolver());
+            mock(WorkQueryService.class), NovelTestMessages.messageResolver(), storage);
+
+    @Test
+    void epubReadsRegisteredCoverAndChapterImagesAfterMigration() throws Exception {
+        when(settings.getRootFolder()).thenReturn(root.toString());
+        var chapter = mock(NovelRecord.class);
+        when(chapter.novelId()).thenReturn(8L);
+        when(chapter.folder()).thenReturn(root.resolve("chapter").toString());
+        when(chapter.rawContent()).thenReturn("[uploadedimage:7]");
+        when(database.getNovelsBySeriesId(42)).thenReturn(List.of(chapter));
+        when(database.getNovelImageIds(8)).thenReturn(List.of("7"));
+        when(database.getNovelImageExt(8, "7")).thenReturn("png");
+        when(database.getSeries(42)).thenReturn(new NovelSeries(42, "Series", 2L, 0, null, "webp", null));
+        when(storage.open(WorkStorageReference.file(root.resolve("novel-series-42/cover.webp"))))
+                .thenReturn(new java.io.ByteArrayInputStream(new byte[]{4, 2}));
+        when(storage.open(WorkStorageReference.file(root.resolve("chapter/embed_7.png"))))
+                .thenReturn(new java.io.ByteArrayInputStream(new byte[]{8, 7}));
+        try (var zip = new ZipFile(service.merge(42, NovelFormat.EPUB).mergedPath())) {
+            assertThat(zip.getInputStream(zip.getEntry("OEBPS/images/cover.webp")).readAllBytes()).containsExactly(4, 2);
+            assertThat(zip.getInputStream(zip.getEntry("OEBPS/images/embed_7.png")).readAllBytes()).containsExactly(8, 7);
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(NovelFormat.class)

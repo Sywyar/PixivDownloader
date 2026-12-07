@@ -52,6 +52,11 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
                 throw new WorkStorageUnavailableException(scheme, withdrawn);
             }
         }
+
+        @Override public void removeVerified(WorkStorageReference reference, String sha256) throws IOException {
+            try { proxy.removeVerified(reference, sha256); }
+            catch (ExternalCapabilityUnavailableException withdrawn) { throw new WorkStorageUnavailableException(scheme, withdrawn); }
+        }
     }
 
     private final WorkStorage storage;

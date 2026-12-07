@@ -596,6 +596,9 @@ final class DesktopConfigurationView {
         if (GuiConfigGroups.PLUGINS.equals(group.groupId())) {
             nodes.add(repositories.section(nextActions));
         }
+        if (GuiConfigGroups.WORK_STORAGE.equals(group.groupId())) {
+            nodes.addAll(model.storageMigration.nodes(nextActions));
+        }
         if (GuiConfigGroups.DATABASE.equals(group.groupId())) {
             nodes.addAll(model.database.nodes(nextActions));
         }

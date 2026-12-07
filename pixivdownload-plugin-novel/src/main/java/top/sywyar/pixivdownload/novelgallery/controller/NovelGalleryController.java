@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.novelgallery.controller;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
 import top.sywyar.pixivdownload.core.web.HttpParameterException;
 import top.sywyar.pixivdownload.core.work.query.WorkQuery;
 import jakarta.validation.Valid;
@@ -590,7 +591,7 @@ public class NovelGalleryController {
         Path folder = (series.coverFolder() != null && !series.coverFolder().isBlank())
                 ? Path.of(series.coverFolder())
                 : novelSeriesService.resolveCoverDir(seriesId);
-        Path file = folder.resolve("cover." + series.coverExt());
+        Path file = SeriesCoverFiles.file(folder, series.coverExt());
         return image(file, series.coverExt());
     }
 

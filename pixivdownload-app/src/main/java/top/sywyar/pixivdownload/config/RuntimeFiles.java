@@ -187,6 +187,11 @@ public final class RuntimeFiles {
 
     public static Path workReadScratchDirectory() { return dataDirectory().resolve("work-read-scratch"); }
 
+    public static Path workStorageMigrationDirectory() { return workReadScratchDirectory().resolve("migration"); }
+
+    /** 系列封面交付作品存储前的运行期暂存目录。 */
+    public static Path seriesCoverStagingDirectory() { return dataDirectory().resolve("temp/download-staging"); }
+
     public static Path galleryThumbnailDirectory() {
         return dataDirectory().resolve(GALLERY_THUMBNAILS_DIR).normalize();
     }

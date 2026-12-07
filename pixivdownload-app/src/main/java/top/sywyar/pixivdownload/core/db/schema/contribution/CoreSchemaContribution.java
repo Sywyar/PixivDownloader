@@ -35,6 +35,21 @@ public final class CoreSchemaContribution {
                         column("location_uri", "TEXT", true, null, 0),
                         column("object_key", "TEXT", true, null, 1)
                 ), List.of(uniqueConstraint("target_path"))),
+                new TableSpec("work_storage_cleanup", List.of(
+                        column("entry_id", "TEXT", true, null, 1),
+                        column("work_kind", "TEXT", true, null, 0),
+                        column("work_id", "INTEGER", true, null, 0),
+                        column("logical_uri", "TEXT", true, null, 0),
+                        column("source_uri", "TEXT", true, null, 0),
+                        column("source_key", "TEXT", true, null, 0),
+                        column("target_uri", "TEXT", true, null, 0),
+                        column("target_key", "TEXT", true, null, 0),
+                        column("sha256", "TEXT", true, null, 0)
+                ), List.of(uniqueConstraint("logical_uri"))),
+                new TableSpec("novel_storage_files", List.of(
+                        column("novel_id", "INTEGER", true, null, 1),
+                        column("relative_path", "TEXT", true, null, 2)
+                ), List.of()),
                 new TableSpec("file_operation_entries", List.of(
                         column("entry_id", "TEXT", true, null, 1),
                         column("operation_id", "TEXT", true, null, 0),

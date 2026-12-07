@@ -34,6 +34,10 @@ public final class WorkStorage implements WorkStorageAccess {
         catch (IllegalArgumentException invalid) { throw new IOException("Invalid download.storage-location", invalid); }
         if (WorkStorageReference.FILESYSTEM.equals(writeSelector)) return writeSelector;
         var location = engine(writeSelector).writeLocation(writeSelector);
+        try { location = new WorkStorageReference(location, "selector").location(); }
+        catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new IOException("Invalid work storage write location", invalid);
+        }
         if (!java.util.Objects.equals(location.getScheme(), writeSelector.getScheme())
                 || !java.util.Objects.equals(location.getAuthority(), writeSelector.getAuthority()))
             throw new IOException("Storage provider changed the destination owner");
@@ -89,11 +93,18 @@ public final class WorkStorage implements WorkStorageAccess {
         return location.getRawAuthority() == null ? DEFAULT_PROVIDERS.getProperty(location.getScheme()) : location.getHost();
     }
 
-    private synchronized WorkStorageProvider engine(URI location) throws IOException {
+    synchronized WorkStorageProvider engine(URI location) throws IOException {
         String id = providerId(location);
         var binding = bindings.get(new Identity(location.getScheme(), id));
-        if (binding == null) throw new WorkStorageUnavailableException(location.getScheme());
+        if (binding == null || !binding.available().getAsBoolean()) throw new WorkStorageUnavailableException(location.getScheme());
         return binding.provider();
+    }
+
+    public static WorkStorageReference newReference(URI location, java.nio.file.Path target) {
+        if (location.equals(WorkStorageReference.FILESYSTEM)) return WorkStorageReference.file(target);
+        String name = target.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        return new WorkStorageReference(location, java.util.UUID.randomUUID() + (dot < 0 ? "" : name.substring(dot)));
     }
 
     @Override

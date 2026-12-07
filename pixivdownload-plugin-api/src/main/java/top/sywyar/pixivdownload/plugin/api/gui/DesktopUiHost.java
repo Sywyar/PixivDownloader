@@ -113,6 +113,9 @@ public interface DesktopUiHost extends DesktopUiToolHost {
         return java.util.Optional.empty();
     }
 
+    /** {@return 在线后端的作品存储迁移入口} */
+    default Optional<DesktopWorkStorageMigration> workStorageMigration() { return Optional.empty(); }
+
     /** {@return 可选的进程级数据库配置能力；缺席时不提供连接检查} */
     default Optional<DesktopDatabaseSettings> databaseSettings() {
         return Optional.empty();

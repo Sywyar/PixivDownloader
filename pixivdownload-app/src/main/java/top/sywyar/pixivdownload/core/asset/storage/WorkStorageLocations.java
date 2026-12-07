@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.asset.storage;
 
 import java.net.URI;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import org.springframework.stereotype.Repository;
@@ -54,6 +55,52 @@ public class WorkStorageLocations {
                         (String) row.get("object_key"))).findFirst();
     }
 
+    long countOutside(URI target) {
+        var where = call(NOT_EQUAL, column(TABLE, "location_uri"), value(target.toASCIIString()));
+        return database.read(s -> ((Number) s.query(Query.count(TABLE, where)).getFirst().get("count")).longValue());
+    }
+
+    void requireNoPending(Collection<Path> affected) throws IOException {
+        String table = WorkStorageCleanup.TABLE;
+        var uri = column(table, "logical_uri");
+        var batches = affected.stream().gather(java.util.stream.Gatherers.windowFixed(128)).iterator();
+        while (batches.hasNext()) {
+            var args = new ArrayList<Expression>();
+            args.add(uri);
+            for (Path path : batches.next()) args.add(value(WorkStorageReference.file(path).key()));
+            var query = new Query(table, Map.of("path", uri), new Call(IN, args), List.of(), List.of(), 1, 0);
+            if (database.read(s -> !s.query(query).isEmpty())) throw new IOException("STORAGE_CLEANUP_PENDING");
+        }
+    }
+
+    /** 目标已发布时在同一事务交换整组位置；本地文件使用隐式映射。 */
+    void relocate(Map<Path, WorkStorageReference> expected, Map<Path, WorkStorageReference> targets) {
+        if (!expected.keySet().equals(targets.keySet())) throw new IllegalArgumentException("Migration paths differ");
+        var removed = new LinkedHashMap<Path, WorkStorageReference>();
+        var added = new LinkedHashMap<Path, WorkStorageReference>();
+        for (var entry : expected.entrySet()) {
+            Path path = entry.getKey();
+            var source = entry.getValue();
+            var target = targets.get(path);
+            if (source.equals(target)) throw new IllegalArgumentException("Identical migration references");
+            if (!implicit(path, source)) removed.put(path, source);
+            if (!implicit(path, target)) added.put(path, target);
+        }
+        record(added, Map.of(), removed, () -> {});
+    }
+
+    private static boolean implicit(Path path, WorkStorageReference ref) {
+        if (!ref.location().equals(WorkStorageReference.FILESYSTEM)) return false;
+        if (!ref.equals(WorkStorageReference.file(path))) throw new IllegalArgumentException("Local reference does not match work path");
+        return true;
+    }
+
+    private Expression matches(Path path, WorkStorageReference ref) {
+        return call(AND, call(EQUAL, column(TABLE, "object_key"), value(ref.key())),
+                call(EQUAL, column(TABLE, "location_uri"), value(ref.location().toASCIIString())),
+                call(EQUAL, column(TABLE, "target_path"), value(encoded(path, false))));
+    }
+
     public List<Path> descendants(Path directory) {
         Path base = directory.toAbsolutePath().normalize();
         var prefixes = new LinkedHashSet<String>();
@@ -85,13 +132,12 @@ public class WorkStorageLocations {
                 if (removed.containsKey(entry.getKey())) continue;
                 var ref = entry.getValue();
                 int count = s.update(TABLE, Map.of("location_uri", value(ref.location().toASCIIString())),
-                        call(AND, call(EQUAL, column(TABLE, "object_key"), value(ref.key())),
-                                call(EQUAL, column(TABLE, "target_path"), value(encoded(entry.getKey(), false)))));
-                if (count != 1) throw new IllegalStateException("Work storage reference changed during publication");
+                        matches(entry.getKey(), ref));
+                if (count != 1) throw new IllegalStateException("STORAGE_REFERENCE_CHANGED");
             }
             for (var entry : removed.entrySet()) {
-                int count = s.delete(TABLE, call(EQUAL, column(TABLE, "object_key"), value(entry.getValue().key())));
-                if (count != 1) throw new IllegalStateException("Work storage reference changed during deletion");
+                int count = s.delete(TABLE, matches(entry.getKey(), entry.getValue()));
+                if (count != 1) throw new IllegalStateException("STORAGE_REFERENCE_CHANGED");
             }
             for (var entry : added.entrySet()) {
                 var ref = entry.getValue();

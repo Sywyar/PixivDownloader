@@ -2,6 +2,8 @@ package top.sywyar.pixivdownload.novel.export;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
@@ -28,6 +30,7 @@ public class NovelExportService {
     private final WorkMetadataRepository works;
     private final WorkAssetService assets;
     private final MessageResolver messages;
+    private final WorkStorageAccess storage;
 
     public record Export(String filename, byte[] content) {}
 
@@ -73,7 +76,10 @@ public class NovelExportService {
                     if (extension != null && !extension.isBlank()) images.put(id, extension);
                 }
             }
-            byte[] content = new NovelDownloadDocumentWriter(messages).render(format, novelId, title, metadata,
+            var writer = new NovelDownloadDocumentWriter(messages, path -> {
+                try (var input = storage.open(WorkStorageReference.file(path))) { return input.readAllBytes(); }
+            });
+            byte[] content = writer.render(format, novelId, title, metadata,
                     body, directory, cover == null ? null : cover.path(), cover == null ? null : cover.extension(), images);
             String baseName = key.isEmpty()
                     ? PixivWorkFileNameFormatter.normalizeBaseName(title, String.valueOf(novelId))

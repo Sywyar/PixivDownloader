@@ -160,6 +160,8 @@
     "side-modules.type.pack": "作品封裝",
     "side-modules.works": "{works} 個作品",
     "side-modules.works-files": "{works} 個作品 · {files} 個檔案",
-    "status.loading": "載入中…"
+    "status.loading": "載入中…",
+    "storage.migration.copy-source": "讀取並校驗來源檔案",
+    "storage.migration.verify-target": "校驗目的地副本"
   }
 }

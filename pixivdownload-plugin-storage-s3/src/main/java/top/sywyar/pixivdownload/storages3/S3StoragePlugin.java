@@ -29,7 +29,9 @@ public final class S3StoragePlugin implements PixivFeaturePlugin {
                         new ColumnSpec("generation", "TEXT", true, null, 1),
                         new ColumnSpec("location_uri", "TEXT", true, null, 0),
                         new ColumnSpec("expires_at", "INTEGER", true, null, 0),
-                        new ColumnSpec("collecting", "INTEGER", true, null, 0)), List.of())), List.of(), List.of()));
+                        new ColumnSpec("collecting", "INTEGER", true, null, 0)),
+                        List.of(new IndexSpec("idx_s3_cleanup_due", IndexOrigin.CREATE_INDEX, false, List.of("location_uri", "expires_at"))))),
+                List.of(), List.of()));
     }
 
     @Override public List<SchemaContribution> privateSchema() {
