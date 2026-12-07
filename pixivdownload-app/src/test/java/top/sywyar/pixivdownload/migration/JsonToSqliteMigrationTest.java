@@ -4,17 +4,51 @@ import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @DisplayName("旧 JSON 离线迁移")
 class JsonToSqliteMigrationTest {
     @TempDir Path directory;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void losingProgressSubscriberDoesNotInterruptImport(boolean timedOut) throws Exception {
+        var file = directory.resolve("works.db");
+        var target = DatabaseProviderTestFixtures.sqlite(file);
+        var config = new DownloadConfig();
+        config.setRootFolder(directory.resolve("{artwork_id}").toString());
+        Files.writeString(directory.resolve(JsonToSqliteMigration.DOWNLOAD_HISTORY_FILE),
+                "{\"downloaded\":{\"42\":{\"title\":\"kept\",\"folder\":\"works\",\"count\":1,\"extensions\":\"jpg\"}}}",
+                StandardCharsets.UTF_8);
+        var emitter = mock(SseEmitter.class);
+        doThrow(timedOut ? new IllegalStateException("stream completed") : new IOException("disconnected"))
+                .when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        new JsonToSqliteMigration(config, target, null).migrateAsync(emitter);
+        verify(emitter, never()).completeWithError(any());
+        try (var connection = target.openConnection(); var sql = connection.createStatement();
+             var rows = sql.executeQuery("SELECT title FROM artworks WHERE artwork_id=42")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getString(1)).isEqualTo("kept");
+        }
+        verify(emitter).send(any(SseEmitter.SseEventBuilder.class));
+    }
 
     @org.junit.jupiter.api.AfterEach
     void cleanDirectoryAfterResourcesClose() throws java.io.IOException {

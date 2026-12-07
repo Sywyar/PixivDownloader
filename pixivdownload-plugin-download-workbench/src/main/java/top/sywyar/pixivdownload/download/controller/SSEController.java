@@ -183,7 +183,7 @@ public class SSEController {
         });
         emitter.onTimeout(() -> {
             cleanupArtworkEmitter(subscriptionKey, subscription);
-            log.error(logMessage("sse.log.connection.timeout", id(artworkId)));
+            log.debug(logMessage("sse.log.connection.timeout", id(artworkId)));
         });
         emitter.onError((e) -> {
             cleanupArtworkEmitter(subscriptionKey, subscription);

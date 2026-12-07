@@ -82,17 +82,23 @@ public class JsonToSqliteMigration {
      */
     @Async
     public void migrateAsync(SseEmitter emitter) {
+        var observing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        emitter.onCompletion(() -> observing.set(false));
+        emitter.onError(failure -> observing.set(false));
         try {
             migrate(message -> {
+                if (!observing.get()) return;
                 try {
                     emitter.send(SseEmitter.event().data(message));
-                } catch (IOException e) {
-                    emitter.completeWithError(e);
+                } catch (IOException | IllegalStateException disconnected) {
+                    // 进度订阅结束后，导入事务仍须继续。
+                    observing.set(false);
                 }
             });
-            emitter.complete();
+            if (observing.get()) emitter.complete();
         } catch (Exception e) {
-            emitter.completeWithError(e);
+            if (observing.get()) emitter.completeWithError(e);
+            else log.error("Legacy import failed after the progress stream closed: type={}", e.getClass().getName());
         }
     }
 

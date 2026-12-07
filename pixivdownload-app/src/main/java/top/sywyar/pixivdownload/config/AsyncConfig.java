@@ -1,10 +1,17 @@
 package top.sywyar.pixivdownload.config;
 
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.task.ThreadPoolTaskExecutorBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.web.context.request.NativeWebRequest;
+import org.springframework.web.context.request.async.DeferredResult;
+import org.springframework.web.context.request.async.DeferredResultProcessingInterceptor;
+import org.springframework.web.servlet.config.annotation.AsyncSupportConfigurer;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableAsync;
@@ -20,7 +27,23 @@ import top.sywyar.pixivdownload.core.download.InteractiveDownloadExecutionLane;
 @Configuration
 @EnableAsync(proxyTargetClass = true)
 @EnableScheduling
-public class AsyncConfig {
+public class AsyncConfig implements WebMvcConfigurer {
+
+    @Override
+    public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
+        configurer.registerDeferredResultInterceptors(new DeferredResultProcessingInterceptor() {
+            @Override
+            public <T> boolean handleTimeout(NativeWebRequest request, DeferredResult<T> result) {
+                var response = request.getNativeResponse(HttpServletResponse.class);
+                if (response == null || !response.isCommitted()) return true;
+                String type = response.getContentType();
+                if (type == null || !MediaType.TEXT_EVENT_STREAM_VALUE.equalsIgnoreCase(type.split(";", 2)[0].trim())) return true;
+                // 此时订阅方的超时回调已执行，已发出的事件流只能结束。
+                result.setResult(null);
+                return false;
+            }
+        });
+    }
 
     private static final int DOWNLOAD_QUEUE_CAPACITY = 100;
 
