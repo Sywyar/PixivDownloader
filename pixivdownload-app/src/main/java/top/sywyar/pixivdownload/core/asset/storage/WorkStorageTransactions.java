@@ -55,6 +55,10 @@ public final class WorkStorageTransactions implements WorkFileOperations {
         return storage.locations() != null && storage.locations().find(path).isPresent();
     }
 
+    @Override public boolean hasRegisteredBelow(Path directory) {
+        return storage.hasRegisteredBelow(directory);
+    }
+
     @Override public List<Path> registeredBelow(Path directory) {
         return storage.registeredBelow(directory);
     }

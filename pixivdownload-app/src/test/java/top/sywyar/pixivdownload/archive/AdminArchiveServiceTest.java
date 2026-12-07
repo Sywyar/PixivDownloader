@@ -99,7 +99,11 @@ class AdminArchiveServiceTest {
         Path file = folder.resolve("page.jpg");
         var ref = new WorkStorageReference(java.net.URI.create("test://bucket"), "object");
         var storage = mock(WorkStorage.class);
-        when(storage.registeredBelow(folder)).thenReturn(List.of(file));
+        when(storage.hasRegisteredBelow(folder)).thenReturn(true);
+        doAnswer(call -> {
+            call.<java.util.function.Consumer<Path>>getArgument(1).accept(file);
+            return null;
+        }).when(storage).forEachRegisteredBelow(eq(folder), any());
         when(storage.registered(file)).thenReturn(java.util.Optional.of(ref));
         when(storage.stat(ref)).thenReturn(java.util.Optional.of(new WorkStorageMetadata(3, "version")));
         when(storage.open(ref)).thenReturn(new java.io.ByteArrayInputStream(new byte[]{1, 2, 3}));

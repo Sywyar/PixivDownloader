@@ -845,7 +845,7 @@ class DesktopConfigurationControllerTest {
         var token = java.util.UUID.randomUUID();
         var starts = new java.util.concurrent.atomic.AtomicInteger();
         var migration = new top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration() {
-            public Plan preview() { return new Plan(token, "file:/", 0, 0, 1); }
+            public Plan preview() { return new Plan(token, "file:/", 0, 0, 1, java.util.List.of()); }
             public Task start(java.util.UUID submitted) {
                 assertEquals(token, submitted);
                 starts.incrementAndGet();

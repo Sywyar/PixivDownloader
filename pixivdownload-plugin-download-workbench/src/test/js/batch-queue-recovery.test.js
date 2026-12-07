@@ -90,6 +90,27 @@ test('部分发现的包保留已下载、已暂停和尚未派发的行', async
     f.api.close();
 });
 
+test('按提交顺序合并已发现和待发现作品，进度只更新原行', async () => {
+    const f = fixture();
+    const first = work('500', 'running');
+    const novel = work('500', 'pending', 'novel');
+    const next = work('300', 'pending');
+    const last = work('100', 'pending');
+    f.queue.packets.push(header('p', {state: 'RUNNING'}));
+    const page = {total: 4, items: [first, next], undiscoveredWorks: [novel, last],
+        workOrder: [first.key, novel.key, next.key, last.key]};
+    f.respond((req, read) => req.url.includes('/items?') ? page : read(req));
+    await f.mount();
+    const order = rows => Array.from(rows, row => row.workKey.workType + ':' + row.workKey.id);
+    const expected = ['illust:500', 'novel:500', 'illust:300', 'illust:100'];
+    assert.deepEqual(order(f.state.queue), expected);
+    f.emit('p', novel.key, 'running');
+    f.emit('p', next.key, 'running');
+    assert.deepEqual(order(f.state.queue.filter(row => row.status === 'downloading')), expected.slice(0, 3));
+    assert.deepEqual(order(await f.api.allWorks()), expected);
+    f.api.close();
+});
+
 test('运行中的跨页导出和打包各读取完整且唯一的作品集合', async () => {
     const f = fixture();
     f.queue.packets.push(header('p', {state: 'RUNNING'}));

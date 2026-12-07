@@ -2136,6 +2136,11 @@
         }
         pageItems(page) {
             if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
+            if (page.workOrder?.length) {
+                const identity = ({workType, id}) => JSON.stringify([workType, id]);
+                const rows = new Map([...page.items, ...page.undiscoveredWorks].map(row => [identity(row.key), row]));
+                return page.workOrder.map(key => rows.get(identity(key)));
+            }
             return page.undiscoveredWorks?.length ? [...page.items, ...page.undiscoveredWorks] : page.items;
         }
         project(item, packet) {
@@ -2282,7 +2287,7 @@
                     pending: packet?.pending || 0, active: packet?.active || 0, paused: packet?.paused || 0,
                     cancelled: packet?.cancelled || 0};
                 this.syncThumbnailMembership?.(packet, total, rows);
-                const current = rows.find(item => item.status === 'downloading') || offPageActive;
+                const current = offPageActive ?? rows.find(item => item.status === 'downloading') ?? null;
                 const currentDigest = JSON.stringify(current);
                 if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
                 const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);

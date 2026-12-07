@@ -2,9 +2,12 @@ package top.sywyar.pixivdownload.guicompose.model;
 
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiDocument.DialogStyle;
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode;
+import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.ButtonStyle;
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.TextStyle;
+import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.TextToken;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,6 +16,7 @@ import static top.sywyar.pixivdownload.guicompose.model.DesktopUiNodes.*;
 
 /** 设置页只在用户确认实际目标后启动迁移。 */
 final class DesktopStorageMigrationView {
+    private static final String KEY = "gui.compose.storage-migration.";
     private final DesktopConfigurationController model;
     private volatile DesktopWorkStorageMigration.Task task;
 
@@ -26,40 +30,46 @@ final class DesktopStorageMigrationView {
         }
     }
 
+    /** 迁移入口与其它设置项同为一行：名称与说明在左，动作在右，进度和结果紧随其下。 */
     List<DesktopUiNode> nodes(Map<String, Runnable> actions) {
         var jobs = model.host.workStorageMigration();
         var current = task;
-        var nodes = new ArrayList<DesktopUiNode>();
+        var status = new ArrayList<DesktopUiNode>();
         if (current != null) {
             var label = appToken("storage.migration." + current.state(), current.works(), current.files());
-            nodes.add(current.active() ? new DesktopUiNode.Progress("storage.migration.progress",
+            status.add(current.active() ? new DesktopUiNode.Progress("storage.migration.progress",
                     fraction(current.works(), current.totalWorks()), current.totalWorks() == 0, label)
-                    : new DesktopUiNode.Text("storage.migration.result", label,
-                            current.error().isEmpty() ? TextStyle.BODY : TextStyle.ERROR, true, true));
+                    : new DesktopUiNode.Text("storage.migration.result", label, TextStyle.CAPTION, true, true));
             if (current.step() != null) {
                 var step = current.step();
-                nodes.add(new DesktopUiNode.Progress("storage.migration.step", fraction(step.completed(), step.total()),
-                        step.total() == 0, DesktopUiNode.TextToken.raw(step.text())));
+                status.add(new DesktopUiNode.Progress("storage.migration.step", fraction(step.completed(), step.total()),
+                        step.total() == 0, TextToken.raw(step.text())));
             }
-            if (!current.error().isEmpty()) nodes.add(text("storage.migration.failure",
+            if (!current.error().isEmpty()) status.add(text("storage.migration.failure",
                     DesktopWorkStorageMigration.errorKey(current.error()), TextStyle.ERROR));
         }
+        DesktopUiNode.Button action;
         if (current != null && current.active()) {
-            nodes.add(button("storage.migration.cancel", "storage.migration.cancel", "desktop.ui.action.cancel",
+            action = button("storage.migration.cancel", "storage.migration.cancel", "desktop.ui.action.cancel",
                     current.state() == DesktopWorkStorageMigration.State.RUNNING && jobs.isPresent(), actions,
                     () -> model.owner.runBusy(() -> {
                         try { jobs.orElseThrow().cancel(current.id()); refresh(); }
                         catch (IllegalStateException failed) { error(failed); }
-                    })));
+                    }));
         } else {
-            if (jobs.isEmpty()) nodes.add(text("storage.migration.offline", "storage.migration.offline", TextStyle.BODY));
-            nodes.add(button("storage.migration.preview", "storage.migration.preview", "storage.migration.title",
-                    !model.owner.busy() && jobs.isPresent(), actions, () -> model.owner.runBusy(() -> {
-                        try { confirm(jobs.orElseThrow().preview()); }
-                        catch (Exception failed) { error(failed); }
-                    })));
+            if (jobs.isEmpty()) status.add(new DesktopUiNode.Text("storage.migration.offline",
+                    composeToken("offline"), TextStyle.CAPTION, true, false));
+            actions.put("storage.migration.preview", () -> model.owner.runBusy(() -> {
+                try { confirm(jobs.orElseThrow().preview()); }
+                catch (Exception failed) { error(failed); }
+            }));
+            action = new DesktopUiNode.Button("storage.migration.preview", "storage.migration.preview",
+                    composeToken("action"), null, ButtonStyle.NORMAL, !model.owner.busy() && jobs.isPresent());
         }
-        return nodes;
+        return List.of(new DesktopUiNode.Form("storage.migration.form", DesktopUiNode.FormStyle.RESPONSIVE,
+                key("gui.punctuation.colon"), List.of(new DesktopUiNode.FormRow("storage.migration.row",
+                        composeToken("label"), composeToken("help"), action,
+                        status.isEmpty() ? null : column("storage.migration.status", status)))));
     }
 
     private static double fraction(long completed, long total) {
@@ -67,22 +77,55 @@ final class DesktopStorageMigrationView {
     }
 
     private void confirm(DesktopWorkStorageMigration.Plan plan) {
-        model.owner.showDialog("storage.migration.dialog", "storage.migration.title", DialogStyle.QUESTION,
+        boolean pending = plan.works() > 0 || plan.files() > 0 || plan.pendingCleanup() > 0;
+        // 来源较多时只为前几行留出高度，其余由对话框正文滚动显示。
+        int height = (pending ? (plan.pendingCleanup() > 0 ? 280 : 250) : 210) + 30 * Math.min(plan.sources().size(), 4);
+        model.owner.showDialog("storage.migration.dialog", composeToken("label"),
+                pending ? DialogStyle.QUESTION : DialogStyle.INFO,
                 (actions, dismissAction, dismiss) -> dialogContent("storage.migration.layout",
-                        new DesktopUiNode.Text("storage.migration.summary", appToken("storage.migration.preview", plan.target(),
-                                plan.works(), plan.files(), plan.pendingCleanup()), TextStyle.BODY, true, true),
-                        endRow("storage.migration.actions",
+                        column("storage.migration.summary", summary(plan, pending)),
+                        pending ? endRow("storage.migration.actions",
                                 button("storage.migration.dismiss", dismissAction, "desktop.ui.action.cancel", !model.owner.busy(), actions, dismiss),
                                 button("storage.migration.start", "storage.migration.start", "storage.migration.start",
-                                        !model.owner.busy() && (plan.files() > 0 || plan.pendingCleanup() > 0 || plan.works() > 0), actions,
-                                        () -> model.owner.runBusy(() -> {
+                                        !model.owner.busy(), actions, () -> model.owner.runBusy(() -> {
                                             try {
                                                 model.host.workStorageMigration().orElseThrow(() -> new IllegalStateException("WORK_STORAGE_UNAVAILABLE"))
                                                         .start(plan.token());
                                                 model.owner.closeDialog();
                                                 refresh();
                                             } catch (IllegalStateException failed) { error(failed); }
-                                        })))), 550, 310);
+                                        })))
+                                : endRow("storage.migration.actions",
+                                button("storage.migration.dismiss", dismissAction, "desktop.ui.action.close", true, actions, dismiss))),
+                520, height);
+    }
+
+    /** 目标在前，待迁数量与各来源的分布紧随其后，最后是清理与说明。 */
+    private List<DesktopUiNode> summary(DesktopWorkStorageMigration.Plan plan, boolean pending) {
+        var summary = new ArrayList<DesktopUiNode>();
+        summary.add(new DesktopUiNode.Text("storage.migration.target", composeToken("target", location(plan.target())),
+                TextStyle.BODY, true, true));
+        if (plan.works() > 0 || plan.files() > 0) summary.add(new DesktopUiNode.Text("storage.migration.pending",
+                composeToken("pending", plan.works(), plan.files()), TextStyle.BODY, true, false));
+        for (int index = 0; index < plan.sources().size(); index++) {
+            var source = plan.sources().get(index);
+            summary.add(new DesktopUiNode.Text("storage.migration.source." + index,
+                    appToken("storage.migration.source", location(source.location()), source.files()), TextStyle.BODY, true, true));
+        }
+        if (plan.pendingCleanup() > 0) summary.add(new DesktopUiNode.Text("storage.migration.cleanup",
+                composeToken("cleanup", plan.pendingCleanup()), TextStyle.BODY, true, false));
+        summary.add(new DesktopUiNode.Text(pending ? "storage.migration.note" : "storage.migration.none",
+                composeToken(pending ? "note" : "none"), TextStyle.CAPTION, true, false));
+        return summary;
+    }
+
+    /** 本机文件系统显示为本地化名称，其它位置保留宿主给出的持久标识。 */
+    private String location(String uri) {
+        return DesktopWorkStorageMigration.LOCAL_FILES.equals(uri) ? model.host.message("gui.config.storage.local") : uri;
+    }
+
+    private static TextToken composeToken(String name, Object... arguments) {
+        return new TextToken("gui-compose", KEY + name, "", Arrays.stream(arguments).map(String::valueOf).toList());
     }
 
     private void error(Exception failure) {

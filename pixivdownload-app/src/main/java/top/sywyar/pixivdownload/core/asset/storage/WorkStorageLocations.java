@@ -4,6 +4,8 @@ import java.net.URI;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.springframework.stereotype.Repository;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
@@ -15,6 +17,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 @Repository
 public class WorkStorageLocations {
     private static final String TABLE = "work_storage_locations";
+    private static final int PATH_PAGE_SIZE = 128;
     private final MainDatabase database;
     private final PathPrefixCodec paths;
 
@@ -102,6 +105,26 @@ public class WorkStorageLocations {
     }
 
     public List<Path> descendants(Path directory) {
+        var result = new ArrayList<Path>();
+        visitDescendants(directory, PATH_PAGE_SIZE, path -> {
+            result.add(path);
+            return false;
+        });
+        return result;
+    }
+
+    boolean hasDescendant(Path directory) {
+        return visitDescendants(directory, 1, path -> true);
+    }
+
+    void forEachDescendant(Path directory, Consumer<Path> action) {
+        visitDescendants(directory, PATH_PAGE_SIZE, path -> {
+            action.accept(path);
+            return false;
+        });
+    }
+
+    private boolean visitDescendants(Path directory, int pageSize, Predicate<Path> stop) {
         Path base = directory.toAbsolutePath().normalize();
         var prefixes = new LinkedHashSet<String>();
         if (paths.isSymbolicRootActive()) {
@@ -114,15 +137,26 @@ public class WorkStorageLocations {
         for (var prefix : paths.snapshot()) {
             if (Path.of(prefix.path()).startsWith(base)) prefixes.add("{" + prefix.id() + "}/");
         }
-        var result = new ArrayList<Path>();
+        var address = column(TABLE, "target_path");
         for (String prefix : prefixes) {
             String pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
-            var where = call(LIKE, column(TABLE, "target_path"), value(pattern));
-            database.read(s -> s.query(new Query(TABLE, Map.of("path", column(TABLE, "target_path")), where,
-                    List.of(), List.of(), Integer.MAX_VALUE, 0))).stream().map(row -> Path.of(paths.resolve((String)row.get("path"))))
-                    .filter(path -> path.startsWith(base)).forEach(result::add);
+            var matchesPrefix = call(LIKE, address, value(pattern));
+            String cursor = null;
+            while (true) {
+                var where = cursor == null ? matchesPrefix
+                        : call(AND, matchesPrefix, call(GREATER, address, value(cursor)));
+                var query = new Query(TABLE, Map.of("path", address), where, List.of(),
+                        List.of(new Query.Order(address, false, false)), pageSize, 0);
+                var rows = database.read(s -> s.query(query));
+                for (var row : rows) {
+                    cursor = (String) row.get("path");
+                    Path path = Path.of(paths.resolve(cursor));
+                    if (path.startsWith(base) && stop.test(path)) return true;
+                }
+                if (rows.size() < pageSize) break;
+            }
         }
-        return result;
+        return false;
     }
 
     void record(Map<Path, WorkStorageReference> added, Map<Path, WorkStorageReference> previous,

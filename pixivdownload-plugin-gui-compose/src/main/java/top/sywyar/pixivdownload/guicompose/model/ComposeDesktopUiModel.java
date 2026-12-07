@@ -739,9 +739,32 @@ public final class ComposeDesktopUiModel implements DesktopUiModel, AutoCloseabl
             int width,
             int height
     ) {
+        showDialog(id, key(titleKey), style, content, dismissible, width, height);
+    }
+
+    void showDialog(
+            String id,
+            TextToken title,
+            DesktopUiDocument.DialogStyle style,
+            DialogContent content,
+            int width,
+            int height
+    ) {
+        showDialog(id, title, style, content, true, width, height);
+    }
+
+    private void showDialog(
+            String id,
+            TextToken title,
+            DesktopUiDocument.DialogStyle style,
+            DialogContent content,
+            boolean dismissible,
+            int width,
+            int height
+    ) {
         dialogState = new DialogState(
                 id,
-                key(titleKey),
+                title,
                 null,
                 style,
                 content,

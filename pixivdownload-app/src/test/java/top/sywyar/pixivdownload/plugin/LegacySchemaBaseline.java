@@ -616,8 +616,10 @@ final class LegacySchemaBaseline {
                         column("work_type", "TEXT", true, null, 2),
                         column("work_id", "TEXT", true, null, 3),
                         column("signature", "TEXT", true, null, 0),
-                        column("initial_status", "TEXT", false, null, 0)),
-                List.of(explicitIndex("idx_packet_selection_work", false, "work_id", "work_type"))));
+                        column("initial_status", "TEXT", false, null, 0),
+                        column("ordinal", "INTEGER", false, null, 0)),
+                List.of(explicitIndex("idx_packet_selection_work", false, "work_id", "work_type"),
+                        explicitIndex("idx_packet_selection_order", true, "packet_id", "ordinal"))));
         tables.put("download_packet_items", new TableSpec("download_packet_items",
                 List.of(column("packet_id", "TEXT", true, null, 1),
                         column("work_type", "TEXT", true, null, 2),

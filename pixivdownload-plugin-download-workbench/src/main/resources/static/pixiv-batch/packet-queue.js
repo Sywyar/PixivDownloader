@@ -344,6 +344,11 @@ window.PixivBatch.packets = (() => {
     function pageItems(page, finishedLast = false) {
         if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
         if (!page.undiscoveredWorks?.length) return page.items;
+        if (page.workOrder?.length) {
+            const identity = ({workType, id}) => JSON.stringify([workType, id]);
+            const rows = new Map([...page.items, ...page.undiscoveredWorks].map(row => [identity(row.key), row]));
+            return page.workOrder.map(key => rows.get(identity(key)));
+        }
         const split = finishedLast ? page.items.findIndex(item => finished(item.status)) : -1;
         if (split < 0) return [...page.items, ...page.undiscoveredWorks];
         return [...page.items.slice(0, split), ...page.undiscoveredWorks, ...page.items.slice(split)];

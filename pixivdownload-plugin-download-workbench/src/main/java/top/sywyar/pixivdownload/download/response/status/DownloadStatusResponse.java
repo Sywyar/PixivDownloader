@@ -1,7 +1,7 @@
 package top.sywyar.pixivdownload.download.response.status;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
-
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
 
@@ -26,6 +26,7 @@ public class DownloadStatusResponse {
     @HttpApiNullable private String errorCode;
     private boolean cancelled;
     private double progressPercentage;
+    @Schema(minimum = "0", maximum = "100")
     private int overallPercent;
     @HttpApiNullable private DownloadStepProgress.Display stepProgress;
     @HttpApiNullable private String downloadPath;

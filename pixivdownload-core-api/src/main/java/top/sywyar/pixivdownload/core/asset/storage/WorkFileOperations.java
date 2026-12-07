@@ -22,6 +22,13 @@ public interface WorkFileOperations extends FileTransactionService {
     default java.util.List<Path> registeredBelow(Path directory) { return java.util.List.of(); }
 
     /**
+     * 判断目录下是否有远程存储登记。
+     * @param directory 作品逻辑目录
+     * @return 是否至少登记了一个远程文件
+     */
+    default boolean hasRegisteredBelow(Path directory) { return !registeredBelow(directory).isEmpty(); }
+
+    /**
      * 发布已完成的作品文件以及关联的业务记录。
      * @param writes 目标文件及对应的暂存文件
      * @param records 同步保存业务记录的操作

@@ -711,6 +711,12 @@ public class OpenApiResponseAcceptance {
     private static void verifyBatchItemPagination(HttpClient client, HttpRequest.Builder admin, URI items, JsonNode operation)
             throws Exception {
         var registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+        var cacheControl = operation.requiredAt("/responses/200/headers/Cache-Control");
+        var cacheHeader = client.send(admin.copy().uri(items).GET().build(), HttpResponse.BodyHandlers.discarding())
+                .headers().firstValue("Cache-Control").orElseThrow();
+        if (!cacheControl.required("required").asBoolean() || !"no-store".equals(cacheHeader)
+                || !registry.getSchema(cacheControl.required("schema")).validate(JSON.valueToTree(cacheHeader)).isEmpty())
+            throw new AssertionError("Batch items must declare and return Cache-Control: no-store");
         for (String name : List.of("offset", "limit")) {
             boolean offset = name.equals("offset");
             var schema = checkQueryDefault(operation, name, offset ? 0 : 100);
@@ -966,6 +972,10 @@ public class OpenApiResponseAcceptance {
 
     private static void verifyContractBoundaries(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
+        var packUnavailable = paths.required("/api/archive/pack-artworks").requiredAt(
+                "/post/responses/503/content/application~1json/schema");
+        if (!declaresCode(spec, packUnavailable, "DATABASE_UNAVAILABLE"))
+            throw new AssertionError("Missing archive database outage");
         var notification = "/api/notifications/{id}/content";
         paths.required(notification).requiredAt("/get/responses/406");
         var html = client.send(admin.copy().uri(base.resolve("/api/notifications/missing/content"))

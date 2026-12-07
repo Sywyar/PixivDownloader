@@ -200,7 +200,7 @@ public class ArtworkFileLocator {
     }
 
     public boolean registered(Path path) { return workFiles.registered(path); }
-    public boolean hasRemoteFiles(Path directory) { return !workFiles.registeredBelow(directory).isEmpty(); }
+    public boolean hasRemoteFiles(Path directory) { return workFiles.hasRegisteredBelow(directory); }
 
     private void requireDatabase() {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
@@ -403,7 +403,7 @@ public class ArtworkFileLocator {
             Path safeDir = resolveSafeArtworkDirectory(directoryPath, artwork.artworkId());
             boolean exists = !Files.notExists(safeDir, LinkOption.NOFOLLOW_LINKS);
             if (exists && !PlainFilePathGuard.isPlainDirectory(safeDir)) throw new UnsafeDeletionPathException(safeDir);
-            boolean remote = !exists && !workFiles.registeredBelow(safeDir).isEmpty();
+            boolean remote = !exists && hasRemoteFiles(safeDir);
             if (!exists && !remote && archived != null) return false;
             try {
                 var files = archived == null ? recordedOutputs(safeDir, artwork, OutputUse.DELETE) : archived.keySet();

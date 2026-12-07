@@ -17,6 +17,7 @@ import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.service.WorkDeletionException;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion.UnsafeDeletionPathException;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
@@ -34,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("ArtworkFileLocator 删除链路")
@@ -65,6 +68,27 @@ class ArtworkFileLocatorTest {
         Path legacyManifest = Files.writeString(dir.resolve("42_p0.media.properties"), "original=jpg");
         assertTrue(locator.deleteArtworkFiles(record));
         assertFalse(Files.exists(legacyManifest));
+    }
+
+    @Test
+    void remoteOnlyArtworkUsesAnExistenceCheckForArchiveAndDeletion() throws Exception {
+        Path dir = tempDir.resolve("42");
+        Path page = dir.resolve("42_p0.jpg");
+        var artwork = artwork(42, dir.toString(), 1);
+        var workFiles = mock(WorkFileOperations.class);
+        var remoteLocator = new ArtworkFileLocator(pixivDatabase, downloadConfig, TestI18nBeans.appMessages(),
+                workFiles, mediaStore, mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class), directories);
+        Runnable commit = mock(Runnable.class);
+        when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+        when(pixivDatabase.getArtworkFileNames(42L)).thenReturn(List.of("42_p0"));
+        when(workFiles.hasRegisteredBelow(dir)).thenReturn(true);
+        when(workFiles.deleteAtomically(Set.of(page), commit)).thenReturn(true);
+
+        assertThat(remoteLocator.archiveSources(artwork)).containsExactly(page);
+        assertTrue(remoteLocator.deleteArtworkFiles(artwork, commit));
+
+        verify(workFiles).deleteAtomically(Set.of(page), commit);
+        verify(workFiles, never()).registeredBelow(dir);
     }
 
     @ParameterizedTest

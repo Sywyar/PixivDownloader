@@ -50,6 +50,14 @@ public final class WorkStorage implements WorkStorageAccess {
         return locations == null ? List.of() : locations.descendants(directory);
     }
 
+    public boolean hasRegisteredBelow(java.nio.file.Path directory) {
+        return locations != null && locations.hasDescendant(directory);
+    }
+
+    public void forEachRegisteredBelow(java.nio.file.Path directory, java.util.function.Consumer<java.nio.file.Path> action) {
+        if (locations != null) locations.forEachDescendant(directory, action);
+    }
+
     @Override public Optional<WorkStorageReference> registered(java.nio.file.Path path) {
         return locations == null ? Optional.empty() : locations.find(path);
     }

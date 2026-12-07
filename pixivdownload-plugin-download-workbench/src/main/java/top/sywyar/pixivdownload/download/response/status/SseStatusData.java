@@ -35,6 +35,7 @@ public class SseStatusData {
     private final String folderName;
     @Schema(minimum = "0", maximum = "100")
     private final Integer progress;
+    @Schema(minimum = "0", maximum = "100")
     private final Integer overallPercent;
     @HttpApiNullable private final DownloadStepProgress.Display stepProgress;
     private final WorkActionResult bookmarkResult;

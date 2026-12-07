@@ -8,8 +8,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -108,7 +108,7 @@ public class MangaSeriesController {
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
     @GetMapping("/{seriesId}/cover")
-    public ResponseEntity<byte[]> getSeriesCover(@PathVariable long seriesId,
+    public ResponseEntity<InputStreamResource> getSeriesCover(@PathVariable long seriesId,
                                                  HttpServletRequest httpRequest) throws IOException {
         Set<Long> filter = resolveGuestFilter(httpRequest);
         if (filter != null && !filter.contains(seriesId)) {
@@ -123,11 +123,11 @@ public class MangaSeriesController {
                 ? Path.of(series.coverFolder())
                 : mangaSeriesService.resolveCoverDir(seriesId);
         Path file = SeriesCoverFiles.file(folder, series.coverExt());
-        try (var input = storage.open(WorkStorageReference.file(file))) {
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.parseMediaType(mimeFor(series.coverExt())));
-            headers.setCacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic());
-            return ResponseEntity.ok().headers(headers).body(input.readAllBytes());
+        var mediaType = MediaType.parseMediaType(mimeFor(series.coverExt()));
+        try {
+            return ResponseEntity.ok().contentType(mediaType)
+                    .cacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic())
+                    .body(new InputStreamResource(storage.open(WorkStorageReference.file(file))));
         } catch (NoSuchFileException missing) {
             return ResponseEntity.notFound().build();
         }

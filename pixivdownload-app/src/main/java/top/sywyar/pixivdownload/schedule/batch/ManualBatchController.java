@@ -216,7 +216,8 @@ public final class ManualBatchController {
         authorize(id, request);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.get(id));
     }
-    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            headers = @Header(name = "Cache-Control", required = true, schema = @Schema(type = "string", allowableValues = "no-store")))
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = "batch.not-found"))))
@@ -228,7 +229,7 @@ public final class ManualBatchController {
     @Parameter(name = "category", in = ParameterIn.QUERY, schema = @Schema(type = "string",
             allowableValues = {"completed", "skipped", "failed", "cancelled", "paused", "active", "pending"}))
     @Parameter(name = "exportOrder", in = ParameterIn.QUERY,
-            description = "For unfiltered pages with finishedLast=false, keep work positions stable during discovery. "
+            description = "For unfiltered pages with finishedLast=false, page works by submitted order and keep positions stable during discovery. "
                     + "Hidden work positions still count towards total and offset.",
             schema = @Schema(type = "boolean", defaultValue = "false"))
     @GetMapping("/{id}/items") public ResponseEntity<ManualBatchService.Items> items(@PathVariable UUID id,

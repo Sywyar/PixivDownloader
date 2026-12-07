@@ -23,8 +23,10 @@ class StorageMigrationControllerTest {
 
     @Test void previewIsReadOnlyAndCancellationTargetsOnlyTheConfirmedExecution() throws Exception {
         var migration = mock(WorkStorageMigration.class);
-        when(migration.preview()).thenReturn(new WorkStorageMigration.Plan("fixture://store/location", 4, 9, 1));
-        when(migration.preview(any())).thenReturn(new WorkStorageMigration.Plan("fixture://store/location", 4, 9, 1));
+        var sources = java.util.List.of(new WorkStorageMigration.Source("fixture://old/location", 6),
+                new WorkStorageMigration.Source("file:/", 3));
+        when(migration.preview()).thenReturn(new WorkStorageMigration.Plan("fixture://store/location", 4, 9, 1, sources));
+        when(migration.preview(any())).thenReturn(new WorkStorageMigration.Plan("fixture://store/location", 4, 9, 1, sources));
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         when(migration.migrate(anyString(), any(), any())).thenAnswer(call -> {
@@ -47,7 +49,10 @@ class StorageMigrationControllerTest {
         try {
             mvc.perform(get(ROOT)).andExpect(status().isNoContent());
             var preview = mvc.perform(post("/api/settings/storage/migration-previews")).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.pendingCleanup").value(1)).andReturn();
+                    .andExpect(jsonPath("$.pendingCleanup").value(1))
+                    .andExpect(jsonPath("$.sources[0].location").value("fixture://old/location"))
+                    .andExpect(jsonPath("$.sources[0].files").value(6))
+                    .andExpect(jsonPath("$.sources[1].location").value("file:/")).andReturn();
             var token = tools.jackson.databind.json.JsonMapper.shared().readTree(preview.getResponse().getContentAsByteArray()).path("token").asString();
             verify(migration, never()).migrate(anyString(), any(), any());
             var start = mvc.perform(post(ROOT).param("token", token)).andExpect(status().isAccepted())
@@ -65,7 +70,7 @@ class StorageMigrationControllerTest {
             mvc.perform(get(location)).andExpect(jsonPath("$.state").value("CANCELLED"));
             String execution = location.substring(location.lastIndexOf('/') + 1);
             var logged = events.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
-            org.assertj.core.api.Assertions.assertThat(logged).anyMatch(line -> line.contains("ACCEPTED id=" + execution))
+            org.assertj.core.api.Assertions.assertThat(logged).anyMatch(line -> line.contains("ACCEPTED id=" + execution) && line.contains("sources=2"))
                     .anyMatch(line -> line.contains("PROGRESS id=" + execution + " groups=1 files=2"))
                     .anyMatch(line -> line.contains("FINISHED id=" + execution + " state=CANCELLED groups=1 files=2"))
                     .noneMatch(line -> line.contains(token) || line.contains("fixture://"));
@@ -79,9 +84,12 @@ class StorageMigrationControllerTest {
 
     @Test void changedInventoryInvalidatesTokenAndProviderDetailsStayPrivate() throws Exception {
         var migration = mock(WorkStorageMigration.class);
-        when(migration.preview()).thenReturn(new WorkStorageMigration.Plan("x:/", 1, 2, 0),
-                new WorkStorageMigration.Plan("x:/", 2, 3, 0)).thenThrow(new IOException("fixture-secret"));
-        when(migration.preview(any())).thenReturn(new WorkStorageMigration.Plan("x:/", 2, 4, 0));
+        var local = java.util.List.of(new WorkStorageMigration.Source("file:/", 3));
+        when(migration.preview()).thenReturn(new WorkStorageMigration.Plan("x:/", 1, 2, 0, local),
+                new WorkStorageMigration.Plan("x:/", 2, 3, 0, local)).thenThrow(new IOException("fixture-secret"));
+        // 数量不变，但文件已换到别处：确认的预览同样失效。
+        when(migration.preview(any())).thenReturn(new WorkStorageMigration.Plan("x:/", 2, 3, 0,
+                java.util.List.of(new WorkStorageMigration.Source("x:/old", 3))));
         var jobs = new StorageMigrationJobs(migration, (namespace, locale, key) -> java.util.Optional.empty());
         var mvc = MockMvcBuilders.standaloneSetup(new StorageMigrationController(jobs, TestI18nBeans.appMessages())).build();
         UUID before = jobs.preview().token();

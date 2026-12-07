@@ -13,6 +13,8 @@ import top.sywyar.pixivdownload.plugin.api.storage.relational.Expression;
 import top.sywyar.pixivdownload.plugin.api.storage.relational.Query;
 import top.sywyar.pixivdownload.schedule.ScheduleRunQueue;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,10 @@ public class PacketStore {
     private static final String QUEUE = "download_queue_settings";
     private static final String PACKETS = "download_packets";
     private static final String ITEMS = "download_packet_items";
+    private static final String SLOTS = "packet_slots";
+    private static final List<Query.Order> SLOT_ORDER = List.of(
+            new Query.Order(column(SLOTS, "sort_group"), false, false),
+            new Query.Order(column(SLOTS, "ordinal"), false, false));
     private final MainDatabase database;
     private final ObjectMapper json;
 
@@ -156,10 +162,15 @@ public class PacketStore {
                         "request_hash", request.hash(), "packet_id", id, "added", (long) added), DatabaseSession.Conflict.error());
             }
             if (selection != null) {
+                var maximum = new Query(SELECTION, Map.of("ordinal", call(MAX, column(SELECTION, "ordinal"))),
+                        eq(SELECTION, "packet_id", id), List.of(), List.of(), 1, 0);
+                var last = (Long) session.query(maximum).getFirst().get("ordinal");
+                long ordinal = last == null ? 0 : last + 1;
                 for (var entry : selection.items.entrySet()) {
                     var key = entry.getKey();
                     session.insert(SELECTION, Map.of("packet_id", id, "work_type", key.workType(), "work_id", key.id(),
-                            "signature", PacketSelection.hash(entry.getValue())), DatabaseSession.Conflict.ignore("packet_id", "work_type", "work_id"));
+                            "signature", PacketSelection.hash(entry.getValue()), "ordinal", ordinal++),
+                            DatabaseSession.Conflict.ignore("packet_id", "work_type", "work_id"));
                 }
             }
             return savePacket.run(session);
@@ -224,12 +235,28 @@ public class PacketStore {
                 eq(SELECTION, "work_id", key.id()));
     }
 
-    private static Query undiscovered(UUID packet, Expression filter, Map<String, Expression> columns, List<Expression> group,
+    int restoreSelectionOrder(Header header) {
+        if (header.layout() == null) return 0;
+        var missing = call(AND, eq(SELECTION, "packet_id", header.id().toString()), call(IS_NULL, column(SELECTION, "ordinal")));
+        if (database.read(s -> s.query(query(SELECTION, missing, null, 1, 0, "ordinal"))).isEmpty()) return 0;
+
+        return database.transaction(s -> {
+            var selection = new PacketSelection(json, header.layout(), definition(s, header.id()));
+            int updated = 0;
+            long ordinal = 0;
+            for (var key : selection.items.keySet()) {
+                updated += s.update(SELECTION, Map.of("ordinal", value(ordinal++)),
+                        call(AND, selectionKey(header.id(), key), call(IS_NULL, column(SELECTION, "ordinal"))));
+            }
+            return updated;
+        });
+    }
+
+    private static Query undiscovered(UUID packet, Map<String, Expression> columns, List<Expression> group,
                                       List<Query.Order> order, int limit, int offset) {
         var status = column(SELECTION, "initial_status");
         var where = call(AND, eq(SELECTION, "packet_id", packet.toString()), call(IS_NULL, column(ITEMS, "work_id")),
                 call(OR, call(IS_NULL, status), call(NOT_EQUAL, status, value("removed"))));
-        if (filter != null) where = call(AND, where, filter);
         return new Query(new Query.Table(SELECTION), List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS),
                 selectionMatchesItem())), columns, where, group, null, order, false, limit, offset);
     }
@@ -260,7 +287,7 @@ public class PacketStore {
 
     UndiscoveredCounts undiscoveredCounts(UUID packet) {
         var status = column(SELECTION, "initial_status");
-        var rows = database.read(s -> s.query(undiscovered(packet, null, Map.of("status", status, "count", call(COUNT)),
+        var rows = database.read(s -> s.query(undiscovered(packet, Map.of("status", status, "count", call(COUNT)),
                 List.of(status), List.of(), 4, 0)));
         int total = 0;
         long pending = 0, held = 0, cancelled = 0;
@@ -275,19 +302,11 @@ public class PacketStore {
     }
 
     List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit) {
-        return undiscoveredWorks(packet, offset, limit, null);
-    }
-
-    List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit,
-                                                                ManualBatchService.WorkCategory category) {
-        if (category != null && category.selectionStatus == null) return List.of();
         var type = column(SELECTION, "work_type");
         var id = column(SELECTION, "work_id");
         var initial = column(SELECTION, "initial_status");
-        Expression filter = category == null ? null : ScheduleRunQueue.STATUS_PENDING.equals(category.selectionStatus)
-                ? call(IS_NULL, initial) : call(EQUAL, initial, value(category.selectionStatus));
-        var query = undiscovered(packet, filter, Map.of("type", type, "id", id, "status", initial),
-                List.of(), List.of(new Query.Order(type, false, false), new Query.Order(id, false, false)), limit, offset);
+        var query = undiscovered(packet, Map.of("type", type, "id", id, "status", initial),
+                List.of(), List.of(new Query.Order(column(SELECTION, "ordinal"), false, false)), limit, offset);
         return database.read(s -> s.query(query).stream().map(row -> new ManualBatchService.UndiscoveredWork(
                 new ScheduledWorkKey((String) row.get("type"), (String) row.get("id")),
                 java.util.Objects.requireNonNullElse((String) row.get("status"), "pending"))).toList());
@@ -329,8 +348,12 @@ public class PacketStore {
     }
 
     String definition(UUID id) {
-        return database.read(s -> (String)s.query(query(PACKETS, eq(PACKETS, "packet_id", id.toString()), null, 1, 0,
-                "definition_json")).getFirst().get("definition_json"));
+        return database.read(s -> definition(s, id));
+    }
+
+    private static String definition(DatabaseSession session, UUID id) throws SQLException {
+        return (String) session.query(query(PACKETS, eq(PACKETS, "packet_id", id.toString()), null, 1, 0,
+                "definition_json")).getFirst().get("definition_json");
     }
 
     top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledTaskPresentation presentation(UUID id) {
@@ -485,12 +508,17 @@ public class PacketStore {
                 .map(row -> new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id"))).toList());
     }
 
-    private static Expression finished() {
-        return call(IN, column(ITEMS, "status"), value(ScheduleRunQueue.STATUS_DOWNLOADED),
+    private static Expression finished(Expression status) {
+        return call(IN, status, value(ScheduleRunQueue.STATUS_DOWNLOADED),
                 value(ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED), value(ScheduleRunQueue.STATUS_SKIPPED_FILTER));
     }
 
-    ScheduleRunQueue.Item firstActive(UUID id) {
+    ScheduleRunQueue.Item firstActive(UUID id, boolean explicit) {
+        if (explicit) {
+            var page = slotPage(id, categoryFilter(ManualBatchService.WorkCategory.ACTIVE, column(SLOTS, "status")),
+                    SLOT_ORDER, 0, 1);
+            return database.read(s -> s.query(page).stream().findFirst().map(this::item).orElse(null));
+        }
         var where = call(AND, eq(ITEMS, "packet_id", id.toString()), call(IN, column(ITEMS, "status"),
                 value("running"), value("pausing"), value("cancelling")));
         return database.read(s -> s.query(query(ITEMS, where, "ordinal", 1, 0, "status", "item_json")).stream()
@@ -501,74 +529,87 @@ public class PacketStore {
         var ordinal = new Query.Order(column(ITEMS, "ordinal"), false, false);
         var status = column(ITEMS, "status");
         var where = call(AND, eq(ITEMS, "packet_id", id.toString()), call(NOT_EQUAL, status, value("removed")));
-        if (category != null) {
-            var statuses = new java.util.ArrayList<Expression>();
-            statuses.add(status);
-            category.statuses.stream().sorted().forEach(name -> statuses.add(value(name)));
-            where = call(AND, where, call(IN, statuses.toArray(Expression[]::new)));
-        }
+        if (category != null) where = call(AND, where, categoryFilter(category, status));
         var page = new Query(ITEMS, Map.of("item_json", column(ITEMS, "item_json"), "status", status), where, List.of(),
-                finishedLast ? List.of(new Query.Order(finished(), false, false), ordinal) : List.of(ordinal), limit, offset);
+                finishedLast ? List.of(new Query.Order(finished(status), false, false), ordinal) : List.of(ordinal), limit, offset);
         return database.read(s -> s.query(page).stream().map(this::item).toList());
     }
 
-    ManualBatchService.Items exportItems(UUID id, int offset, int limit, boolean discoveryComplete) {
-        // Selected works stay in the same slots as they acquire ledger rows. Other discoveries append by ordinal.
-        String alias = "export_slots";
-        var works = new Query.Union(List.of(exportSlots(id, SELECTION), exportSlots(id, ITEMS)), true, alias);
-        var count = new Query(works, List.of(), Map.of("total", call(COUNT)), null, List.of(), null, List.of(), false, 1, 0);
-        Map<String, Expression> columns = Map.of("work_type", column(alias, "work_type"), "work_id", column(alias, "work_id"),
-                "status", column(ITEMS, "status"), "initial_status", column(alias, "initial_status"), "item_json", column(ITEMS, "item_json"));
-        var order = List.of("sort_group", "ordinal", "work_type", "work_id").stream()
-                .map(name -> new Query.Order(column(alias, name), false, false)).toList();
-        // Join the potentially large result payload only after selecting the page of work identities.
-        var slots = new Query(works, List.of(), exportColumns(alias), null, List.of(), null, order, false, limit, offset);
-        var itemJoin = call(AND, eq(ITEMS, "packet_id", id.toString()),
-                call(EQUAL, column(alias, "work_type"), column(ITEMS, "work_type")),
-                call(EQUAL, column(alias, "work_id"), column(ITEMS, "work_id")));
-        var page = new Query(new Query.Derived(slots, alias),
-                List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS), itemJoin)),
-                columns, null, List.of(), null, order, false, limit, 0);
+    private static Expression categoryFilter(ManualBatchService.WorkCategory category, Expression status) {
+        var statuses = new ArrayList<Expression>();
+        statuses.add(status);
+        category.statuses.stream().sorted().forEach(name -> statuses.add(value(name)));
+        return call(IN, statuses.toArray(Expression[]::new));
+    }
+
+    ManualBatchService.Items orderedItems(UUID id, int offset, int limit, boolean finishedLast,
+                                          ManualBatchService.WorkCategory category, boolean discoveryComplete, Integer visibleCount) {
+        var status = column(SLOTS, "status");
+        var where = visibleCount == null ? null : call(NOT_EQUAL, status, value("removed"));
+        if (where != null && discoveryComplete) where = call(AND, where,
+                call(OR, call(NOT, call(IS_NULL, column(SLOTS, "ledger_status"))),
+                        call(EQUAL, status, value(ScheduleRunQueue.STATUS_CANCELLED))));
+        if (category != null) where = call(AND, where, categoryFilter(category, status));
+        var order = finishedLast
+                ? List.of(new Query.Order(finished(status), false, false), SLOT_ORDER.get(0), SLOT_ORDER.get(1)) : SLOT_ORDER;
+        var page = slotPage(id, where, order, offset, limit);
         return database.read(session -> {
-            int total = Math.toIntExact((Long) session.query(count).getFirst().get("total"));
-            var discovered = new java.util.ArrayList<ScheduleRunQueue.Item>();
-            var undiscovered = new java.util.ArrayList<ManualBatchService.UndiscoveredWork>();
+            int total = visibleCount == null ? Math.toIntExact((Long) session.query(new Query(slots(id), List.of(),
+                    Map.of("total", call(COUNT)), null, List.of(), null, List.of(), false, 1, 0)).getFirst().get("total"))
+                    : visibleCount;
+            var discovered = new ArrayList<ScheduleRunQueue.Item>();
+            var undiscovered = new ArrayList<ManualBatchService.UndiscoveredWork>();
+            var workOrder = new ArrayList<ScheduledWorkKey>();
             for (var row : session.query(page)) {
-                String status = (String) row.get("status");
-                if (status != null) {
-                    if (!"removed".equals(status)) discovered.add(item(row));
-                } else {
-                    String initial = java.util.Objects.requireNonNullElse((String) row.get("initial_status"), ScheduleRunQueue.STATUS_PENDING);
-                    if (!"removed".equals(initial) && (!discoveryComplete || ScheduleRunQueue.STATUS_CANCELLED.equals(initial))) {
-                        undiscovered.add(new ManualBatchService.UndiscoveredWork(
-                                new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id")), initial));
-                    }
+                String state = (String) row.get("slot_status");
+                if ("removed".equals(state)) continue;
+                if (row.get("status") != null) {
+                    var item = item(row);
+                    discovered.add(item);
+                    workOrder.add(item.key());
+                } else if (!discoveryComplete || ScheduleRunQueue.STATUS_CANCELLED.equals(state)) {
+                    var key = new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id"));
+                    undiscovered.add(new ManualBatchService.UndiscoveredWork(key, state));
+                    workOrder.add(key);
                 }
             }
-            return new ManualBatchService.Items(Math.min(offset, total), total, discovered, List.of(), undiscovered, null);
+            return new ManualBatchService.Items(Math.min(offset, total), total, discovered, List.of(), undiscovered,
+                    discovered.isEmpty() || undiscovered.isEmpty() ? List.of() : workOrder, null);
         });
     }
 
-    private static Map<String, Expression> exportColumns(String alias) {
+    private static Query slotPage(UUID id, Expression where, List<Query.Order> order, int offset, int limit) {
         var columns = new LinkedHashMap<String, Expression>();
-        for (String name : List.of("sort_group", "ordinal", "work_type", "work_id", "initial_status")) {
-            columns.put(name, column(alias, name));
-        }
-        return columns;
+        for (String name : List.of("sort_group", "ordinal", "work_type", "work_id", "status")) columns.put(name, column(SLOTS, name));
+        // Fetch the result payload only for the selected page of work identities.
+        var page = new Query(slots(id), List.of(), columns, where, List.of(), null, order, false, limit, offset);
+        var itemJoin = call(AND, eq(ITEMS, "packet_id", id.toString()),
+                call(EQUAL, column(SLOTS, "work_type"), column(ITEMS, "work_type")),
+                call(EQUAL, column(SLOTS, "work_id"), column(ITEMS, "work_id")));
+        return new Query(new Query.Derived(page, SLOTS), List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS), itemJoin)),
+                Map.of("work_type", column(SLOTS, "work_type"), "work_id", column(SLOTS, "work_id"),
+                        "slot_status", column(SLOTS, "status"), "status", column(ITEMS, "status"), "item_json", column(ITEMS, "item_json")),
+                null, List.of(), null, order, false, limit, 0);
     }
 
-    private static Query exportSlots(UUID packet, String table) {
+    private static Query.Source slots(UUID packet) {
+        return new Query.Union(List.of(slots(packet, SELECTION), slots(packet, ITEMS)), true, SLOTS);
+    }
+
+    private static Query slots(UUID packet, String table) {
         boolean selection = SELECTION.equals(table);
         var columns = new LinkedHashMap<String, Expression>();
         columns.put("sort_group", value(selection ? 0L : 1L));
-        columns.put("ordinal", selection ? value(0L) : column(ITEMS, "ordinal"));
+        columns.put("ordinal", column(table, "ordinal"));
         columns.put("work_type", column(table, "work_type"));
         columns.put("work_id", column(table, "work_id"));
-        columns.put("initial_status", column(SELECTION, "initial_status"));
+        var status = column(ITEMS, "status");
+        columns.put("ledger_status", status);
+        columns.put("status", selection ? call(COALESCE, status, column(SELECTION, "initial_status"),
+                value(ScheduleRunQueue.STATUS_PENDING)) : status);
         var where = eq(table, "packet_id", packet.toString());
         if (!selection) where = call(AND, where, call(IS_NULL, column(SELECTION, "work_id")));
-        var joins = selection ? List.<Query.Join>of()
-                : List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(SELECTION), selectionMatchesItem()));
+        var joins = List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(selection ? ITEMS : SELECTION), selectionMatchesItem()));
         return new Query(new Query.Table(table), joins, columns, where, List.of(), null, List.of(), false, BatchWorkLedger.MAX_ITEMS, 0);
     }
 

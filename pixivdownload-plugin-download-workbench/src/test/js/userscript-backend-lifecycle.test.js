@@ -855,6 +855,24 @@ for (const file of batchFiles) {
         r.events.get('pagehide')({});
     });
 
+    test(file + ' retains submitted order and shows the first active work when the page has another active work', async () => {
+        const row = (id, status) => ({key: {workType: 'illust', id}, status});
+        const first = row('500', 'running'), next = row('400', 'pending'), current = row('300', 'running');
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith('/batches')) return {body: {total: 1, downloading: true,
+                packets: [{...entry(), state: 'RUNNING', active: 2}],
+                settings: {concurrency: 3, intervalMs: 0}, paused: false}};
+            if (url.pathname.endsWith('/items')) return {body: {total: 3, items: [current],
+                undiscoveredWorks: [next], workOrder: [next.key, current.key], offPageActiveWork: first}};
+        });
+        r.mount();
+        await r.manager.refresh();
+        assert.deepEqual(Array.from(r.ui.rows, item => item.id), ['400', '300']);
+        assert.equal(r.ui.current.id, '500');
+        r.events.get('pagehide')({});
+    });
+
     test(file + ' selects another packet after deletion of the last candidate work returns 204', async () => {
         const candidate = {...entry(), state: 'CANDIDATE', total: 2, pending: 2, candidateRevision: 1};
         const keys = ['1', '2'].map(id => ({workType: 'illust', id}));

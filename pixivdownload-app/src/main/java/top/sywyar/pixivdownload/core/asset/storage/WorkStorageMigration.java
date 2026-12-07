@@ -48,8 +48,12 @@ public final class WorkStorageMigration {
         this.cleanup = cleanup;
     }
 
-    /** 实际生效的目的地、待迁作品组和文件数，以及待核验的旧副本数。 */
-    public record Plan(String target, long works, long files, long pendingCleanup) {}
+    /** 实际生效的目的地、待迁作品组和文件数、待核验的旧副本数，以及待迁文件当前所在的位置。 */
+    public record Plan(String target, long works, long files, long pendingCleanup, List<Source> sources) {
+        public Plan { sources = List.copyOf(sources); }
+    }
+    /** 一个现有位置上的待迁文件数。 */
+    public record Source(String location, long files) {}
     /** 已成功切换引用的作品组与文件数。 */
     public record Result(long works, long files) {}
 
@@ -67,7 +71,7 @@ public final class WorkStorageMigration {
                 visit(target, cancelled, (kind, id, files, sources) -> totals.add(sources));
             // 未能归属到作品的对象不能由迁移程序猜测归属或删除。
             if (totals.remoteFiles != indexed) throw new IOException("STORAGE_INCOMPLETE_WORK");
-            return new Plan(target.toASCIIString(), totals.works, totals.files, cleanup.count());
+            return new Plan(target.toASCIIString(), totals.works, totals.files, cleanup.count(), totals.sources());
         } finally { busy.set(false); }
     }
 
@@ -95,7 +99,6 @@ public final class WorkStorageMigration {
                 });
             }
             if (storage.locations().countOutside(target) != 0) throw new IOException("STORAGE_INCOMPLETE_WORK");
-            LOG.info(MessageBundles.getForLog("storage.migration.log.complete", totals.works, totals.files));
             return new Result(totals.works, totals.files);
         } finally { busy.set(false); }
     }
@@ -134,10 +137,17 @@ public final class WorkStorageMigration {
 
     private static final class Totals {
         long works, files, remoteFiles;
+        // 键是作品已登记的存储位置，数量随配置过的位置增长，而不是随作品数增长。
+        private final Map<URI, Long> locations = new HashMap<>();
         void add(Map<Path, WorkStorageReference> sources) {
             works++;
             files += sources.size();
             remoteFiles += sources.values().stream().filter(ref -> !ref.location().equals(WorkStorageReference.FILESYSTEM)).count();
+            sources.values().forEach(ref -> locations.merge(ref.location(), 1L, Long::sum));
+        }
+        List<Source> sources() {
+            return locations.entrySet().stream().map(entry -> new Source(entry.getKey().toASCIIString(), entry.getValue()))
+                    .sorted(Comparator.comparingLong(Source::files).reversed().thenComparing(Source::location)).toList();
         }
     }
 

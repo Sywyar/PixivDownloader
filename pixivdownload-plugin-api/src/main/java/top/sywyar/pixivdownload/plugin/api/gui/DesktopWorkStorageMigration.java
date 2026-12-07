@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.plugin.api.gui;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,12 +35,23 @@ public interface DesktopWorkStorageMigration {
         };
     }
 
+    /** 本机文件系统的位置标识，界面可据此显示本地化名称而非原始 URI。 */
+    String LOCAL_FILES = "file:/";
+
+    /** @param location 待迁文件当前所在的持久位置标识
+     * @param files 该位置上的待迁文件数 */
+    record Source(String location, long files) {}
+
     /** @param token 确认此目标的令牌
      * @param target 实际写入目标标识
      * @param works 待迁工作组数
      * @param files 待迁文件数
-     * @param pendingCleanup 待恢复的清理记录数 */
-    record Plan(UUID token, String target, long works, long files, long pendingCleanup) {}
+     * @param pendingCleanup 待恢复的清理记录数
+     * @param sources 待迁文件当前所在的位置，按文件数从多到少排列；没有待迁文件时为空 */
+    record Plan(UUID token, String target, long works, long files, long pendingCleanup, List<Source> sources) {
+        /** 冻结来源列表，避免调用方在确认前后修改预览。 */
+        public Plan { sources = List.copyOf(sources); }
+    }
 
     /** 当前执行阶段。 */
     enum State { RUNNING, CANCELLING, CANCELLED, SUCCEEDED, FAILED }

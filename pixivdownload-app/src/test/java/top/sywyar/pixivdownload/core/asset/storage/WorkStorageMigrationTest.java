@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.*;
 @ResourceLock("runtime-paths")
 class WorkStorageMigrationTest {
     private static final String THIRD = "memory://third-store/library";
+    private static final String FOURTH = "memory://fourth-store/library";
     @TempDir Path root;
     private String previous;
     private com.zaxxer.hikari.HikariDataSource pool;
@@ -48,6 +49,46 @@ class WorkStorageMigrationTest {
 
     com.zaxxer.hikari.HikariDataSource openPool() throws Exception {
         return DatabaseProviderTestFixtures.openPool(root.resolve("library.db"), 3);
+    }
+
+    @Test
+    void registeredDescendantsVisitEveryPageForNestedDirectories() {
+        Path shared = root.resolve("shared");
+        var registered = new java.util.LinkedHashMap<Path, WorkStorageReference>();
+        for (int i = 0; i < 260; i++) {
+            var file = "page-" + i + ".jpg";
+            registered.put(shared.resolve("nested").resolve(file),
+                    new WorkStorageReference(URI.create(THIRD), file));
+        }
+        locations.record(registered, Map.of(), Map.of(), () -> {});
+        locations.record(Map.of(root.resolve("shared-other/ignored.jpg"),
+                new WorkStorageReference(URI.create(THIRD), "ignored.jpg")), Map.of(), Map.of(), () -> {});
+
+        var visited = new java.util.ArrayList<Path>();
+        locations.forEachDescendant(shared, visited::add);
+        assertThat(visited).containsExactlyInAnyOrderElementsOf(registered.keySet());
+        var operations = new WorkStorageTransactions(storage, TestI18nBeans.appMessages());
+        assertThat(operations.hasRegisteredBelow(shared)).isTrue();
+        assertThat(operations.hasRegisteredBelow(shared.resolve("absent"))).isFalse();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void relativeStorageRootFindsRegistrationsWithDifferentDirectoryCase() {
+        var config = new DownloadConfig();
+        config.setRootFolder("fixture-relative/{artwork_id}");
+        var main = DatabaseProviderTestFixtures.main(pool, DatabaseSchemaRegistry.forBuiltInPlugins());
+        var codec = new PathPrefixCodec(new PathPrefixMapper(main), config, TestI18nBeans.appMessages());
+        codec.init();
+        var symbolicLocations = new WorkStorageLocations(main, codec);
+        Path base = Path.of(codec.getSymbolicRootPath());
+        Path file = base.resolve("Shared_%!/page.jpg");
+        symbolicLocations.record(Map.of(file, new WorkStorageReference(URI.create(THIRD), "page.jpg")),
+                Map.of(), Map.of(), () -> {});
+
+        Path requested = base.resolve("shared_%!");
+        assertThat(symbolicLocations.hasDescendant(requested)).isTrue();
+        assertThat(symbolicLocations.descendants(requested)).containsExactly(file);
     }
 
     @BeforeEach void setUp() throws Exception {
@@ -111,7 +152,8 @@ class WorkStorageMigrationTest {
     }
 
     @Test void defaultSwitchIsIndependentAndRoundTripPreservesLibraryIdentity() throws Exception {
-        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan(THIRD, 2, 4, 0));
+        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan(THIRD, 2, 4, 0,
+                List.of(new WorkStorageMigration.Source("file:/", 4))));
         assertThat(page).exists();
         assertThat(locations.find(page)).isEmpty();
         assertThatThrownBy(() -> migration.migrate("file:/")).hasMessage("STORAGE_TARGET_CHANGED");
@@ -135,7 +177,8 @@ class WorkStorageMigrationTest {
         assertThat(novel.resolveSibling("notes.txt")).hasContent("user notes");
         assertThat(migration.preview().files()).isZero();
         select("file:/");
-        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan("file:/", 2, 4, 0));
+        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan("file:/", 2, 4, 0,
+                List.of(new WorkStorageMigration.Source(THIRD, 4))));
         assertThat(migration.migrate("file:/").files()).isEqualTo(4);
         assertThat(page).hasContent("page bytes");
         assertThat(novel).hasContent("novel bytes");
@@ -161,11 +204,18 @@ class WorkStorageMigrationTest {
         sql.update("INSERT INTO novel_series(series_id,title,updated_time,cover_folder,cover_ext) VALUES(8,'book',1,?,'png')", bookCover.getParent().toString());
         sql.update("INSERT INTO manga_series(series_id,title,updated_time,cover_folder,cover_ext) VALUES(8,'manga',1,?,'jpg')", mangaCover.getParent().toString());
 
-        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan(THIRD, 5, 7, 0));
+        assertThat(migration.preview()).isEqualTo(new WorkStorageMigration.Plan(THIRD, 5, 7, 0,
+                List.of(new WorkStorageMigration.Source("file:/", 7))));
         Files.writeString(selected, "tampered page");
         assertThatThrownBy(() -> migration.migrate(THIRD)).hasMessage("STORAGE_CHECKSUM_MISMATCH");
         assertThat(selected).hasContent("tampered page");
         assertThat(locations.find(selected)).isEmpty();
+        storage.register("memory", new ExternalCapabilityOwner("fourth-store", "fourth-store", 1, 1),
+                new WorkStorageTransferTest.MemoryStore(), () -> true);
+        select(FOURTH);
+        assertThat(migration.preview().sources()).as("files committed before the failure stay listed by location")
+                .containsExactly(new WorkStorageMigration.Source(THIRD, 4), new WorkStorageMigration.Source("file:/", 3));
+        select(THIRD);
         Files.writeString(selected, "selected page");
         assertThat(migration.migrate(THIRD)).isEqualTo(new WorkStorageMigration.Result(3, 3));
         assertThat(db.partialArtwork(53).verifiedFiles(Set.of(0, 1), storage)).containsOnlyKeys(1);

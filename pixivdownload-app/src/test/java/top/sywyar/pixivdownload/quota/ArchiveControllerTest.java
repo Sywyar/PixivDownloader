@@ -139,18 +139,38 @@ class ArchiveControllerTest {
                 2, "jpg", 100L, true, movedFolder.toString(), 200L, 0, null, null, null
         ));
 
+        when(pixivDatabase.getArtwork(12346L)).thenReturn(new ArtworkRecord(
+                12346L, "second work", movedFolder.resolve(".").toString(),
+                1, "jpg", 104L, false, null, null, 0, null, null, null
+        ));
+
         var request = post("/api/archive/pack-artworks");
         if (program) request.requestAttr(top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity.REQUEST_ATTRIBUTE,
                 new top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of("core:archives.create")));
         mockMvc.perform(request
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"artworkIds\":[12345]}"))
+                        .content("{\"artworkIds\":[12345,12346]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.archiveToken").value("archive-token"))
                 .andExpect(jsonPath("$.archiveExpireSeconds").value(3600));
 
+        verify(archiveService).hasArchiveFolder(movedFolder);
         verify(archiveService).triggerAdminArchive(argThat(pathListContains(movedFolder)));
         if (program) verify(setupService, never()).isAdminLoggedIn(any());
+    }
+
+    @Test
+    void unavailableDatabaseUsesTheDocumentedServiceError() throws Exception {
+        when(setupService.isAdminLoggedIn(any())).thenReturn(true);
+        when(pixivDatabase.getArtwork(1L)).thenThrow(
+                new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException());
+
+        mockMvc.perform(post("/api/archive/pack-artworks").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"artworkIds\":[1]}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DATABASE_UNAVAILABLE"));
+
+        verify(archiveService, never()).triggerAdminArchive(any());
     }
 
     private ArgumentMatcher<List<Path>> pathListContains(Path expected) {

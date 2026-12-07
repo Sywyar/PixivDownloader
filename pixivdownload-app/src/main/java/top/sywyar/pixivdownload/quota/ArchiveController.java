@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
+import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse;
 import top.sywyar.pixivdownload.quota.request.AdminPackRequest;
@@ -31,10 +32,9 @@ import top.sywyar.pixivdownload.quota.response.TriggerPackResponse;
 import top.sywyar.pixivdownload.setup.SetupService;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 @HttpApiGroup("core-archives")
 @RestController
@@ -58,6 +58,8 @@ public class ArchiveController {
     @ApiResponse(responseCode = "204", content = @Content)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
     @ApiResponse(responseCode = "401", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "503", value = "DATABASE_UNAVAILABLE")
     @PostMapping("/api/archive/pack-artworks")
     public ResponseEntity<?> triggerAdminPack(@Valid @RequestBody AdminPackRequest request,
                                               HttpServletRequest httpRequest) {
@@ -72,7 +74,7 @@ public class ArchiveController {
                     .body(error("validation.archive.pack.artwork-ids.required"));
         }
 
-        Set<Path> uniqueFolders = new LinkedHashSet<>();
+        var folders = new LinkedHashMap<Path, Boolean>();
         for (Long artworkId : request.getArtworkIds()) {
             if (artworkId == null) {
                 continue;
@@ -89,20 +91,18 @@ public class ArchiveController {
                 continue;
             }
 
-            Path folder = Path.of(folderString);
-            if (!archiveService.hasArchiveFolder(folder)) {
+            Path folder = Path.of(folderString).toAbsolutePath().normalize();
+            if (!folders.computeIfAbsent(folder, archiveService::hasArchiveFolder)) {
                 log.info("Archive skipped artworkId={} reason=folder-not-found", artworkId);
-                continue;
             }
-            uniqueFolders.add(folder);
         }
 
-        if (uniqueFolders.isEmpty()) {
+        var available = folders.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList();
+        if (available.isEmpty()) {
             return ResponseEntity.noContent().build();
         }
 
-        List<Path> folders = new ArrayList<>(uniqueFolders);
-        String token = archiveService.triggerAdminArchive(folders);
+        String token = archiveService.triggerAdminArchive(available);
         long expireSeconds = (long) archiveConfig.getExpireMinutes() * 60;
         return ResponseEntity.ok(new TriggerPackResponse(token, expireSeconds));
     }

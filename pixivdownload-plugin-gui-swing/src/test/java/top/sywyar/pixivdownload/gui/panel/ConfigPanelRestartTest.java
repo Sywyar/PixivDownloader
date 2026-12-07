@@ -157,7 +157,8 @@ class ConfigPanelRestartTest {
         var inspected = new java.util.concurrent.CountDownLatch(1);
         storageMigration = new DesktopWorkStorageMigration() {
             public Optional<Task> current() { return Optional.empty(); }
-            public Plan preview() { inspected.countDown(); return new Plan(java.util.UUID.randomUUID(), "file:/", 1, 1, 0); }
+            public Plan preview() { inspected.countDown(); return new Plan(java.util.UUID.randomUUID(), "file:/", 1, 1, 0,
+                    List.of(new Source("cloud://fixture", 1))); }
             public Task start(java.util.UUID token) { throw new AssertionError("未确认的迁移"); }
             public Task cancel(java.util.UUID id) { throw new AssertionError(); }
         };

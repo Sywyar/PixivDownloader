@@ -61,7 +61,7 @@ public class AdminArchiveService {
     private final ConcurrentHashMap<String, ArchiveEntry> archiveMap = new ConcurrentHashMap<>();
 
     public boolean hasArchiveFolder(Path folder) {
-        return PlainFilePathGuard.isPlainDirectory(folder) || !storage.registeredBelow(folder).isEmpty();
+        return PlainFilePathGuard.isPlainDirectory(folder) || storage.hasRegisteredBelow(folder);
     }
 
     public String triggerAdminArchive(List<Path> folders) {
@@ -74,7 +74,7 @@ public class AdminArchiveService {
         entry.setWorkCount(folders == null ? 0 : folders.size());
         archiveMap.put(token, entry);
         List<Path> snapshot = folders == null ? List.of() : new ArrayList<>(folders);
-        submitArchive(entry, taskToken -> buildFolderArchive(taskToken, snapshot, null));
+        submitArchive(entry, taskToken -> buildFolderArchive(taskToken, snapshot));
         return token;
     }
 
@@ -157,15 +157,11 @@ public class AdminArchiveService {
         }
     }
 
-    private void buildFolderArchive(String token, List<Path> folders, Runnable afterReady) throws Exception {
-        if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
-        ArchiveEntry entry = archiveMap.get(token);
-        if (entry == null) return;
-        if (folders.isEmpty()) {
-            buildAdminFileArchive(token, List.of(), checkedCompletion(afterReady));
-            return;
-        }
-        List<ArchiveExportEntry> items = new ArrayList<>();
+    private void buildFolderArchive(String token, List<Path> folders) throws Exception {
+        buildArchive(token, folders.isEmpty() ? null : writer -> writeFolderItems(folders, writer), null);
+    }
+
+    private void writeFolderItems(List<Path> folders, ThrowingConsumer<ArchiveExportEntry> writer) throws Exception {
         Path archiveDir = RuntimeFiles.archiveDirectory().toAbsolutePath().normalize();
         for (Path folder : folders) {
             Path source = folder.toAbsolutePath().normalize();
@@ -173,8 +169,11 @@ public class AdminArchiveService {
             if (archiveDir.startsWith(source) || source.startsWith(archiveDir)) {
                 throw new IOException("Archive source overlaps its output directory");
             }
-            Set<Path> files = new LinkedHashSet<>(storage.registeredBelow(source));
-            if (!Files.notExists(source, LinkOption.NOFOLLOW_LINKS) || files.isEmpty()) {
+            Set<Path> remote = new HashSet<>();
+            storage.forEachRegisteredBelow(source, file -> {
+                if (remote.add(file)) writeFolderItem(source, file, writer);
+            });
+            if (!Files.notExists(source, LinkOption.NOFOLLOW_LINKS) || remote.isEmpty()) {
                 if (!PlainFilePathGuard.isPlainDirectory(source)) throw new IOException("Unsafe archive directory: " + source);
                 try (var stream = Files.walk(source)) {
                     var iterator = stream.iterator();
@@ -182,17 +181,17 @@ public class AdminArchiveService {
                         Path file = iterator.next();
                         if (PlainFilePathGuard.isPlainDirectory(file)) continue;
                         PlainFilePathGuard.requirePlainRegularFile(file);
-                        files.add(file);
+                        if (!remote.contains(file)) writeFolderItem(source, file, writer);
                     }
                 }
             }
-            for (Path file : files) {
-                if (WorkSidecarFiles.isSidecarFile(file)) continue;
-                String name = source.getFileName() + "/" + source.relativize(file).toString().replace('\\', '/');
-                items.add(ArchiveExportEntry.file(file, name));
-            }
         }
-        buildAdminFileArchive(token, items, checkedCompletion(afterReady));
+    }
+
+    private static void writeFolderItem(Path source, Path file, ThrowingConsumer<ArchiveExportEntry> writer) {
+        if (WorkSidecarFiles.isSidecarFile(file)) return;
+        String name = source.getFileName() + "/" + source.relativize(file).toString().replace('\\', '/');
+        writer.accept(ArchiveExportEntry.file(file, name));
     }
 
     private static BiConsumer<Map<Path, String>, Runnable> checkedCompletion(Runnable afterReady) {
@@ -209,6 +208,13 @@ public class AdminArchiveService {
 
     private void buildAdminFileArchive(String token, List<ArchiveExportEntry> items,
                                        BiConsumer<Map<Path, String>, Runnable> afterReady) throws Exception {
+        buildArchive(token, items.isEmpty() ? null : writer -> {
+            for (var item : items) writer.acceptWithException(item);
+        }, afterReady);
+    }
+
+    private void buildArchive(String token, ThrowingConsumer<ThrowingConsumer<ArchiveExportEntry>> items,
+                              BiConsumer<Map<Path, String>, Runnable> afterReady) throws Exception {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
         ArchiveEntry entry = archiveMap.get(token);
         if (entry == null) return;
@@ -218,7 +224,7 @@ public class AdminArchiveService {
             entry.setStatus("creating");
         }
 
-        if (items == null || items.isEmpty()) {
+        if (items == null) {
             log.info("ARCHIVE_EMPTY operation={} files=0", entry.diagnosticId);
             entry.setStatus("empty");
             return;
@@ -231,7 +237,7 @@ public class AdminArchiveService {
             PlainFilePathGuard.requirePlainParent(archivePath, true);
             var entryNames = new ArchiveExportRules.EntryNames();
             Set<Long> startedWorks = new HashSet<>();
-            int written = 0;
+            int[] written = {0};
             Map<Path, ArchivedSource> sources = new LinkedHashMap<>();
 
             try (ZipOutputStream zos = new ZipOutputStream(
@@ -240,7 +246,7 @@ public class AdminArchiveService {
                 entry.setArchivePath(archivePath);
                 zos.setLevel(Deflater.BEST_COMPRESSION);
 
-                for (ArchiveExportEntry item : items) {
+                items.acceptWithException(item -> {
                     if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
                     if (archiveMap.get(token) != entry || "cancelled".equals(entry.getStatus()) || entry.getExpireTime() <= System.currentTimeMillis()) {
                         throw new IOException("Archive task is no longer active");
@@ -256,7 +262,7 @@ public class AdminArchiveService {
                             zos.putNextEntry(new ZipEntry(entryName));
                             zos.write(bytes);
                             zos.closeEntry();
-                            written++;
+                            written[0]++;
                         } else {
                             var remote = storage.registered(item.sourcePath());
                             var reference = remote.orElseGet(() -> WorkStorageReference.file(item.sourcePath()));
@@ -277,15 +283,15 @@ public class AdminArchiveService {
                             }
                             zos.closeEntry();
                             requireUnchangedSource(item.sourcePath(), before, reference, version);
-                            written++;
+                            written[0]++;
                         }
                     } catch (IOException e) {
                         throw new UncheckedIOException(e);
                     }
-                }
+                });
             }
 
-            if (written == 0) {
+            if (written[0] == 0) {
                 Files.deleteIfExists(archivePath);
                 log.info("ARCHIVE_EMPTY operation={} files=0", entry.diagnosticId);
                 entry.setStatus("empty");
@@ -324,7 +330,7 @@ public class AdminArchiveService {
                 if (entry.sourceDeletion.requestedWorks() == 0 && pixivDatabase.isUnavailable()) {
                     throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
                 }
-                entry.setFileCount(written);
+                entry.setFileCount(written[0]);
                 entry.setStatus("ready");
             }
         } catch (Exception e) {

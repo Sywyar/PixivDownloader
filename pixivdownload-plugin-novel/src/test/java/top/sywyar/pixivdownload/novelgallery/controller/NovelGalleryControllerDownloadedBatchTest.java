@@ -1,6 +1,15 @@
 package top.sywyar.pixivdownload.novelgallery.controller;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import java.io.ByteArrayInputStream;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.http.converter.ResourceHttpMessageConverter;
+import org.springframework.mock.http.MockHttpOutputMessage;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
 import top.sywyar.pixivdownload.core.web.HttpParameterException;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +41,7 @@ import static org.mockito.Mockito.when;
 class NovelGalleryControllerDownloadedBatchTest {
 
     private WorkAssetService assets;
+    private WorkStorageAccess storage;
     private NovelDatabase novelDatabase;
     private NovelGalleryService novelGalleryService;
     private WorkVisibilityService workVisibilityService;
@@ -40,6 +50,7 @@ class NovelGalleryControllerDownloadedBatchTest {
     @BeforeEach
     void setUp() {
         assets = mock(WorkAssetService.class);
+        storage = mock(WorkStorageAccess.class);
         when(assets.hasCompleteFiles(WorkType.NOVEL, 1L)).thenReturn(true);
         novelDatabase = mock(NovelDatabase.class);
         novelGalleryService = mock(NovelGalleryService.class);
@@ -50,7 +61,34 @@ class NovelGalleryControllerDownloadedBatchTest {
                 mock(NovelSeriesService.class),
                 novelDatabase,
                 assets,
-                workVisibilityService, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), null);
+                workVisibilityService, mock(top.sywyar.pixivdownload.i18n.MessageResolver.class), storage);
+    }
+
+    @Test
+    void novelCoverStreamsStorageBytesAndClosesTheInput() throws Exception {
+        Path cover = Path.of("fixture.jpg");
+        byte[] image = {1, 2, 3};
+        var closed = new AtomicBoolean();
+        when(novelDatabase.hasActiveNovel(77L)).thenReturn(true);
+        when(assets.thumbnail(WorkType.NOVEL, 77L, 0)).thenReturn(Optional.of(new WorkAssetFile(0, cover, "jpg")));
+        when(storage.open(WorkStorageReference.file(cover))).thenReturn(new ByteArrayInputStream(image) {
+            @Override public byte[] readAllBytes() {
+                throw new AssertionError("Image read must be streamed");
+            }
+
+            @Override public void close() {
+                closed.set(true);
+            }
+        });
+
+        var response = controller.getNovelCover(77L, WorkVisibilityScope.unrestricted());
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("max-age=604800, public");
+        assertThat(closed).isFalse();
+        var message = new MockHttpOutputMessage();
+        new ResourceHttpMessageConverter().write(response.getBody(), response.getHeaders().getContentType(), message);
+        assertThat(message.getBodyAsBytes()).containsExactly(image);
+        assertThat(closed).isTrue();
     }
 
     @Test

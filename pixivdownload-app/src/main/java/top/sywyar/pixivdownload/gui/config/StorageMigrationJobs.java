@@ -47,10 +47,9 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
         catch (IOException failure) { throw new IOException(failureCode(failure), failure); }
         synchronized (this) {
             if (closing || generation != worker) throw new IOException("STORAGE_TARGET_CHANGED");
-            boolean same = prepared != null && prepared.target().equals(inspected.target()) && prepared.works() == inspected.works()
-                    && prepared.files() == inspected.files() && prepared.pendingCleanup() == inspected.pendingCleanup();
-            var token = same ? prepared.token() : UUID.randomUUID();
-            prepared = new Plan(token, inspected.target(), inspected.works(), inspected.files(), inspected.pendingCleanup());
+            var token = prepared != null && matches(prepared, inspected) ? prepared.token() : UUID.randomUUID();
+            prepared = new Plan(token, inspected.target(), inspected.works(), inspected.files(), inspected.pendingCleanup(),
+                    sources(inspected));
             return prepared;
         }
     }
@@ -65,8 +64,8 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
         worker = next;
         prepared = null;
         latest = receipt;
-        LOG.info("WORK_STORAGE_MIGRATION_ACCEPTED id={} groups={} files={} pendingCleanup={}", receipt.id(),
-                confirmed.works(), confirmed.files(), confirmed.pendingCleanup());
+        LOG.info("WORK_STORAGE_MIGRATION_ACCEPTED id={} groups={} files={} pendingCleanup={} sources={}", receipt.id(),
+                confirmed.works(), confirmed.files(), confirmed.pendingCleanup(), confirmed.sources().size());
         return receipt;
     }
 
@@ -79,9 +78,7 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
             if (cancelRequested()) throw new CancellationException();
             LOG.info("WORK_STORAGE_MIGRATION_PREFLIGHT id={}", id);
             var actual = migration.preview(this::cancelRequested);
-            if (!confirmed.target().equals(actual.target()) || confirmed.works() != actual.works()
-                    || confirmed.files() != actual.files() || confirmed.pendingCleanup() != actual.pendingCleanup())
-                throw new IOException("STORAGE_TARGET_CHANGED");
+            if (!matches(confirmed, actual)) throw new IOException("STORAGE_TARGET_CHANGED");
             result = ScopedValue.where(DownloadStepProgress.CURRENT, this::measure)
                     .call(() -> migration.migrate(confirmed.target(), this::cancelRequested, this::progress));
             outcome = State.SUCCEEDED;
@@ -103,6 +100,17 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
             log.log("WORK_STORAGE_MIGRATION_FINISHED id={} state={} groups={} files={} error={} elapsedMs={}",
                     id, outcome, finished.works(), finished.files(), error, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         }
+    }
+
+    /** 确认后的执行只接受与预览完全一致的目标、数量和来源分布。 */
+    private static boolean matches(Plan confirmed, WorkStorageMigration.Plan actual) {
+        return confirmed.target().equals(actual.target()) && confirmed.works() == actual.works()
+                && confirmed.files() == actual.files() && confirmed.pendingCleanup() == actual.pendingCleanup()
+                && confirmed.sources().equals(sources(actual));
+    }
+
+    private static java.util.List<Source> sources(WorkStorageMigration.Plan plan) {
+        return plan.sources().stream().map(source -> new Source(source.location(), source.files())).toList();
     }
 
     private synchronized void progress(long works, long files) {

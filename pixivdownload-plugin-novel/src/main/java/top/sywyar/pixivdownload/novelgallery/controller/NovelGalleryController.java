@@ -28,6 +28,7 @@ import io.swagger.v3.oas.annotations.media.SchemaProperty;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -423,10 +424,12 @@ public class NovelGalleryController {
                 .toList();
     }
 
-    private ResponseEntity<byte[]> image(Path path, String extension) throws IOException {
-        try (var input = storage.open(WorkStorageReference.file(path))) {
-            return ResponseEntity.ok().contentType(MediaType.parseMediaType(mimeFor(extension)))
-                    .cacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic()).body(input.readAllBytes());
+    private ResponseEntity<InputStreamResource> image(Path path, String extension) throws IOException {
+        var mediaType = MediaType.parseMediaType(mimeFor(extension));
+        try {
+            return ResponseEntity.ok().contentType(mediaType)
+                    .cacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic())
+                    .body(new InputStreamResource(storage.open(WorkStorageReference.file(path))));
         } catch (java.nio.file.NoSuchFileException missing) {
             return ResponseEntity.notFound().build();
         }
@@ -437,7 +440,7 @@ public class NovelGalleryController {
     @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/cover")
-    public ResponseEntity<byte[]> getNovelCover(@PathVariable long novelId,
+    public ResponseEntity<InputStreamResource> getNovelCover(@PathVariable long novelId,
                                                 WorkVisibilityScope visibilityScope) throws IOException {
         workVisibilityService.requireVisible(visibilityScope, WorkType.NOVEL, novelId);
         if (!novelDatabase.hasActiveNovel(novelId)) return ResponseEntity.notFound().build();
@@ -521,7 +524,7 @@ public class NovelGalleryController {
     @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/embed/{imageId}")
-    public ResponseEntity<byte[]> getNovelEmbeddedImage(@PathVariable long novelId,
+    public ResponseEntity<InputStreamResource> getNovelEmbeddedImage(@PathVariable long novelId,
                                                         @PathVariable String imageId,
                                                         WorkVisibilityScope visibilityScope) throws IOException {
         workVisibilityService.requireVisible(visibilityScope, WorkType.NOVEL, novelId);
@@ -577,7 +580,7 @@ public class NovelGalleryController {
     @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/series/{seriesId}/cover")
-    public ResponseEntity<byte[]> getSeriesCover(@PathVariable long seriesId,
+    public ResponseEntity<InputStreamResource> getSeriesCover(@PathVariable long seriesId,
                                                  WorkVisibilityScope visibilityScope) throws IOException {
         Set<Long> filter = resolveGuestNovelSeriesFilter(visibilityScope);
         if (filter != null && !filter.contains(seriesId)) {

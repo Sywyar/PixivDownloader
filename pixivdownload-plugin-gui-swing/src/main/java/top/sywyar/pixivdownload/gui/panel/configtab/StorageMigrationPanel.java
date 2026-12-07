@@ -96,7 +96,7 @@ public final class StorageMigrationPanel extends JPanel {
                 try {
                     var plan = get();
                     if (!isShowing()) return;
-                    String summary = host.message("storage.migration.preview", plan.target(), plan.works(), plan.files(), plan.pendingCleanup());
+                    String summary = summary(host, plan);
                     if (plan.works() == 0 && plan.files() == 0 && plan.pendingCleanup() == 0) {
                         JOptionPane.showMessageDialog(StorageMigrationPanel.this, summary, host.message("storage.migration.title"),
                                 JOptionPane.INFORMATION_MESSAGE);
@@ -113,6 +113,20 @@ public final class StorageMigrationPanel extends JPanel {
                 finally { inspecting = false; refresh(); }
             }
         }.execute();
+    }
+
+    /** 预览说明：目标与数量之后逐行列出待迁文件的来源，最后是迁移说明。 */
+    static String summary(DesktopUiHost host, DesktopWorkStorageMigration.Plan plan) {
+        var sources = new StringBuilder();
+        plan.sources().forEach(source -> sources.append('\n')
+                .append(host.message("storage.migration.source", location(host, source.location()), source.files())));
+        return host.message("storage.migration.preview", location(host, plan.target()), plan.works(), plan.files(),
+                plan.pendingCleanup(), sources.toString());
+    }
+
+    /** 本机文件系统显示为本地化名称，其它位置保留宿主给出的持久标识。 */
+    private static String location(DesktopUiHost host, String uri) {
+        return DesktopWorkStorageMigration.LOCAL_FILES.equals(uri) ? host.message("gui.config.storage.local") : uri;
     }
 
     private void error(Throwable failure) {

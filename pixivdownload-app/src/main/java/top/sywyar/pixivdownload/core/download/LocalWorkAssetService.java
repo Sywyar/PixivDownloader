@@ -12,6 +12,7 @@ import top.sywyar.pixivdownload.common.PlainFilePathGuard;
 import top.sywyar.pixivdownload.core.asset.DownloadDirectories;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion.UnsafeDeletionPathException;
+import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
@@ -600,7 +601,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             removeEmptyDirectoryTree(dir, record, inventory);
             return true;
         } catch (IOException e) {
-            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(e)));
             return false;
         }
     }
@@ -645,7 +646,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             stream.filter(PlainFilePathGuard::isPlainDirectory).sorted(Comparator.reverseOrder())
                     .forEach(parent -> removeEmptyDirectory(parent, record));
         } catch (IOException e) {
-            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(e)));
         }
     }
 
@@ -655,7 +656,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         } catch (java.nio.file.DirectoryNotEmptyException ignored) {
             // 目录中可能还有用户自行存放的文件。
         } catch (IOException failure) {
-            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(failure)));
         }
     }
 
@@ -680,13 +681,13 @@ public class LocalWorkAssetService implements WorkAssetService {
             dir = Paths.get(folder).toAbsolutePath().normalize();
         } catch (InvalidPathException e) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-invalid", record.novelId(), folder));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "INVALID_PATH"));
                 throw new UnsafeDeletionPathException(folder);
             }
             return null;
         }
         boolean absent = Files.notExists(dir, LinkOption.NOFOLLOW_LINKS);
-        if (absent && workFiles.registeredBelow(dir).isEmpty()) return null;
+        if (absent && !workFiles.hasRegisteredBelow(dir)) return null;
         if (!absent && !PlainFilePathGuard.isPlainDirectory(dir)) {
             if (logRefusals) {
                 throw new UnsafeDeletionPathException(dir);
@@ -695,7 +696,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         }
         if (dir.getNameCount() < 1 || dir.equals(dir.getRoot())) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-root-refused", record.novelId(), dir));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "FILESYSTEM_ROOT"));
                 throw new UnsafeDeletionPathException(dir);
             }
             return null;
@@ -704,8 +705,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             Path downloadRoot = Paths.get(downloadConfig.getRootFolder()).toAbsolutePath().normalize();
             if (dir.equals(downloadRoot)) {
                 if (logRefusals) {
-                    log.warn(logMessage("novel.gallery.log.directory-root-folder-refused",
-                            record.novelId(), dir));
+                    log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "DOWNLOAD_ROOT"));
                     throw new UnsafeDeletionPathException(dir);
                 }
                 return null;
@@ -718,8 +718,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         if ((name == null || !expectedName.equals(name.toString()))
                 && !downloadDirectories.hasDirectoryClaim(WorkType.NOVEL, record.novelId(), dir)) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-not-exclusive",
-                        record.novelId(), dir, expectedName));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "DIRECTORY_NOT_EXCLUSIVE"));
                 throw new UnsafeDeletionPathException(dir);
             }
             return null;
