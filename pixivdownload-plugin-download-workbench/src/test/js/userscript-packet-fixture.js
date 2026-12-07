@@ -44,7 +44,7 @@ function packetHarness(file = batchFiles[0], handler = () => undefined) {
     let nextTimer = 0;
     const context = vm.createContext({
         serverBase: 'http://localhost:8101', document, URL, URLSearchParams, crypto: require('node:crypto').webcrypto, AbortController, DOMException, console,
-        PixivUserscriptI18n: {register() {}, t: key => key}, t: key => key,
+        PixivUserscriptI18n: {getLang: () => 'en-US', register() {}, t: key => key}, t: key => key,
         USERSCRIPT_DOWNLOAD_OPTIONS_KEY: 'options', CONFIG: {DEFAULT_INTERVAL: 0, DEFAULT_CONCURRENT: 1},
         GM_getValue: (key, fallback) => values.get(key) ?? fallback, GM_setValue: (key, value) => values.set(key, value),
         window: {addEventListener: (name, fn) => events.set(name, fn)},

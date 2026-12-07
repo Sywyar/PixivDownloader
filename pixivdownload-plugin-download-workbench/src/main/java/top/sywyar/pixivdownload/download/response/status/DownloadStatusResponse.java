@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.response.status;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
 
@@ -24,6 +26,8 @@ public class DownloadStatusResponse {
     @HttpApiNullable private String errorCode;
     private boolean cancelled;
     private double progressPercentage;
+    private int overallPercent;
+    @HttpApiNullable private DownloadStepProgress.Display stepProgress;
     @HttpApiNullable private String downloadPath;
     @HttpApiNullable private WorkActionResult bookmarkResult;
     @HttpApiNullable private WorkActionResult collectionResult;

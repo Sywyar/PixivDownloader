@@ -77,6 +77,8 @@ public class ArtworkHashIndexAdapter implements ArtworkHashIndexQuery, ArtworkHa
     public OptionalInt rebuildArtwork(long artworkId) {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
         try (var ignored = WorkFileLock.acquire(WorkType.ARTWORK, artworkId)) {
+            if (DOWNLOADED_PAGES.isBound()) return artworkHashService.recordArtworkHashes(artworkId,
+                    () -> pixivDatabase.getArtwork(artworkId), () -> pixivDatabase.partialArtwork(artworkId));
             return artworkHashService.recordArtworkHashes(artworkId, () -> pixivDatabase.getArtwork(artworkId));
         }
     }

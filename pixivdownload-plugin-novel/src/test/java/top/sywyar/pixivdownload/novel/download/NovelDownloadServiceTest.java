@@ -200,6 +200,31 @@ class NovelDownloadServiceTest {
     }
 
     @Test
+    void coverAndEmbeddedImagesReportTheirOwnMeasurements() {
+        var status = new NovelDownloadStatus(1L, "Novel", "epub", null);
+        status.plan(true, true, false, false);
+        status.setStage("preparing");
+        status.setStage("downloading-images");
+        status.setEmbeddedTotal(2);
+        status.setEmbeddedDone(1);
+        assertThat(status.currentStep().namespace()).isEqualTo("novel");
+        assertThat(status.currentStep().labelKey()).isEqualTo("queue.novel-images.label");
+        int embeddedPercent = status.overallPercent();
+        assertThat(embeddedPercent).isBetween(1, 98);
+        status.setStage("downloading-cover");
+        status.setCoverDownloadedBytes(4);
+        assertThat(status.currentStep().total()).isZero();
+        assertThat(status.currentStep().completed()).isEqualTo(4);
+        status.setCoverTotalBytes(8);
+        assertThat(status.overallPercent()).isBetween(embeddedPercent + 1, 98);
+        status.setStage("writing");
+        assertThat(status.currentStep().detail()).isEqualTo("EPUB");
+        assertThat(status.currentStep().total()).isZero();
+        status.complete();
+        assertThat(status.overallPercent()).isEqualTo(100);
+    }
+
+    @Test
     @DisplayName("小说提交失败的事件发布再失败时仍终结任务并保留全部诊断")
     void finishesRejectedTaskWhenFailurePublicationAlsoFails() {
         var tracker = new QueueTaskTracker("novel");

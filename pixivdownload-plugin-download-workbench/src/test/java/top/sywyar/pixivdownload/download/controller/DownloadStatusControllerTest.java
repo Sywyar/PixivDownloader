@@ -41,7 +41,7 @@ class DownloadStatusControllerTest {
     @BeforeEach
     void setUp() {
         DownloadStatusController controller = new DownloadStatusController(
-                artworkDownloadExecutor, requestOwnerIdentityResolver, MESSAGES);
+                artworkDownloadExecutor, requestOwnerIdentityResolver, MESSAGES, (ns, locale, key) -> java.util.Optional.of(key));
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

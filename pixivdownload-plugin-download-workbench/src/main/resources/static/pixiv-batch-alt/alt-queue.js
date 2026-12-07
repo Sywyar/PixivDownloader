@@ -381,7 +381,7 @@ function progressSlotsFor(q) {
         altProgressSlots.set(q, seen);
     }
     if (!seen.slots.length && (['novel', 'illust'].includes(q.kind)
-            || q.uploadProgress || q.imageProgress || q.ugoiraProgress || [0, 1, 2].includes(q.illustType))) {
+            || q.stepProgress || [0, 1, 2].includes(q.illustType))) {
         seen.slots = [{key: 'overall', labelKey: 'queue.progress.overall'},
             {key: 'current', labelKey: 'queue.progress.current'}];
     }
@@ -402,117 +402,12 @@ function retainQueueProgressSlots(item, previous) {
     }
 }
 
-function progressFraction(done, total) {
-    return done != null && Number.isFinite(Number(done)) && Number.isFinite(Number(total)) && total > 0
-        ? Math.max(0, Math.min(1, Number(done) / Number(total))) : null;
-}
-
-function novelProgressModel(q) {
-    const stage = q.novelStage || (q.novelText ? 'text' : q.novelEmbedded ? 'downloading-images'
-        : q.novelCover ? 'downloading-cover' : 'text');
-    // 阶段等权，阶段内使用实际字节或项数；不按耗时估算。
-    const steps = ['text', 'downloading-images', 'downloading-cover', 'writing', 'saving'];
-    let index = steps.indexOf(stage);
-    if (stage === 'preparing' || stage === 'pending') index = 1;
-    if (stage === 'bookmarking' || stage === 'collecting') index = 4;
-    index = Math.max(0, index);
-    let label = bt('queue.stage.' + stage, stage), value = '', fraction = null;
-    const bytes = stage === 'text' ? q.novelText : stage === 'downloading-cover' ? q.novelCover : null;
-    if (stage === 'text') label = bt('queue.novel-text.label', '小说正文');
-    if (stage === 'downloading-cover') label = bt('queue.novel-cover.label', '封面');
-    if (bytes) {
-        value = formatBytes(bytes.done || 0) + (bytes.total > 0 ? ' / ' + formatBytes(bytes.total) : '');
-        fraction = progressFraction(bytes.done, bytes.total);
-    }
-    if (stage === 'downloading-images') {
-        label = bt('queue.novel-images.label', '内嵌图片');
-        if (q.novelEmbedded?.total > 0) {
-            value = bt('queue.novel-images.count', '{done}/{total} 张', q.novelEmbedded);
-            fraction = progressFraction(q.novelEmbedded.done || 0, q.novelEmbedded.total);
-        }
-    }
-    if (stage === 'writing') {
-        label = q.novelFormat ? bt('queue.novel-writing.label', '生成 {format}', {format: q.novelFormat.toUpperCase()})
-            : bt('queue.stage.writing', null);
-    }
-    return {overall: (index + (fraction || 0)) / steps.length, label, value,
-        progress: fraction == null ? null : fraction * 100, cls: 'is-image'};
-}
-
-function ugoiraProgressModel(up) {
-    const phase = up.phase;
-    const count = Math.max(1, Number(up.outputCount) || 1);
-    const index = Math.max(0, Math.min(count - 1, (Number(up.outputIndex) || 1) - 1));
-    let fraction = null, done = 0, label = mediaProgressLabel(up), value = '';
-    if (phase === 'zip') {
-        label = bt('queue.ugoira.zip', '动图压缩包');
-        fraction = progressFraction(up.zipProgress, 100);
-        value = formatBytes(up.zipDownloadedBytes || 0)
-            + (up.zipTotalBytes > 0 ? ' / ' + formatBytes(up.zipTotalBytes) : '');
-    } else if (phase === 'extract') {
-        done = 1;
-        label = bt('queue.ugoira.extracting', '正在解压帧');
-        fraction = progressFraction(up.extractedFrames || 0, up.totalFrames);
-        if (up.totalFrames > 0) value = (up.extractedFrames || 0) + ' / ' + up.totalFrames;
-    } else if (phase === 'ffmpeg-waiting' || phase === 'ffmpeg' || phase === 'finalizing') {
-        done = 2 + index * 2 + (phase === 'finalizing' ? 1 : 0);
-        if (phase === 'ffmpeg') {
-            fraction = progressFraction(up.ffmpegProgress, 100);
-            if (up.ffmpegDurationMs > 0) value = formatDurationMs(up.ffmpegOutTimeMs || 0)
-                + ' / ' + formatDurationMs(up.ffmpegDurationMs);
-        }
-    }
-    return {overall: (done + (fraction || 0)) / (3 + count * 2), label, value,
-        progress: fraction == null ? null : fraction * 100,
-        cls: phase === 'zip' ? 'is-zip' : 'is-ffmpeg', failed: up.status === 'failed'};
-}
-
-function imageProgressModel(q) {
-    const snapshot = q.imageProgress;
-    const images = snapshot ? [snapshot, ...(Array.isArray(snapshot.processing) ? snapshot.processing : [])]
-        .filter(ip => ip && ip.phase !== 'processing') : [];
-    // 同一张图片在传输结束与进入处理的交界只计一次。
-    const units = new Map();
-    for (const ip of images) {
-        let fraction = progressFraction(ip.progress, 100);
-        if (ip.phase) {
-            const count = Math.max(0, Number(ip.outputCount) || 0);
-            const index = Math.max(0, Math.min(count, Number(ip.outputIndex) || 0));
-            const done = ip.phase === 'finalizing' ? 2 + count * 2
-                : ip.phase === 'thumbnail' ? 1 + count * 2
-                : index ? 1 + (index - 1) * 2 + (ip.phase === 'verifying' ? 1 : 0) : 0;
-            fraction = 1 + done / (3 + count * 2);
-        }
-        const key = ip.imageNumber || 0;
-        units.set(key, Math.max(units.get(key) || 0, fraction || 0));
-    }
-    const total = q.totalImages || snapshot?.totalImages || 0;
-    const completed = Math.max(0, q.downloadedCount || 0);
-    const inFlight = Array.from(units.values()).reduce((sum, value) => sum + value, 0);
-    // 每张图片分为传输与输出处理，另计整项保存。
-    const overall = total > 0 ? (completed * 2 + inFlight) / (total * 2 + 1) : null;
-    // 传输优先；只有处理仍在进行时，显示最早一张，避免并行回调来回切换。
-    const current = images.find(ip => !ip.phase) || images[0];
-    if (!current) return {overall, label: bt(total > 0 && completed >= total
-        ? 'queue.media.finalizing' : 'queue.stage.preparing', null), progress: null};
-    const imageText = current.imageNumber && (current.totalImages || total)
-        ? bt('queue.image-download.index', '第 {current}/{total} 张',
-            {current: current.imageNumber, total: current.totalImages || total}) : '';
-    const byteText = current.phase ? '' : formatBytes(current.downloadedBytes || 0)
-        + (current.totalBytes > 0 ? ' / ' + formatBytes(current.totalBytes) : '');
-    return {overall, label: current.phase ? mediaProgressLabel(current) : bt('queue.image-download.label', '图片下载'),
-        value: [imageText, byteText].filter(Boolean).join(' · '),
-        progress: current.phase ? null : progressFraction(current.progress, 100) == null ? null : current.progress,
-        cls: current.phase ? 'is-ffmpeg' : 'is-image', failed: current.status === 'failed'};
-}
-
 function retainOverallProgress(q, value) {
     if (q.overallProgress !== undefined) return q.overallProgress;
     const seen = altProgressSlots.get(q);
     if (!seen) return value;
     const attempt = [q.taskId, q.startTime].join('|');
-    const source = q.uploadProgress || (q.kind === 'novel' ? q.novelText || q.novelEmbedded || q.novelCover || q.novelStage
-        : q.ugoiraProgress || q.imageProgress || q.downloadedCount);
+    const source = q.stepProgress;
     // worker 领取条目的首帧可能早于类型 owner 清除上一轮快照。
     const starting = q.status === 'downloading' && (['idle', 'pending'].includes(seen.status)
         || (seen.attempt !== undefined && q.startTime && seen.startedAt !== q.startTime));
@@ -521,41 +416,18 @@ function retainOverallProgress(q, value) {
     seen.attempt = attempt;
     seen.startedAt = q.startTime;
     seen.status = q.status;
-    if (starting) {
+    if (starting && source === seen.lastStep) {
         seen.starting = true;
         seen.startSource = source;
     } else if (q.status !== 'downloading' || source !== seen.startSource) {
         seen.starting = false;
         delete seen.startSource;
     }
+    seen.lastStep = source;
     if (seen.starting) value = 0;
-    // 传输移交后台处理的短暂空快照不代表已完成的工作被撤销。
+    // SSE 和轮询可交错到达；同次执行只显示服务端已经报告过的最高进度。
     seen.overall = value == null ? seen.overall ?? null : Math.max(seen.overall || 0, value);
     return q.status === 'completed' || seen.overall == null ? seen.overall : Math.min(99, seen.overall);
-}
-
-function storageStep(q, mediaStep) {
-    const upload = q.uploadProgress;
-    if (!upload) return null;
-    switch (upload.phase) {
-        case 'PREPARING': return {label: bt('queue.upload.preparing', null)};
-        case 'PUBLISHING': return {label: bt('queue.upload.publishing', null)};
-        case 'FAILED': return {failed: true, failureLabel: bt('queue.upload.failed', null)};
-        case 'SETTLED': {
-            // A later page or a novel's collection step can still be active after publication.
-            const media = q.ugoiraProgress || q.imageProgress;
-            const mediaActive = q.kind === 'novel' ? q.novelStage && q.novelStage !== 'saving'
-                : media && media.phase !== 'finalizing' && media.status !== 'completed';
-            return mediaActive ? mediaStep : {label: bt('queue.upload.finishing', null)};
-        }
-    }
-    const bytes = upload.sentBytes ?? upload.uploadedBytes;
-    const fraction = progressFraction(bytes, upload.totalBytes);
-    if (upload.phase === 'UPLOADING' && upload.totalBytes === 0) return {label: bt('queue.upload.label', null)};
-    if (fraction == null || bytes < 0 || bytes > upload.totalBytes) return null;
-    if (bytes === upload.totalBytes) return {label: bt('queue.upload.confirming', null)};
-    return {label: bt('queue.upload.label', null), cls: 'is-image',
-        value: formatBytes(bytes) + ' / ' + formatBytes(upload.totalBytes), progress: Math.floor(fraction * 100)};
 }
 
 function progressExtrasModel(q) {
@@ -564,37 +436,18 @@ function progressExtrasModel(q) {
     const running = q.status === 'downloading';
     const completed = q.status === 'completed';
     if (slots.length) {
-        let step = null;
-        if (running || q.status === 'failed') {
-            step = q.kind === 'novel' ? novelProgressModel(q)
-                : q.ugoiraProgress ? ugoiraProgressModel(q.ugoiraProgress) : imageProgressModel(q);
-        }
-        if (completed) {
-            step = {overall: 1, progress: 100, label: bt('batch:queue.message.completed', '完成'), value: ''};
-        }
-        let fraction = step?.overall;
-        const publishingLastOutput = q.kind === 'novel' ? q.novelStage === 'saving'
-            : (q.totalImages > 0 && q.downloadedCount >= q.totalImages)
-                || (q.ugoiraProgress?.phase === 'finalizing' && q.ugoiraProgress.outputIndex === q.ugoiraProgress.outputCount
-                    && q.ugoiraProgress.outputCount > 0);
-        if (publishingLastOutput && q.uploadProgress && fraction != null) {
-            // Only the remaining save step uses upload bytes. Other pages may still join an earlier publication.
-            const upload = q.uploadProgress;
-            const sent = progressFraction(upload.sentBytes ?? upload.uploadedBytes, upload.totalBytes);
-            if (sent != null) fraction += (1 - fraction) * sent;
-        }
-        const overall = completed ? 100 : fraction == null ? (running ? null : 0)
-            : Math.min(99, Math.max(0, Math.floor(fraction * 100)));
+        const overall = completed ? 100 : running || q.status === 'failed' ? q.overallPercent ?? (q.totalImages > 0 ? 0 : null) : 0;
         parts.push({key: 'overall', kind: 'progress', label: bt('queue.progress.overall', '总进度'),
-            value: '', progress: retainOverallProgress(q, overall), cls: 'is-' + q.status, active: running && !step?.failed});
-        if (running || q.status === 'failed') step = storageStep(q, step) || step;
-        if (q.progressStarting ?? altProgressSlots.get(q)?.starting) step = null;
+            value: '', progress: retainOverallProgress(q, overall), cls: 'is-' + q.status, active: running && !q.stepProgress?.failed});
+        const starting = q.progressStarting ?? altProgressSlots.get(q)?.starting;
+        const step = !starting && (running || q.status === 'failed') ? q.stepProgress : null;
+        const percent = step?.total > 0 ? Math.floor(100 * step.completed / step.total) : null;
         parts.push({key: 'current', kind: 'progress',
-            label: step?.failed ? (step.failureLabel || bt('queue.media.failed', null)) : q.status === 'failed' ? bt('queue.status.failed', '失败')
-                : step?.label || bt('queue.progress.current', '当前步骤'),
-            value: step ? step.value || '' : bt('queue.progress.inactive', '暂无当前进度'),
-            progress: step?.progress ?? null, cls: step?.failed || q.status === 'failed' ? 'is-failed' : step?.cls,
-            active: running && !step?.failed});
+            label: completed ? bt('batch:queue.message.completed', '完成') : step?.label
+                || (q.status === 'failed' ? bt('queue.status.failed', '失败') : bt('queue.progress.current', '当前步骤')),
+            value: step ? stepProgressValue(step) : completed ? '' : bt('queue.progress.inactive', '暂无当前进度'),
+            progress: completed ? 100 : percent, cls: q.status === 'failed' || step?.failed ? 'is-failed' : 'is-image',
+            active: running && !q.stepProgress?.failed});
     }
     const runtime = window.PixivBatch && window.PixivBatch.queueTypes;
     const live = runtime && typeof runtime.queueLiveStatus === 'function' ? runtime.queueLiveStatus(q) : null;

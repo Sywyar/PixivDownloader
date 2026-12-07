@@ -47,6 +47,9 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
     /** 汇总同一次执行中的并发发布进度。 */
     public static final class Tracker {
         private final Consumer<WorkUploadProgress> listener;
+        private final boolean verifyAfterUpload;
+        private final java.util.Map<WorkStorageReference, String> checkedUploads = new java.util.HashMap<>();
+        private final java.util.LinkedHashSet<Publication> observed = new java.util.LinkedHashSet<>();
         private long total;
         private long uploaded;
         private long sent;
@@ -54,7 +57,17 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
 
         /** {@return 本次发布的进度句柄，并发页面各自更新阶段} */
         public synchronized Publication beginPublication() {
-            var publication = new Publication();
+            return beginPublication(null);
+        }
+
+        /**
+         * 在传输线程与调用线程上用同一统计快照通知提供方和任务。
+         * @param progressObserver 提供方本次执行的汇总进度回调，可以为空
+         * @return 单次发布的句柄
+         */
+        public synchronized Publication beginPublication(Consumer<WorkUploadProgress> progressObserver) {
+            var publication = new Publication(progressObserver);
+            if (progressObserver != null) observed.add(publication);
             active.merge(Phase.PREPARING, 1, Integer::sum);
             emit(Phase.PREPARING);
             return publication;
@@ -63,7 +76,11 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
         /** 单次发布的阶段。到达终态后从本次执行的活跃阶段中移除。 */
         public final class Publication {
             private Phase phase = Phase.PREPARING;
-            private Publication() {}
+            private final Consumer<WorkUploadProgress> observer;
+
+            private Publication(Consumer<WorkUploadProgress> observer) {
+                this.observer = observer;
+            }
 
             /**
              * 更新单次发布的阶段。
@@ -75,7 +92,12 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
                     if (phase == Phase.SETTLED || phase == Phase.FAILED) throw new IllegalStateException("Publication ended");
                     active.compute(phase, (key, count) -> count == 1 ? null : count - 1);
                     phase = next;
-                    if (next != Phase.SETTLED && next != Phase.FAILED) active.merge(next, 1, Integer::sum);
+                    if (next != Phase.SETTLED && next != Phase.FAILED) {
+                        active.merge(next, 1, Integer::sum);
+                    } else if (observed.remove(this)) {
+                        // Release this worker's display before another publication reports the aggregate.
+                        observer.accept(new WorkUploadProgress(uploaded, total, sent, next));
+                    }
                     emit(next);
                 }
             }
@@ -85,7 +107,9 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             Phase current = active.containsKey(Phase.UPLOADING) ? Phase.UPLOADING
                     : active.containsKey(Phase.PREPARING) ? Phase.PREPARING
                     : active.containsKey(Phase.PUBLISHING) ? Phase.PUBLISHING : fallback;
-            listener.accept(new WorkUploadProgress(uploaded, total, sent, current));
+            var snapshot = new WorkUploadProgress(uploaded, total, sent, current);
+            if (!observed.isEmpty()) observed.getFirst().observer.accept(snapshot);
+            listener.accept(snapshot);
         }
 
         /**
@@ -107,7 +131,36 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
          * @param listener 按顺序接收最新的上传进度快照
          */
         public Tracker(Consumer<WorkUploadProgress> listener) {
+            this(listener, false);
+        }
+
+        /** Create a tracker for a download with its snapshotted read-back policy.
+         * @param listener receives progress snapshots
+         * @param verifyAfterUpload whether to read the uploaded bytes back
+         */
+        public Tracker(Consumer<WorkUploadProgress> listener, boolean verifyAfterUpload) {
             this.listener = Objects.requireNonNull(listener);
+            this.verifyAfterUpload = verifyAfterUpload;
+        }
+
+        /** Whether this download requires checking the bytes received by the object store.
+         * @return whether to verify uploaded bytes
+         */
+        public boolean verifyAfterUpload() { return verifyAfterUpload; }
+
+        /** Record a successfully checked immutable upload for this execution only.
+         * @param ref uploaded object
+         * @param sha256 observed digest
+         */
+        public synchronized void verified(WorkStorageReference ref, String sha256) { checkedUploads.put(ref, sha256); }
+
+        /** Whether the provider verified this exact payload during this execution.
+         * @param ref uploaded object
+         * @param sha256 expected digest
+         * @return whether this upload was verified
+         */
+        public synchronized boolean verifiedUpload(WorkStorageReference ref, String sha256) {
+            return sha256.equalsIgnoreCase(checkedUploads.get(ref));
         }
 
         /**

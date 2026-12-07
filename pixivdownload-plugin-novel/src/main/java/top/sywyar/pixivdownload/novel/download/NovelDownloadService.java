@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.novel.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
+
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.download.DownloadCancellation;
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import lombok.extern.slf4j.Slf4j;
@@ -298,8 +302,6 @@ public class NovelDownloadService implements NovelDownloader {
                                     NovelDownloadRequest request,
                                     String userUuid, FilePlan plan, DownloadAttempt attempt) {
         downloadLifecycle.checkAdmission(attempt);
-        boolean succeeded = false;
-        boolean recorded = false;
         Long novelId = request.getNovelId();
         NovelDownloadRequest.Other other = request.getOther() == null
                 ? new NovelDownloadRequest.Other() : request.getOther();
@@ -307,6 +309,17 @@ public class NovelDownloadService implements NovelDownloader {
         String title = request.getTitle() == null ? String.valueOf(novelId) : request.getTitle();
         NovelDownloadStatus status = new NovelDownloadStatus(novelId, title, format.ext(), userUuid);
         status.setScheduleRunIdentity(other.getScheduleRunIdentity());
+        return ScopedValue.where(DownloadStepProgress.CURRENT, status::setProviderStep)
+                .call(() -> executeDownload(task, request, userUuid, plan, attempt, other, format, status));
+    }
+
+    private boolean executeDownload(QueueTaskTracker.Task task, NovelDownloadRequest request, String userUuid,
+                                    FilePlan plan, DownloadAttempt attempt, NovelDownloadRequest.Other other,
+                                    NovelFormat format, NovelDownloadStatus status) {
+        boolean succeeded = false;
+        boolean recorded = false;
+        Long novelId = status.getNovelId();
+        String title = status.getTitle();
         java.util.function.Consumer<DownloadTaskProgress> reportProgress =
                 progress -> downloadLifecycle.reportProgress(attempt, task, progress);
         String statusKey = other.getScheduleRunIdentity() == null ? statusKey(novelId, userUuid)
@@ -321,6 +334,10 @@ public class NovelDownloadService implements NovelDownloader {
         Path stagedDirectory = null;
         try (var ignored = WorkFileLock.acquire(WorkType.NOVEL, novelId)) {
             String rawContent = request.getContent() == null ? "" : request.getContent();
+            var embeddedIds = other.getEmbeddedImages() == null || other.getEmbeddedImages().isEmpty()
+                    ? java.util.Set.<String>of() : NovelMarkupParser.findUploadedImageIds(rawContent);
+            status.plan(!embeddedIds.isEmpty(),
+                    other.getCoverUrl() != null && !other.getCoverUrl().isBlank(), other.isBookmark(), other.getCollectionId() != null);
             status.setStage("preparing");
             ensureNotCancelled(status);
             downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.STARTED));
@@ -350,7 +367,7 @@ public class NovelDownloadService implements NovelDownloader {
             // Best-effort 内嵌图片下载（与正文同目录、embed_{id}.{ext}）；
             // 写入 HTML/EPUB 之前完成，使写入时即可解析为本地图片链接。
             Map<String, String> embeddedExts = mediaDownloader.downloadEmbeddedImages(
-                    novelId, rawContent, other.getEmbeddedImages(), outputPath, request.getCookie(), status,
+                    novelId, embeddedIds, other.getEmbeddedImages(), outputPath, request.getCookie(), status,
                     remainingImageBytes, reportProgress);
             ensureNotCancelled(status);
 
@@ -388,8 +405,8 @@ public class NovelDownloadService implements NovelDownloader {
             try (var files = Files.list(outputPath)) {
                 files.forEach(file -> publications.put(downloadPath.resolve(file.getFileName()), file));
             }
-            var uploads = new WorkUploadProgress.Tracker(status::setUploadProgress);
-            ScopedValue.where(WorkUploadProgress.CURRENT, uploads).call(() -> {
+            var uploads = new WorkUploadProgress.Tracker(status::setUploadProgress, other.isVerifyAfterUpload());
+            ScopedValue.where(WorkUploadProgress.CURRENT, uploads).where(DownloadProgressBudget.CURRENT, status.publication()).call(() -> {
                 workAssets.publishFiles(WorkType.NOVEL, novelId, publications, () -> {
                     ensureNotCancelled(status);
                     novelDatabase.insertNovel(novelId, title, downloadPath.toAbsolutePath().toString(), 1, ext, uniqueTime,
@@ -411,6 +428,7 @@ public class NovelDownloadService implements NovelDownloader {
                 return null;
             });
 
+            status.setStage("metadata");
             // Author + series
             ensureNotCancelled(status);
             if (other.getAuthorId() != null && other.getAuthorId() > 0) {

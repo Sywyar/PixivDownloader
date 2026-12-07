@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -616,7 +618,9 @@ class ArtworkDownloadExecutorTest {
             statuses.put("owner-a:123", owner);
             statuses.put("owner-a:456", finished);
             owner.setCurrentImageIndex(0);
-            owner.setImageProgress(ImageDownloadProgress.builder().phase("ffmpeg-waiting").build());
+            owner.setImageProgress(ImageDownloadProgress.builder().phase("ffmpeg-waiting")
+                    .processingStep(new top.sywyar.pixivdownload.download.media.ImageOutputService.Progress(
+                            "ffmpeg-waiting", null, null, null).step()).build());
             assertThat(artworkDownloadExecutor.snapshot().runningTasks())
                     .anySatisfy(task -> {
                         assertThat(task.status()).isEqualTo(DesktopRunningTaskContribution.Status.QUEUED);
@@ -2104,6 +2108,16 @@ class ArtworkDownloadExecutorTest {
         verify(artworkDownloadHistory, times(1)).record(any());
 
         doAnswer(call -> {
+            var steps = DownloadStepProgress.CURRENT.get();
+            var indexing = new DownloadStepProgress("fixture", "index.layers", "EXR", DownloadStepProgress.Unit.COUNT, 2, 7);
+            steps.accept(indexing);
+            var visible = artworkDownloadExecutor.getDownloadStatus(id).currentStep().display(
+                    (namespace, locale, key) -> java.util.Optional.of(namespace + "/" + key), java.util.Locale.ENGLISH);
+            assertThat(visible.label()).isEqualTo("fixture/index.layers");
+            assertThat(visible.completed()).isEqualTo(2);
+            assertThat(visible.total()).isEqualTo(7);
+            steps.accept(null);
+            assertThat(artworkDownloadExecutor.getDownloadStatus(id).currentStep()).isNotEqualTo(indexing);
             var tracker = WorkUploadProgress.CURRENT.get();
             tracker.schedule(10);
             tracker.acknowledge(4);

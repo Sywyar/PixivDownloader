@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.response.status;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -33,6 +35,8 @@ public class SseStatusData {
     private final String folderName;
     @Schema(minimum = "0", maximum = "100")
     private final Integer progress;
+    private final Integer overallPercent;
+    @HttpApiNullable private final DownloadStepProgress.Display stepProgress;
     private final WorkActionResult bookmarkResult;
     private final WorkActionResult collectionResult;
     @HttpApiNullable

@@ -160,7 +160,7 @@ test('下载参数重验收藏夹和管理员身份，切换后端不复用选�
     r.respond(request => ({status: 200, data: request.url.endsWith('/check') ? {valid: true} : {collections: [{id: 7}]}}));
     const other = await options.other('novel');
     assert.deepEqual(JSON.parse(JSON.stringify(other)), {
-        fileNameTemplate: '{artwork_id}', collectionId: 7, autoTranslate: true,
+        verifyAfterUpload: true, fileNameTemplate: '{artwork_id}', collectionId: 7, autoTranslate: true,
         autoTranslateLanguage: 'en', autoTranslateSegmentSize: 600, autoTranslateMerge: true, autoTranslateMergeFormat: 'html'
     });
     assert.ok(r.requests.every(request => request.timeout > 0 && !('Cookie' in request.headers) && !request.data));

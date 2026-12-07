@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.asset.artwork;
 
+import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
+
 import org.springframework.beans.factory.annotation.Qualifier;
 import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import lombok.extern.slf4j.Slf4j;
@@ -153,7 +155,6 @@ public class ArtworkFileLocator {
         String directoryPath = resolveArtworkDirectory(artwork);
         if (!StringUtils.hasText(directoryPath)) return null;
         String[] extensions = artwork.extensions() == null ? new String[0] : artwork.extensions().split(",");
-        LinkedHashSet<String> priority = new LinkedHashSet<>();
         ArtworkMediaManifest media = null;
         try {
             media = mediaStore.find(artwork.artworkId(), page).orElse(null);
@@ -161,6 +162,16 @@ public class ArtworkFileLocator {
             log.debug("Cannot read media manifest for {}", artwork.artworkId(), invalid);
         }
         requireDatabase();
+        return locatePage(directoryPath, baseName, extensions, media, use);
+    }
+
+    public LocatedArtworkFile resolvePartialHashSource(PartialArtwork partial, int page) {
+        return locatePage(partial.folder(), partial.baseNames().get(page), new String[0], partial.media().get(page), ReadUse.HASH);
+    }
+
+    private LocatedArtworkFile locatePage(String directoryPath, String baseName, String[] extensions,
+                                          ArtworkMediaManifest media, ReadUse use) {
+        LinkedHashSet<String> priority = new LinkedHashSet<>();
         if (media == null) {
             if (extensions.length == 1 && StringUtils.hasText(extensions[0])) priority.add(extensions[0]);
             priority.addAll(READ_ORDER);

@@ -33,10 +33,11 @@ public class S3StorageConfiguration {
     @Bean(destroyMethod = "close")
     public S3Storage s3Storage(Environment env, PluginMainDatabase database, OutboundProxySettings proxySettings,
                                MessageResolver messages, LocaleBundlePolicy locales, PluginDatabase privateDatabase,
-                               PluginRuntimeTaskRegistrar tasks) {
+                               PluginRuntimeTaskRegistrar tasks, top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider paths) {
         var storage = new S3Storage(() -> S3Target.configured(env), clients(env, proxySettings), database,
                 ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3"),
-                new S3MultipartUploads(privateDatabase, Clock.systemUTC()));
+                new S3MultipartUploads(privateDatabase, Clock.systemUTC()), paths.dataDirectory().resolve("read-cache"),
+                        env.getProperty("storage-s3.cache-ttl-minutes", Integer.class, S3ReadCache.DEFAULT_TTL_MINUTES));
         storage.startRecovery(tasks);
         return storage;
     }

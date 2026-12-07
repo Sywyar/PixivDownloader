@@ -1,5 +1,11 @@
 package top.sywyar.pixivdownload.core.artwork.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
+
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
@@ -9,7 +15,7 @@ import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -86,15 +92,11 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
      * @throws IOException 文件无法读取或为空
      */
     public static String fingerprint(Path stem, ArtworkMediaManifest manifest) throws IOException {
-        return fingerprint(stem, manifest, manifest.thumbnailOwned(), null);
-    }
-
-    private static String fingerprint(Path stem, ArtworkMediaManifest manifest, boolean thumbnail, WorkStorageAccess storage) throws IOException {
         var result = new StringJoiner(",");
         for (String ext : manifest.extensions()) {
-            result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "." + ext), storage));
+            result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "." + ext), null));
         }
-        if (thumbnail) result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "_thumb.jpg"), storage));
+        if (manifest.thumbnailOwned()) result.add(fingerprintFile(stem.resolveSibling(stem.getFileName() + "_thumb.jpg"), null));
         return result.toString();
     }
 
@@ -109,12 +111,33 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
     }
 
     private static String observeFile(Path file, WorkStorageAccess storage) throws IOException {
+        return observeFile(file, storage, -1, null);
+    }
+
+    private static String observeFile(Path file, WorkStorageAccess storage, long expectedLength, String page) throws IOException {
         var digest = sha256();
         var reference = registered(file, storage);
-        var source = reference == null ? Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS) : storage.open(reference);
-        try (var input = new DigestInputStream(source, digest)) {
-            long size = input.transferTo(OutputStream.nullOutputStream());
-            return size + ":" + HexFormat.of().formatHex(digest.digest());
+        String key = storage == null ? "download.checksum.staged" : "download.checksum.saved";
+        String name = file.getFileName().toString();
+        String extension = name.substring(name.lastIndexOf('.') + 1).toUpperCase(java.util.Locale.ROOT);
+        String detail = page == null ? extension : page + " · " + extension;
+        try {
+            OutputStream sink = new DigestOutputStream(OutputStream.nullOutputStream(), digest);
+            if (DownloadStepProgress.CURRENT.isBound()) {
+                long length = expectedLength;
+                if (length < 0) {
+                    new DownloadStepProgress("common", key, detail, DownloadStepProgress.Unit.BYTES, 0, 0).report();
+                    length = reference == null ? Files.size(file) : storage.stat(reference).orElseThrow(
+                            () -> new java.nio.file.NoSuchFileException(file.toString())).length();
+                }
+                sink = DownloadStepProgress.measureBytes(sink, "common", key, detail, length);
+            }
+            try (var input = reference == null ? Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS) : storage.open(reference)) {
+                long size = input.transferTo(sink);
+                return size + ":" + HexFormat.of().formatHex(digest.digest());
+            }
+        } finally {
+            DownloadStepProgress.clear();
         }
     }
 
@@ -309,9 +332,60 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
         return availableFiles(pages, true, storage);
     }
 
+    /**
+     * Verify previous remote outputs before uploading any new page. A matching storage version
+     * lets the completion check reuse the result without reading the object body again.
+     * @param storage storage holding the recorded files
+     * @return verified versions by registered path
+     * @throws IOException if a read fails
+     */
+    public Map<Path, WorkStorageMetadata> checkRemoteVersions(WorkStorageAccess storage) throws IOException {
+        var versions = new java.util.HashMap<Path, WorkStorageMetadata>();
+        for (var entry : media.entrySet()) {
+            int page = entry.getKey();
+            var names = new java.util.ArrayList<String>();
+            String base = baseNames.get(page);
+            for (var ext : entry.getValue().extensions()) names.add(base + "." + ext);
+            String fingerprint = fingerprints.get(page);
+            if (fingerprint == null) continue;
+            var stamps = fingerprint.split(",", -1);
+            if (entry.getValue().thumbnailOwned() && stamps.length == names.size() + 1) names.add(base + "_thumb.jpg");
+            if (stamps.length != names.size()) continue;
+            for (int i = 0; i < names.size(); i++) {
+                var file = Path.of(folder).resolve(names.get(i));
+                var ref = registered(file, storage);
+                if (ref == null || ref.location().equals(WorkStorageReference.FILESYSTEM)) continue;
+                var version = storage.stat(ref).orElse(null);
+                if (version != null && stamps[i].startsWith(version.length() + ":")
+                        && stamps[i].equals(observeFile(file, storage, version.length(), (page + 1) + "/" + totalPages)))
+                    versions.put(file, version);
+            }
+        }
+        return versions;
+    }
+
+    /** Check the current publication without downloading freshly verified or explicitly unchecked uploads again.
+     * @param pages pages to validate
+     * @param checkedRemote previously verified versions, or null for ordinary existing-file verification
+     * @param freshPages pages uploaded in this attempt
+     * @param storage storage holding the recorded files
+     * @return available outputs by page
+     * @throws IOException if a storage read fails
+     */
+    public Map<Integer, List<String>> publishedFiles(Set<Integer> pages, Set<Integer> freshPages, Map<Path, WorkStorageMetadata> checkedRemote, WorkStorageAccess storage) throws IOException {
+        return availableFiles(pages, true, storage, freshPages, checkedRemote);
+    }
+
     private Map<Integer, List<String>> availableFiles(Set<Integer> pages, boolean verify, WorkStorageAccess storage) throws IOException {
+        return availableFiles(pages, verify, storage, Set.of(), null);
+    }
+
+    private Map<Integer, List<String>> availableFiles(Set<Integer> pages, boolean verify, WorkStorageAccess storage,
+                                                       Set<Integer> freshPages, Map<Path, WorkStorageMetadata> checkedRemote) throws IOException {
         var files = new TreeMap<Integer, List<String>>();
+        var budget = DownloadProgressBudget.CURRENT.isBound() ? DownloadProgressBudget.CURRENT.get() : null;
         for (int page : pages) {
+            var pageBudget = budget == null ? null : budget.child(1, pages.size());
             var manifest = media.get(page);
             if (manifest == null) continue;
             String name = baseNames.get(page);
@@ -321,18 +395,48 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
             String[] stamps = expected == null ? null : expected.split(",", -1);
             boolean hasThumbnailStamp = manifest.thumbnailOwned() && stamps != null && stamps.length == outputs.size() + 1;
             if (stamps != null && stamps.length != outputs.size() && !hasThumbnailStamp) continue;
+            String pageDetail = (page + 1) + "/" + totalPages;
+            int count = outputs.size() + (hasThumbnailStamp ? 1 : 0);
             boolean valid = true;
-            for (int i = 0; i < outputs.size(); i++) {
-                Path file = Path.of(folder).resolve(outputs.get(i));
-                if (!matchesSize(file, stamps == null ? null : stamps[i], storage)) { valid = false; break; }
+            try {
+                for (int i = 0; i < count; i++) {
+                    if (DownloadStepProgress.CURRENT.isBound())
+                        new DownloadStepProgress("common", "download.checksum.size", pageDetail,
+                                DownloadStepProgress.Unit.COUNT, i, count).report();
+                    Path file = Path.of(folder).resolve(i < outputs.size() ? outputs.get(i) : name + "_thumb.jpg");
+                    if (!matchesSize(file, stamps == null ? null : stamps[i], storage)) { valid = false; break; }
+                }
+                if (valid && DownloadStepProgress.CURRENT.isBound())
+                    new DownloadStepProgress("common", "download.checksum.size", pageDetail,
+                            DownloadStepProgress.Unit.COUNT, count, count).report();
+            } finally {
+                DownloadStepProgress.clear();
             }
-            if (hasThumbnailStamp && !matchesSize(Path.of(folder).resolve(name + "_thumb.jpg"), stamps[outputs.size()], storage)) continue;
             if (!valid) continue;
             if (verify) {
-                Path stem = Path.of(folder).resolve(name);
-                String actual = fingerprint(stem, manifest, hasThumbnailStamp, storage);
-                if (!expected.equals(actual)) continue;
+                for (int i = 0; i < stamps.length; i++) {
+                    Path file = Path.of(folder).resolve(i < outputs.size() ? outputs.get(i) : name + "_thumb.jpg");
+                    // matchesSize already checked the stored length prefix against the current object.
+                    var ref = registered(file, storage);
+                    boolean remote = ref != null && !ref.location().equals(WorkStorageReference.FILESYSTEM);
+                    if (remote && checkedRemote != null && !freshPages.contains(page)) {
+                        var version = checkedRemote.get(file);
+                        if (version == null || storage.stat(ref).filter(version::equals).isEmpty()) { valid = false; break; }
+                        continue;
+                    }
+                    if (remote && freshPages.contains(page) && WorkUploadProgress.CURRENT.isBound()) {
+                        var tracker = WorkUploadProgress.CURRENT.get();
+                        if (!tracker.verifyAfterUpload() || tracker.verifiedUpload(ref, stamps[i].substring(stamps[i].indexOf(':') + 1))) continue;
+                    }
+                    long length = Long.parseLong(stamps[i].substring(0, stamps[i].indexOf(':')));
+                    var readBudget = pageBudget == null ? null : pageBudget.child(1, count);
+                    String observed = readBudget == null ? observeFile(file, storage, length, pageDetail)
+                            : readBudget.measuring(() -> observeFile(file, storage, length, pageDetail));
+                    if (!stamps[i].equals(observed)) { valid = false; break; }
+                }
+                if (!valid) continue;
             }
+            if (pageBudget != null) pageBudget.finish();
             files.put(page, outputs);
         }
         return files;

@@ -336,6 +336,7 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         NovelDownloadRequest request = NovelDownloadRequestFactory.fromPixiv(metadata, series, cookie, null);
         NovelDownloadRequest.Other other = request.getOther();
         other.setFileNameTemplate(download.fileNameTemplate());
+        other.setVerifyAfterUpload(download.verifyAfterUpload());
         other.setBookmark(download.bookmark());
         other.setCollectionId(download.collectionId());
         other.setFormat(download.novelFormat());

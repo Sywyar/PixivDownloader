@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -38,6 +40,12 @@ final class ArtworkRebuild implements AutoCloseable {
     private long artworkId;
     private final Map<Integer, ArtworkMediaManifest> media = new ConcurrentHashMap<>();
     private final Map<Integer, Path> sources = new ConcurrentHashMap<>();
+    private final Map<Integer, Path> downloadedPages = new ConcurrentHashMap<>();
+
+    void downloadedPage(int page, Path stem) { downloadedPages.put(page, stem.getParent()); }
+
+    Map<Integer, Path> downloadedPages() { return Map.copyOf(downloadedPages); }
+
     private Path initialFolder;
     private FileTransactionService sourceTransactions;
     private Set<String> initialFormats = Set.of();
@@ -144,6 +152,7 @@ final class ArtworkRebuild implements AutoCloseable {
                 sources.remove(page);
                 throw occupied;
             }
+            downloadedPage(page, stem);
             if (sources.remove(page) != null) forgetOriginal(page);
         }, false);
     }
@@ -171,6 +180,7 @@ final class ArtworkRebuild implements AutoCloseable {
     void publish(FileTransactionService transactions, DownloadPathGuard paths, Set<Path> previousFiles,
                  Map<Path, String> expectedHashes, ArtworkDownloadCompletion completion, MediaSink saveMedia,
                  Runnable commitRecord) throws IOException {
+        DownloadStepProgress.stage("batch-alt", "queue.step.publish.work").report();
         Map<Path, Path> replacements = new LinkedHashMap<>();
         for (int page = 0; page < completion.imageCount(); page++) {
             var manifest = media.get(page);
@@ -278,7 +288,8 @@ final class ArtworkRebuild implements AutoCloseable {
     void finishPage(int page, Path stage) {
         Path source = sources.remove(page);
         if (source != null) retainOriginal(page, source);
-        if (!preserveScratch) discard(stage);
+        // Successful pages remain available to the post-download visual index until this work closes.
+        if (source != null && !preserveScratch) discard(stage);
     }
 
     private static void changeFiles(FileTransactionService transactions, Map<Path, Path> replacements, Set<Path> obsolete,

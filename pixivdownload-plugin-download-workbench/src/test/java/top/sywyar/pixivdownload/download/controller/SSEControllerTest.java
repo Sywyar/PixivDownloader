@@ -88,7 +88,7 @@ class SSEControllerTest {
         pluginStreamRegistrar = new FakePluginStreamRegistrar();
         pluginRuntimeTaskRegistrar = new FakePluginRuntimeTaskRegistrar();
         closeTokenCodec = new AggregatedSseCloseTokenCodec();
-        controller = new SSEController(taskScheduler, requestOwnerIdentityResolver, WorkbenchTestMessages.messages(),
+        controller = new SSEController(taskScheduler, requestOwnerIdentityResolver, WorkbenchTestMessages.messages(), (ns, locale, key) -> java.util.Optional.of(key),
                 pluginStreamRegistrar, pluginRuntimeTaskRegistrar, closeTokenCodec, artworkDownloadExecutor);
         lenient().when(requestOwnerIdentityResolver.resolve(any()))
                 .thenReturn(RequestOwnerIdentity.adminScope());

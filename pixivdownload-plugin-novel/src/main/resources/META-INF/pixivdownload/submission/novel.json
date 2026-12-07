@@ -30,6 +30,10 @@
           "type": "string",
           "enum": ["ASK", "TRUNCATE", "DEFAULT_NAME", "CANCEL"]
         },
+        "verifyAfterUpload": {
+          "type": "string",
+          "enum": ["true", "false"]
+        },
         "bookmark": {
           "type": "string",
           "enum": ["true", "false"]

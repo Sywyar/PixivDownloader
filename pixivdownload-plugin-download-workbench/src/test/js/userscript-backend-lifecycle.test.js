@@ -576,7 +576,7 @@ for (const file of batchFiles) {
         assert.deepEqual([d.novelMergeFormat,d.novelTranslateMergeFormat,d.collectionId,d.novelTranslateSegmentSize], ['txt','html',3,22]);
         assert.equal(d.concurrent, undefined);
         assert.equal(d.intervalMs, undefined);
-        assert.deepEqual({...writes[0].headers}, {Accept:'application/json', 'X-Acquisition-Credentials':'primary',
+        assert.deepEqual({...writes[0].headers}, {Accept:'application/json', 'Accept-Language':'en-US', 'X-Acquisition-Credentials':'primary',
             Origin:'http://localhost:8101', 'Content-Type':'application/json'});
         assert.ok(r.requests.every(req => new URL(req.url).origin === 'http://localhost:8101'));
         assert.doesNotMatch(JSON.stringify(r.requests), /sensitive-test-value/);
@@ -783,6 +783,25 @@ for (const file of batchFiles) {
         assert.equal(rows[3].bookmarkResult.status,'failed');
         assert.equal(rows[3].collectionResult.status,'exists');
         assert.equal(r.requests.filter(req => new URL(req.url).pathname.includes('/status/')).length,2);
+        r.events.get('pagehide')({});
+    });
+
+    test(file + ' renders an unknown backend step with its real count and escapes its name', () => {
+        const r = packetHarness(file);
+        for (const name of ['miniProgressHtml', 'clampProgressValue', 'escapeHtml']) {
+            const start = r.source.indexOf('    function ' + name + '(');
+            const end = r.source.indexOf('\n    }', start) + 6;
+            vm.runInContext(r.source.slice(start, end), r.context);
+        }
+        const htmlFor = (step) => {
+            r.context.fixtureStep = step;
+            return vm.runInContext("packetWorkProgressHtml({status:'downloading', stepProgress:fixtureStep})", r.context);
+        };
+        assert.match(htmlFor({label: '<layers>', unit: 'COUNT', completed: 2, total: 5}), /40%/);
+        assert.doesNotMatch(htmlFor({label: '<layers>', unit: 'COUNT', completed: 2, total: 5}), /<layers>/);
+        const pending = htmlFor({label: 'Preparing', unit: 'COUNT', completed: 0, total: 0});
+        assert.match(pending, /Preparing/);
+        assert.doesNotMatch(pending, />0%/);
         r.events.get('pagehide')({});
     });
 

@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.media;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaStore;
 import top.sywyar.pixivdownload.core.asset.FileTransactionService;
@@ -49,7 +51,22 @@ public final class ImageOutputService {
     }
 
     /** 只报告机器阶段与输出序号；原始路径、命令和异常诊断不进入队列状态。 */
-    public record Progress(String phase, String outputFormat, Integer outputIndex, Integer outputCount) {}
+    public record Progress(String phase, String outputFormat, Integer outputIndex, Integer outputCount) {
+        public DownloadStepProgress step() {
+            String key = switch (phase) {
+                case "ffmpeg-waiting" -> "queue.media.waiting";
+                case "ffmpeg" -> "queue.media.converting";
+                case "verifying" -> "queue.media.verifying";
+                case "thumbnail" -> "queue.media.thumbnail";
+                case "finalizing" -> "queue.step.publish.page";
+                default -> "queue.media.label";
+            };
+            String detail = outputFormat == null ? null : outputFormat.toUpperCase(java.util.Locale.ROOT);
+            if (outputIndex != null && outputCount != null)
+                detail = (detail == null ? "" : detail + " · ") + outputIndex + "/" + outputCount;
+            return new DownloadStepProgress("batch-alt", key, detail, DownloadStepProgress.Unit.COUNT, 0, 0);
+        }
+    }
 
     public List<String> process(long artworkId, int page, Path stem, String sourceExtension, MediaOutputSettings settings,
                                 BooleanSupplier cancelled, Consumer<Progress> progress) throws IOException {

@@ -818,6 +818,7 @@
             'download.options.tagsFuzzy': 'Partial tags (comma-separated, all required)',
             'download.options.bookmark': 'Pixiv bookmarks', 'download.options.page': 'Image pages',
             'download.options.words': 'Novel words', 'download.options.min': 'Minimum', 'download.options.max': 'Maximum',
+            'download.options.verifyAfterUpload': 'Verify SHA-256 after upload',
             'download.options.fileNameTemplate': 'Filename template',
             'download.options.template-hint': 'Blank uses the server default. Example: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'Local collection', 'download.options.none': 'Do not add to a collection',
@@ -921,6 +922,7 @@
             'download.options.tagsFuzzy': '模糊标签（逗号分隔，全部匹配）',
             'download.options.bookmark': 'Pixiv 收藏数', 'download.options.page': '图片页数',
             'download.options.words': '小说字数', 'download.options.min': '最小值', 'download.options.max': '最大值',
+            'download.options.verifyAfterUpload': '上传完成后检查 SHA-256',
             'download.options.fileNameTemplate': '文件名模板',
             'download.options.template-hint': '留空使用服务端默认值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本地收藏夹', 'download.options.none': '不加入收藏夹',
@@ -1024,6 +1026,7 @@
             'download.options.tagsFuzzy': '模糊標籤（逗號分隔，全部符合）',
             'download.options.bookmark': 'Pixiv 收藏數', 'download.options.page': '圖片頁數',
             'download.options.words': '小說字數', 'download.options.min': '最小值', 'download.options.max': '最大值',
+            'download.options.verifyAfterUpload': '上傳後檢查 SHA-256',
             'download.options.fileNameTemplate': '檔名範本',
             'download.options.template-hint': '留空使用伺服器預設值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本機收藏夾', 'download.options.none': '不加入收藏夾',
@@ -1127,6 +1130,7 @@
             'download.options.tagsFuzzy': '部分一致タグ（カンマ区切り、すべて必須）',
             'download.options.bookmark': 'Pixiv ブックマーク数', 'download.options.page': '画像ページ数',
             'download.options.words': '小説の文字数', 'download.options.min': '最小値', 'download.options.max': '最大値',
+            'download.options.verifyAfterUpload': 'アップロード後にSHA-256を検証する',
             'download.options.fileNameTemplate': 'ファイル名テンプレート',
             'download.options.template-hint': '空欄の場合はサーバーの既定値を使用します。例：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'ローカルコレクション', 'download.options.none': 'コレクションに追加しない',
@@ -1230,6 +1234,7 @@
             'download.options.tagsFuzzy': '부분 태그 (쉼표로 구분, 모두 일치)',
             'download.options.bookmark': 'Pixiv 북마크 수', 'download.options.page': '이미지 페이지 수',
             'download.options.words': '소설 글자 수', 'download.options.min': '최솟값', 'download.options.max': '최댓값',
+            'download.options.verifyAfterUpload': '업로드 후 SHA-256 확인',
             'download.options.fileNameTemplate': '파일 이름 템플릿',
             'download.options.template-hint': '비워 두면 서버 기본값을 사용합니다. 예: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '로컬 컬렉션', 'download.options.none': '컬렉션에 추가하지 않음',
@@ -1278,6 +1283,7 @@
                 tagsExact: String(saved.tagsExact || ''),
                 tagsFuzzy: String(saved.tagsFuzzy || ''),
                 fileNameTemplate: String(saved.fileNameTemplate || ''),
+                verifyAfterUpload: saved.verifyAfterUpload !== false,
                 autoTranslate: saved.autoTranslate === true,
                 autoTranslateLanguage: String(saved.autoTranslateLanguage || ''),
                 autoTranslateSegmentSize: number(saved.autoTranslateSegmentSize) ?? 0,
@@ -1365,7 +1371,7 @@
                     throw new Error(text('collection-changed'));
                 }
             }
-            const result = {fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
+            const result = {verifyAfterUpload: settings.verifyAfterUpload, fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
             if (kind === 'novel') {
                 if (settings.autoTranslate) {
                     const auth = await request('/api/auth/check');
@@ -1492,6 +1498,7 @@
                 input.placeholder = text(bound.toLowerCase());
             }
         }
+        field('verifyAfterUpload', 'checkbox');
         field('fileNameTemplate', 'text');
         const collection = field('collection', 'select', ['none']);
         collection.options[0].value = '';

@@ -1222,6 +1222,7 @@
             'download.options.tagsFuzzy': 'Partial tags (comma-separated, all required)',
             'download.options.bookmark': 'Pixiv bookmarks', 'download.options.page': 'Image pages',
             'download.options.words': 'Novel words', 'download.options.min': 'Minimum', 'download.options.max': 'Maximum',
+            'download.options.verifyAfterUpload': 'Verify SHA-256 after upload',
             'download.options.fileNameTemplate': 'Filename template',
             'download.options.template-hint': 'Blank uses the server default. Example: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'Local collection', 'download.options.none': 'Do not add to a collection',
@@ -1325,6 +1326,7 @@
             'download.options.tagsFuzzy': '模糊标签（逗号分隔，全部匹配）',
             'download.options.bookmark': 'Pixiv 收藏数', 'download.options.page': '图片页数',
             'download.options.words': '小说字数', 'download.options.min': '最小值', 'download.options.max': '最大值',
+            'download.options.verifyAfterUpload': '上传完成后检查 SHA-256',
             'download.options.fileNameTemplate': '文件名模板',
             'download.options.template-hint': '留空使用服务端默认值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本地收藏夹', 'download.options.none': '不加入收藏夹',
@@ -1428,6 +1430,7 @@
             'download.options.tagsFuzzy': '模糊標籤（逗號分隔，全部符合）',
             'download.options.bookmark': 'Pixiv 收藏數', 'download.options.page': '圖片頁數',
             'download.options.words': '小說字數', 'download.options.min': '最小值', 'download.options.max': '最大值',
+            'download.options.verifyAfterUpload': '上傳後檢查 SHA-256',
             'download.options.fileNameTemplate': '檔名範本',
             'download.options.template-hint': '留空使用伺服器預設值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本機收藏夾', 'download.options.none': '不加入收藏夾',
@@ -1531,6 +1534,7 @@
             'download.options.tagsFuzzy': '部分一致タグ（カンマ区切り、すべて必須）',
             'download.options.bookmark': 'Pixiv ブックマーク数', 'download.options.page': '画像ページ数',
             'download.options.words': '小説の文字数', 'download.options.min': '最小値', 'download.options.max': '最大値',
+            'download.options.verifyAfterUpload': 'アップロード後にSHA-256を検証する',
             'download.options.fileNameTemplate': 'ファイル名テンプレート',
             'download.options.template-hint': '空欄の場合はサーバーの既定値を使用します。例：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'ローカルコレクション', 'download.options.none': 'コレクションに追加しない',
@@ -1634,6 +1638,7 @@
             'download.options.tagsFuzzy': '부분 태그 (쉼표로 구분, 모두 일치)',
             'download.options.bookmark': 'Pixiv 북마크 수', 'download.options.page': '이미지 페이지 수',
             'download.options.words': '소설 글자 수', 'download.options.min': '최솟값', 'download.options.max': '최댓값',
+            'download.options.verifyAfterUpload': '업로드 후 SHA-256 확인',
             'download.options.fileNameTemplate': '파일 이름 템플릿',
             'download.options.template-hint': '비워 두면 서버 기본값을 사용합니다. 예: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '로컬 컬렉션', 'download.options.none': '컬렉션에 추가하지 않음',
@@ -1682,6 +1687,7 @@
                 tagsExact: String(saved.tagsExact || ''),
                 tagsFuzzy: String(saved.tagsFuzzy || ''),
                 fileNameTemplate: String(saved.fileNameTemplate || ''),
+                verifyAfterUpload: saved.verifyAfterUpload !== false,
                 autoTranslate: saved.autoTranslate === true,
                 autoTranslateLanguage: String(saved.autoTranslateLanguage || ''),
                 autoTranslateSegmentSize: number(saved.autoTranslateSegmentSize) ?? 0,
@@ -1769,7 +1775,7 @@
                     throw new Error(text('collection-changed'));
                 }
             }
-            const result = {fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
+            const result = {verifyAfterUpload: settings.verifyAfterUpload, fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
             if (kind === 'novel') {
                 if (settings.autoTranslate) {
                     const auth = await request('/api/auth/check');
@@ -1896,6 +1902,7 @@
                 input.placeholder = text(bound.toLowerCase());
             }
         }
+        field('verifyAfterUpload', 'checkbox');
         field('fileNameTemplate', 'text');
         const collection = field('collection', 'select', ['none']);
         collection.options[0].value = '';
@@ -2026,7 +2033,7 @@
             return new Promise((resolve, reject) => {
                 const stale = () => signal.aborted || base !== serverBase;
                 const target = new URL(base.replace(/\/$/, '') + path);
-                const headers = {Accept: 'application/json', ...extra};
+                const headers = {Accept: 'application/json', 'Accept-Language': PixivUserscriptI18n.getLang(), ...extra};
                 if (method !== 'GET') headers.Origin = target.origin;
                 if (data !== undefined) headers['Content-Type'] = 'application/json';
                 const aborted = () => new DOMException('Target changed', 'AbortError');
@@ -2095,7 +2102,7 @@
                 tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
                 pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
                 wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
-            const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
+            const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyAfterUpload: options.verifyAfterUpload !== false, verifyFiles: !!cfg.verifyHistoryFiles,
                 redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
                 novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
                 novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
@@ -2173,6 +2180,8 @@
                 try {
                     const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
                     if (revision !== this.revision || !status?.success) continue;
+                    row.stepProgress = status.stepProgress;
+                    row.overallPercent = status.overallPercent;
                     row.uploadProgress = status.uploadProgress;
                     if (status.title) row.title = status.title;
                     if (row.kind === 'novel') {
@@ -2484,31 +2493,25 @@
         return detail ? label + ' · ' + detail : label;
     }
 
-    function formatUserscriptUploadProgress(item) {
-        const progress = item.uploadProgress;
-        if (!progress || !['downloading', 'completed', 'failed'].includes(item.status)) return '';
-        const {uploadedBytes, totalBytes} = progress;
-        if (!Number.isFinite(uploadedBytes) || !Number.isFinite(totalBytes)
-                || uploadedBytes < 0 || uploadedBytes > totalBytes || totalBytes <= 0) return '';
-        return miniProgressHtml(t('queue.upload.label', '对象存储上传'),
-            formatBytes(uploadedBytes) + ' / ' + formatBytes(totalBytes),
-            Math.floor(uploadedBytes * 100 / totalBytes), '#0ea5e9');
+    function packetOverallProgressHtml(item) {
+        if (!Number.isFinite(item.overallPercent) && !(item.totalImages > 0)) return '';
+        const label = item.totalImages > 0 ? t('common.progress.downloaded', '已下载: {count}/{total}',
+            {count: item.downloadedCount || 0, total: item.totalImages}) : t('common.status.' + item.status, item.status);
+        const percent = item.status === 'completed' ? 100 : Number.isFinite(item.overallPercent)
+            ? Math.min(99, item.overallPercent) : null;
+        return miniProgressHtml(label, '', percent, '#007bff');
     }
 
     function packetWorkProgressHtml(item) {
-        const upload = formatUserscriptUploadProgress(item);
-        if (upload) return upload;
-        if (item.kind !== 'novel' || !item.stage) return '';
-        const label = novelStageLabel(item.stage);
-        if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {
-            return miniProgressHtml(label, item.embeddedDone + ' / ' + item.embeddedTotal,
-                100 * item.embeddedDone / item.embeddedTotal, '#0ea5e9');
-        }
-        if (item.stage === 'downloading-cover' && item.coverTotalBytes > 0) {
-            return miniProgressHtml(label, formatBytes(item.coverDownloadedBytes) + ' / ' + formatBytes(item.coverTotalBytes),
-                100 * item.coverDownloadedBytes / item.coverTotalBytes, '#0ea5e9');
-        }
-        return miniProgressHtml(label, '', null, '#0ea5e9');
+        const step = item.stepProgress;
+        if (!step?.label || !['downloading', 'failed'].includes(item.status)) return '';
+        const format = step.unit === 'BYTES' ? formatBytes : step.unit === 'MILLISECONDS'
+            ? ms => ms < 1000 ? ms + ' ms' : formatDurationMs(ms) : String;
+        const counts = step.total > 0 ? format(step.completed) + ' / ' + format(step.total)
+            : step.completed > 0 ? format(step.completed) : '';
+        return miniProgressHtml(step.label, [step.detail, counts].filter(Boolean).join(' · '),
+            step.total > 0 ? Math.floor(100 * step.completed / step.total) : null,
+            item.status === 'failed' ? '#dc3545' : '#0ea5e9');
     }
     // <<< SHARED:userscript-packets.js
     const STATUS_TRANSLATORS = [
@@ -2759,6 +2762,7 @@
     }
 
     function clampProgressValue(value) {
+        if (value == null) return null;
         const n = Number(value);
         if (!Number.isFinite(n)) return null;
         return Math.max(0, Math.min(100, Math.round(n)));
@@ -2797,74 +2801,6 @@
             <div style="display:flex;justify-content:space-between;font-size:9px;margin-bottom:2px;color:var(--pixiv-panel-muted, #666);"><span>${escapeHtml(label)}</span><span>${escapeHtml(right)}</span></div>
             <div style="width:100%;height:4px;background:var(--pixiv-panel-line, #e0e0e0);border-radius:2px;overflow:hidden;"><div style="height:100%;width:${width}%;background:${color};opacity:${opacity};transition:width 0.3s;"></div></div>
            </div>`;
-    }
-
-    function formatImageDownloadProgressHtml(progress, status) {
-        if (!progress || ['completed', 'failed', 'skipped'].includes(status)) return '';
-        const imageText = progress.imageNumber && progress.totalImages
-            ? t('common.image-download.index', '第 {current}/{total} 张', {
-                current: progress.imageNumber,
-                total: progress.totalImages
-            })
-            : '';
-        const bytesText = progress.totalBytes > 0
-            ? `${formatBytes(progress.downloadedBytes || 0)} / ${formatBytes(progress.totalBytes)}`
-            : formatBytes(progress.downloadedBytes || 0);
-        const valueText = [imageText, bytesText].filter(Boolean).join(' · ');
-        return miniProgressHtml(
-            t('common.image-download.label', '图片下载'),
-            valueText,
-            progress.progress,
-            progress.status === 'failed' ? '#dc3545' : '#0ea5e9'
-        );
-    }
-
-    function formatUgoiraProgressHtml(progress, itemStatus) {
-        if (!progress || itemStatus === 'completed' || progress.status === 'completed') return '';
-        const phase = String(progress.phase || '');
-        const status = String(progress.status || '');
-        const parts = [];
-
-        const hasZip = phase === 'zip' || phase === 'extract' || phase === 'ffmpeg'
-            || progress.zipDownloadedBytes !== undefined || progress.zipProgress !== undefined;
-        if (hasZip) {
-            const zipBytes = progress.zipTotalBytes > 0
-                ? `${formatBytes(progress.zipDownloadedBytes || 0)} / ${formatBytes(progress.zipTotalBytes)}`
-                : formatBytes(progress.zipDownloadedBytes || 0);
-            parts.push(miniProgressHtml(
-                t('common.ugoira.zip', '动图压缩包'),
-                zipBytes,
-                progress.zipProgress,
-                '#0ea5e9'
-            ));
-        }
-
-        const hasFfmpeg = phase === 'ffmpeg' || progress.ffmpegProgress !== undefined || status === 'completed';
-        if (hasFfmpeg) {
-            const timeText = progress.ffmpegDurationMs > 0
-                ? `${formatDurationMs(progress.ffmpegOutTimeMs || 0)} / ${formatDurationMs(progress.ffmpegDurationMs)}`
-                : '';
-            parts.push(miniProgressHtml(
-                t('common.ugoira.ffmpeg', 'ffmpeg 转换'),
-                timeText,
-                progress.ffmpegProgress,
-                status === 'failed' ? '#dc3545' : '#6610f2'
-            ));
-        }
-
-        if (phase === 'extract') {
-            const extracted = progress.totalFrames > 0
-                ? t('common.ugoira.extracting-count', '正在解压帧 {current}/{total}', {
-                    current: progress.extractedFrames || 0,
-                    total: progress.totalFrames
-                })
-                : t('common.ugoira.extracting', '正在解压帧');
-            parts.push(`<div style="font-size:10px;color:var(--pixiv-panel-muted, #666);margin-top:4px;">${escapeHtml(extracted)}</div>`);
-        } else if (status === 'failed') {
-            parts.push(`<div style="font-size:10px;color:var(--pixiv-panel-danger, #dc3545);margin-top:4px;">${escapeHtml(t('common.ugoira.failed', '动图处理失败'))}</div>`);
-        }
-
-        return parts.length ? `<div>${parts.join('')}</div>` : '';
     }
 
     function renderQueueDescHtml(q, fallbackText, statusColorFn) {
@@ -3704,8 +3640,7 @@
                     }
                 });
                 const progressHtml = this._createProgressHtml(q);
-                const detailProgress = formatImageDownloadProgressHtml(q.imageProgress, q.status)
-                    + formatUgoiraProgressHtml(q.ugoiraProgress, q.status) + packetWorkProgressHtml(q);
+                const detailProgress = packetWorkProgressHtml(q);
                 const label = this._statusText(q.status);
                 const desc = packetStatusDescription(q, label);
                 const descHtml = q.filterSkipped
@@ -3744,8 +3679,7 @@
                 return;
             }
             const progressHtml = this._createProgressHtml(item, true);
-            const detailProgress = formatImageDownloadProgressHtml(item.imageProgress, item.status)
-                + formatUgoiraProgressHtml(item.ugoiraProgress, item.status) + packetWorkProgressHtml(item);
+            const detailProgress = packetWorkProgressHtml(item);
             container.innerHTML = `<strong>${t('common.current.label', '当前下载:')}</strong> ${escapeHtml(item.title)} (ID: ${escapeHtml(item.id)})${progressHtml}${detailProgress}`;
         }
 
@@ -3802,17 +3736,8 @@
             }[status] || t('packet.state.' + status, status);
         }
 
-        _createProgressHtml(q, isMain = false) {
-            if (!(q.totalImages > 0)) return '';
-            const downloadedCount = q.downloadedCount || 0;
-            const progressPercent = Math.min(Math.round((downloadedCount / q.totalImages) * 100), 100);
-            return `<div style="margin-top: 3px;"><div style="display: flex; justify-content: space-between; font-size: 9px; margin-bottom: 2px;"><span>${isMain ? t('common.progress.current', '已下载 {count} 张 / 共 {total} 张', {
-                count: downloadedCount,
-                total: q.totalImages
-            }) : t('common.progress.downloaded', '已下载: {count}/{total}', {
-                count: downloadedCount,
-                total: q.totalImages
-            })}</span><span>${progressPercent}%</span></div><div style="width: 100%; height: ${isMain ? '6px' : '4px'}; background: var(--pixiv-panel-line, #e0e0e0); border-radius: 2px; overflow: hidden;"><div style="height: 100%; background: ${isMain ? '#28a745' : '#007bff'}; width: ${progressPercent}%; transition: width 0.3s ease;"></div></div></div>`;
+        _createProgressHtml(q) {
+            return packetOverallProgressHtml(q);
         }
     }
 

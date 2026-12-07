@@ -162,6 +162,7 @@ window.PixivBatch.packets = (() => {
                             || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
                             || data.workType !== row.workKey.workType || row.status !== 'downloading') return;
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
+                        stepProgress: data.stepProgress, overallPercent: data.overallPercent,
                         uploadProgress: data.uploadProgress || null, imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
                         bookmarkResult: data.bookmarkResult, collectionResult: data.collectionResult});
                     if ((data.title && data.title !== row.rawTitle) || (data.presentationAttributes
@@ -220,7 +221,8 @@ window.PixivBatch.packets = (() => {
                     const patch = await type.packetWorkProgress(row.workKey.id, packet.runIdentity, signal);
                     if (generation !== mediaGeneration || !patch || row.status !== 'downloading'
                             || window.PixivBatch.queueTypes.get(row.workKey.workType) !== type) continue;
-                    Object.assign(row, {novelStage: patch.novelStage, novelEmbedded: patch.novelEmbedded, novelCover: patch.novelCover});
+                    Object.assign(row, {stepProgress: patch.stepProgress, overallPercent: patch.overallPercent,
+                        uploadProgress: patch.uploadProgress, novelStage: patch.novelStage, novelEmbedded: patch.novelEmbedded, novelCover: patch.novelCover});
                     renderQueue(row);
                 } catch (error) {
                     if (generation === mediaGeneration) report(error);

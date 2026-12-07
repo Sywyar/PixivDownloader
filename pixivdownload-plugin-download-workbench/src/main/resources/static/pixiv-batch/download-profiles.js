@@ -10,7 +10,7 @@ window.PixivDownloadProfiles = (() => {
         context.onCleanup(() => extensions.delete(key));
     }
     const commonKeys = ['interval', 'intervalUnit', 'imageDelay', 'imageDelayUnit', 'pageDelayMs', 'concurrent',
-        'autoStartOnEnqueue', 'autoStartWhileDownloading', 'skipHistory', 'verifyHistoryFiles', 'redownloadDeleted', 'bookmark',
+        'autoStartOnEnqueue', 'autoStartWhileDownloading', 'skipHistory', 'verifyAfterUpload', 'verifyHistoryFiles', 'redownloadDeleted', 'bookmark',
         'fileNameTemplate', 'pathOverflowAction'];
     const clone = value => JSON.parse(JSON.stringify(value));
     const plain = value => value && typeof value === 'object' && !Array.isArray(value);

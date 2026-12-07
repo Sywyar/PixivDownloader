@@ -365,6 +365,7 @@
             imageDelay: download.imageDelayMs,
             pageDelayMs: download.pageDelayMs ?? null,
             imageDelayUnit: 'ms',
+            verifyAfterUpload: download.verifyAfterUpload !== false,
             verifyHistoryFiles: !!download.verifyFiles,
             skipHistory: download.skipHistory,
             redownloadDeleted: !!download.redownloadDeleted,

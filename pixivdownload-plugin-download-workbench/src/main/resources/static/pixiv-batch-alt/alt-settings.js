@@ -334,6 +334,10 @@ function buildSettingsDrawerBody() {
     });
     pace.appendChild(settingsRow(bt('settings.concurrent', '最大并发数'), concurrentInput));
 
+    pace.appendChild(settingsRow(bt('settings.verify-upload'), switchControl(s.verifyAfterUpload !== false, value => {
+        s.verifyAfterUpload = value;
+        saveSettings();
+    }), () => bt('settings.verify-upload.help')));
     const history = group('settings.group.history');
     const historyOptions = el('div', 'ab-settings-dependent');
     historyOptions.hidden = !s.skipHistory;

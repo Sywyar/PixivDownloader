@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.storages3;
 
+import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
+
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,8 +17,12 @@ record S3UploadTransport(SdkHttpClient delegate) implements SdkHttpClient {
     private static final ScopedValue<Payload> CURRENT = ScopedValue.newInstance();
 
     static <T> T track(WorkUploadProgress.Tracker tracker, long size, Supplier<T> request) {
+        return track(tracker, size, 0, size, request);
+    }
+
+    static <T> T track(WorkUploadProgress.Tracker tracker, long size, long start, long total, Supplier<T> request) {
         if (tracker == null) return request.get();
-        var payload = new Payload(tracker, size);
+        var payload = new Payload(tracker, size, start, total);
         T response = ScopedValue.where(CURRENT, payload).call(request::get);
         payload.advance(size);
         tracker.acknowledge(size);
@@ -40,7 +46,12 @@ record S3UploadTransport(SdkHttpClient delegate) implements SdkHttpClient {
         private final long size;
         private long highWater;
 
-        Payload(WorkUploadProgress.Tracker tracker, long size) {
+        private final DownloadProgressBudget budget = DownloadProgressBudget.MEASUREMENT.isBound() ? DownloadProgressBudget.MEASUREMENT.get() : null;
+        private final long start, total;
+
+        Payload(WorkUploadProgress.Tracker tracker, long size, long start, long total) {
+            this.start = start;
+            this.total = total;
             this.tracker = tracker;
             this.size = size;
         }
@@ -48,6 +59,7 @@ record S3UploadTransport(SdkHttpClient delegate) implements SdkHttpClient {
         void advance(long offset) {
             long next = Math.min(size, offset);
             if (next > highWater) {
+                if (budget != null) budget.measure(start + next, total);
                 tracker.transmitted(next - highWater);
                 highWater = next;
             }

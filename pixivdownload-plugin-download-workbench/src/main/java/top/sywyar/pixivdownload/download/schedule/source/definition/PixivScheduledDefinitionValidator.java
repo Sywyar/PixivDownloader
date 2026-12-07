@@ -153,7 +153,7 @@ public final class PixivScheduledDefinitionValidator {
                 throw new ScheduledExecutionException(ScheduledFailure.Category.INVALID_DEFINITION,
                         "schedule.pixiv.page-delay-invalid");
             }
-            for (String flag : java.util.List.of("novelMergeDiscoveredSeries", "novelTranslateMerge", "skipHistory")) {
+            for (String flag : java.util.List.of("novelMergeDiscoveredSeries", "novelTranslateMerge", "skipHistory", "verifyAfterUpload")) {
                 if (download.has(flag) && !download.get(flag).isBoolean()) throw invalidDefinition();
             }
             validateEnum(download, "novelTranslateMergeFormat", Set.of("txt", "html", "epub"));

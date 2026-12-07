@@ -118,6 +118,7 @@ test('SSE 使用复合身份，合批刷新，并保留后续快照前的逐图�
     send({totalImages: 5, downloadedCount: 1});
     assert.equal(h.c.run('altScheduleQueues.get(1).data.items[0].status'), 'pending', '无类型的歧义事件不串写');
     send({workType: 'image', totalImages: 5, downloadedCount: 1, imageProgress: {progress: 20},
+        overallPercent: 46, stepProgress: {label: 'FFmpeg', unit: 'COUNT', completed: 30, total: 100},
         ugoiraProgress: {phase: 'ffmpeg', ffmpegProgress: 30}});
     send({workType: 'image', totalImages: 5, downloadedCount: 2});
     assert.equal(h.frames.size, 1);
@@ -127,7 +128,7 @@ test('SSE 使用复合身份，合批刷新，并保留后续快照前的逐图�
     await h.c.loadScheduleQueue(h.task, true);
     const model = h.c.scheduleQueueDetailModel(h.c.run('altScheduleQueues.get(1).data'));
     assert.match(h.nodes.get('abScheduleQueue-1').querySelector('.ab-queue-item').outerHTML, /46%/);
-    assert.match(h.nodes.get('abScheduleQueue-1').querySelector('.ab-queue-item').outerHTML, /ffmpeg/);
+    assert.match(h.nodes.get('abScheduleQueue-1').querySelector('.ab-queue-item').outerHTML, /FFmpeg/);
     assert.match(h.nodes.get('abScheduleQueue-1').querySelector('.ab-round-current').innerHTML, /Current work/);
     h.c.run('scheduleState.expandedQueues.clear()');
     h.c.startScheduleQueuePolling();
@@ -153,7 +154,7 @@ test('同轮刷新保留已识别的进度位置，持久缓存不保存展示�
     h.setSnapshot({startedTime: 1, items: [{workType: 'image', workId: '1', status: 'pending'}]});
     await h.c.loadScheduleQueue(h.task);
     for (const fn of h.listeners.get('1')) fn({totalImages: 1, downloadedCount: 0,
-        ugoiraProgress: {phase: 'zip', zipProgress: 20}});
+        stepProgress: {label: 'ZIP', completed: 1, total: 5, unit: 'BYTES'}, ugoiraProgress: {phase: 'zip', zipProgress: 20}});
     h.flush();
     let item = h.c.run('altScheduleQueues.get(1).data.items[0]');
     assert.equal(h.c.queueProgressSnapshot(item).progressSlots.length, 2);
@@ -162,7 +163,7 @@ test('同轮刷新保留已识别的进度位置，持久缓存不保存展示�
     item = h.c.run('altScheduleQueues.get(1).data.items[0]');
     assert.equal(h.c.queueProgressSnapshot(item).progressSlots.length, 2);
     assert.equal(item.ugoiraProgress, null);
-    assert.doesNotMatch(h.storage.get('pixiv_schedule_queue_1'), /progressSlots/);
+    assert.doesNotMatch(h.storage.get('pixiv_schedule_queue_1'), /progressSlots|stepProgress|overallPercent/);
     h.setSnapshot({startedTime: 2, items: [{workType: 'image', workId: '1', status: 'pending'}]});
     await h.c.loadScheduleQueue(h.task);
     item = h.c.run('altScheduleQueues.get(1).data.items[0]');
@@ -186,7 +187,7 @@ test('小说的正文、内嵌图片和封面共用子进度条，计划行保�
     const h = setup();
     for (const [field, label] of [['novelText', 'novel-text'], ['novelCover', 'novel-cover'], ['novelEmbedded', 'novel-images']]) {
         const row = h.c.queueItemRow({id: 'n1', kind: 'novel', status: 'downloading', title: 'Novel',
-            totalImages: 1, downloadedCount: 0, [field]: {done: 1, total: 4},
+            totalImages: 1, downloadedCount: 0, stepProgress: {label, unit: 'COUNT', completed: 1, total: 4}, [field]: {done: 1, total: 4},
             liveStatus: {phase: 'TRANSLATING'}}, {readOnly: true});
         assert.equal(row.querySelectorAll('[role="progressbar"]').length, 2);
         assert.match(row.outerHTML, new RegExp(label));
@@ -285,11 +286,11 @@ test('计划媒体状态显示等待格式并正确区分失败和取消', async
     h.setSnapshot({startedTime: 1, items: [{workType: 'image', workId: '123', status: 'pending'}]});
     await h.c.loadScheduleQueue(h.task);
     const send = data => Array.from(h.listeners.get('123')).forEach(fn => fn(data));
-    send({downloadedCount: 0, imageProgress: {phase: 'ffmpeg-waiting', outputFormat: 'png', outputIndex: 1, outputCount: 2}});
+    send({downloadedCount: 0, stepProgress: {label: 'queue.media.waiting', detail: 'PNG · 1/2', total: 0}, imageProgress: {phase: 'ffmpeg-waiting', outputFormat: 'png', outputIndex: 1, outputCount: 2}});
     h.flush();
     const data = h.c.run('altScheduleQueues.get(1).data');
     assert.match(h.nodes.get('abScheduleQueue-1').querySelector('.ab-queue-item').outerHTML, /queue\.media\.waiting.*PNG.*1\/2/);
-    send({downloadedCount: 0, imageProgress: null});
+    send({downloadedCount: 0, stepProgress: null, imageProgress: null});
     assert.equal(data.items[0].imageProgress, null);
     send({completed: true, failed: true});
     assert.equal(data.items[0].status, 'failed');

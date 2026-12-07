@@ -57,6 +57,9 @@ public final class S3StoragePlugin implements PixivFeaturePlugin {
             fields.add(field(vendor + "-access-key", GuiConfigFieldType.PASSWORD, "", 40 + fields.size(), vendor));
             fields.add(field(vendor + "-secret-key", GuiConfigFieldType.PASSWORD, "", 50 + fields.size(), vendor));
         }
+        fields.add(new GuiConfigFieldContribution(ID + ".cache-ttl-minutes", GuiConfigGroups.WORK_STORAGE,
+                "cache-ttl.label", "cache-ttl.help", ID, GuiConfigFieldType.INT, Integer.toString(S3ReadCache.DEFAULT_TTL_MINUTES),
+                70, false, GuiConfigEffect.PROCESS_RESTART, List.of(), List.of(), List.of(), 0, null));
         var section = new GuiConfigSectionContribution(ID, GuiConfigGroups.WORK_STORAGE, "plugin.name", "plugin.summary",
                 ID, "", "", "preset.label", "preset.help", List.of(), GuiConfigSectionLayout.FIELD_LIST, 320,
                 fields.stream().map(f -> new GuiConfigFieldLayoutContribution(f.key(), f.order())).toList(),

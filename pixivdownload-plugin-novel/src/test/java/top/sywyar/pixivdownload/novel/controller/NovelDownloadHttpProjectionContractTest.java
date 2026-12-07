@@ -107,7 +107,7 @@ class NovelDownloadHttpProjectionContractTest {
                 true, "done", 7L, "title", "txt", "completed", true, false,
                 "path", 0, 0, 0L, 0L, new WorkUploadProgress(7, 10),
                 WorkActionResult.success("bookmarked"),
-                WorkActionResult.exists("exists"), null));
+                WorkActionResult.exists("exists"), null, 0, null));
 
         assertThat(json.path("uploadProgress").path("uploadedBytes").asLong()).isEqualTo(7);
         assertThat(json.path("uploadProgress").path("totalBytes").asLong()).isEqualTo(10);

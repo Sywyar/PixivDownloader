@@ -53,7 +53,7 @@ class UserscriptPacketQueue {
         return new Promise((resolve, reject) => {
             const stale = () => signal.aborted || base !== serverBase;
             const target = new URL(base.replace(/\/$/, '') + path);
-            const headers = {Accept: 'application/json', ...extra};
+            const headers = {Accept: 'application/json', 'Accept-Language': PixivUserscriptI18n.getLang(), ...extra};
             if (method !== 'GET') headers.Origin = target.origin;
             if (data !== undefined) headers['Content-Type'] = 'application/json';
             const aborted = () => new DOMException('Target changed', 'AbortError');
@@ -122,7 +122,7 @@ class UserscriptPacketQueue {
             tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
             pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
             wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
-        const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyFiles: !!cfg.verifyHistoryFiles,
+        const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyAfterUpload: options.verifyAfterUpload !== false, verifyFiles: !!cfg.verifyHistoryFiles,
             redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
             novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
             novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
@@ -200,6 +200,8 @@ class UserscriptPacketQueue {
             try {
                 const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
                 if (revision !== this.revision || !status?.success) continue;
+                row.stepProgress = status.stepProgress;
+                row.overallPercent = status.overallPercent;
                 row.uploadProgress = status.uploadProgress;
                 if (status.title) row.title = status.title;
                 if (row.kind === 'novel') {
@@ -511,29 +513,23 @@ function packetStatusDescription(row, label) {
     return detail ? label + ' · ' + detail : label;
 }
 
-function formatUserscriptUploadProgress(item) {
-    const progress = item.uploadProgress;
-    if (!progress || !['downloading', 'completed', 'failed'].includes(item.status)) return '';
-    const {uploadedBytes, totalBytes} = progress;
-    if (!Number.isFinite(uploadedBytes) || !Number.isFinite(totalBytes)
-            || uploadedBytes < 0 || uploadedBytes > totalBytes || totalBytes <= 0) return '';
-    return miniProgressHtml(t('queue.upload.label', '对象存储上传'),
-        formatBytes(uploadedBytes) + ' / ' + formatBytes(totalBytes),
-        Math.floor(uploadedBytes * 100 / totalBytes), '#0ea5e9');
+function packetOverallProgressHtml(item) {
+    if (!Number.isFinite(item.overallPercent) && !(item.totalImages > 0)) return '';
+    const label = item.totalImages > 0 ? t('common.progress.downloaded', '已下载: {count}/{total}',
+        {count: item.downloadedCount || 0, total: item.totalImages}) : t('common.status.' + item.status, item.status);
+    const percent = item.status === 'completed' ? 100 : Number.isFinite(item.overallPercent)
+        ? Math.min(99, item.overallPercent) : null;
+    return miniProgressHtml(label, '', percent, '#007bff');
 }
 
 function packetWorkProgressHtml(item) {
-    const upload = formatUserscriptUploadProgress(item);
-    if (upload) return upload;
-    if (item.kind !== 'novel' || !item.stage) return '';
-    const label = novelStageLabel(item.stage);
-    if (item.stage === 'downloading-images' && item.embeddedTotal > 0) {
-        return miniProgressHtml(label, item.embeddedDone + ' / ' + item.embeddedTotal,
-            100 * item.embeddedDone / item.embeddedTotal, '#0ea5e9');
-    }
-    if (item.stage === 'downloading-cover' && item.coverTotalBytes > 0) {
-        return miniProgressHtml(label, formatBytes(item.coverDownloadedBytes) + ' / ' + formatBytes(item.coverTotalBytes),
-            100 * item.coverDownloadedBytes / item.coverTotalBytes, '#0ea5e9');
-    }
-    return miniProgressHtml(label, '', null, '#0ea5e9');
+    const step = item.stepProgress;
+    if (!step?.label || !['downloading', 'failed'].includes(item.status)) return '';
+    const format = step.unit === 'BYTES' ? formatBytes : step.unit === 'MILLISECONDS'
+        ? ms => ms < 1000 ? ms + ' ms' : formatDurationMs(ms) : String;
+    const counts = step.total > 0 ? format(step.completed) + ' / ' + format(step.total)
+        : step.completed > 0 ? format(step.completed) : '';
+    return miniProgressHtml(step.label, [step.detail, counts].filter(Boolean).join(' · '),
+        step.total > 0 ? Math.floor(100 * step.completed / step.total) : null,
+        item.status === 'failed' ? '#dc3545' : '#0ea5e9');
 }

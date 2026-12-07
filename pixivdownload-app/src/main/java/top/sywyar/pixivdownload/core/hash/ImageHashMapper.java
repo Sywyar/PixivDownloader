@@ -84,6 +84,19 @@ public class ImageHashMapper {
                 List.of(new Query.Order(column("artworks", "time"), true, false)), limit, 0);
         return database.read(s -> s.query(query)).stream().map(row -> (Long) row.get("id")).toList();
     }
+    void clearDownloadedPages(long artworkId, List<Integer> pages) {
+        database.transaction(s -> {
+            var id = call(EQUAL, column(TABLE, "artwork_id"), value(artworkId));
+            var column = column(TABLE, "page");
+            s.delete(TABLE, call(AND, id, call(EQUAL, column, value(-1))));
+            for (int page : pages) {
+                s.delete(TABLE, call(AND, id, call(OR, call(EQUAL, column, value(page)),
+                        call(EQUAL, column, value(Math.toIntExact(-2L - page))))));
+            }
+            return null;
+        });
+    }
+
     public void deleteByArtwork(long artworkId) {
         database.transaction(s -> deleteByArtwork(s, artworkId));
     }

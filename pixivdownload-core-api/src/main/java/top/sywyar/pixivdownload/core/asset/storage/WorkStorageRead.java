@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.asset.storage;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -205,7 +207,13 @@ public final class WorkStorageRead {
             java.nio.file.Files.createDirectories(scratch);
             Path file = java.nio.file.Files.createTempFile(scratch, "read-", suffix);
             try {
-                try (var output = java.nio.file.Files.newOutputStream(file)) { copy(input, metadata.length(), output); }
+                try (var output = java.nio.file.Files.newOutputStream(file)) {
+                    var measured = DownloadStepProgress.measureBytes(output, "common", "download.storage.materialize",
+                            suffix.substring(1).toUpperCase(java.util.Locale.ROOT), metadata.length());
+                    copy(input, metadata.length(), measured);
+                } finally {
+                    DownloadStepProgress.clear();
+                }
                 consume.apply(file);
             } finally { java.nio.file.Files.deleteIfExists(file); }
         };

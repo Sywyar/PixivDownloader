@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaStore;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
@@ -326,6 +328,7 @@ public class UgoiraService {
                     Path thumbnailPath = destination.resolve(outputBaseName + "_thumb.jpg");
                     boolean thumbnailOwned = sourceArchive != null && sourceArchive.media().thumbnailOwned();
                     if (localOutput ? Files.notExists(thumbnailPath, LinkOption.NOFOLLOW_LINKS) : !sourceArchive.thumbnailExists()) {
+                        DownloadStepProgress.stage("batch-alt", "queue.media.thumbnail").report();
                         BufferedImage thumbnail = top.sywyar.pixivdownload.core.asset.ImageThumbnailScaler.scale(
                                 orderedFrames.get(0).getValue(), 1600, 1600);
                         Path temporary = Files.createTempFile(tempDir, ".media-thumb-", ".jpg");
@@ -336,6 +339,7 @@ public class UgoiraService {
                     LinkedHashSet<String> savedFormats = new LinkedHashSet<>();
                     if (sourceArchive != null) savedFormats.addAll(sourceArchive.media().extensions());
                     savedFormats.addAll(formats);
+                    DownloadStepProgress.stage("batch-alt", "queue.step.publish.animation").report();
                     sink.publishAndSave(transactions, newFiles, sourceArchive == null ? 0 : sourceArchive.page(), destination.resolve(outputBaseName),
                             new ArtworkMediaManifest("zip", List.copyOf(savedFormats),
                                     savedFormats.contains("zip"), thumbnailOwned), cancellationRequested);

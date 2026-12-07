@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.novel;
 
+import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
+
 import tools.jackson.databind.ObjectMapper;
 import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
 import top.sywyar.pixivdownload.novel.db.RelationalNovelMapper;
@@ -385,11 +387,11 @@ public class NovelPluginConfiguration {
                                                           RequestOwnerIdentityResolver requestOwnerIdentityResolver,
                                                           ObjectMapper objectMapper,
                                                           PixivAjaxClient pixivAjaxClient,
-                                                          @Qualifier("novelPluginMessages") MessageResolver messages,
+                                                          @Qualifier("novelPluginMessages") MessageResolver messages, NamespaceMessageResolver stepLabels,
                                                           NovelBrowserFetchTicketStore browserFetchTicketStore) {
         return new NovelDownloadController(novelDownloadService, novelAutoTranslateService, novelDatabase,
                 novelGalleryService, novelMergeService, novelTranslationService,
-                requestOwnerIdentityResolver, objectMapper, pixivAjaxClient, messages,
+                requestOwnerIdentityResolver, objectMapper, pixivAjaxClient, messages, stepLabels,
                 browserFetchTicketStore);
     }
 

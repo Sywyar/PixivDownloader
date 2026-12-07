@@ -41,6 +41,7 @@ window.PixivBatch.defaultSearchPageDelay = maxPages => {
             intervalMs: getIntervalMs(),
             imageDelayMs: getImageDelayMs(),
             pageDelayMs: state.settings.pageDelayMs ?? undefined,
+            verifyAfterUpload: state.settings.verifyAfterUpload !== false,
             verifyFiles: !!state.settings.verifyHistoryFiles,
             skipHistory: !!state.settings.skipHistory,
             redownloadDeleted: !!state.settings.redownloadDeleted,

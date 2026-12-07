@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
+
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import tools.jackson.databind.ObjectMapper;
@@ -398,22 +400,22 @@ public class DownloadWorkbenchPluginConfiguration {
     @Bean
     public DownloadStatusController downloadStatusController(ArtworkDownloadExecutor artworkDownloadExecutor,
                                                              RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-                                                             @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
-        return new DownloadStatusController(artworkDownloadExecutor, requestOwnerIdentityResolver, messages);
+                                                             @Qualifier("downloadWorkbenchMessages") MessageResolver messages, NamespaceMessageResolver stepLabels) {
+        return new DownloadStatusController(artworkDownloadExecutor, requestOwnerIdentityResolver, messages, stepLabels);
     }
 
     @Bean
     public SSEController sseController(
             @Qualifier("downloadWorkbenchTaskScheduler") TaskScheduler taskScheduler,
                                        RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-                                       @Qualifier("downloadWorkbenchMessages") MessageResolver messages,
+                                       @Qualifier("downloadWorkbenchMessages") MessageResolver messages, NamespaceMessageResolver stepLabels,
                                        PluginStreamRegistrar pluginStreamRegistrar,
                                        PluginRuntimeTaskRegistrar pluginRuntimeTaskRegistrar,
                                        ArtworkDownloadExecutor artworkDownloadExecutor) {
         return new SSEController(
                 taskScheduler,
                 requestOwnerIdentityResolver,
-                messages,
+                messages, stepLabels,
                 pluginStreamRegistrar,
                 pluginRuntimeTaskRegistrar,
                 artworkDownloadExecutor);

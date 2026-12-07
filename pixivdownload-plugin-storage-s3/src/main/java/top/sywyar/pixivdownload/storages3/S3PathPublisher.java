@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.storages3;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileAlreadyExistsException;
@@ -68,6 +70,11 @@ final class S3PathPublisher {
         return head != null && path.pending().equals(head.metadata().get(REVISION));
     }
 
+    private static void reportCopy(long copied, long size) {
+        if (DownloadStepProgress.CURRENT.isBound())
+            new DownloadStepProgress("storage-s3", "queue.path.copy", null, DownloadStepProgress.Unit.BYTES, copied, size).report();
+    }
+
     private interface PreparedCopy extends AutoCloseable {
         void complete(HeadObjectResponse existing) throws IOException;
         default void close() {}
@@ -78,11 +85,13 @@ final class S3PathPublisher {
         String key = path.key();
         var metadata = Map.of(OWNER, path.token(), REVISION, source);
         long size = client.headObject(r -> r.bucket(bucket).key(source)).contentLength();
+        reportCopy(0, size);
         if (size <= PART_SIZE) return existing -> {
             var copy = CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(source).destinationBucket(bucket)
                     .destinationKey(key).metadataDirective(MetadataDirective.REPLACE).metadata(metadata);
             if (existing == null) copy.ifNoneMatch("*"); else copy.ifMatch(existing.eTag());
             client.copyObject(copy.build());
+            reportCopy(size, size);
         };
 
         var upload = multipart.begin(location, client, bucket, key,
@@ -96,6 +105,7 @@ final class S3PathPublisher {
                 var response = client.uploadPartCopy(r -> r.sourceBucket(bucket).sourceKey(source).destinationBucket(bucket)
                         .destinationKey(key).uploadId(upload.id()).partNumber(number).copySourceRange(range));
                 parts.add(CompletedPart.builder().partNumber(number).eTag(response.copyPartResult().eTag()).build());
+                reportCopy(Math.min(size, offset + PART_SIZE), size);
             }
         } catch (IOException | RuntimeException | Error failure) {
             upload.close();
@@ -103,6 +113,7 @@ final class S3PathPublisher {
         }
         return new PreparedCopy() {
             public void complete(HeadObjectResponse existing) throws IOException {
+                DownloadStepProgress.stage("storage-s3", "queue.path.commit").report();
                 upload.renew();
                 var complete = CompleteMultipartUploadRequest.builder().bucket(bucket).key(key).uploadId(upload.id())
                         .multipartUpload(m -> m.parts(parts));

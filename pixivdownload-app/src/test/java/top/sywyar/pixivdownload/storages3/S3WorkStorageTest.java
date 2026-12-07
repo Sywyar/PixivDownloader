@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.storages3;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
 import top.sywyar.pixivdownload.i18n.LocaleCatalog;
@@ -67,7 +69,7 @@ class S3WorkStorageTest {
             return Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTask.class);
         });
         try (uploads) {
-            uploads.start(tasks, clients);
+            uploads.start(tasks, clients, null);
             actions.forEach(Runnable::run);
         }
     }
@@ -146,6 +148,24 @@ class S3WorkStorageTest {
         assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.PUBLISHING);
         second.stage(WorkUploadProgress.Phase.FAILED);
         assertThat(snapshots.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.FAILED);
+    }
+
+    @Test
+    void aggregateUploadMovesToAnActiveWorkerWhenTheFirstPublicationEnds() {
+        var first = new ArrayList<WorkUploadProgress>();
+        var second = new ArrayList<WorkUploadProgress>();
+        var tracker = new WorkUploadProgress.Tracker(snapshot -> {});
+        var a = tracker.beginPublication(first::add);
+        var b = tracker.beginPublication(second::add);
+        a.stage(WorkUploadProgress.Phase.SETTLED);
+        int released = first.size();
+        b.stage(WorkUploadProgress.Phase.UPLOADING);
+        tracker.schedule(11);
+        tracker.transmitted(4);
+        assertThat(first).hasSize(released);
+        assertThat(first.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.SETTLED);
+        assertThat(second.getLast().sentBytes()).isEqualTo(4);
+        b.stage(WorkUploadProgress.Phase.SETTLED);
     }
 
     @Test
@@ -278,8 +298,8 @@ class S3WorkStorageTest {
                     .allMatch(condition -> condition.matches(preset.values()))).map(field -> field.key()).toList();
             String vendor = preset.presetId();
             assertThat(visible).containsExactlyInAnyOrderElementsOf(vendor.equals("oss")
-                    ? List.of("storage-s3.bucket", "storage-s3.region", "storage-s3.oss-internal", "storage-s3.oss-network-policy", "storage-s3.oss-access-key", "storage-s3.oss-secret-key")
-                    : List.of("storage-s3.bucket", "storage-s3.region", "storage-s3.aws-vpc", "storage-s3.aws-network-policy", "storage-s3.aws-access-key", "storage-s3.aws-secret-key"));
+                    ? List.of("storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.oss-internal", "storage-s3.oss-network-policy", "storage-s3.oss-access-key", "storage-s3.oss-secret-key")
+                    : List.of("storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.aws-vpc", "storage-s3.aws-network-policy", "storage-s3.aws-access-key", "storage-s3.aws-secret-key"));
             assertThat(preset.lockedFieldKeys()).containsExactly("storage-s3.service");
             String region = preset.presetId().equals("aws") ? "eu-west-2" : "cn-shanghai";
             var draft = new MockEnvironment();
@@ -301,7 +321,9 @@ class S3WorkStorageTest {
         var owners = new ConcurrentHashMap<String,Map<String,String>>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
         var deniedMethod = new AtomicReference<String>();
+        var objectGets = new java.util.concurrent.atomic.AtomicInteger();
         server.createContext("/", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) objectGets.incrementAndGet();
             boolean copy = exchange.getRequestHeaders().getFirst("x-amz-copy-source") != null;
             boolean deniedPart = "PART_AND_ABORT".equals(deniedMethod.get()) && exchange.getRequestURI().getRawQuery() != null
                     && exchange.getRequestURI().getRawQuery().contains("uploadId=")
@@ -346,7 +368,7 @@ class S3WorkStorageTest {
                 S3Storage.Clients clients = target -> S3StorageConfiguration.client(target,
                         new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true),
                         "fixture", "fixture", Proxy.NO_PROXY);
-                var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart);
+                var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart, dir.resolve("read-cache"), 30);
                 child.registerBean(WorkStorageProvider.class, () -> engine);
                 child.refresh();
                 var original = open(locations, child);
@@ -354,11 +376,16 @@ class S3WorkStorageTest {
                 var publisher = new WorkStorageTransactions(storage, messages);
                 Path first = dir.resolve("42/42_p0.jpg"), next = dir.resolve("43/43_p0.jpg");
                 Path staged = Files.writeString(dir.resolve("source.jpg"), "first");
-                publisher.publishFiles(Map.of(first, staged), () -> {
-                    sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
-                            codec.encode(first.getParent().toString()));
-                    sql.update("INSERT INTO artwork_file_names(artwork_id,page,base_name) VALUES(42,0,'42_p0')");
+                int beforeUnchecked = objectGets.get();
+                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(update -> {}, false)).call(() -> {
+                    publisher.publishFiles(Map.of(first, staged), () -> {
+                        sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
+                                codec.encode(first.getParent().toString()));
+                        sql.update("INSERT INTO artwork_file_names(artwork_id,page,base_name) VALUES(42,0,'42_p0')");
+                    });
+                    return null;
                 });
+                assertThat(objectGets.get()).isEqualTo(beforeUnchecked);
                 assertThat(first.getParent()).doesNotExist();
                 var manifest = new ArtworkMediaManifest("jpg", List.of("jpg"));
                 var partial = new PartialArtwork(42, first.getParent().toString(), 2, "{original}", 100, "", "",
@@ -414,10 +441,18 @@ class S3WorkStorageTest {
                 deniedMethod.set("COPY");
                 Files.writeString(staged, "replacement");
                 var smallProgress = new java.util.ArrayList<WorkUploadProgress>();
-                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(smallProgress::add)).call(() -> {
+                var steps = new java.util.ArrayList<DownloadStepProgress>();
+                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(smallProgress::add))
+                        .where(DownloadStepProgress.CURRENT, steps::add).call(() -> {
                     publisher.publishFiles(Map.of(relative, staged), () -> {});
                     return null;
                 });
+                assertThat(steps.getLast()).isNull();
+                assertThat(steps).filteredOn(java.util.Objects::nonNull).extracting(DownloadStepProgress::labelKey)
+                        .containsSubsequence("queue.path.check", "queue.upload.checksum", "queue.upload.confirming",
+                                "queue.upload.publishing", "queue.path.copy");
+                assertThat(steps).filteredOn(java.util.Objects::nonNull).extracting(DownloadStepProgress::labelKey)
+                        .containsSubsequence("queue.upload.preparing", "queue.upload.label", "queue.upload.confirming", "queue.upload.publishing");
                 assertThat(smallProgress).extracting(WorkUploadProgress::phase).containsSubsequence(
                         WorkUploadProgress.Phase.PREPARING, WorkUploadProgress.Phase.UPLOADING,
                         WorkUploadProgress.Phase.PUBLISHING, WorkUploadProgress.Phase.SETTLED);
@@ -522,12 +557,17 @@ class S3WorkStorageTest {
                 Files.write(staged, large);
                 var attempt = new top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt(UUID.randomUUID(), "artwork", "44");
                 var progress = new java.util.ArrayList<WorkUploadProgress>();
+                var multipartSteps = new java.util.ArrayList<DownloadStepProgress>();
                 attempt.diagnosticScope().where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(progress::add))
-                        .call(() -> { reopened.publishFiles(Map.of(movie, staged), () -> {}); return null; });
+                        .where(DownloadStepProgress.CURRENT, multipartSteps::add).call(() -> { reopened.publishFiles(Map.of(movie, staged), () -> {}); return null; });
                 assertThat(progress).anyMatch(p -> p.sentBytes() > 0 && p.sentBytes() < large.length - 3 && p.uploadedBytes() == 0);
                 assertThat(progress).extracting(WorkUploadProgress::uploadedBytes).containsSubsequence(
                         0L, (long) large.length - 3, (long) large.length);
                 assertThat(progress.getLast().phase()).isEqualTo(WorkUploadProgress.Phase.SETTLED);
+                assertThat(multipartSteps).filteredOn(step -> step != null && step.labelKey().equals("queue.path.copy"))
+                        .extracting(DownloadStepProgress::completed).containsExactly(0L, (long) large.length - 3, (long) large.length);
+                assertThat(multipartSteps).filteredOn(java.util.Objects::nonNull).extracting(DownloadStepProgress::labelKey)
+                        .containsSubsequence("queue.path.copy", "queue.path.commit", "queue.path.cleanup");
                 assertThat(objects.get("/second-bucket/" + WorkStoragePath.of(movie, dir))).isEqualTo(large);
                 assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PATH_COMPLETED service=oss")
                         && line.contains("attempt=" + attempt.attemptId()))).singleElement().asString()
@@ -568,6 +608,51 @@ class S3WorkStorageTest {
                 assertThat(logs.getAll()).doesNotContain("private-service-detail");
                 deniedMethod.set(null);
                 assertThat(objects.get(firstObject)).isEqualTo(large);
+                var saved = new PartialArtwork(42, partial.folder(), 2, "{original}", 100, "", "",
+                        partial.baseNames(), partial.media(), Map.of(0, PartialArtwork.fingerprint(dir.resolve("source"), manifest)));
+                var verificationSteps = new java.util.ArrayList<DownloadStepProgress>();
+                var verificationStorage = storage;
+                int beforeVerification = objectGets.get();
+                assertThat(ScopedValue.where(DownloadStepProgress.CURRENT, verificationSteps::add)
+                        .call(() -> saved.verifiedFiles(Set.of(0), verificationStorage))).containsKey(0);
+                assertThat(objectGets.get() - beforeVerification).isOne();
+                var checked = verificationSteps.stream().filter(java.util.Objects::nonNull)
+                        .filter(step -> step.labelKey().equals("download.checksum.saved")).toList();
+                assertThat(checked).allMatch(step -> step.unit() == DownloadStepProgress.Unit.BYTES && step.total() == large.length);
+                assertThat(checked.stream().map(DownloadStepProgress::completed).toList())
+                        .startsWith(0L).endsWith((long) large.length).isSorted()
+                        .anyMatch(bytes -> bytes > 0 && bytes < large.length);
+                assertThat(verificationSteps.getLast()).isNull();
+                var savedReference = WorkStorageReference.file(first);
+                assertThat(verificationStorage.<Long>withFile(savedReference, Files::size)).isEqualTo((long) large.length);
+                try (var cached = verificationStorage.open(savedReference)) {
+                    cached.skipNBytes(large.length - 3);
+                    assertThat(cached.readNBytes(3)).containsExactly(0, 0, 19);
+                }
+                try (var cached = verificationStorage.open(savedReference)) {
+                    assertThat(cached.transferTo(java.io.OutputStream.nullOutputStream())).isEqualTo((long) large.length);
+                }
+                assertThat(objectGets.get() - beforeVerification).as("verification, file processor, range and gallery read").isOne();
+                var oldVersions = saved.checkRemoteVersions(verificationStorage);
+                int beforePromotion = objectGets.get();
+                assertThat(saved.publishedFiles(Set.of(0), Set.of(), oldVersions, verificationStorage)).containsKey(0);
+                assertThat(objectGets.get()).isEqualTo(beforePromotion);
+                var pinned = verificationStorage.resource(savedReference).orElseThrow();
+                byte[] changed = large.clone();
+                changed[0] = 42;
+                objects.put(firstObject, changed);
+                assertThatThrownBy(() -> pinned.withFile(file -> fail("Old version must not be served from cache")))
+                        .isInstanceOf(IOException.class);
+                assertThat(saved.publishedFiles(Set.of(0), Set.of(), oldVersions, verificationStorage)).isEmpty();
+                assertThat(objectGets.get()).isEqualTo(beforePromotion);
+                try (var updated = verificationStorage.open(savedReference)) {
+                    assertThat(updated.read()).isEqualTo(42);
+                }
+                objects.remove(firstObject);
+                assertThat(verificationStorage.resource(savedReference)).isEmpty();
+                assertThatThrownBy(() -> pinned.withFile(file -> fail("Deleted object must not be served from cache")))
+                        .isInstanceOf(IOException.class);
+                objects.put(firstObject, large);
                 assertThat(reopened.deleteAtomically(List.of(first), () -> {})).isTrue();
                 assertThat(sql.queryForObject(pendingCleanup, Integer.class, location)).isZero();
                 assertThat(logs.getAll()).contains("S3_CLEANUP_COMPLETED");
@@ -577,12 +662,17 @@ class S3WorkStorageTest {
                 Path archivedFile = dir.resolve("45/45_p0.jpg");
                 byte[] archivedBytes = {42, 17};
                 Files.write(staged, archivedBytes);
-                reopened.publishFiles(Map.of(archivedFile, staged), () -> {
-                    db.recordDownloadedArtwork(top.sywyar.pixivdownload.core.db.InsertArtworkArgument.builder()
-                            .artworkId(45L).title("Archived remote artwork").folder(archivedFile.getParent().toString())
-                            .count(1).extensions("jpg").time(200L).xRestrict(0).isAi(false).build());
-                    db.replaceArtworkFileNames(45L, List.of("45_p0"));
+                int beforeChecked = objectGets.get();
+                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(update -> {}, true)).call(() -> {
+                    reopened.publishFiles(Map.of(archivedFile, staged), () -> {
+                        db.recordDownloadedArtwork(top.sywyar.pixivdownload.core.db.InsertArtworkArgument.builder()
+                                .artworkId(45L).title("Archived remote artwork").folder(archivedFile.getParent().toString())
+                                .count(1).extensions("jpg").time(200L).xRestrict(0).isAi(false).build());
+                        db.replaceArtworkFileNames(45L, List.of("45_p0"));
+                    });
+                    return null;
                 });
+                assertThat(objectGets.get() - beforeChecked).isOne();
                 assertThat(archivedFile.getParent()).doesNotExist();
                 var artwork = top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK;
                 assertThat(assets.deleteArchivedFiles(artwork, 45L, Map.of(archivedFile, "0".repeat(64)),
@@ -597,7 +687,7 @@ class S3WorkStorageTest {
                 assertThat(objects).doesNotContainKey("/first-bucket/" + WorkStoragePath.of(archivedFile, dir));
 
                 var noCredentials = new S3Storage(selected::get, S3StorageConfiguration.clients(new MockEnvironment(),
-                        new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart);
+                        new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart, dir.resolve("missing-credentials-cache"), 30);
                 var reference = locations.find(next).orElseThrow();
                 assertThatThrownBy(() -> noCredentials.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
                         failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS));
@@ -658,7 +748,7 @@ class S3WorkStorageTest {
     private static void serve(HttpExchange x, Map<String,byte[]> objects, Map<String,Map<String,String>> owners) throws IOException {
         try (x) {
             String key = x.getRequestURI().getPath();
-            String tag = "\"fixture-etag\"";
+            String tag = "\"" + Integer.toHexString(Arrays.hashCode(objects.get(key))) + "\"";
             x.getResponseHeaders().set("ETag", tag);
             if (x.getRequestHeaders().getFirst("Authorization") == null) { x.sendResponseHeaders(403,-1); return; }
             String query = Objects.toString(x.getRequestURI().getRawQuery(), "");
