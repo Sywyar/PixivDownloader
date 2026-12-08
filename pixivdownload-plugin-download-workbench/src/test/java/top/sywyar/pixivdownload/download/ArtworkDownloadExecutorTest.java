@@ -2349,7 +2349,7 @@ class ArtworkDownloadExecutorTest {
         for (int generation = 1; generation <= 2; generation++) {
             try (var rebuild = new ArtworkRebuild()) {
                 rebuild.initialSources(folder, fileTransactions, Set.of("png"));
-                Path stage = rebuild.start(paths, id).resolve("p0");
+                Path stage = rebuild.start(paths, id, null).resolve("p0");
                 Files.write(stage.resolveSibling("p0.jpg"), new byte[]{(byte) generation});
                 rebuild.downloadedSource(0, stage, "jpg");
                 // 模拟首次转码在生成媒体清单前失败。
@@ -2399,6 +2399,39 @@ class ArtworkDownloadExecutorTest {
         assertThat(privateOriginal.getParent()).doesNotExist();
         if (selectedRetry) verify(artworkDownloadHistory, never()).completePartial(any());
         else verify(artworkDownloadHistory).completePartial(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"original", "damaged", "source-changed"})
+    void retryAfterStorageInterruptedReusesOnlyAnIntactOriginal(String scenario) throws Exception {
+        long id = 67890L;
+        when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
+        trackPartialArtwork(id);
+        var urls = List.of("https://i.pximg.net/0.jpg");
+        var options = new DownloadRequest.Other();
+        options.setResolvedPageList(true);
+        options.setFileNameTemplate("p{page}");
+        options.setScheduleRunIdentity("storage-retry");
+        stubSuccessfulImageDownload(urls.getFirst(), new byte[]{4, 2});
+
+        var offline = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException(
+                "s3", top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason.NETWORK, null, true);
+        doThrow(offline).doCallRealMethod().when(fileTransactions)
+                .changeFiles(anyMap(), anyCollection(), anySet(), any());
+        assertThat(artworkDownloadExecutor.downloadImagesBlocking(id, "title", urls,
+                "https://www.pixiv.net/", options, null, null)).isFalse();
+        assertThat(artworkDownloadExecutor.getScheduleStatus(id, "storage-retry").isTransientNetworkFailure()).isTrue();
+        Path original = tempDir.resolve("runtime/artwork-rebuild/67890-originals/0");
+        assertThat(Files.readAllBytes(original)).containsExactly(4, 2);
+        assertThat(tempDir.resolve("67890/p0.jpg")).doesNotExist();
+
+        if (scenario.equals("damaged")) Files.write(original, new byte[]{3, 3});
+        if (scenario.equals("source-changed")) options.setSourceUploadDate("2026-04-09T10:11:12+09:00");
+        assertThat(download(id, urls, options)).isTrue();
+        assertThat(Files.readAllBytes(tempDir.resolve("67890/p0.jpg"))).containsExactly(4, 2);
+        verify(pixivImageDownloader, times(scenario.equals("original") ? 1 : 2))
+                .downloadImage(eq(URI.create(urls.getFirst())), any(), any(), nullable(String.class), any());
+        assertThat(original.getParent()).doesNotExist();
     }
 
     @Test
@@ -2631,7 +2664,9 @@ class ArtworkDownloadExecutorTest {
             stubSuccessfulImageDownload(OK_URL, payload);
             when(pixivImageDownloader.downloadImage(
                     eq(URI.create(FAIL_URL)), any(URI.class), any(Path.class), nullable(String.class), any()))
-                    .thenReturn(null);
+                     .thenThrow(new top.sywyar.pixivdownload.core.pixiv.PixivImageTransferException(
+                             top.sywyar.pixivdownload.config.OutboundTransportFailure.TIMEOUT))
+                     .thenReturn(null);
 
             boolean succeeded = artworkDownloadExecutor.downloadImagesBlocking(67890L, "title",
                     List.of(OK_URL, FAIL_URL), "https://www.pixiv.net/", new DownloadRequest.Other(), null, null);
@@ -2640,7 +2675,9 @@ class ArtworkDownloadExecutorTest {
             DownloadStatus status = artworkDownloadExecutor.getDownloadStatus(67890L);
             var retry = output.getAll().lines().filter(line -> line.contains("Artwork page retry:")).findFirst().orElseThrow();
             var attempt = java.util.UUID.fromString(retry.split("attempt=")[1].split(" ")[0]);
-            assertThat(retry).contains("WARN", "page=2", "reason=TRANSFER_INCOMPLETE");
+             assertThat(retry).contains("WARN", "page=2", "reason=TRANSFER_TIMEOUT");
+             assertThat(output.getAll().lines().filter(line -> line.contains("Artwork page retries exhausted:")))
+                     .anyMatch(line -> line.contains(attempt.toString()) && line.contains("reason=TRANSFER_INCOMPLETE"));
             assertThat(output.getAll()).contains("Artwork download incomplete: artwork=67890 attempt=" + attempt)
                     .doesNotContain(FAIL_URL, tempDir.toString());
             assertThat(status.isFailed()).isTrue();

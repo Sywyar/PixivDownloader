@@ -20,6 +20,7 @@ public final class WorkStorageUnavailableException extends IOException {
     private final Reason reason;
     /** Registered protocol safe to include in diagnostics. */
     private final String scheme;
+    private final boolean transientNetworkFailure;
 
     /**
      * Report a storage engine that is unavailable.
@@ -45,9 +46,26 @@ public final class WorkStorageUnavailableException extends IOException {
      * @param cause optional underlying cause
      */
     public WorkStorageUnavailableException(String scheme, Reason reason, Throwable cause) {
+        this(scheme, reason, cause, false);
+    }
+
+    /**
+     * Preserve a provider's bounded retry decision independently of its diagnostic category.
+     * @param scheme protocol of the storage provider
+     * @param reason operational category
+     * @param cause optional underlying cause
+     * @param transientNetworkFailure whether the operation may recover after short backoff
+     */
+    public WorkStorageUnavailableException(String scheme, Reason reason, Throwable cause, boolean transientNetworkFailure) {
         super("Work storage engine unavailable: " + safeScheme(scheme) + " reason=" + java.util.Objects.requireNonNull(reason), cause);
         this.scheme = safeScheme(scheme);
         this.reason = reason;
+        this.transientNetworkFailure = reason == Reason.NETWORK && transientNetworkFailure;
+    }
+
+    /** {@return whether the provider identified a transient network failure} */
+    public boolean isTransientNetworkFailure() {
+        return transientNetworkFailure;
     }
 
     private static String safeScheme(String scheme) {

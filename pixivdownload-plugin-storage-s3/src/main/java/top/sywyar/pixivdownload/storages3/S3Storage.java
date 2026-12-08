@@ -13,6 +13,7 @@ import java.security.*;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
@@ -47,6 +48,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
         final UUID id = UUID.randomUUID();
         final UUID attempt = DownloadAttempt.CURRENT_ID.isBound() ? DownloadAttempt.CURRENT_ID.get() : null;
         String stage = "PREPARE";
+        String request;
         boolean prepared;
         final Map<String, DownloadProgressBudget> copies = new HashMap<>();
     }
@@ -216,7 +218,9 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                     if (named == null) named = database.read(s -> S3Paths.find(s, "path_id", S3Index.id(location, path)));
                     try {
                         var next = S3Paths.next(location, path, id, named, S3Paths.STAGING + UUID.randomUUID());
+                        publication.request = "HEAD_DESTINATION";
                         S3PathPublisher.destination(client, target, next);
+                        publication.request = null;
                         scheduled.put(key, next);
                     } catch (FileAlreadyExistsException conflict) {
                         if (changes.createOnly().contains(key)) throw commit.alreadyExists(key);
@@ -230,10 +234,12 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                 if (expected != null) {
                     if (previous == null || !expected.equalsIgnoreCase(previous.sha256()))
                         throw new IOException("S3 work object has changed");
+                    publication.request = "GET_EXISTING";
                     try (var remote = client.getObject(r -> r.bucket(target.bucket()).key(previous.generation()))) {
                         LOG.debug("S3 media read: source=OBJECT_STORE purpose=VERIFY_EXISTING bytes={}", remote.response().contentLength());
                         if (!expected.equalsIgnoreCase(digest(remote, remote.response().contentLength(), "queue.upload.verify-existing"))) throw new IOException("Archived S3 contents have changed");
                     }
+                    publication.request = null;
                 }
                 checks.measure(++checkedKeys, keys.size());
                 reportFiles("queue.path.check", checkedKeys, keys.size());
@@ -328,7 +334,8 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
             String message = messages.getForLog("log.publish.failed", target.service(), publication.id, publication.attempt,
                     publication.stage, reason);
             if ("PATH_IN_USE".equals(reason) || error instanceof java.util.concurrent.CancellationException) LOG.info(message);
-            else LOG.error(message);
+            else LOG.error("{} request={} transportFailure={}", message, publication.request,
+                    OutboundTransportFailure.from(error));
             if (error instanceof UncheckedIOException conflict) throw conflict.getCause();
             if (error instanceof SdkException sdk) throw failure(sdk);
             throw error;
@@ -566,7 +573,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
 
     private static IOException failure(SdkException e) {
         if (e instanceof S3Exception service && service.statusCode() == 412) return new IOException("S3 object version changed", e);
-        return new WorkStorageUnavailableException("s3", reason(e), null);
+        return new WorkStorageUnavailableException("s3", reason(e), null, OutboundTransportFailure.from(e).isTransient());
     }
 
     static String digest(InputStream input, long size, String key) throws IOException {

@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -24,7 +25,7 @@ public final class SeriesCoverFiles {
      * @return 规范化的系列目录
      */
     public static Path folder(WorkType type, long id, String storedFolder, String root) {
-        String name = (type == WorkType.ARTWORK ? "artwork-series-" : "novel-series-") + id;
+        String name = Objects.requireNonNullElse(type, WorkType.NOVEL).name().toLowerCase(Locale.ROOT) + "-series-" + id;
         if (storedFolder == null || storedFolder.isBlank()) return Path.of(root).toAbsolutePath().normalize().resolve(name);
         Path directory = Path.of(storedFolder);
         if (!directory.isAbsolute() || !directory.equals(directory.normalize()))

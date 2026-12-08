@@ -76,7 +76,7 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
         String scheme = invocations.captureMetadata(preparation, WorkStorageProvider.class, "storage scheme", engine::scheme);
         return new Prepared(preparation.owner(), scheme, invocations.prepareProxy(preparation, WorkStorageProvider.class, engine,
                 failure -> failure instanceof WorkStorageUnavailableException unavailable
-                        ? new WorkStorageUnavailableException(scheme, unavailable.reason(), null) : null));
+                        ? new WorkStorageUnavailableException(scheme, unavailable.reason(), null, unavailable.isTransientNetworkFailure()) : null));
     }
     @Override public void publish(PreparedContribution contribution) {
         var prepared = (Prepared) contribution;

@@ -543,7 +543,7 @@ class UgoiraServiceTest {
         org.mockito.Mockito.when(paths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
         Path staging;
         try (var rebuild = new ArtworkRebuild()) {
-            staging = rebuild.start(paths, 100L);
+            staging = rebuild.start(paths, 100L, null);
             assertThat(staging).isEqualTo(tempDir.resolve("runtime/temp/artwork-rebuild/100"));
             assertThat(service.stageUgoira(100L, request, staging, null, null, null, () -> false,
                     rebuild.wholeArtwork(), rebuild::stageFrameArchive)).isZero();

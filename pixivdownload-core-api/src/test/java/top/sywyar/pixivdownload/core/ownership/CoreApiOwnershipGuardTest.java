@@ -125,7 +125,7 @@ class CoreApiOwnershipGuardTest {
             Map.entry("宿主运行时窄端口", union(
                     types("top.sywyar.pixivdownload.config",
                             "DebugSettings", "DownloadSettings", "MultiModeSettings",
-                            "OutboundProxyEndpoint", "OutboundProxyOverride", "OutboundProxySettings"),
+                            "OutboundProxyEndpoint", "OutboundProxyOverride", "OutboundProxySettings", "OutboundTransportFailure"),
                     types("top.sywyar.pixivdownload.core.db.pathprefix", "StoredPathCodec"),
                     // Host-bound work scopes are read by plugin executors and survive a joined worker handoff.
                     types("top.sywyar.pixivdownload.core.download", "InteractiveDownloadExecutionLane",
@@ -167,7 +167,7 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.work.importing", "WorkFileImporter", "WorkFileImportHandler", "WorkFileImportRequest", "LocalWorkFileImportRequest"),
                     types("top.sywyar.pixivdownload.core.asset.storage", "WorkStorageReference", "WorkStorageMetadata",
                             "WorkStorageUnavailableException", "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations",
-                            "WorkStoragePath", "WorkUploadProgress"),
+                            "WorkStoragePath", "WorkUploadProgress", "SeriesCoverFiles"),
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",
@@ -181,7 +181,7 @@ class CoreApiOwnershipGuardTest {
                             "PixivAjaxClient", "PixivAjaxException", "PixivAjaxFailure",
                             "PixivBookmarkActions", "PixivCookieUserResolver",
                             "PixivCoverUrlResolver", "PixivDescriptionHtml", "PixivImageDownloader",
-                            "PixivImageTransferObserver", "PixivProxyAccessDecision",
+                            "PixivImageTransferException", "PixivImageTransferObserver", "PixivProxyAccessDecision",
                             "PixivProxyAccessOutcome", "PixivProxyAccessPolicy"),
                     types("top.sywyar.pixivdownload.core.pixiv.filename",
                             "PixivWorkFileNameFormatter"),
@@ -345,6 +345,9 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Map<String, List<String>> APPROVED_ENUM_CONSTANTS_BY_TYPE = Map.ofEntries(
+            Map.entry("top.sywyar.pixivdownload.config.OutboundTransportFailure",
+                    List.of("DNS", "CONNECT_TIMEOUT", "CONNECTION_POOL_TIMEOUT", "TIMEOUT", "TLS",
+                            "CONNECT", "NO_ROUTE", "SOCKET", "FILE_IO", "UNKNOWN")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$Order", List.of("date_d", "date", "popular_d")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$Mode", List.of("all", "safe", "r18")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$SearchMode", List.of("s_tag", "s_tc")),
@@ -761,7 +764,8 @@ class CoreApiOwnershipGuardTest {
                 .containsExactlyInAnyOrder(
                         "public failure():top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure",
                         "public retryAfterMillis():long",
-                        "public statusCode():int");
+                        "public statusCode():int",
+                        "public transportFailure():top.sywyar.pixivdownload.config.OutboundTransportFailure");
         assertThat(publicDeclaredMethodSignatures(PixivBookmarkActions.class))
                 .containsExactlyInAnyOrder(
                         "public abstract bookmarkArtwork(java.lang.Long,java.lang.String):top.sywyar.pixivdownload.core.work.WorkActionResult",
@@ -775,7 +779,8 @@ class CoreApiOwnershipGuardTest {
         assertThat(publicDeclaredMethodSignatures(PixivThumbnailFetchException.class))
                 .containsExactlyInAnyOrder(
                         "public failure():top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFailure",
-                        "public statusCode():int");
+                        "public statusCode():int",
+                        "public transportFailure():top.sywyar.pixivdownload.config.OutboundTransportFailure");
         assertThat(publicDeclaredMethodSignatures(FfmpegCommandResolver.class))
                 .containsExactlyInAnyOrder(
                         "public abstract resolve():top.sywyar.pixivdownload.core.ffmpeg.ResolvedFfmpegCommand",

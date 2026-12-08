@@ -23,9 +23,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
 import software.amazon.awssdk.services.s3.model.ListMultipartUploadsResponse;
 import software.amazon.awssdk.services.s3.model.MultipartUpload;
@@ -369,7 +371,12 @@ class S3WorkStorageTest {
                 var multipart = new S3MultipartUploads(privateDb, clock);
                 var locales = new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog());
                 var storageMessages = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3");
-                S3Storage.Clients clients = target -> S3StorageConfiguration.client(target,
+                var unreachable = Mockito.mock(S3Client.class);
+                Mockito.when(unreachable.headObject(ArgumentMatchers.<Consumer<HeadObjectRequest.Builder>>any()))
+                        .thenThrow(SdkClientException.create("sensitive request target",
+                                new SocketTimeoutException("sensitive network detail")));
+                S3Storage.Clients clients = target -> "HEAD_TIMEOUT".equals(deniedMethod.get()) ? unreachable
+                        : S3StorageConfiguration.client(target,
                         new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true),
                         "fixture", "fixture", Proxy.NO_PROXY);
                 var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart, dir.resolve("read-cache"), 30);
@@ -424,6 +431,15 @@ class S3WorkStorageTest {
                         .isInstanceOf(WorkStorageUnavailableException.class);
                 assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PUBLISH_FAILED"))).anyMatch(line ->
                         line.contains("ERROR") && line.contains("stage=UPLOAD reason=ACCESS_DENIED"));
+                deniedMethod.set("HEAD_TIMEOUT");
+                assertThatThrownBy(() -> publisher.publishFiles(Map.of(relative, staged), () -> fail("failed HEAD")))
+                        .isInstanceOfSatisfying(WorkStorageUnavailableException.class, failure -> {
+                            assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.NETWORK);
+                            assertThat(failure.isTransientNetworkFailure()).isTrue();
+                        });
+                assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PUBLISH_FAILED"))).anyMatch(line ->
+                        line.contains("stage=PREPARE reason=NETWORK request=HEAD_DESTINATION transportFailure=TIMEOUT"));
+                assertThat(logs.getAll()).doesNotContain("sensitive request target", "sensitive network detail");
                 deniedMethod.set(null);
 
                 // A pre-path installation has an index entry and a UUID object, with no named-path row.

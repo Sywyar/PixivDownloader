@@ -7,6 +7,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 import top.sywyar.pixivdownload.common.PixivRequestHeaders;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFetchException;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFailure;
 import top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFetcher;
@@ -54,7 +55,7 @@ public class PixivThumbnailFetchService implements PixivThumbnailFetcher {
                     e.getStatusCode().value()
             );
         } catch (RestClientException e) {
-            throw new PixivThumbnailFetchException(PixivThumbnailFailure.TRANSPORT, 0);
+            throw new PixivThumbnailFetchException(OutboundTransportFailure.from(e));
         }
     }
 

@@ -10,6 +10,7 @@ import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork.PageRepair;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.FileTransactionService;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
+import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.download.media.ImageOutputService.MediaSink;
@@ -19,11 +20,17 @@ import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -54,10 +61,12 @@ final class ArtworkRebuild implements AutoCloseable {
     private volatile boolean preserveScratch;
     private Path directory;
     private Path retainedOriginals;
+    private String sourceRevision;
 
     // The caller holds the artwork file lock through cleanup. A retry can discard interrupted scratch files.
-    Path start(RuntimePathProvider paths, long artworkId) throws IOException {
+    Path start(RuntimePathProvider paths, long artworkId, String sourceRevision) throws IOException {
         this.artworkId = artworkId;
+        this.sourceRevision = sourceRevision;
         Path data = paths.dataDirectory();
         Path recoveryRoot = data.resolve("artwork-rebuild");
         if (!Files.notExists(recoveryRoot, LinkOption.NOFOLLOW_LINKS)
@@ -104,6 +113,69 @@ final class ArtworkRebuild implements AutoCloseable {
 
     void downloadedSource(int page, Path stem, String extension) {
         sources.put(page, stem.resolveSibling(stem.getFileName() + "." + extension));
+    }
+
+    String reuseOriginal(int page, Path stem, BooleanSupplier cancelled) {
+        if (sourceRevision == null || !Files.isDirectory(retainedOriginals, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path original = retainedOriginals.resolve(Integer.toString(page));
+        Path receipt = originalReceipt(page);
+        if (!Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path staged = null;
+        try {
+            String[] fields;
+            try (var input = Files.newInputStream(receipt, LinkOption.NOFOLLOW_LINKS)) {
+                fields = new String(input.readNBytes(160), StandardCharsets.US_ASCII).split(" ", -1);
+            }
+            if (fields.length != 3 || !sourceRevision.equals(fields[0])
+                    || !fields[1].matches("jpe?g|png|webp|gif") || !fields[2].matches("[0-9a-f]{64}")) return null;
+            staged = Files.createTempFile(stem.getParent(), ".retained-image-", ".part");
+            try (var copy = Files.newOutputStream(staged)) {
+                if (!fields[2].equals(originalDigest(original, copy, cancelled))) {
+                    LOG.warn("Retained artwork original failed verification: artwork={} attempt={} page={}",
+                            artworkId, attemptId, page + 1);
+                    return null;
+                }
+            }
+            checkCancelled(cancelled);
+            Files.move(staged, stem.resolveSibling(stem.getFileName() + "." + fields[1]),
+                    StandardCopyOption.REPLACE_EXISTING);
+            LOG.info("Retained artwork original reused: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
+            return fields[1];
+        } catch (IOException failure) {
+            LOG.warn("Retained artwork original could not be reused: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (staged != null) discard(staged);
+        }
+    }
+
+    private Path originalReceipt(int page) {
+        return retainedOriginals.resolve(page + ".source");
+    }
+
+    private static String originalDigest(Path file, OutputStream copy, BooleanSupplier cancelled) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                checkCancelled(cancelled);
+                total += read;
+                if (total > PixivImageTransferObserver.MAX_IMAGE_BYTES) throw new IOException("Retained image exceeds byte limit");
+                digest.update(buffer, 0, read);
+                copy.write(buffer, 0, read);
+            }
+            if (total == 0) throw new IOException("Empty retained image");
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     Path pageStem(int page, String base) throws IOException {
@@ -261,6 +333,7 @@ final class ArtworkRebuild implements AutoCloseable {
         Path originals = retainedOriginals;
         if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
         try {
+            Files.deleteIfExists(originalReceipt(page));
             if (Files.deleteIfExists(originals.resolve(Integer.toString(page)))) Files.delete(originals);
         } catch (java.nio.file.DirectoryNotEmptyException otherPages) {
             // 仍有其它页待重试。
@@ -272,15 +345,34 @@ final class ArtworkRebuild implements AutoCloseable {
 
     private synchronized void retainOriginal(int page, Path source) {
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) return;
+        Path retained = retainedOriginals.resolve(Integer.toString(page));
         try {
-            Path originals = Files.createDirectories(retainedOriginals);
-            if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
-            Path retained = originals.resolve(Integer.toString(page));
-            Files.move(source, retained, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            LOG.info("Incomplete page original retained: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
+            Files.createDirectories(retainedOriginals);
+            if (!Files.isDirectory(retainedOriginals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
+            Files.move(source, retained, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException failure) {
             preserveScratch = true;
             LOG.warn("Original staging retained: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
+            return;
+        }
+        LOG.info("Incomplete page original retained: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
+        try {
+            Path receipt = originalReceipt(page);
+            Files.deleteIfExists(receipt);
+            if (sourceRevision == null) return;
+            String name = source.getFileName().toString();
+            String extension = name.substring(name.lastIndexOf('.') + 1);
+            String digest = originalDigest(retained, OutputStream.nullOutputStream(), () -> false);
+            Path tempReceipt = Files.createTempFile(directory, ".original-source-", ".part");
+            try {
+                Files.writeString(tempReceipt, sourceRevision + " " + extension + " " + digest, StandardCharsets.US_ASCII);
+                Files.move(tempReceipt, receipt, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(tempReceipt);
+            }
+        } catch (IOException failure) {
+            LOG.warn("Retained artwork original receipt could not be saved: artwork={} attempt={} page={} reason={}",
                     artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
         }
     }

@@ -67,6 +67,8 @@ public class DownloadStatus {
     private boolean replacementCommitting;
     private String errorMessage;
     private String errorCode;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean transientNetworkFailure;
     private String errorMessageKey;
     private Object[] errorMessageArgs = new Object[0];
     private String folderName;

@@ -204,7 +204,22 @@ class PixivScheduledIllustWorkExecutorTest {
         assertThat(failure).isNotNull();
         assertThat(failure.category()).isEqualTo(expectedCategory);
         assertThat(failure.code()).isEqualTo("pixiv.illust.http-" + status);
+        assertThat(failure.retryAfterMillis()).isZero();
         assertThat(OutboundProxyOverride.isActive()).isFalse();
+    }
+
+    @Test
+    void upstreamCooldownSurvivesTemporaryMetadataFailure() throws Exception {
+        var fixture = context(task(), ScheduledNetworkRoute.direct());
+        long upstreamDelay = 27_000L;
+        when(fetchService.fetchArtworkMetaCapture(eq("123"), eq("PHPSESSID=8_secret")))
+                .thenThrow(new PixivAjaxException(PixivAjaxFailure.HTTP_STATUS, 503, upstreamDelay));
+        assertThatThrownBy(() -> executor().execute(work("123"), fixture.context()))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(ScheduledFailure.Category.RETRYABLE_NETWORK);
+                    assertThat(failure.retryAfterMillis()).isEqualTo(upstreamDelay);
+                });
+        verifyNoInteractions(artworkDownloader);
     }
 
     @Test

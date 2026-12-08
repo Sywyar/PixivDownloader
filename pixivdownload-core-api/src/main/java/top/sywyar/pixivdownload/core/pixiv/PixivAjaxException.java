@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.pixiv;
 
 import java.util.Objects;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 
 /**
  * Pixiv 上游请求（JSON 文档与 CDN 媒体）的受控失败，不携带响应体、凭证或具体 HTTP 客户端异常。
@@ -17,6 +18,7 @@ public final class PixivAjaxException extends RuntimeException {
     private final int statusCode;
     /** 上游要求的冷却等待毫秒数。 */
     private final long retryAfterMillis;
+    private final OutboundTransportFailure transportFailure;
 
     /**
      * 创建 {@code PixivAjaxException} 实例。
@@ -35,7 +37,18 @@ public final class PixivAjaxException extends RuntimeException {
      * @param retryAfterMillis 上游冷却等待毫秒数
      */
     public PixivAjaxException(PixivAjaxFailure failure, int statusCode, long retryAfterMillis) {
+        this(failure, statusCode, retryAfterMillis, OutboundTransportFailure.UNKNOWN);
+    }
+
+    /** @param transportFailure 已从底层异常提取的诊断 */
+    public PixivAjaxException(OutboundTransportFailure transportFailure) {
+        this(PixivAjaxFailure.TRANSPORT, 0, 0, transportFailure);
+    }
+
+    private PixivAjaxException(PixivAjaxFailure failure, int statusCode, long retryAfterMillis,
+                               OutboundTransportFailure transportFailure) {
         super(message(failure, statusCode));
+        this.transportFailure = Objects.requireNonNull(transportFailure);
         this.retryAfterMillis = Math.max(0, retryAfterMillis);
         this.failure = failure;
         if (failure == PixivAjaxFailure.HTTP_STATUS) {
@@ -68,6 +81,11 @@ public final class PixivAjaxException extends RuntimeException {
 
     /** {@return 上游要求的冷却时间；零表示未提供有效值} */
     public long retryAfterMillis() { return retryAfterMillis; }
+
+    /** {@return 脱敏的传输失败原因} */
+    public OutboundTransportFailure transportFailure() {
+        return transportFailure;
+    }
 
     private static String message(PixivAjaxFailure failure, int statusCode) {
         Objects.requireNonNull(failure, "failure");

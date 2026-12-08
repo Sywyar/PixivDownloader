@@ -130,9 +130,9 @@ class PixivThumbnailFetchServiceTest {
     @Test
     @DisplayName("传输失败应收敛为不携实现细节的稳定类别")
     void transportFailuresAreTranslated() {
-        server.expect(requestTo(SOURCE)).andRespond(withException(new IOException("sensitive target")));
+        server.expect(requestTo(SOURCE)).andRespond(withException(new javax.net.ssl.SSLHandshakeException("sensitive target")));
 
-        assertTransportFailure();
+        assertTransportFailure(top.sywyar.pixivdownload.config.OutboundTransportFailure.TLS);
     }
 
     @Test
@@ -203,10 +203,15 @@ class PixivThumbnailFetchServiceTest {
     }
 
     private void assertTransportFailure() {
+        assertTransportFailure(top.sywyar.pixivdownload.config.OutboundTransportFailure.UNKNOWN);
+    }
+
+    private void assertTransportFailure(top.sywyar.pixivdownload.config.OutboundTransportFailure diagnostic) {
         assertThatThrownBy(() -> service.fetch(SOURCE))
                 .isInstanceOfSatisfying(PixivThumbnailFetchException.class, failure -> {
                     assertThat(failure.failure()).isEqualTo(PixivThumbnailFailure.TRANSPORT);
                     assertThat(failure.statusCode()).isZero();
+                    assertThat(failure.transportFailure()).isEqualTo(diagnostic);
                     assertThat(failure.getMessage()).doesNotContain("sensitive", "example.jpg");
                     assertThat(failure.getCause()).isNull();
                 });

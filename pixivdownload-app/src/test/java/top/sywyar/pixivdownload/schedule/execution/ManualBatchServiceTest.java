@@ -3536,6 +3536,67 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    void autoRetriesOnlyTransientWorkOnceAfterOtherWorksDrain() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var executor = spy(workExecutor(context -> ScheduledWorkResult.completed()));
+        var repeatAttempts = new AtomicInteger();
+        doAnswer(call -> {
+            String id = call.<ScheduledWork>getArgument(0).key().id();
+            calls.add(id);
+            if (id.equals("temporary") || id.equals("recovers") && repeatAttempts.getAndIncrement() == 0)
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.transient", 25);
+            if (id.equals("unknown"))
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.unknown");
+            if (id.equals("long-cooldown"))
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.cooldown", 90_000);
+            return ScheduledWorkResult.completed();
+        }).when(executor).execute(any(), any());
+        var fixture = service(sourceExecutor(1, context -> {
+            for (String id : List.of("recovers", "temporary", "unknown", "long-cooldown", "good")) {
+                context.workSink().submit(work(id));
+                context.workSink().drain();
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), executor);
+        var service = fixture.service();
+        try {
+            service.create(request(fixture.token()), "fixture-secret");
+            var done = awaitIdle(service);
+            assertThat(done.run()).isEqualTo(1);
+            assertThat(done.completed()).isEqualTo(2);
+            assertThat(done.failed()).isEqualTo(3);
+            assertThat(calls).containsExactly("recovers", "temporary", "unknown", "long-cooldown", "good", "recovers", "temporary");
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void stoppingDuringNetworkBackoffPreventsAutomaticReplay(boolean pause) throws Exception {
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(work("waiting"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> {
+            calls.incrementAndGet();
+            throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.transient", 5_000);
+        }));
+        var service = fixture.service();
+        try {
+            var id = service.create(request(fixture.token()), "fixture-secret").id();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(service.items(id, 0, 1).items()).singleElement().satisfies(item -> {
+                        assertThat(item.status()).isEqualTo("pending");
+                        assertThat(item.message()).isEqualTo("fixture.transient");
+                    }));
+            service.stop(id, pause);
+            var done = awaitIdle(service);
+            assertThat(done.state()).isEqualTo(pause ? ManualBatchService.State.PAUSED : ManualBatchService.State.CANCELLED);
+            assertThat(done.pending()).isEqualTo(pause ? 1 : 0);
+            assertThat(calls).hasValue(1);
+        } finally { service.stop(); }
+    }
+
+    @Test
     void retryAfterFirstPageHttpFailureKeepsTheSecondPageResult() throws Exception {
         var pages = new CopyOnWriteArrayList<Integer>();
         var calls = new CopyOnWriteArrayList<String>();

@@ -293,7 +293,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                     store.pending(id, key, row);
                     return row;
                 });
-                update(replace(item, null, STATUS_PENDING, DISCOVERY_INCOMPLETE));
+                if (!STATUS_PENDING.equals(item.status()) || item.message() == null) {
+                    update(replace(item, null, STATUS_PENDING, DISCOVERY_INCOMPLETE));
+                }
             }
         }
 

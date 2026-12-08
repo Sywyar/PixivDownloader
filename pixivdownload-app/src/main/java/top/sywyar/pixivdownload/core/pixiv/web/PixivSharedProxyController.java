@@ -178,11 +178,13 @@ public final class PixivSharedProxyController {
             case INVALID_TARGET -> invalidThumbnail("pixiv.proxy.thumbnail-url.host.invalid", "invalid_value");
             case HTTP_STATUS -> thumbnailFailureResponse(
                     HttpStatus.BAD_GATEWAY,
+                    failure,
                     failure.statusCode() == 401 || failure.statusCode() == 403
                             ? messages.get("pixiv.proxy.thumbnail.upstream.unauthorized")
                             : messages.get("pixiv.proxy.thumbnail.upstream.failed", failure.statusCode()));
             case TRANSPORT -> thumbnailFailureResponse(
                     HttpStatus.INTERNAL_SERVER_ERROR,
+                    failure,
                     messages.get("pixiv.proxy.thumbnail.transport.failed"));
         };
     }
@@ -193,8 +195,10 @@ public final class PixivSharedProxyController {
                 messages.get(messageKey), "query", "url", reason));
     }
 
-    private ResponseEntity<ErrorResponse> thumbnailFailureResponse(HttpStatus responseStatus, String detail) {
-        log.warn(messages.getForLog("error.log.request.failed", detail));
+    private ResponseEntity<ErrorResponse> thumbnailFailureResponse(HttpStatus responseStatus,
+                                                                    PixivThumbnailFetchException failure, String detail) {
+        log.warn("Pixiv thumbnail fetch failed: reason={} httpStatus={} transportFailure={}",
+                failure.failure(), failure.statusCode(), failure.transportFailure());
         return ResponseEntity.status(responseStatus).body(new ErrorResponse(detail));
     }
 
