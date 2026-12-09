@@ -2,6 +2,30 @@
 
 PixivDownloader keeps downloaded works, host runtime files and external plugin packages in separate directories. All relative paths are based on the application's **current working directory**, not the JAR's directory. Distribution startup scripts and Windows shortcuts set the working directory to the application root.
 
+## Store new works in object storage
+
+The Storage page is hidden when the local filesystem is the only choice and there are no other available actions, warnings or errors. A single object storage target still shows the page if you can edit its region, bucket or connection settings.
+
+Open **Settings → Storage** and select the local filesystem or an enabled storage provider. To use object storage, enable `storage-s3` and select it as your storage provider. Then choose the Amazon S3 or Alibaba Cloud OSS preset and enter the actual region, name and credentials for your private bucket. Alibaba Cloud hosts in the same region can use the OSS internal endpoint. Save and restart the application.
+
+**Verify SHA-256 after upload** is on by default. Each newly uploaded file is read back once and checked against its local digest. Turn it off to skip that read. Similar-image indexing uses the local download. In Storage settings, **Local cache lifetime** defaults to 60 minutes from the time a file is cached. Set it to 0 to disable caching.
+
+Amazon S3 uses the regional endpoint by default. To use a specific VPC interface endpoint, enable the option and paste its DNS name from the AWS VPC console. The endpoint must be in the bucket’s region. A gateway endpoint or private DNS can use the standard regional name.
+
+Connections are direct by default. For each provider, you can follow the global proxy switch or always use the HTTP proxy configured in the application. When you use a proxy with a private endpoint, the proxy must be able to reach that endpoint.
+
+Gallery links stay the same. Changing the destination affects new works. Reading existing works still requires credentials for their original bucket. Back up the main database together with the bucket objects.
+
+Object storage uses the same directory templates and filenames as local storage. A relative path such as `pixiv-download/42/42_p0.jpg` appears unchanged in the bucket. The Windows path `D:/art/42/42_p0.jpg` becomes `D/art/42/42_p0.jpg`. Files previously stored under UUIDs remain readable and move to their work paths the next time they are written.
+
+## Migrate existing works
+
+Save the destination and restart. In **Settings → Storage**, choose **Migrate existing works…** to see the active destination, work groups, files and copies awaiting cleanup. On confirmation, the app copies one work at a time, verifies its SHA-256 digests, switches its database references and removes the old copies. Cancellation takes effect between works. After an interruption, preview and run the migration again. External read-only files stay in place. Keep both providers enabled and their credentials and routes usable until cleanup finishes.
+
+Artwork with missing page-name records stays in place while other verified works can move. The result reports the blocked work groups and the number of files identified in them. Unattributed remote registrations prevent the migration from starting. If a destination copy cannot be verified before cleanup, the app keeps the source copy and its cleanup record. The task reports pending cleanup so you can retry after restoring access.
+
+Allow temporary disk space for the largest work being moved. The source credentials need read and delete access. If two buckets require separate accounts that the same provider cannot use together, migrate to local storage with the original account, then switch accounts and migrate to the new bucket. Versioned buckets may retain older versions after the current copy is deleted.
+
 ## Top-level directories
 
 | Category | Default path | Purpose |

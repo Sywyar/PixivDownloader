@@ -368,6 +368,10 @@ Windows 드라이브 경로와 UNC 경로는 대소문자나 구분 기호가 �
 | `core:schedule.write` | 영구 일정 및 프록시 수정 | POST `/api/schedule/tasks/*/proxy`; PUT `/api/schedule/tasks/*` |
 | `core:scripts.read` | 설치된 플러그인의 사용자 스크립트 읽기 | GET `/api/scripts/*.user.js`; GET `/api/scripts/*/install`; GET `/api/scripts/*`; GET `/api/scripts` |
 | `core:series.read` | 전체 라이브러리 일러스트 시리즈 보기 | GET `/api/series/*/cover`; GET `/api/series/*`; GET `/api/series/paged`; GET `/api/series` |
+| `core:storage-migration.preview` | 기존 작품 이전 미리보기 | POST `/api/settings/storage/migration-previews` |
+| `core:storage-migration.start` | 이전 확인 및 시작 | POST `/api/settings/storage/migrations?token={token}` |
+| `core:storage-migration.read` | 이전 진행 상황 조회 | GET `/api/settings/storage/migrations` / GET `/api/settings/storage/migrations/{id}` |
+| `core:storage-migration.cancel` | 지정한 이전 취소 | POST `/api/settings/storage/migrations/{id}/cancel` |
 | `core:settings.read` | 설정 및 프리셋 읽기 | GET `/api/settings/presets`; GET `/api/settings` |
 | `core:settings.write` | 설정 검증 및 저장 | POST `/api/settings/validate`; POST `/api/settings` |
 | `core:startup-cache.cancel` | 시작 캐시 학습 취소 | POST `/api/tools/startup-cache/tasks/*/cancel` |

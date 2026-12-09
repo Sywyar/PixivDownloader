@@ -32,9 +32,35 @@ PixivDownloader와 공식 플러그인은 [AGPL-3.0](https://github.com/Sywyar/P
 
 완전 신뢰 플러그인은 자식 컨텍스트에 `WorkStorageProvider` 빈 하나를 등록할 수 있습니다. `memory://example-store/library`는 스킴, 공급자 플러그인 ID, 플러그인 내 저장 위치를 지정합니다. 객체 키는 엔진이 해석합니다. 배포판은 기존 `file:/` 위치에 `storage-filesystem`을 연결하고 데이터베이스에 등록된 경로를 사용합니다.
 
+기능 플러그인의 진입 클래스에 `@WorkStorageProvider.Protocol("memory")`를 지정하면 백엔드가 중지된 상태에서도 설정에 표시됩니다. 프로토콜은 엔진의 `scheme()`과 일치해야 합니다. 필드와 섹션을 `GuiConfigGroups.WORK_STORAGE`에 넣으세요. 사용자가 **설정 → 저장소**에서 해당 플러그인을 선택하면 설정 항목이 표시됩니다.
+
+작품 이전에는 `stat`, `read`, `publish`를 사용합니다. 대상은 새 객체만 만드는 쓰기를 지원해야 하며, `commit` 시점에 새 객체를 검증할 수 있거나 이번 게시에서 다시 읽어 확인한 SHA-256을 제공해야 합니다. `removeVerified(ref, sha256)`는 다이제스트를 확인한 뒤 지정된 원본 객체를 삭제합니다. 이미 없는 객체는 재시도 시 성공으로 처리하고 내용이 바뀌면 삭제를 거부해야 합니다. 실제 삭제는 호스트가 호출한 `removeVerified` 안에서 완료해야 합니다. `publish`가 삭제를 미루는 경우 `removeVerified`를 구현하세요. 정리를 완료할 수 없으면 정해진 사유를 담은 `IOException`을 던지세요. 호스트는 대상을 다시 검증한 뒤 재시도합니다. 데스크톱 플러그인은 `DesktopUiHost.workStorageMigration()`을 통해 미리보기, 시작, 상태 조회 및 취소를 지원할 수 있습니다.
+
+참조를 전환하기 전에 호스트는 `isMigrationSourceCurrent(ref, expected, sha256)`를 호출합니다. 기본 구현은 `stat`이 반환한 버전과 크기를 비교합니다. 소유자나 콘텐츠 다이제스트를 기록하는 엔진은 현재 객체와 복사한 내용이 그 기록과 일치하는지도 이 메서드에서 확인합니다. `false`를 반환하면 해당 작품의 이전을 중단하고 원본 참조를 유지합니다.
+
+다운로드 중에 스토리지 제공자는 `WorkUploadProgress.CURRENT`로 업로드한 바이트 수를 알릴 수 있습니다. 현재 스레드에 추적기가 바인딩되어 있으면 배치마다 `schedule(bytes)`를 한 번 호출하고, 스토리지가 수신을 확인한 바이트만 `acknowledge(bytes)`로 더합니다. 재시도 시 같은 바이트를 중복 집계하지 않으며 로컬 쓰기와 버킷 내부 복사는 제외합니다. `beginPublication(observer)`로 집계된 수치를 받아 현재 업로드 단계와 측정값을 다운로드 진행 수신기에 전달합니다. 전송이 끝나면 최종 경로에 게시하는 단계가 이어집니다.
+
+다운로드 단계는 `DownloadStepProgress.CURRENT`가 바인딩되어 있을 때 진행 상황을 보고할 수 있습니다. 플러그인의 i18n 네임스페이스, 표시 이름 키, 단위, 처리량과 총량을 전달합니다. 단위는 `COUNT`, `BYTES`, `MILLISECONDS` 중 하나입니다. 총량을 모르면 `0`을 지정합니다. 내부 단계가 끝나면 수신기에 `null`을 보내 바깥 단계로 표시를 되돌립니다. 워크벤치와 일괄 다운로드 사용자 스크립트는 상태 응답의 `stepProgress`에서 번역된 이름과 수치를 읽습니다. `overallPercent`는 작품 전체의 진행률입니다. 별도 작업 스레드를 사용할 때는 시작 전에 수신기를 확보하고 스레드가 끝나기 전에 단계를 해제하세요.
+
+`DownloadProgressBudget.CURRENT`가 바인딩되어 있으면 `child(weight, totalWeight)`로 이번 다운로드에서 실행하는 작업별 비중을 할당합니다. 각 하위 작업은 `measuring` 안에서 측정값을 보고하고 완료 시 `finish()`를 호출합니다. 병렬 작업에는 각각 비중을 할당하고 재시도에는 같은 비중을 사용합니다. 객체 스토리지 제공자는 업로드 추적기의 `verifyAfterUpload()`를 확인하고, 다시 읽은 데이터가 로컬 SHA-256과 일치하면 `verified(ref, sha256)`를 호출합니다.
+
+작품 유형에 자체 상태 API가 있으면 `packetWorkProgress(workId, runIdentity, signal)`에서 해당 실행의 `stepProgress`와 `overallPercent`를 반환합니다. 단계에는 `label`, `detail`, `unit`, `completed`, `total`, `failed`가 들어갑니다.
+
+Swing과 Compose는 조작할 수 있는 항목이 없는 설정 그룹과 그로 인해 비게 된 상위 메뉴를 숨깁니다. 수정할 수 있는 필드, 활성 버튼이나 링크, 경고 또는 오류가 있으면 그룹이 표시됩니다. 단일 선택 필드의 유일한 값이 이미 선택되어 있으면 그룹을 숨길 수 있습니다. 저장된 값이 유효하지 않거나 사용자가 후보를 확인해야 하는 경우에는 선택할 수 있습니다. 섹션 경고와 오류에는 `GuiConfigSectionNoticeStyle.WARNING` 또는 `ERROR`를 사용하세요.
+
 작품 접근 권한을 확인한 후 `WorkStorageAccess`를 사용합니다. `stat`은 길이와 버전을 반환하며 `open`이 반환한 스트림은 호출자가 닫습니다. 로컬 파일이 필요한 디코더에는 `withFile`을 사용하고 콜백 안에서 처리를 마칩니다. `read`에서는 버전을 확인한 뒤 요청한 위치로 이동한 스트림을 `fromStream`에 전달하거나 로컬 파일을 `fromFile`에 전달합니다. 엔진이 연 스트림은 반환 전에 닫습니다.
 
+다운로드를 임시 저장할 때는 `DownloadPathGuard.claimDirectoryIf`를 호출해 레이아웃과 작품 디렉터리의 소유권을 한 트랜잭션에 기록합니다. 호스트는 로컬 파일 시스템에 파일을 게시할 때 상위 디렉터리를 만듭니다. 객체 스토리지에서는 디렉터리 경로가 논리 경로로 쓰일 수 있습니다. 작품의 나머지 페이지를 받을 때는 `PartialArtwork.verifiedFiles`에 `WorkStorageAccess`를 전달해 등록된 저장 위치에서 페이지를 검증합니다.
+
 `publish`는 준비된 파일, 삭제 대상, 새 파일만 허용하거나 기존 파일의 SHA-256을 확인하는 조건을 받습니다. 전체 작업을 검증한 뒤 기록 트랜잭션에서 호출 스레드가 `commit.commit()`을 한 번 실행합니다. 기록을 저장하지 못하면 이전 파일을 복구할 수 있어야 합니다. 파일 시스템 엔진은 호스트의 파일 작업 저널을 사용합니다.
+
+`writeLocation`은 설정한 대상의 영구 저장 위치를 반환합니다. 호스트는 위치와 객체 키를 함께 기록합니다. 제공자는 `WorkStorageRead.fromStream`으로 요청 범위의 바이트를 전달할 수 있습니다. 파일이 필요한 디코더에는 호스트가 콜백 동안 사용할 임시 파일을 제공합니다.
+
+`requiresStorageRead()`가 `true`이면 `read`는 해당 호출에서 저장 매체로부터 지정된 버전을 직접 읽어야 합니다. 빈 객체도 읽어야 하며 읽기 캐시는 건너뜁니다. 저장 매체에서 읽을 수 없으면 `IOException`을 던지세요. 호스트는 마이그레이션 원본과 정리 기록을 보존합니다. 외부 읽기 전용 작품을 일괄 압축 파일에 넣을 때는 선택한 로컬 파일을 `ArchiveExportEntry.externalFile(...)`에 전달하세요.
+
+`WorkStorageChanges.paths()`는 쓰기 키별로 파일 이름을 포함한 작품 경로를 제공합니다. 상대 디렉터리는 그대로 유지되고 Windows 드라이브 문자는 첫 번째 디렉터리가 됩니다. 경로를 기준으로 파일을 저장하는 제공자는 이 값을 사용할 수 있습니다.
+
+저장소를 사용할 수 없으면 `ACCESS_DENIED` 또는 `NETWORK` 등 원인을 지정해 `WorkStorageUnavailableException`을 던집니다. 호스트는 플러그인 경계를 넘어 원인을 전달하며 갤러리 읽기 요청에는 HTTP 503을 반환합니다. 다운로드 중에는 `DownloadAttempt.CURRENT_ID`로 같은 실행의 로그를 연결할 수 있습니다. 별도 작업 스레드를 시작하면 해당 스레드에서 `attempt.diagnosticScope()`를 바인딩하세요.
 
 ## 신뢰 및 SDK 아키텍처 경계
 

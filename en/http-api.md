@@ -368,6 +368,10 @@ Query `GET /api/security/program-keys/permissions` with an administrator session
 | `core:schedule.write` | Edit persistent schedules and proxies | POST `/api/schedule/tasks/*/proxy`; PUT `/api/schedule/tasks/*` |
 | `core:scripts.read` | Read userscripts from installed plugins | GET `/api/scripts/*.user.js`; GET `/api/scripts/*/install`; GET `/api/scripts/*`; GET `/api/scripts` |
 | `core:series.read` | View all library artwork series | GET `/api/series/*/cover`; GET `/api/series/*`; GET `/api/series/paged`; GET `/api/series` |
+| `core:storage-migration.preview` | Preview existing work migration | POST `/api/settings/storage/migration-previews` |
+| `core:storage-migration.start` | Confirm and start a migration | POST `/api/settings/storage/migrations?token={token}` |
+| `core:storage-migration.read` | Read migration progress | GET `/api/settings/storage/migrations` / GET `/api/settings/storage/migrations/{id}` |
+| `core:storage-migration.cancel` | Cancel a migration | POST `/api/settings/storage/migrations/{id}/cancel` |
 | `core:settings.read` | Read settings and presets | GET `/api/settings/presets`; GET `/api/settings` |
 | `core:settings.write` | Validate and save settings | POST `/api/settings/validate`; POST `/api/settings` |
 | `core:startup-cache.cancel` | Cancel startup cache training | POST `/api/tools/startup-cache/tasks/*/cancel` |

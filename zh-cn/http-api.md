@@ -368,6 +368,10 @@ Windows 盘符和 UNC 路径的大小写或分隔符不同，登记时复用同�
 | `core:schedule.write` | 修改持久计划与代理 | POST `/api/schedule/tasks/*/proxy`; PUT `/api/schedule/tasks/*` |
 | `core:scripts.read` | 读取已安装插件的用户脚本 | GET `/api/scripts/*.user.js`; GET `/api/scripts/*/install`; GET `/api/scripts/*`; GET `/api/scripts` |
 | `core:series.read` | 查看全库插画系列 | GET `/api/series/*/cover`; GET `/api/series/*`; GET `/api/series/paged`; GET `/api/series` |
+| `core:storage-migration.preview` | 预览已有作品迁移 | POST `/api/settings/storage/migration-previews` |
+| `core:storage-migration.start` | 确认并启动迁移 | POST `/api/settings/storage/migrations?token={token}` |
+| `core:storage-migration.read` | 读取迁移进度 | GET `/api/settings/storage/migrations` / GET `/api/settings/storage/migrations/{id}` |
+| `core:storage-migration.cancel` | 取消指定迁移 | POST `/api/settings/storage/migrations/{id}/cancel` |
 | `core:settings.read` | 读取设置与预设 | GET `/api/settings/presets`; GET `/api/settings` |
 | `core:settings.write` | 校验与保存设置 | POST `/api/settings/validate`; POST `/api/settings` |
 | `core:startup-cache.cancel` | 取消启动缓存训练 | POST `/api/tools/startup-cache/tasks/*/cancel` |

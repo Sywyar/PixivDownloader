@@ -32,9 +32,35 @@ PixivDownloader 及官方外掛採用 [AGPL-3.0](https://github.com/Sywyar/Pixiv
 
 完全信任的外掛程式可在子環境中註冊一個 `WorkStorageProvider` Bean。位置 `memory://example-store/library` 指定協定、提供引擎的外掛程式 ID 與該外掛程式內的位置。物件鍵由引擎解讀。發行套件將舊作品的 `file:/` 位置綁定至 `storage-filesystem`，沿用資料庫登錄的檔案路徑。
 
+在功能外掛程式的進入點類別加上 `@WorkStorageProvider.Protocol("memory")`，後端停止時仍可在桌面設定選取該方案。協定名稱須與引擎的 `scheme()` 一致。將設定欄位及區段放在 `GuiConfigGroups.WORK_STORAGE`。使用者在「設定 → 儲存」選取你的外掛程式時，頁面會顯示這些設定。
+
+宿主透過 `stat`、`read` 和 `publish` 遷移整件作品。目標須支援僅限新建的寫入，並在呼叫 `commit` 時允許核驗新物件，或提供本次讀回的 SHA-256。`removeVerified(ref, sha256)` 會核對摘要後清理指定的舊參照。若物件已不存在，再次清理應成功；若內容變更，則應拒絕刪除。實際刪除須在宿主當次呼叫 `removeVerified` 時完成。若 `publish` 會延後刪除，引擎須覆寫這個方法。清理未完成時，請擲出帶有受控原因的 `IOException`。宿主會再次核對目的地，然後重試。桌面外掛程式可透過 `DesktopUiHost.workStorageMigration()` 預覽、啟動、查詢及取消工作。
+
+切換參照前，宿主呼叫 `isMigrationSourceCurrent(ref, expected, sha256)` 核對來源版本。預設實作比對 `stat` 傳回的版本和大小。引擎另行登記擁有者或內容摘要時，應在此方法中核對這些記錄與目前物件及已複製內容是否相符。傳回 `false` 會中止此件作品的遷移，保留來源參照。
+
+下載期間，儲存提供者可透過 `WorkUploadProgress.CURRENT` 回報上傳位元組數。若目前執行緒已綁定追蹤器，每批呼叫一次 `schedule(bytes)` 登記待傳量，待儲存端確認接收後，以 `acknowledge(bytes)` 增加已傳量。重試時每個位元組只計一次。本機寫入和儲存桶內複製均不計入。用 `beginPublication(observer)` 取得彙總快照，再將目前的上傳步驟與計數傳給下載進度接收器。傳輸完成後仍須發布最終路徑。
+
+下載步驟可透過已綁定的 `DownloadStepProgress.CURRENT` 回報進度。傳入外掛自己的 i18n 命名空間、名稱鍵、計量單位、已處理量和總量。單位可選 `COUNT`、`BYTES` 或 `MILLISECONDS`。總量未知時填 `0`。內部步驟結束後向接收器傳入 `null`，恢復外層步驟。工作台和批次下載腳本從狀態回應的 `stepProgress` 讀取本地化名稱和計數，`overallPercent` 表示整項進度。外掛自行建立工作執行緒時，請在啟動前取得接收器，並在執行緒結束前釋放步驟。
+
+執行方法可從已繫結的 `DownloadProgressBudget.CURRENT` 取得本步驟的進度比重。用 `child(weight, totalWeight)` 為本次啟用的子步驟分配比重，在葉步驟的 `measuring` 中回報實測值，完成後呼叫 `finish()`。平行工作各用一份，重試沿用原來的比重。物件儲存提供者透過上傳追蹤器的 `verifyAfterUpload()` 讀取本次策略，讀回資料的 SHA-256 比對成功後用 `verified(ref, sha256)` 記錄結果。
+
+作品類型有獨立狀態端點時，透過 `packetWorkProgress(workId, runIdentity, signal)` 回傳該次執行的 `stepProgress` 與 `overallPercent`。步驟包含 `label`、`detail`、`unit`、`completed`、`total` 與 `failed`。
+
+Swing 和 Compose 會自動隱藏沒有可操作項目的設定群組，以及因此變空的上層選單。可編輯欄位、可用按鈕或連結、警告和錯誤都會讓群組保持可見。單選欄位只剩一個值且已選取時，可以隨群組隱藏。舊值失效或候選項目待確認時仍可選擇。區段警告和錯誤分別使用 `GuiConfigSectionNoticeStyle.WARNING` 和 `ERROR`。
+
 確認作品存取權後，呼叫 `WorkStorageAccess.stat` 取得長度與版本，再以 `open` 讀取並關閉傳回的串流。解碼器需要本機檔案時使用 `withFile`，在回呼內完成處理。引擎的 `read` 須核對版本，再將已定位至要求偏移量的串流傳給 `fromStream`，或將本機檔案傳給 `fromFile`。引擎須在傳回前關閉自己開啟的串流。
 
+暫存下載時，用 `DownloadPathGuard.claimDirectoryIf` 在同一筆交易中登記配置和作品目錄歸屬。主程式會在發佈到本機檔案系統時建立上層目錄。使用物件儲存時，作品目錄可只做為邏輯路徑。繼續下載已儲存部分頁面的插畫時，將 `WorkStorageAccess` 傳給 `PartialArtwork.verifiedFiles`，在已登記的儲存位置驗證頁面。
+
 `publish` 接收暫存檔、刪除清單，以及僅允許新增或驗證舊檔 SHA-256 的條件。驗證整批操作後，在記錄交易中由呼叫執行緒執行一次 `commit.commit()`。儲存記錄失敗時，上一份已發佈的檔案必須可復原。本機引擎使用宿主的檔案交易日誌。
+
+`writeLocation` 將設定的目標解析為持久位置。主程式一併登記位置和物件鍵。引擎可透過 `WorkStorageRead.fromStream` 提供所要求範圍的位元組。若解碼器需要檔案路徑，主程式會在回呼期間提供暫存檔。
+
+`read` 收到 `requiresStorageRead()` 為 `true` 的請求時，須在這次呼叫中從儲存媒體讀取指定版本，空物件也一樣。這類請求會略過讀取快取。若無法讀取，請擲出 `IOException`，主程式會保留移轉前的來源副本和清理記錄。外掛程式為外部唯讀作品建立批次封存檔時，請以 `ArchiveExportEntry.externalFile(...)` 傳入已選定的本機檔案。
+
+`WorkStorageChanges.paths()` 依寫入鍵提供已展開的作品路徑，保留檔名和相對目錄，Windows 磁碟機代號作為第一層目錄。依路徑儲存作品的引擎可以直接使用這個值。
+
+儲存服務無法使用時，請拋出 `WorkStorageUnavailableException` 並指定原因，例如 `ACCESS_DENIED` 或 `NETWORK`。宿主會跨外掛傳遞原因，圖庫讀取時回傳 HTTP 503。下載期間可用 `DownloadAttempt.CURRENT_ID` 關聯日誌。另開工作執行緒時，請在該執行緒繫結 `attempt.diagnosticScope()`。
 
 ## 信任與 SDK 架構邊界
 

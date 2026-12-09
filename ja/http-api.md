@@ -368,6 +368,10 @@ Windows のドライブパスと UNC パスは、大文字・小文字や区切�
 | `core:schedule.write` | 永続スケジュールとプロキシを編集 | POST `/api/schedule/tasks/*/proxy`; PUT `/api/schedule/tasks/*` |
 | `core:scripts.read` | インストール済みプラグインのユーザースクリプトを読む | GET `/api/scripts/*.user.js`; GET `/api/scripts/*/install`; GET `/api/scripts/*`; GET `/api/scripts` |
 | `core:series.read` | ライブラリ全体のイラストシリーズを表示 | GET `/api/series/*/cover`; GET `/api/series/*`; GET `/api/series/paged`; GET `/api/series` |
+| `core:storage-migration.preview` | 既存作品の移行をプレビュー | POST `/api/settings/storage/migration-previews` |
+| `core:storage-migration.start` | 移行を確定して開始 | POST `/api/settings/storage/migrations?token={token}` |
+| `core:storage-migration.read` | 移行の進捗を取得 | GET `/api/settings/storage/migrations` / GET `/api/settings/storage/migrations/{id}` |
+| `core:storage-migration.cancel` | 指定した移行をキャンセル | POST `/api/settings/storage/migrations/{id}/cancel` |
 | `core:settings.read` | 設定とプリセットを読み取る | GET `/api/settings/presets`; GET `/api/settings` |
 | `core:settings.write` | 設定を検証・保存 | POST `/api/settings/validate`; POST `/api/settings` |
 | `core:startup-cache.cancel` | 起動キャッシュのトレーニングをキャンセル | POST `/api/tools/startup-cache/tasks/*/cancel` |

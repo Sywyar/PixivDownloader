@@ -16,6 +16,10 @@ This page describes the destinations each feature connects to, data sent, proxy 
   - Same-origin browser APIs, Google Fonts on the introduction page, browser Web Speech API, frontend CAPTCHA widgets, PostHog and userscripts are requested directly by the browser, outside the Java backend proxy.
   - When a plugin uses a host-managed HTTP client, the transport layer does not auto-replay requests on rate limits, service unavailability or connection errors; features that retry manage their own attempt counts and backoff at the application layer.
 
+When S3 work storage is enabled, the `storage-s3` plugin uploads, reads and deletes private work objects over HTTPS on the configured Amazon S3 or Alibaba Cloud OSS endpoint. The service receives the bucket name, object keys and signed requests. Uploads include the work files. OSS also supports an internal endpoint in the same region. Browsers use the host gallery URL. To stop using the service, migrate existing works to local storage before disabling the plugin.
+
+Amazon S3 uses the regional endpoint by default. To use a specific VPC interface endpoint, enable the option and paste its DNS name from the AWS VPC console. The endpoint must be in the bucket’s region. A gateway endpoint or private DNS can use the standard regional name. Connections are direct by default. For each provider, you can follow the global proxy switch or always use the HTTP proxy configured in the application.
+
 ## Core host and default requests
 
 - **Local import online guide**: only when a user clicks "Guide and examples" in Settings or on the tool page does the system browser open `https://sywyar.github.io/PixivDownloader/` (loads docsify assets from `cdn.jsdelivr.net` and the project icon from `raw.githubusercontent.com`; the URL carries only the UI language path, never artwork IDs, local paths, file contents or credentials, and uses browser network settings rather than the Java backend proxy).

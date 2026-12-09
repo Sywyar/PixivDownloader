@@ -32,9 +32,35 @@ The [official community plugin repository](https://github.com/Sywyar/PixivDownlo
 
 A full-trust plugin can register one `WorkStorageProvider` bean in its child context. A location such as `memory://example-store/library` identifies the scheme, the providing plugin ID and a location within that plugin. Object keys are opaque. The distribution binds the legacy `file:/` location to `storage-filesystem` and uses the paths recorded in the database.
 
+Annotate the feature plugin entry class with `@WorkStorageProvider.Protocol("memory")` to list the provider in desktop settings while the backend is stopped. Use the same protocol as the engine’s `scheme()`. Put provider fields and sections in `GuiConfigGroups.WORK_STORAGE`. **Settings → Storage** shows them when the user selects your provider.
+
+Migration copies each work through `stat`, `read` and `publish`. The destination must honor create-only writes and make the new object verifiable at `commit`, or supply its SHA-256 from a read-back during this publication. `removeVerified(ref, sha256)` retires the exact source object. It must succeed on retry when the object is already absent and refuse deletion if its contents changed. Physical deletion must finish during the host’s `removeVerified` call. If `publish` defers deletion, implement `removeVerified`. If cleanup cannot finish, throw an `IOException` with a controlled reason. The host verifies the destination again before retrying. Desktop plugins can preview, start, inspect and cancel jobs through `DesktopUiHost.workStorageMigration()`.
+
+Before switching references, the host calls `isMigrationSourceCurrent(ref, expected, sha256)`. By default, it compares the version and size returned by `stat`. Engines that track ownership or content digests should also check those records against the current object and the copied bytes. Returning `false` stops migration for that work and leaves its source references in place.
+
+During a download, a storage provider can report upload bytes through the optional `WorkUploadProgress.CURRENT` tracker. When it is bound, call `schedule(bytes)` once for each batch and `acknowledge(bytes)` for newly accepted bytes. Count each byte once across retries. Local writes and server-side copies do not contribute. Call `beginPublication(observer)` to receive aggregate snapshots and report the current upload step and its counts to the download step receiver. Reaching the byte total does not confirm that the final path has been published.
+
+A download step can report progress to `DownloadStepProgress.CURRENT` when it is bound. Supply the plugin’s i18n namespace, label key, unit, completed amount and total. Use `COUNT`, `BYTES` or `MILLISECONDS`. Set the total to `0` when it is unknown. Send `null` when the nested step ends to return the display to the enclosing operation. The workbench and batch userscripts read the localized label and counts from `stepProgress` in the status response. `overallPercent` tracks the whole work. If the plugin starts its own worker thread, capture the receiver before starting the worker and release the step before it exits.
+
+When `DownloadProgressBudget.CURRENT` is bound, use `child(weight, totalWeight)` to divide the assigned share among the operations enabled for this download. Report measured units inside a leaf’s `measuring` call and call `finish()` when it completes. Give parallel operations separate shares and reuse the same share on retry. Object storage providers read the upload tracker’s `verifyAfterUpload()` policy and call `verified(ref, sha256)` after comparing the remote bytes with the local digest.
+
+For a work type with its own status endpoint, return `stepProgress` and `overallPercent` from `packetWorkProgress(workId, runIdentity, signal)`. Include only measurements from that run. The step contains `label`, `detail`, `unit`, `completed`, `total` and `failed`.
+
+Swing and Compose hide settings groups with no available interaction and remove parent menus left empty. Editable fields, enabled buttons or links, warnings and errors keep a group visible. A single-choice field can disappear with its group if its only value is already selected. Users can still choose the sole option to replace an obsolete value or confirm a result. Use `GuiConfigSectionNoticeStyle.WARNING` or `ERROR` for section warnings and errors.
+
 Check access to the work before calling `WorkStorageAccess`. `stat` returns the length and version. Close the stream returned by `open`. Use `withFile` for decoders that need a local file, and finish processing it inside the callback. In `read`, verify the version and pass a stream positioned at the requested offset to `fromStream`, or pass a local file to `fromFile`. The engine closes its stream before returning.
 
+When staging a download, call `DownloadPathGuard.claimDirectoryIf` to record the layout and reserve the work directory in one transaction. The host creates parent directories when publishing to the local filesystem. With object storage, the directory path can be purely logical. For a partial artwork, pass `WorkStorageAccess` to `PartialArtwork.verifiedFiles` to check pages in their registered location.
+
 `publish` receives staged files, deletions and any create-only or SHA-256 conditions. Verify the entire batch and call `commit.commit()` once on the calling thread inside the record transaction. If saving the records fails, the previous publication must be recoverable. The filesystem engine uses the host file-operation journal.
+
+Implement `writeLocation` to resolve a configured destination to its durable location. The host records that location alongside the object key. Providers can deliver the requested bytes through `WorkStorageRead.fromStream`. For file-based decoders the host materializes a temporary file for the duration of the callback.
+
+When `requiresStorageRead()` is `true`, `read` must fetch the requested version from the storage medium during that call, including for an empty object. Bypass read caches. If the medium cannot supply the data, throw `IOException` so the host keeps the original migration source and its cleanup record. When building a batch archive for a read-only external work, pass the selected local file to `ArchiveExportEntry.externalFile(...)`.
+
+`WorkStorageChanges.paths()` maps each managed write key to the expanded work path, including the filename. Relative directories stay relative. A Windows drive letter becomes the first path segment. Path-based providers can use this value directly.
+
+When the store is unavailable, throw `WorkStorageUnavailableException` with the appropriate `Reason`, such as `ACCESS_DENIED` or `NETWORK`. The host copies the reason across the plugin boundary and returns HTTP 503 for gallery reads. Within a download, `DownloadAttempt.CURRENT_ID` provides the execution ID for logs. Bind `attempt.diagnosticScope()` on any worker you start.
 
 ## Trust and SDK architectural boundaries
 

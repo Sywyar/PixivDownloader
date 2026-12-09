@@ -32,9 +32,35 @@ PixivDownloader 及官方插件采用 [AGPL-3.0](https://github.com/Sywyar/Pixiv
 
 全信任插件可以在子上下文注册一个 `WorkStorageProvider` Bean。位置 `memory://example-store/library` 指定协议、提供引擎的插件 ID 和该插件内的位置。对象键由引擎解释。发行包将旧作品的 `file:/` 位置绑定到 `storage-filesystem`，沿用数据库登记的文件路径。
 
+在功能插件入口类上标注 `@WorkStorageProvider.Protocol("memory")`，后端停止时桌面设置仍可列出该方案。协议名须与引擎的 `scheme()` 一致。将配置字段和区段放在 `GuiConfigGroups.WORK_STORAGE` 中。用户在「设置 → 存储」选中你的插件时，页面会显示这些配置。
+
+宿主通过 `stat`、`read` 和 `publish` 迁移整件作品。目标必须支持仅创建写入，并在调用 `commit` 时允许核验新对象或提供本次回读的 SHA-256。`removeVerified(ref, sha256)` 按摘要清理精确的旧引用，重复清理已缺失的对象应成功，内容发生变化时应拒绝删除。实际删除须在宿主当次调用 `removeVerified` 时完成。`publish` 会延后删除的引擎须覆盖此方法。清理未完成时，抛出带受控原因的 `IOException`。宿主会重新核验目标后重试。桌面插件可通过 `DesktopUiHost.workStorageMigration()` 预览、启动、查询和取消任务。
+
+切换引用前，宿主调用 `isMigrationSourceCurrent(ref, expected, sha256)` 核对源版本。默认实现比较 `stat` 返回的版本和大小。引擎另行登记属主或内容摘要时，应在此方法中核对这些记录与当前对象及已复制内容是否相符。返回 `false` 会中止本件作品的迁移，保留源引用。
+
+下载期间，存储提供方可以通过 `WorkUploadProgress.CURRENT` 报告上传字节数。当前线程已绑定跟踪器时，每批调用一次 `schedule(bytes)` 登记待传字节，在存储端确认接收后用 `acknowledge(bytes)` 增加已传字节。重试时每个字节只计一次。本地写入和桶内复制均不计入。用 `beginPublication(observer)` 获取汇总快照，并把当前上传步骤及其计数交给下载进度接收器。字节传完后仍要完成最终路径发布。
+
+下载步骤可以通过已绑定的 `DownloadStepProgress.CURRENT` 上报进度。传入插件自己的 i18n 命名空间、名称键、计量单位、已处理量和总量。单位可选 `COUNT`、`BYTES` 或 `MILLISECONDS`。总量未知时填 `0`。内部步骤结束后向接收器传入 `null`，恢复外层步骤。工作台和批量下载脚本从状态响应的 `stepProgress` 读取本地化名称和计数，`overallPercent` 表示整项进度。插件自建工作线程时，在启动线程前捕获接收器，并在该线程结束前释放步骤。
+
+执行方法可从已绑定的 `DownloadProgressBudget.CURRENT` 取得当前步骤占总进度的份额。用 `child(weight, totalWeight)` 给本次启用的子步骤分配份额，在叶步骤的 `measuring` 中上报实测量，工作完成后调用 `finish()`。并行任务各用一个份额，重试沿用原份额。对象存储提供者通过上传跟踪器的 `verifyAfterUpload()` 读取本次策略，回读数据的 SHA-256 比对成功后用 `verified(ref, sha256)` 记录结果。
+
+作品类型有独立状态接口时，通过 `packetWorkProgress(workId, runIdentity, signal)` 返回该次执行的 `stepProgress` 和 `overallPercent`。步骤包含 `label`、`detail`、`unit`、`completed`、`total` 和 `failed`。
+
+Swing 和 Compose 会自动隐藏没有可操作内容的设置组，以及因此变空的上级菜单。可编辑字段、可用按钮或链接、警告和错误都会使分组保持可见。单选字段只剩一个值且已选中时，可以随组隐藏。旧值失效或候选待确认时仍可选择。区块警告和错误分别使用 `GuiConfigSectionNoticeStyle.WARNING` 和 `ERROR`。
+
 校验作品访问权限后，调用 `WorkStorageAccess.stat` 取得长度和版本，用 `open` 读取并关闭返回的流。解码器需要本地文件时使用 `withFile`，在回调结束前完成处理。引擎的 `read` 须核对版本，再向 `fromStream` 传入已定位至请求偏移的流，或向 `fromFile` 传入本地文件。引擎在返回前关闭自己打开的流。
 
+暂存下载时，用 `DownloadPathGuard.claimDirectoryIf` 在同一事务里登记布局和作品目录归属。宿主在发布到本地文件系统时创建父目录。使用对象存储时，作品目录可以仅用于逻辑定位。继续下载已保存部分页面的插画时，将 `WorkStorageAccess` 传给 `PartialArtwork.verifiedFiles`，在已登记的存储位置校验页面。
+
 `publish` 接收暂存文件、删除清单，以及只允许新建或校验旧文件 SHA-256 的条件。核验整批操作后，在记录事务中由调用线程执行一次 `commit.commit()`。如果保存记录失败，上一份已发布文件必须可恢复。本地引擎使用宿主的文件事务日志。
+
+`writeLocation` 将配置里的目标解析为持久位置。宿主将引擎返回的位置与对象键一起登记，引擎可通过 `WorkStorageRead.fromStream` 直接返回请求范围内的字节。文件解码器需要路径时，宿主在回调期间提供临时文件。
+
+`read` 收到 `requiresStorageRead()` 为 `true` 的请求时，须在当次调用中从存储介质读取指定版本，包括空对象。此请求跳过读取缓存。介质无法读取时抛出 `IOException`，宿主保留迁移前的源副本和清理记录。插件为外部只读作品构建批量归档时，用 `ArchiveExportEntry.externalFile(...)` 传入已选定的本地文件。
+
+`WorkStorageChanges.paths()` 按写入键提供已展开的作品路径，保留文件名和相对目录，Windows 盘符作为首级目录。以路径组织作品的引擎可以直接使用这个值。
+
+存储不可用时，抛出 `WorkStorageUnavailableException` 并指定原因，如 `ACCESS_DENIED` 或 `NETWORK`。宿主跨插件传递该原因，画廊读取时返回 HTTP 503。下载期间可用 `DownloadAttempt.CURRENT_ID` 关联日志。另起工作线程时，在该线程绑定 `attempt.diagnosticScope()`。
 
 ## 信任与 SDK 架构边界
 
