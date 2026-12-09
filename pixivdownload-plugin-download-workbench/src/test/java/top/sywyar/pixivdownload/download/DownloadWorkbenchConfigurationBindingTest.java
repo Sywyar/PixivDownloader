@@ -40,6 +40,7 @@ class DownloadWorkbenchConfigurationBindingTest {
                     top.sywyar.pixivdownload.core.work.service.WorkQueryService.class,
                     top.sywyar.pixivdownload.core.work.service.DownloadPathGuard.class,
                     top.sywyar.pixivdownload.core.asset.ArtworkMediaStore.class,
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class,
                     top.sywyar.pixivdownload.core.database.DatabaseAvailability.class,
                     top.sywyar.pixivdownload.i18n.MessageResolver.class)) {
                 beans.registerSingleton(type.getSimpleName(), org.mockito.Mockito.mock(type));
