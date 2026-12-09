@@ -115,6 +115,7 @@ public final class ExternalCapabilityInvocationRegistry {
     private static final class TargetEntry {
         private final Class<?> capabilityType;
         private Object target;
+        private java.util.function.Function<Throwable, java.io.IOException> copyIoFailure;
         private ServiceKey<?> serviceKey;
         private final String source;
         private final java.util.concurrent.atomic.AtomicBoolean failureReported = new java.util.concurrent.atomic.AtomicBoolean();
@@ -132,6 +133,7 @@ public final class ExternalCapabilityInvocationRegistry {
 
         private void clear() {
             target = null;
+            copyIoFailure = null;
         }
     }
 
@@ -490,6 +492,12 @@ public final class ExternalCapabilityInvocationRegistry {
             ExternalCapabilityPreparation preparation,
             Class<T> capabilityType,
             T target) {
+        return prepareProxy(preparation, capabilityType, target, null);
+    }
+
+    /** A host adapter may copy allowlisted fields into a fresh host-owned checked exception. */
+    public <T> T prepareProxy(ExternalCapabilityPreparation preparation, Class<T> capabilityType, T target,
+                              java.util.function.Function<Throwable, java.io.IOException> copyIoFailure) {
         Objects.requireNonNull(preparation, "preparation");
         Objects.requireNonNull(capabilityType, "capabilityType");
         Objects.requireNonNull(target, "target");
@@ -504,7 +512,9 @@ public final class ExternalCapabilityInvocationRegistry {
             long capabilityToken = Math.incrementExact(nextCapabilityToken);
             ExternalCapabilityHandle handle = new ExternalCapabilityHandle(
                     state.owner, capabilityToken, capabilityType.getName());
-            state.targets.put(capabilityToken, new TargetEntry(capabilityType, target));
+            var entry = new TargetEntry(capabilityType, target);
+            entry.copyIoFailure = copyIoFailure;
+            state.targets.put(capabilityToken, entry);
             nextCapabilityToken = capabilityToken;
             try {
                 ClassLoader proxyLoader = boundaryLoader(capabilityType);
@@ -1191,6 +1201,7 @@ public final class ExternalCapabilityInvocationRegistry {
         Integer previousServiceDepth = null;
         Object[] copiedArguments = null;
         TargetEntry entry = null;
+        java.io.IOException copiedIoFailure = null;
         Object target = null;
         ActiveOwnerScope ownerScope = null;
         Object rawResult = null;
@@ -1275,6 +1286,9 @@ public final class ExternalCapabilityInvocationRegistry {
                     reportServiceFailure(entry, handle, method, failure.getCause());
                     throw serviceFailure(ServiceAccessException.Reason.INVOCATION_FAILED);
                 }
+                if (entry.copyIoFailure != null && failure.getCause() instanceof java.io.IOException) {
+                    copiedIoFailure = entry.copyIoFailure.apply(failure.getCause());
+                }
                 throw failure.getCause();
             }
             try {
@@ -1325,6 +1339,7 @@ public final class ExternalCapabilityInvocationRegistry {
                         && cleanupFailures.isEmpty()) throw serviceFailure;
                 throw serviceFailure(ServiceAccessException.Reason.UNAVAILABLE);
             }
+            if (copiedIoFailure != null && cleanupFailures.isEmpty()) throw copiedIoFailure;
             throw sanitizeInvocationFailure(handle, method, primaryFailure, cleanupFailures);
         }
         if (!cleanupFailures.isEmpty()) {

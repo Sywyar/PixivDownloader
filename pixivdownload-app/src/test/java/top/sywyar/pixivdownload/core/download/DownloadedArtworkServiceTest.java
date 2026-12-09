@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -50,7 +51,7 @@ class DownloadedArtworkServiceTest {
         ArtworkFileService artworkFileService = new ArtworkFileService(pixivDatabase, artworkFileLocator,
                 new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
                         org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class),
-                        JsonMapper.builderWithJackson2Defaults().build()));
+                        JsonMapper.builderWithJackson2Defaults().build()), WorkStorageTestFixture.local());
         downloadedArtworkService = new DownloadedArtworkService(pixivDatabase, artworkFileService);
     }
 

@@ -81,8 +81,10 @@ class DatabaseSchemaRegistryTest {
         ManagedDatabaseSchema.DatabaseSchema merged = DatabaseSchemaRegistry.forBuiltInPlugins().mergedSchema();
         ManagedDatabaseSchema.DatabaseSchema baseline = LegacySchemaBaseline.spec();
 
-        assertThat(merged.tables().keySet())
-                .containsExactlyInAnyOrderElementsOf(baseline.tables().keySet());
+        assertThat(merged.tables().keySet()).containsAll(baseline.tables().keySet());
+        var newTables = new java.util.HashSet<>(merged.tables().keySet());
+        newTables.removeAll(baseline.tables().keySet());
+        assertThat(newTables).containsExactlyInAnyOrder("work_storage_locations", "work_storage_cleanup", "novel_storage_files");
         for (Map.Entry<String, ManagedDatabaseSchema.TableSpec> expected : baseline.tables().entrySet()) {
             ManagedDatabaseSchema.TableSpec actual = merged.tables().get(expected.getKey());
             assertThat(actual.columns())
@@ -425,7 +427,9 @@ class DatabaseSchemaRegistryTest {
                 new PathPrefixColumns.TableColumns("manga_series", "series_id", List.of("cover_folder")),
                 new PathPrefixColumns.TableColumns("novel_series", "series_id", List.of("cover_folder")),
                 new PathPrefixColumns.TableColumns("collections", "id", List.of("download_root")),
-                new PathPrefixColumns.TableColumns("external_work_files", "reference_id", List.of("root_path", "file_path")));
+                new PathPrefixColumns.TableColumns("external_work_files", "reference_id", List.of("root_path", "file_path")),
+                new PathPrefixColumns.TableColumns("work_storage_cleanup", "entry_id", List.of("logical_path", "logical_path_key")),
+                new PathPrefixColumns.TableColumns("work_storage_locations", "object_key", List.of("target_path", "windows_path_key")));
     }
 
     @Test

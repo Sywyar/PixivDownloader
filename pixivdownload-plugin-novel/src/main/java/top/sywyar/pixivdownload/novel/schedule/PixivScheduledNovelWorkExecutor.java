@@ -7,6 +7,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
+import top.sywyar.pixivdownload.novel.download.NovelDownloadStatus;
 import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
@@ -156,9 +158,17 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         context.cancellation().throwIfCancellationRequested();
         if (definition.download().skipHistory()) {
             boolean active = workQueryService.hasActiveWork(WorkType.NOVEL, novelId);
-            if (active ? workAssets.hasCompleteFiles(WorkType.NOVEL, novelId)
-                    : !definition.download().redownloadDeleted() && workQueryService.hasWork(WorkType.NOVEL, novelId)) {
-                return ScheduledWorkResult.alreadyCompleted();
+            try {
+                if (active ? workAssets.hasCompleteFiles(WorkType.NOVEL, novelId)
+                        : !definition.download().redownloadDeleted() && workQueryService.hasWork(WorkType.NOVEL, novelId)) {
+                    return ScheduledWorkResult.alreadyCompleted();
+                }
+            } catch (java.io.UncheckedIOException io) {
+                if (io.getCause() instanceof WorkStorageUnavailableException unavailable) {
+                    var storageFailure = NovelDownloadStatus.storageFailure(unavailable);
+                    throw failure(storageFailure.category(), storageFailure.code());
+                }
+                throw io;
             }
         }
 
@@ -261,7 +271,10 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         } catch (RuntimeException e) {
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.novel.download-retryable");
         }
+        var status = novelDownloader.getScheduleStatus(novelId, request.getOther().getScheduleRunIdentity());
         if (!downloaded) {
+            var storageFailure = status == null ? null : status.getStorageFailure();
+            if (storageFailure != null) throw failure(storageFailure.category(), storageFailure.code());
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.novel.download-incomplete");
         }
         var attributes = new LinkedHashMap<>(resultAttributes(metadata));
@@ -276,7 +289,6 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
             }
         }
         attributes.put("downloadedCount", "1");
-        var status = novelDownloader.getScheduleStatus(novelId, request.getOther().getScheduleRunIdentity());
         if (status != null) {
             if (status.getBookmarkResult() != null) attributes.put("bookmarkStatus", status.getBookmarkResult().getStatus());
             if (status.getCollectionResult() != null) attributes.put("collectionStatus", status.getCollectionResult().getStatus());
@@ -336,6 +348,7 @@ public final class PixivScheduledNovelWorkExecutor implements ScheduledWorkExecu
         NovelDownloadRequest request = NovelDownloadRequestFactory.fromPixiv(metadata, series, cookie, null);
         NovelDownloadRequest.Other other = request.getOther();
         other.setFileNameTemplate(download.fileNameTemplate());
+        other.setVerifyAfterUpload(download.verifyAfterUpload());
         other.setBookmark(download.bookmark());
         other.setCollectionId(download.collectionId());
         other.setFormat(download.novelFormat());

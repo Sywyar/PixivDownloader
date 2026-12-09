@@ -121,15 +121,15 @@ class CoreApiOwnershipGuardTest {
 
     private static final Map<String, Set<String>> APPROVED_TYPES_BY_OWNER = Map.ofEntries(
             Map.entry("数据库可用状态与未执行语义", types("top.sywyar.pixivdownload.core.database",
-                    "DatabaseAvailability", "DatabaseUnavailableException")),
+                    "DatabaseAvailability", "DatabaseUnavailableException", "DatabaseBusyException")),
             Map.entry("宿主运行时窄端口", union(
                     types("top.sywyar.pixivdownload.config",
                             "DebugSettings", "DownloadSettings", "MultiModeSettings",
-                            "OutboundProxyEndpoint", "OutboundProxyOverride", "OutboundProxySettings"),
+                            "OutboundProxyEndpoint", "OutboundProxyOverride", "OutboundProxySettings", "OutboundTransportFailure"),
                     types("top.sywyar.pixivdownload.core.db.pathprefix", "StoredPathCodec"),
                     // Host-bound work scopes are read by plugin executors and survive a joined worker handoff.
                     types("top.sywyar.pixivdownload.core.download", "InteractiveDownloadExecutionLane",
-                            "DownloadCancellation", "ManualPacketExecution"),
+                            "DownloadCancellation", "ManualPacketExecution", "DownloadProgressBudget", "DownloadStepProgress"),
                     types("top.sywyar.pixivdownload.core.ffmpeg",
                             "FfmpegCommandResolver", "FfmpegProcessGate", "FfmpegRunner", "ResolvedFfmpegCommand"),
                     types("top.sywyar.pixivdownload.core.web", "AcquisitionCredentialResolver", "MissingProgramPermissionException",
@@ -165,6 +165,9 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.work.filename", "WorkTemplateVariables"),
                     types("top.sywyar.pixivdownload.core.work.directory", "WorkDirectoryTemplate", "DirectoryTemplateException"),
                     types("top.sywyar.pixivdownload.core.work.importing", "WorkFileImporter", "WorkFileImportHandler", "WorkFileImportRequest", "LocalWorkFileImportRequest"),
+                    types("top.sywyar.pixivdownload.core.asset.storage", "WorkStorageReference", "WorkStorageMetadata",
+                            "WorkStorageUnavailableException", "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations",
+                            "WorkStoragePath", "WorkStorageCleanupReason", "WorkUploadProgress", "SeriesCoverFiles"),
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",
@@ -178,7 +181,7 @@ class CoreApiOwnershipGuardTest {
                             "PixivAjaxClient", "PixivAjaxException", "PixivAjaxFailure",
                             "PixivBookmarkActions", "PixivCookieUserResolver",
                             "PixivCoverUrlResolver", "PixivDescriptionHtml", "PixivImageDownloader",
-                            "PixivImageTransferObserver", "PixivProxyAccessDecision",
+                            "PixivImageTransferException", "PixivImageTransferObserver", "PixivProxyAccessDecision",
                             "PixivProxyAccessOutcome", "PixivProxyAccessPolicy"),
                     types("top.sywyar.pixivdownload.core.pixiv.filename",
                             "PixivWorkFileNameFormatter"),
@@ -221,6 +224,15 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Set<String> APPROVED_PUBLIC_NESTED_TYPES = Set.of(
+            "top.sywyar.pixivdownload.core.work.service.WorkAssetService$StoredFile",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider$Protocol",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead$FileAction",
+            "top.sywyar.pixivdownload.core.download.DownloadStepProgress$Unit",
+            "top.sywyar.pixivdownload.core.download.DownloadStepProgress$Display",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Phase",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Tracker",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Tracker$Publication",
+            "top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException$Reason",
             "top.sywyar.pixivdownload.core.archive.ArchiveExportRules$EntryNames",
             "top.sywyar.pixivdownload.core.artwork.download.PartialArtwork$PageRepair",
             "top.sywyar.pixivdownload.core.web.KnownErrorCodes$Group",
@@ -252,6 +264,23 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Map<String, Object> APPROVED_PUBLIC_CONSTANTS = Map.ofEntries(
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath#CONFIGURED_ROOT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.CONFIGURED_ROOT),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath#EXISTING_OUTPUT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath.EXISTING_OUTPUT),
+            Map.entry("top.sywyar.pixivdownload.core.database.DatabaseBusyException#CODE:java.lang.String", "DATABASE_BUSY"),
+            Map.entry("top.sywyar.pixivdownload.core.download.DownloadProgressBudget#CURRENT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.download.DownloadProgressBudget.CURRENT),
+            Map.entry("top.sywyar.pixivdownload.core.download.DownloadProgressBudget#MEASUREMENT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.download.DownloadProgressBudget.MEASUREMENT),
+            Map.entry("top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance#DOWNLOADED_PAGES:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.hash.ArtworkHashIndexMaintenance.DOWNLOADED_PAGES),
+            Map.entry("top.sywyar.pixivdownload.core.download.DownloadStepProgress#CURRENT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.download.DownloadStepProgress.CURRENT),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress#CURRENT:java.lang.ScopedValue",
+                    top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress.CURRENT),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations#MANAGED:java.lang.String", "workStorageTransactions"),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference#FILESYSTEM:java.net.URI", java.net.URI.create("file:/")),
             Map.entry("top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest#UNKNOWN_ORIGINAL:java.lang.String", "unknown"),
             Map.entry("top.sywyar.pixivdownload.core.work.service.DownloadPathPlan$NeedsAction#REASON:java.lang.String",
                     "DOWNLOAD_PATH_ACTION_REQUIRED"),
@@ -316,6 +345,9 @@ class CoreApiOwnershipGuardTest {
     );
 
     private static final Map<String, List<String>> APPROVED_ENUM_CONSTANTS_BY_TYPE = Map.ofEntries(
+            Map.entry("top.sywyar.pixivdownload.config.OutboundTransportFailure",
+                    List.of("DNS", "CONNECT_TIMEOUT", "CONNECTION_POOL_TIMEOUT", "TIMEOUT", "TLS",
+                            "CONNECT", "NO_ROUTE", "SOCKET", "FILE_IO", "UNKNOWN")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$Order", List.of("date_d", "date", "popular_d")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$Mode", List.of("all", "safe", "r18")),
             Map.entry("top.sywyar.pixivdownload.core.pixiv.PixivQueryParameters$SearchMode", List.of("s_tag", "s_tc")),
@@ -343,6 +375,12 @@ class CoreApiOwnershipGuardTest {
                     List.of("MANAGED", "EXTERNAL_REFERENCE")),
             Map.entry("top.sywyar.pixivdownload.core.work.model.WorkType",
                     List.of("ARTWORK", "NOVEL")),
+            Map.entry("top.sywyar.pixivdownload.core.download.DownloadStepProgress$Unit", List.of("COUNT", "BYTES", "MILLISECONDS")),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress$Phase",
+                    List.of("PREPARING", "UPLOADING", "PUBLISHING", "SETTLED", "FAILED")),
+            Map.entry("top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException$Reason",
+                    List.of("PROVIDER_UNAVAILABLE", "CONFIGURATION", "MISSING_CREDENTIALS", "ACCESS_DENIED",
+                            "NETWORK", "THROTTLED", "SERVICE_ERROR", "CLIENT_ERROR")),
             Map.entry("top.sywyar.pixivdownload.core.work.service.WorkDeletionException$Reason",
                     List.of("LOCAL_FILE_DELETE_FAILED", "INCOMPLETE_FILE_OWNERSHIP")),
             Map.entry("top.sywyar.pixivdownload.notification.NotificationScenario",
@@ -698,6 +736,7 @@ class CoreApiOwnershipGuardTest {
                 .containsExactlyInAnyOrder(
                         "public limits(java.nio.file.Path):top.sywyar.pixivdownload.core.work.service.DownloadPathLimits",
                         "public pathSupport(java.nio.file.Path):java.util.function.Predicate",
+                        "public abstract claimDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path,java.util.function.BooleanSupplier):boolean",
                         "public abstract prepareDirectory(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path):void",
                         "public abstract prepareDirectoryIf(top.sywyar.pixivdownload.core.work.model.WorkType,long,java.nio.file.Path,java.util.function.BooleanSupplier):boolean",
                         "public abstract reserveOutputs(long,java.util.Collection):java.io.Closeable",
@@ -725,7 +764,8 @@ class CoreApiOwnershipGuardTest {
                 .containsExactlyInAnyOrder(
                         "public failure():top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure",
                         "public retryAfterMillis():long",
-                        "public statusCode():int");
+                        "public statusCode():int",
+                        "public transportFailure():top.sywyar.pixivdownload.config.OutboundTransportFailure");
         assertThat(publicDeclaredMethodSignatures(PixivBookmarkActions.class))
                 .containsExactlyInAnyOrder(
                         "public abstract bookmarkArtwork(java.lang.Long,java.lang.String):top.sywyar.pixivdownload.core.work.WorkActionResult",
@@ -739,7 +779,8 @@ class CoreApiOwnershipGuardTest {
         assertThat(publicDeclaredMethodSignatures(PixivThumbnailFetchException.class))
                 .containsExactlyInAnyOrder(
                         "public failure():top.sywyar.pixivdownload.core.pixiv.thumbnail.PixivThumbnailFailure",
-                        "public statusCode():int");
+                        "public statusCode():int",
+                        "public transportFailure():top.sywyar.pixivdownload.config.OutboundTransportFailure");
         assertThat(publicDeclaredMethodSignatures(FfmpegCommandResolver.class))
                 .containsExactlyInAnyOrder(
                         "public abstract resolve():top.sywyar.pixivdownload.core.ffmpeg.ResolvedFfmpegCommand",

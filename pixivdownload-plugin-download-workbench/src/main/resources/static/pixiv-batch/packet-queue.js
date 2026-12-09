@@ -162,7 +162,8 @@ window.PixivBatch.packets = (() => {
                             || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
                             || data.workType !== row.workKey.workType || row.status !== 'downloading') return;
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
-                        imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
+                        stepProgress: data.stepProgress, overallPercent: data.overallPercent,
+                        uploadProgress: data.uploadProgress || null, imageProgress: data.imageProgress, ugoiraProgress: data.ugoiraProgress,
                         bookmarkResult: data.bookmarkResult, collectionResult: data.collectionResult});
                     if ((data.title && data.title !== row.rawTitle) || (data.presentationAttributes
                             && Object.entries(data.presentationAttributes).some(([key, value]) => row.presentationAttributes?.[key] !== value))) {
@@ -220,7 +221,8 @@ window.PixivBatch.packets = (() => {
                     const patch = await type.packetWorkProgress(row.workKey.id, packet.runIdentity, signal);
                     if (generation !== mediaGeneration || !patch || row.status !== 'downloading'
                             || window.PixivBatch.queueTypes.get(row.workKey.workType) !== type) continue;
-                    Object.assign(row, {novelStage: patch.novelStage, novelEmbedded: patch.novelEmbedded, novelCover: patch.novelCover});
+                    Object.assign(row, {stepProgress: patch.stepProgress, overallPercent: patch.overallPercent,
+                        uploadProgress: patch.uploadProgress, novelStage: patch.novelStage, novelEmbedded: patch.novelEmbedded, novelCover: patch.novelCover});
                     renderQueue(row);
                 } catch (error) {
                     if (generation === mediaGeneration) report(error);
@@ -342,6 +344,11 @@ window.PixivBatch.packets = (() => {
     function pageItems(page, finishedLast = false) {
         if (page.candidateWorks?.length) return page.candidateWorks.map(key => ({key, status: 'pending', presentation: {}}));
         if (!page.undiscoveredWorks?.length) return page.items;
+        if (page.workOrder?.length) {
+            const identity = ({workType, id}) => JSON.stringify([workType, id]);
+            const rows = new Map([...page.items, ...page.undiscoveredWorks].map(row => [identity(row.key), row]));
+            return page.workOrder.map(key => rows.get(identity(key)));
+        }
         const split = finishedLast ? page.items.findIndex(item => finished(item.status)) : -1;
         if (split < 0) return [...page.items, ...page.undiscoveredWorks];
         return [...page.items.slice(0, split), ...page.undiscoveredWorks, ...page.items.slice(split)];

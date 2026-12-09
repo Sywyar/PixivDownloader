@@ -82,6 +82,15 @@ class ScheduleControllerTest {
         org.mockito.Mockito.verify(scheduleService, org.mockito.Mockito.never()).create(org.mockito.ArgumentMatchers.any());
     }
 
+    @Test
+    void busyScheduleWriteReturnsRetryableFailure() throws Exception {
+        when(scheduleService.setEnabled(42L, false)).thenThrow(new top.sywyar.pixivdownload.core.database.DatabaseBusyException());
+        mockMvc.perform(post("/api/schedule/tasks/42/enabled").param("enabled", "false").locale(Locale.US))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DATABASE_BUSY"))
+                .andExpect(jsonPath("$.error").value("The database is busy. Try again shortly."));
+    }
+
     private static final String WORK_TYPE = "novel/自定义?'\"#_%";
     private static final String WORK_ID = "001/路径?mode=\"人工\"&x='y'#_%";
 

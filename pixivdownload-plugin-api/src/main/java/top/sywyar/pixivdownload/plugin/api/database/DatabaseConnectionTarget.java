@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Optional;
+import java.util.concurrent.locks.Lock;
 
 /**
  * 由选定 provider 拥有的固定目标。宿主管理池与连接租约；此接口不向普通业务插件发布。
@@ -121,6 +122,25 @@ public interface DatabaseConnectionTarget {
      * @throws SQLException 事务准备失败，不得继续执行业务
      */
     void prepareTransaction(Connection connection, boolean readOnly) throws SQLException;
+
+    /**
+     * 同一目标的写入方可共享启动锁。宿主取得锁后，
+     * 才借用连接，并在写事务启动后立即释放锁。
+     * @return 单写入目标的排队锁，其余目标返回空
+     */
+    default Optional<Lock> writeStartLock() { return Optional.empty(); }
+
+    /**
+     * 在执行业务 SQL 前准备事务。支持写锁限时等待的提供方，
+     * 在锁等待超时后应抛出 SQLTimeoutException，SQL 状态使用 55P03。
+     * @param connection 当前事务连接
+     * @param readOnly 此事务是否只读
+     * @param lockWaitMillis 本次尝试的锁等待上限，零表示立即尝试
+     * @throws SQLException 无法启动事务
+     */
+    default void prepareTransaction(Connection connection, boolean readOnly, int lockWaitMillis) throws SQLException {
+        prepareTransaction(connection, readOnly);
+    }
 
     /**
      * 解析当前 provider 下独立的 owner 存储，不执行 DDL、不打开连接。

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure;
 import top.sywyar.pixivdownload.download.PixivFetchService;
@@ -776,6 +777,31 @@ class PixivScheduledSourceExecutorTest {
         TestContext seriesContext = context(seriesTask, null);
         new PixivSeriesScheduledSourceExecutor(support).discover(seriesContext);
         assertThat(seriesContext.sink.submittedKeys()).containsExactly("illust:21", "illust:20");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void userNovelDiscoveryKeepsStorageFailureCategory(boolean transientNetwork) throws Exception {
+        var reason = transientNetwork ? WorkStorageUnavailableException.Reason.NETWORK
+                : WorkStorageUnavailableException.Reason.PROVIDER_UNAVAILABLE;
+        var cause = new java.io.IOException("private endpoint");
+        when(localWorkLookup.isAlreadyCompleted(any(), any())).thenThrow(new java.io.UncheckedIOException(
+                new WorkStorageUnavailableException("s3", reason, cause, transientNetwork)));
+        when(fetchService.discoverUserNovelIds(eq("8"), any())).thenReturn(List.of("31"));
+        var task = definition("user-new", """
+                {"kind":"novel","source":{"userId":"8"},"download":{"skipHistory":true}}
+                """);
+        var context = context(task, null);
+
+        assertThatThrownBy(() -> new PixivUserNewScheduledSourceExecutor(support).discover(context))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(transientNetwork
+                            ? ScheduledFailure.Category.RETRYABLE_NETWORK : ScheduledFailure.Category.ACCESS_UNAVAILABLE);
+                    assertThat(failure.code()).isEqualTo(transientNetwork
+                            ? "work.storage.reason.network" : "work.storage.reason.provider-unavailable");
+                    assertThat(failure.getCause()).isNull();
+                });
+        assertThat(context.sink.allKeys()).isEmpty();
     }
 
     @Test

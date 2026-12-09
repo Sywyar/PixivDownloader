@@ -74,6 +74,48 @@ class RestTemplateConfigRedirectTest {
         assertRedirectNotFollowed(restTemplate, null);
     }
 
+    @Test
+    @DisplayName("Pixiv 客户端按应用设置与当次任务的路由发出请求")
+    void pixivClientsUseApplicationProxyAndScopedRoute() throws Exception {
+        var address = new InetSocketAddress("127.0.0.1", 0);
+        server = HttpServer.create(address, 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(HttpStatus.OK.value(), -1);
+            exchange.close();
+        });
+        var proxy = HttpServer.create(address, 0);
+        try {
+            proxy.createContext("/", exchange -> {
+                exchange.sendResponseHeaders(HttpStatus.ACCEPTED.value(), -1);
+                exchange.close();
+            });
+            server.start();
+            proxy.start();
+            var settings = new ProxyConfig();
+            settings.setHost("127.0.0.1");
+            settings.setPort(proxy.getAddress().getPort());
+            var config = new RestTemplateConfig(settings);
+            try (var context = new AnnotationConfigApplicationContext()) {
+                context.registerBean(RestTemplateConfig.class, () -> config);
+                context.refresh();
+                for (var clientName : List.of("pixivCredentialRestTemplate", "pixivImageRestTemplate", "pixivMediaRestTemplate")) {
+                    var client = context.getBean(clientName, RestTemplate.class);
+                    var target = endpoint("/");
+                    settings.setEnabled(true);
+                    assertThat(client.getForEntity(target, byte[].class).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+                    OutboundProxyOverride.runDirectScoped(() ->
+                            assertThat(client.getForEntity(target, byte[].class).getStatusCode()).isEqualTo(HttpStatus.OK));
+                    settings.setEnabled(false);
+                    assertThat(client.getForEntity(target, byte[].class).getStatusCode()).isEqualTo(HttpStatus.OK);
+                    OutboundProxyOverride.runScoped("127.0.0.1:" + settings.getPort(), () ->
+                            assertThat(client.getForEntity(target, byte[].class).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED));
+                }
+            }
+        } finally {
+            proxy.stop(0);
+        }
+    }
+
     private void assertRedirectNotFollowed(RestTemplate restTemplate, String cookie) {
         HttpHeaders headers = new HttpHeaders();
         if (cookie != null) {

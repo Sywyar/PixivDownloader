@@ -60,104 +60,29 @@ test('所有媒体固定主、子两条，成功保留最后步骤，失败与�
     }
 });
 
-test('图片综合进度计入传输和并行处理，同图交接去重，短暂空快照不倒退', () => {
-    const {context: c, q, bars} = fixture();
-    q.totalImages = 3;
-    q.imageProgress = {imageNumber: 2, totalImages: 3, progress: 50,
-        processing: [{imageNumber: 1, phase: 'ffmpeg', outputIndex: 1, outputCount: 1}]};
-    const first = c.queueProgressSnapshot(q);
-    assert.equal(bars().length, 2);
-    assert.equal(bars()[1]['aria-valuenow'], '50');
-    assert.match(bars()[1]['aria-label'], /image-download/);
-    const before = first.overallProgress;
-    assert.ok(before > 0 && before < 100);
-    q.imageProgress = {phase: 'processing', processing: [
-        {imageNumber: 1, phase: 'verifying', outputIndex: 1, outputCount: 1},
-        {imageNumber: 2, phase: 'ffmpeg-waiting'}]};
-    assert.match(bars()[1]['aria-label'], /verifying/);
+test('未知插件从执行步骤提供名称和计数，整体进度独立于当前步骤', () => {
+    const {q, bars, render} = fixture();
+    Object.assign(q, {kind: 'example', overallPercent: 27,
+        stepProgress: {label: '索引图层', detail: 'WEBP', unit: 'COUNT', completed: 2, total: 5}});
+    assert.equal(bars()[0]['aria-valuenow'], '27');
+    assert.match(bars()[1]['aria-label'], /索引图层/);
+    assert.equal(bars()[1]['aria-valuenow'], '40');
+    assert.match(render(), /WEBP · 2 \/ 5/);
+    q.stepProgress = {label: '传输分块', unit: 'BYTES', completed: 17, total: 0};
     assert.equal(bars()[1]['aria-valuenow'], undefined);
-    const during = c.queueProgressSnapshot(q).overallProgress;
-    q.imageProgress = null;
-    assert.equal(c.queueProgressSnapshot(q).overallProgress, during);
-    assert.ok(during >= before);
-    assert.equal(Object.hasOwn(q, 'overallProgress'), false);
-    q.downloadedCount = 3;
-    assert.ok(Number(bars()[0]['aria-valuenow']) < 100);
-    q.status = 'completed';
-    assert.deepEqual(bars().map(bar => bar['aria-valuenow']), ['100', '100']);
-    const duplicate = {...q, status: 'downloading', downloadedCount: 0,
-        imageProgress: {imageNumber: 1, progress: 100, processing: [{imageNumber: 1, phase: 'verifying'}]}};
-    assert.equal(c.progressExtrasModel(duplicate)[0].progress, 14);
-});
-
-test('重试领取时的旧快照不抬高新执行的起始综合进度', () => {
-    for (const kind of ['novel', 'illust']) {
-        const {q, bars} = fixture();
-        Object.assign(q, {kind, status: 'failed', startTime: 'old', novelStage: 'saving',
-            imageProgress: {phase: 'finalizing'}});
-        assert.ok(Number(bars()[0]['aria-valuenow']) > 0);
-        q.status = 'pending';
-        assert.equal(bars()[0]['aria-valuenow'], '0');
-        Object.assign(q, {status: 'downloading', startTime: 'new'});
-        assert.equal(bars()[0]['aria-valuenow'], '0');
-        assert.equal(bars()[0]['aria-valuenow'], '0', '同一帧多次派生仍忽略旧快照');
-        assert.equal(bars()[1]['aria-valuenow'], undefined);
-        Object.assign(q, {novelStage: 'text', imageProgress: null, downloadedCount: 0});
-        assert.equal(bars()[0]['aria-valuenow'], '0');
-    }
-});
-
-test('小说综合进度涵盖正文、图片、封面、生成和保存，未知子进度不伪造百分比', () => {
-    const {context: c, q, bars} = fixture();
-    Object.assign(q, {kind: 'novel', novelStage: 'text', novelText: {done: 5, total: 10}});
-    assert.equal(bars()[0]['aria-valuenow'], '10');
-    assert.equal(bars()[1]['aria-valuenow'], '50');
-    Object.assign(q, {novelStage: 'downloading-images', novelText: null, novelEmbedded: {done: 1, total: 2}});
-    assert.equal(bars()[0]['aria-valuenow'], '30');
-    Object.assign(q, {novelStage: 'downloading-cover', novelEmbedded: null, novelCover: {done: 3, total: 0}});
-    assert.equal(bars()[0]['aria-valuenow'], '40');
+    assert.match(render(), /17 B/);
+    q.stepProgress = {label: '媒体转码', unit: 'MILLISECONDS', completed: 300, total: 300};
+    assert.match(render(), /300 ms/);
+    assert.equal(bars()[1]['aria-valuenow'], '100');
+    assert.equal(bars()[0]['aria-valuenow'], '27');
+    q.overallPercent = 12;
+    assert.equal(bars()[0]['aria-valuenow'], '27');
+    q.status = 'pending';
+    assert.equal(bars()[0]['aria-valuenow'], '0');
+    q.status = 'downloading';
     assert.equal(bars()[1]['aria-valuenow'], undefined);
-    assert.equal(bars()[1]['aria-busy'], 'true');
-    for (const format of ['txt', 'html', 'epub']) {
-        Object.assign(q, {novelStage: 'writing', novelFormat: format, novelCover: null});
-        assert.equal(bars()[0]['aria-valuenow'], '60');
-        assert.match(bars()[1]['aria-label'], new RegExp('novel-writing.*' + format.toUpperCase()));
-        assert.equal(bars()[1]['aria-valuenow'], undefined);
-    }
-    q.novelStage = 'saving';
-    assert.equal(bars()[0]['aria-valuenow'], '80');
-    q.status = 'completed';
-    assert.deepEqual(bars().map(bar => bar['aria-valuenow']), ['100', '100']);
-    assert.equal(bars()[1]['aria-label'], 'batch:queue.message.completed');
-});
-
-test('动图切换格式不会沿用子进度，综合进度涵盖解压与所有输出', () => {
-    const {q, bars} = fixture();
-    let previous = 0;
-    for (const progress of [
-        {phase: 'zip', zipProgress: 50},
-        {phase: 'extract', extractedFrames: 5, totalFrames: 10},
-        {phase: 'ffmpeg', outputIndex: 1, ffmpegProgress: 100},
-        {phase: 'finalizing', outputIndex: 1},
-        {phase: 'ffmpeg-waiting', outputIndex: 2, outputFormat: 'mp4'},
-        {phase: 'ffmpeg', outputIndex: 2, ffmpegProgress: 37},
-        {phase: 'finalizing', outputIndex: 2}
-    ]) {
-        q.ugoiraProgress = {...progress, outputCount: 2};
-        assert.equal(bars().length, 2);
-        const overall = Number(bars()[0]['aria-valuenow']);
-        assert.ok(overall >= previous && overall < 100);
-        previous = overall;
-        if (progress.phase === 'ffmpeg-waiting') {
-            assert.equal(bars()[1]['aria-valuenow'], undefined);
-            assert.equal(bars()[1]['aria-busy'], 'true');
-            assert.match(bars()[1]['aria-label'], /waiting.*MP4/);
-        }
-        if (progress.ffmpegProgress === 37) assert.equal(bars()[1]['aria-valuenow'], '37');
-    }
-    q.status = 'completed';
-    assert.deepEqual(bars().map(bar => bar['aria-valuenow']), ['100', '100']);
-    assert.equal(bars()[1]['aria-label'], 'batch:queue.message.completed');
+    q.stepProgress = {label: '重试', unit: 'COUNT', completed: 1, total: 4};
+    assert.equal(bars()[1]['aria-valuenow'], '25');
 });
 
 test('accepts live media only for the selected run and typed work', async t => {
@@ -179,13 +104,15 @@ test('accepts live media only for the selected run and typed work', async t => {
     const packet = f.streams.find(s => s.url === '/api/download/batches/events');
     const emit = (workType, scheduleRunIdentity, count) => sse.emit('download-status', {workType,
         artworkId: 7, scheduleRunIdentity, title: 'Live title', presentationAttributes: {xRestrict: '2'},
-        downloadedCount: count, totalImages: 3, imageProgress: {progress: 22}});
+        downloadedCount: count, totalImages: 3, overallPercent: 14, stepProgress: {label: 'provider step'}, imageProgress: {progress: 22}});
     emit('novel', run, 6);
     emit('illust', '9223372036854775801', 5);
     assert.equal(art.downloadedCount, undefined);
     emit('illust', run, 1);
     assert.equal(art.downloadedCount, 1);
     assert.equal(art.imageProgress.progress, 22);
+    assert.equal(art.stepProgress.label, 'provider step');
+    assert.equal(art.overallPercent, 14);
     assert.equal(novel.downloadedCount, undefined);
     packet.emit('change', {packetId: 'packet-7', work: novel.workKey, status: 'failed'});
     resolveNovel(Response.json({success: true, novelId: 7, stage: 'writing'}));

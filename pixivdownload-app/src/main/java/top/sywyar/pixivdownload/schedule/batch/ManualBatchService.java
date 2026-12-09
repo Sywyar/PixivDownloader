@@ -173,8 +173,13 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     public record UndiscoveredWork(ScheduledWorkKey key, @Schema(allowableValues = {"pending", "held", "cancelled"}) String status) {}
     public record Items(int offset, int total, List<ScheduleRunQueue.Item> items, List<ScheduledWorkKey> candidateWorks,
                         List<UndiscoveredWork> undiscoveredWorks,
+                        @Schema(description = "Visible work keys in page order when the page contains both items and undiscovered works")
+                        List<ScheduledWorkKey> workOrder,
+                        @Schema(description = "The first active work in the packet when it is outside this page")
                         @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable ScheduleRunQueue.Item offPageActiveWork) {
-        public Items(int offset, int total, List<ScheduleRunQueue.Item> items) { this(offset, total, items, List.of(), List.of(), null); }
+        public Items(int offset, int total, List<ScheduleRunQueue.Item> items) {
+            this(offset, total, items, List.of(), List.of(), List.of(), null);
+        }
     }
     public record Resolve(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1") int expectedRun,
@@ -834,18 +839,14 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         boolean export = exportOrder && !finishedLast && category == null;
         if (batch.state == State.CANDIDATE && batch.layout != null) {
             if (category != null && category != WorkCategory.PENDING)
-                return new Items(0, 0, List.of(), List.of(), List.of(), null);
-            if (export) {
-                var keys = store.undiscoveredWorks(id, offset, limit).stream().map(UndiscoveredWork::key).toList();
-                return new Items(Math.min(offset, batch.selectionCount), batch.selectionCount, List.of(), keys, List.of(), null);
-            }
-            var keys = new PacketSelection(json, batch.layout, store.definition(id)).items.keySet();
-            return new Items(Math.min(offset, keys.size()), keys.size(), List.of(), keys.stream().skip(offset).limit(limit).toList(), List.of(), null);
+                return new Items(0, 0, List.of());
+            var keys = store.undiscoveredWorks(id, offset, limit).stream().map(UndiscoveredWork::key).toList();
+            return new Items(Math.min(offset, batch.selectionCount), batch.selectionCount, List.of(), keys, List.of(), List.of(), null);
         }
         // Workers publish status changes under the run lock. The page boundary and its rows need the same view.
         synchronized (batch.ledger == null ? this : batch.ledger.get(batch.taskId)) {
             if (export)
-                return store.exportItems(id, offset, limit, batch.discoveryComplete);
+                return store.orderedItems(id, offset, limit, false, null, batch.discoveryComplete, null);
             return itemPage(batch, offset, limit, finishedLast, category);
         }
     }
@@ -858,20 +859,14 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         int undiscovered = category == null ? selections.total() : Math.toIntExact(selections.count(category));
         int total = discovered + undiscovered;
         int start = Math.min(offset, total);
-        int end = Math.min(start + limit, total);
-        // In display order, selections awaiting discovery sit between unfinished and finished ledger entries.
-        int split = finishedLast && category == null ? counts.unfinished() : discovered;
-        int selectionOffset = Math.clamp(start - split, 0, undiscovered);
-        int selectionSize = Math.clamp(end - split, 0, undiscovered) - selectionOffset;
-        int ledgerSize = end - start - selectionSize;
-        var items = ledgerSize > 0 ? store.items(id, start - selectionOffset, ledgerSize, finishedLast, category)
-                : List.<ScheduleRunQueue.Item>of();
-        var selectionCategory = batch.discoveryComplete ? WorkCategory.CANCELLED : category;
-        var remaining = selectionSize > 0 ? store.undiscoveredWorks(id, selectionOffset, selectionSize, selectionCategory)
-                : List.<UndiscoveredWork>of();
-        var offPageActive = counts.active() > 0 && items.stream().noneMatch(item ->
-                List.of("running", "pausing", "cancelling").contains(item.status())) ? store.firstActive(id) : null;
-        return new Items(start, total, items, List.of(), remaining, offPageActive);
+        boolean explicit = batch.layout != null;
+        var page = explicit ? store.orderedItems(id, start, limit, finishedLast, category, batch.discoveryComplete, total)
+                : new Items(start, total, start < total ? store.items(id, start, limit, finishedLast, category) : List.of());
+        if (counts.active() == 0 || start == 0 && page.items().stream().anyMatch(item -> WorkCategory.ACTIVE.statuses.contains(item.status())))
+            return page;
+        var first = store.firstActive(id, explicit);
+        if (first == null || page.items().stream().anyMatch(item -> item.key().equals(first.key()))) return page;
+        return new Items(start, total, page.items(), page.candidateWorks(), page.undiscoveredWorks(), page.workOrder(), first);
     }
 
     public synchronized boolean cancelWork(UUID id, ScheduledWorkKey key) {
@@ -889,20 +884,16 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
 
     /** 作品计数类别：每个作品状态只属于一类，与包视图的七项计数一一对应。 */
     public enum WorkCategory {
-        COMPLETED(null, ScheduleRunQueue.STATUS_DOWNLOADED),
-        SKIPPED(null, ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_FILTER),
-        FAILED(null, ScheduleRunQueue.STATUS_FAILED),
-        CANCELLED(ScheduleRunQueue.STATUS_CANCELLED, ScheduleRunQueue.STATUS_CANCELLED),
-        PAUSED(BatchWorkLedger.STATUS_HELD, ScheduleRunQueue.STATUS_PAUSED, BatchWorkLedger.STATUS_HELD),
-        ACTIVE(null, "running", "pausing", "cancelling"),
-        PENDING(ScheduleRunQueue.STATUS_PENDING, ScheduleRunQueue.STATUS_PENDING);
+        COMPLETED(ScheduleRunQueue.STATUS_DOWNLOADED),
+        SKIPPED(ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_FILTER),
+        FAILED(ScheduleRunQueue.STATUS_FAILED),
+        CANCELLED(ScheduleRunQueue.STATUS_CANCELLED),
+        PAUSED(ScheduleRunQueue.STATUS_PAUSED, BatchWorkLedger.STATUS_HELD),
+        ACTIVE("running", "pausing", "cancelling"),
+        PENDING(ScheduleRunQueue.STATUS_PENDING);
 
         final Set<String> statuses;
-        /** 尚未发现的已选作品在本类别中的状态；null 表示不会出现。 */
-        final String selectionStatus;
-
-        WorkCategory(String selectionStatus, String... statuses) {
-            this.selectionStatus = selectionStatus;
+        WorkCategory(String... statuses) {
             this.statuses = Set.of(statuses);
         }
     }
@@ -1523,8 +1514,10 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         settings = store.settings();
         admission.settings(settings);
         store.recover();
+        int restoredOrder = 0;
         for (var entry : store.headers()) {
             var h = entry.header();
+            restoredOrder += store.restoreSelectionOrder(h);
             var request = new Request(h.name(), h.sourceType(), h.activationToken(), null, h.proxy());
             Batch b = new Batch(h.id(), h.created(), request,
                     h.programId() == null ? null : new ProgramIdentity(h.programId(), h.grants()));
@@ -1552,6 +1545,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             b.storedCounts = BatchWorkLedger.storedCounts(store.counts(b.id), store.completedByType(b.id));
             packets.put(b.id, b);
         }
+        if (restoredOrder > 0) LOG.info("Restored submitted order for {} manual packet works", restoredOrder);
         loaded = true;
     }
 

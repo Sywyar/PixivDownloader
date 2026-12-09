@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.core.hash;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -70,18 +73,30 @@ class ArtworkHashServiceTest {
                     new ExternalWorkFiles(main, paths, initializer), new DownloadDirectories(main, paths, initializer));
             var rows = new ImageHashMapper(main);
             var decoder = new ArtworkMediaDecoder(mock(FfmpegRunner.class), JsonMapper.shared());
-            var writer = new ArtworkHashService(rows, locator, messages, new DataSourceTransactionManager(db), decoder, paths);
+            var writer = new ArtworkHashService(rows, locator, messages, new DataSourceTransactionManager(db), decoder, paths, WorkStorageTestFixture.local());
             var index = new ArtworkHashIndexAdapter(rows, library, writer);
             rows.upsert(42, 0, "webp", wrong.dHash(), wrong.aHash(), 10);
             assertThat(index.artworkIdsMissingHashes(10)).isEmpty();
 
-            assertThat(index.rebuildArtwork(42)).hasValue(1);
+            var steps = new java.util.ArrayList<DownloadStepProgress>();
+            assertThat(ScopedValue.where(DownloadStepProgress.CURRENT, steps::add).call(() -> index.rebuildArtwork(42))).hasValue(1);
+            assertThat(steps).extracting(DownloadStepProgress::labelKey)
+                    .containsSubsequence("download.hash.source", "download.hash.compute", "download.hash.index");
+            assertThat(steps.stream().filter(step -> step.labelKey().equals("download.hash.compute")).toList())
+                    .extracting(DownloadStepProgress::completed).containsExactly(0L, 1L);
             assertThat(rows.findAll()).singleElement().satisfies(row -> {
                 assertThat(row.ext()).isEqualTo("webp");
                 assertThat(row.dHash()).isEqualTo(correct.dHash());
                 assertThat(row.aHash()).isEqualTo(correct.aHash());
                 assertThat(row.createdTime()).isGreaterThan(10);
             });
+            var scratch = Files.createDirectory(directory.resolve("download"));
+            Files.copy(userFile, scratch.resolve("page.webp"));
+            var localIndex = new ArtworkHashService(rows, locator, messages, new DataSourceTransactionManager(db),
+                    decoder, paths, mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
+            assertThat(ScopedValue.where(ArtworkHashIndexMaintenance.DOWNLOADED_PAGES, java.util.Map.of(0, scratch))
+                    .call(() -> localIndex.recordArtworkHashes(42, () -> library.getArtwork(42)))).hasValue(1);
+            assertThat(index.findAllEntries().getFirst().dHash()).isEqualTo(wrong.dHash());
             Files.move(source, directory.resolve("saved.webp"));
             assertThat(index.rebuildArtwork(42)).hasValue(0);
             assertThat(index.findAllEntries()).isEmpty();

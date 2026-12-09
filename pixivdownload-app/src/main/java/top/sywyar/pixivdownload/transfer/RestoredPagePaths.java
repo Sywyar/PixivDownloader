@@ -11,17 +11,18 @@ import top.sywyar.pixivdownload.plugin.api.schema.TableSpec;
 
 import java.io.IOException;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.text.Normalizer;
-import java.util.Locale;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
-/** Precommit check across all external page rows, including different works and different prefix IDs. */
+import static top.sywyar.pixivdownload.core.db.pathprefix.WorkPathIdentity.*;
+
+/** Checks restored file identities across different works and prefixes before replacing the target database. */
 final class RestoredPagePaths implements AutoCloseable {
     private final Path indexFile;
     private final MVStore store;
     private final MVMap<String, String> pages;
+    private final MVMap<String, String> workLocations;
+    private long workLocationRows;
     private final Map<Long, String> sourceRoots;
     private final Map<Long, String> targetRoots;
     private final UnaryOperator<String> sourcePrefix;
@@ -35,6 +36,28 @@ final class RestoredPagePaths implements AutoCloseable {
         store = new MVStore.Builder().fileName(file.toString()).open();
         pages = store.openMap("pages", new MVMap.Builder<String, String>()
                 .keyType(StringDataType.INSTANCE).valueType(StringDataType.INSTANCE));
+        workLocations = store.openMap("work-locations", new MVMap.Builder<String, String>()
+                .keyType(StringDataType.INSTANCE).valueType(StringDataType.INSTANCE));
+    }
+
+    void checkWorkLocation(TableSpec table, java.util.List<Object> original, java.util.List<Object> mapped) {
+        int index = column(table, "target_path");
+        Path target = destination(Path.of(PathPrefixCodec.archiveSpelling((String) mapped.get(index), targetRoots)));
+        String bucket = bucket(target);
+        String label = table.name() + " row " + ++workLocationRows + " " + sourcePrefix.apply((String) original.get(index));
+        checkOtherKind(pages, bucket, target, label, true);
+        for (var it = workLocations.keyIterator(bucket); it.hasNext();) {
+            String previous = it.next();
+            if (!previous.startsWith(bucket)) break;
+            Path other = Path.of(previous.substring(bucket.length()));
+            try {
+                if (other.equals(target) || sameDestination(other, target))
+                    throw new Conflict("transfer.database-path-collision", workLocations.get(previous), label);
+            } catch (IOException inaccessible) {
+                throw new Conflict("transfer.database-path-unverified", workLocations.get(previous), label);
+            }
+        }
+        workLocations.put(bucket + target, label);
     }
 
     void check(TableSpec table, java.util.List<Object> original, java.util.List<Object> mapped, String identity) {
@@ -57,15 +80,10 @@ final class RestoredPagePaths implements AutoCloseable {
                     + sourcePrefix.apply((String) original.get(file)));
         String other = "";
         try {
-            // Resolve a selected symlink/.. by the filesystem; only missing descendants retain their spelling.
-            Path parent = target.getParent();
-            if (parent != null) target = physicalParent(parent).resolve(target.getFileName());
-            String spelling = target.toString();
-            // Include length-changing Unicode folds in the candidate set. Only the filesystem decides equality.
-            StringBuilder folded = new StringBuilder();
-            spelling.codePoints().map(Character::toUpperCase).map(Character::toLowerCase).forEach(folded::appendCodePoint);
-            String bucket = Normalizer.normalize(folded.toString().toUpperCase(Locale.ROOT), Normalizer.Form.NFD) + '\0';
-            String key = bucket + spelling;
+            target = destination(target);
+            String bucket = bucket(target);
+            checkOtherKind(workLocations, bucket, target, page, false);
+            String key = bucket + target;
             for (var it = pages.keyIterator(bucket); it.hasNext();) {
                 String previous = it.next();
                 if (!previous.startsWith(bucket)) break;
@@ -104,75 +122,20 @@ final class RestoredPagePaths implements AutoCloseable {
         }
     }
 
-    private static Path physicalParent(Path parent) {
-        Path existing = parent;
-        for (;;) {
+    private static void checkOtherKind(MVMap<String, String> index, String bucket, Path target,
+                                       String label, boolean externalIndex) {
+        for (var it = index.keyIterator(bucket); it.hasNext();) {
+            String previous = it.next();
+            if (!previous.startsWith(bucket)) break;
+            String stored = index.get(previous);
+            String other = externalIndex ? stored.split("\\u0000", 3)[2] : stored;
             try {
-                Path real = existing.toRealPath();
-                return existing.getNameCount() == parent.getNameCount() ? real
-                        : real.resolve(parent.subpath(existing.getNameCount(), parent.getNameCount()));
-            } catch (NoSuchFileException missing) {
-                if (existing.getParent() == null) return parent;
-                existing = existing.getParent();
+                if (sameDestination(Path.of(previous.substring(bucket.length())), target))
+                    throw new Conflict("transfer.database-path-collision", other, label);
             } catch (IOException inaccessible) {
-                // A single offline reference is valid. Only an ambiguous pair needs a directory case check.
-                return parent;
+                throw new Conflict("transfer.database-path-unverified", other, label);
             }
         }
-    }
-
-    private static boolean sameDestination(Path first, Path second) throws IOException {
-        if (first.toString().equals(second.toString())) return true;
-        if (!first.getRoot().equals(second.getRoot()) || first.getNameCount() != second.getNameCount()) return false;
-        Path directory = first.getRoot();
-        for (int i = 0; i < first.getNameCount(); i++) {
-            String a = first.getName(i).toString(), b = second.getName(i).toString();
-            if (!a.equals(b) && !sameEntry(directory, a, b)) return false;
-            directory = directory.resolve(a);
-        }
-        return true;
-    }
-
-    private static boolean sameEntry(Path dir, String a, String b) throws IOException {
-        boolean first = exists(dir.resolve(a)), second = exists(dir.resolve(b));
-        if (first != second) return false;
-        if (first) {
-            // Windows Path.equals ignores case even for a case-sensitive directory. Compare directory entries.
-            return !bothListed(dir, a, b) && Files.isSameFile(dir.resolve(a), dir.resolve(b));
-        }
-        while (dir != null && !exists(dir)) dir = dir.getParent();
-        if (dir == null) throw new IOException("No accessible ancestor for case comparison");
-        // Neither name exists yet. Test these two spellings in the same directory without occupying either name.
-        if (a.chars().allMatch(c -> c < 128) && b.chars().allMatch(c -> c < 128) && a.equalsIgnoreCase(b)) {
-            Path probe = Files.createTempFile(dir, ".pixiv-case-", ".tmp");
-            try { return exists(dir.resolve(probe.getFileName().toString().toUpperCase(Locale.ROOT))); }
-            finally { Files.delete(probe); }
-        }
-        // A private child inherits directory case rules and leaves the full component length available.
-        Path scratch = Files.createTempDirectory(dir, ".pixiv-case-");
-        try {
-            Path probe = Files.createFile(scratch.resolve(a));
-            try { return exists(scratch.resolve(b)); }
-            finally { Files.delete(probe); }
-        } finally { Files.delete(scratch); }
-    }
-
-    private static boolean exists(Path path) throws IOException {
-        try { Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); return true; }
-        catch (NoSuchFileException absent) { return false; }
-    }
-
-    private static boolean bothListed(Path directory, String a, String b) throws IOException {
-        boolean first = false, second = false;
-        try (var entries = Files.newDirectoryStream(directory)) {
-            for (Path entry : entries) {
-                String name = entry.getFileName().toString();
-                first |= name.equals(a);
-                second |= name.equals(b);
-                if (first && second) return true;
-            }
-        }
-        return false;
     }
 
     static final class Conflict extends IllegalArgumentException {

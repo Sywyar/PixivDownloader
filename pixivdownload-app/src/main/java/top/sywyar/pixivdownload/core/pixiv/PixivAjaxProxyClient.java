@@ -7,6 +7,7 @@ import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import top.sywyar.pixivdownload.common.PixivRequestHeaders;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,7 @@ public class PixivAjaxProxyClient implements PixivAjaxClient {
                     PixivCredentialRetry.retryAfter(e.getResponseHeaders() == null ? null
                             : e.getResponseHeaders().getFirst("Retry-After"), java.time.Clock.systemUTC()));
         } catch (RestClientException e) {
-            throw new PixivAjaxException(PixivAjaxFailure.TRANSPORT, 0);
+            throw new PixivAjaxException(OutboundTransportFailure.from(e));
         }
     }
 

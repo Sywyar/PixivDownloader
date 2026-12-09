@@ -30,6 +30,52 @@ class RestoredPagePathsTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"Cover.jpg, Cover.jpg", "Cover.jpg, cover.jpg"})
+    void checksManagedWorkLocationsAcrossRestoredPrefixes(String first, String second) throws Exception {
+        var table = CoreSchemaContribution.CONTRIBUTION.tables().stream()
+                .filter(t -> t.name().equals("work_storage_locations")).findFirst().orElseThrow();
+        var source = Map.of(0L, "/original", 7L, "/original/sub");
+        var target = Map.of(0L, temp.toString(), 7L, temp.resolve("sub").toString());
+        List<Object> a = Arrays.asList("{7}/" + first, "s3://bucket", "first", null);
+        List<Object> b = Arrays.asList("{0}/sub/" + second, "s3://bucket", "second", null);
+        Path folder = Files.createDirectory(temp.resolve("sub"));
+        Files.createFile(folder.resolve(first));
+        boolean sameVolumeAddress = Files.exists(folder.resolve(second));
+        // On Windows, even a case-sensitive directory shares the Windows lookup key.
+        boolean sameIndexKey = folder.resolve(first).equals(folder.resolve(second));
+        try (var check = new RestoredPagePaths(temp.resolve("work-paths.mv"), source, target)) {
+            check.checkWorkLocation(table, a, a);
+            if (sameVolumeAddress || sameIndexKey)
+                assertThatThrownBy(() -> check.checkWorkLocation(table, b, b))
+                        .isInstanceOfSatisfying(RestoredPagePaths.Conflict.class,
+                                conflict -> assertThat(conflict.code).isEqualTo("transfer.database-path-collision"))
+                        .hasMessageContaining("work_storage_locations row 1").hasMessageContaining("work_storage_locations row 2");
+            else check.checkWorkLocation(table, b, b);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void rejectsOverlapBetweenAnExternalPageAndAManagedLocationInEitherOrder(boolean externalFirst) throws Exception {
+        var tables = CoreSchemaContribution.CONTRIBUTION.tables();
+        var external = tables.stream().filter(t -> t.name().equals("external_work_files")).findFirst().orElseThrow();
+        var managed = tables.stream().filter(t -> t.name().equals("work_storage_locations")).findFirst().orElseThrow();
+        var source = Map.of(0L, "/original", 7L, "/separate");
+        var target = Map.of(0L, temp.toString(), 7L, temp.resolve("sub").toString());
+        List<Object> externalRow = List.of("a", "ARTWORK", 42L, 0, "{7}", "{7}/cover.jpg", 1);
+        List<Object> managedRow = Arrays.asList("{0}/sub/cover.jpg", "s3://bucket", "object", null);
+        try (var check = new RestoredPagePaths(temp.resolve("mixed.mv"), source, target)) {
+            Runnable page = () -> check.check(external, externalRow, externalRow, "");
+            Runnable location = () -> check.checkWorkLocation(managed, managedRow, managedRow);
+            (externalFirst ? page : location).run();
+            assertThatThrownBy((externalFirst ? location : page)::run)
+                    .isInstanceOfSatisfying(RestoredPagePaths.Conflict.class,
+                            conflict -> assertThat(conflict.code).isEqualTo("transfer.database-path-collision"))
+                    .hasMessageContaining("ARTWORK 42 page 0").hasMessageContaining("work_storage_locations row 1");
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"Cover.jpg,cover.jpg", "Straße.jpg,STRASSE.jpg", "É.jpg,É.jpg"})
     void checksMissingFilesUsingTheDirectoryRule(String first, String second) throws Exception {
         Path directory = Files.createDirectory(temp.resolve("pictures"));

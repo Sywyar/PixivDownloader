@@ -316,7 +316,9 @@
                         : data.completed ? 'completed' : 'running',
                     totalImages: data.totalImages,
                     downloadedCount: data.downloadedCount,
+                    stepProgress: data.stepProgress, overallPercent: data.overallPercent,
                     imageProgress: data.imageProgress || null,
+                    uploadProgress: data.uploadProgress || null,
                     ugoiraProgress: data.ugoiraProgress || null
                 };
             },

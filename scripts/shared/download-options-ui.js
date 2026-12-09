@@ -102,6 +102,7 @@ function mountUserscriptDownloadOptions(container, legacyR18 = false) {
             input.placeholder = text(bound.toLowerCase());
         }
     }
+    field('verifyAfterUpload', 'checkbox');
     field('fileNameTemplate', 'text');
     const collection = field('collection', 'select', ['none']);
     collection.options[0].value = '';

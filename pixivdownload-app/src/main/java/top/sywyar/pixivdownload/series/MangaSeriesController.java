@@ -8,8 +8,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import top.sywyar.pixivdownload.plugin.api.web.HttpApiGroup;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,13 +17,17 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.core.metadata.artwork.GalleryRepository;
 import top.sywyar.pixivdownload.setup.guest.GuestWorkVisibilityScopeFactory;
 import top.sywyar.pixivdownload.setup.guest.GuestAccessGuard;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +42,7 @@ public class MangaSeriesController {
 
     private final MangaSeriesService mangaSeriesService;
     private final GalleryRepository galleryRepository;
+    private final WorkStorageAccess storage;
 
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
@@ -101,8 +106,9 @@ public class MangaSeriesController {
     @ApiResponse(responseCode = "404", content = @Content)
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
     @GetMapping("/{seriesId}/cover")
-    public ResponseEntity<byte[]> getSeriesCover(@PathVariable long seriesId,
+    public ResponseEntity<InputStreamResource> getSeriesCover(@PathVariable long seriesId,
                                                  HttpServletRequest httpRequest) throws IOException {
         Set<Long> filter = resolveGuestFilter(httpRequest);
         if (filter != null && !filter.contains(seriesId)) {
@@ -116,14 +122,15 @@ public class MangaSeriesController {
         Path folder = (series.coverFolder() != null && !series.coverFolder().isBlank())
                 ? Path.of(series.coverFolder())
                 : mangaSeriesService.resolveCoverDir(seriesId);
-        Path file = folder.resolve("cover." + series.coverExt());
-        if (!Files.isRegularFile(file)) {
+        Path file = SeriesCoverFiles.file(folder, series.coverExt());
+        var mediaType = MediaType.parseMediaType(mimeFor(series.coverExt()));
+        try {
+            return ResponseEntity.ok().contentType(mediaType)
+                    .cacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic())
+                    .body(new InputStreamResource(storage.open(WorkStorageReference.file(file))));
+        } catch (NoSuchFileException missing) {
             return ResponseEntity.notFound().build();
         }
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(mimeFor(series.coverExt())));
-        headers.setCacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic());
-        return ResponseEntity.ok().headers(headers).body(Files.readAllBytes(file));
     }
 
     private static String mimeFor(String ext) {

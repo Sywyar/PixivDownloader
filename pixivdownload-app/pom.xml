@@ -114,6 +114,18 @@
         </dependency>
         <dependency>
             <groupId>top.sywyar.lovepopup</groupId>
+            <artifactId>pixivdownload-plugin-storage-filesystem</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>top.sywyar.lovepopup</groupId>
+            <artifactId>pixivdownload-plugin-storage-s3</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>top.sywyar.lovepopup</groupId>
             <artifactId>pixivdownload-plugin-database-postgresql</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
@@ -501,6 +513,7 @@
                         <PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE>${project.basedir}/src/test/resources/credential-protection-test-key.txt</PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE>
                     </environmentVariables>
                     <systemPropertyVariables>
+                        <storage-filesystem.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-storage-filesystem/target/classes</storage-filesystem.plugin.classes>
                         <database-sqlite.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-database-sqlite/target/classes</database-sqlite.plugin.classes>
                         <database-postgresql.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-database-postgresql/target/classes</database-postgresql.plugin.classes>
                         <gallery-tools.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-gallery-tools/target/classes</gallery-tools.plugin.classes>

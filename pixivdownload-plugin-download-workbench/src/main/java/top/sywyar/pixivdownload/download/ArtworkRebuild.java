@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -7,43 +9,67 @@ import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork.PageRepair;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.FileTransactionService;
+import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.download.media.ImageOutputService.MediaSink;
 import top.sywyar.pixivdownload.download.web.LocalizedException;
+import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadAttempt;
 import top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /** Keeps downloads private until a resumed page or a complete replacement and its records can be published together. */
 final class ArtworkRebuild implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(ArtworkRebuild.class);
+    private final UUID attemptId = DownloadAttempt.CURRENT_ID.isBound() ? DownloadAttempt.CURRENT_ID.get() : null;
+    private long artworkId;
     private final Map<Integer, ArtworkMediaManifest> media = new ConcurrentHashMap<>();
     private final Map<Integer, Path> sources = new ConcurrentHashMap<>();
-    private Path initialFolder;
-    private FileTransactionService sourceTransactions;
-    private Set<String> initialFormats = Set.of();
-    private boolean recording;
+    private final Map<Integer, Path> downloadedPages = new ConcurrentHashMap<>();
+
+    void downloadedPage(int page, Path stem) { downloadedPages.put(page, stem.getParent()); }
+
+    Map<Integer, Path> downloadedPages() { return Map.copyOf(downloadedPages); }
+
     private Path frameArchive;
     private volatile boolean preserveScratch;
     private Path directory;
+    private Path retainedOriginals;
+    private String sourceRevision;
 
     // The caller holds the artwork file lock through cleanup. A retry can discard interrupted scratch files.
-    Path start(RuntimePathProvider paths, long artworkId) throws IOException {
-        Path root = paths.dataDirectory().resolve("artwork-rebuild");
+    Path start(RuntimePathProvider paths, long artworkId, String sourceRevision) throws IOException {
+        this.artworkId = artworkId;
+        this.sourceRevision = sourceRevision;
+        Path data = paths.dataDirectory();
+        Path recoveryRoot = data.resolve("artwork-rebuild");
+        if (!Files.notExists(recoveryRoot, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(recoveryRoot, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Invalid artwork recovery root");
+        retainedOriginals = recoveryRoot.resolve(artworkId + "-originals");
+        Path temp = Files.createDirectories(data.resolve("temp"));
+        Path root = temp.resolve("artwork-rebuild");
         Files.createDirectories(root);
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork staging root");
         Path target = root.resolve(Long.toString(artworkId));
@@ -74,14 +100,71 @@ final class ArtworkRebuild implements AutoCloseable {
         frameArchive = pair;
     }
 
-    void initialSources(Path folder, FileTransactionService transactions, Set<String> formats) {
-        initialFolder = folder;
-        sourceTransactions = transactions;
-        initialFormats = Set.copyOf(formats);
-    }
-
     void downloadedSource(int page, Path stem, String extension) {
         sources.put(page, stem.resolveSibling(stem.getFileName() + "." + extension));
+    }
+
+    String reuseOriginal(int page, Path stem, BooleanSupplier cancelled) {
+        if (sourceRevision == null || !Files.isDirectory(retainedOriginals, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path original = retainedOriginals.resolve(Integer.toString(page));
+        Path receipt = originalReceipt(page);
+        if (!Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path staged = null;
+        try {
+            String[] fields;
+            try (var input = Files.newInputStream(receipt, LinkOption.NOFOLLOW_LINKS)) {
+                fields = new String(input.readNBytes(160), StandardCharsets.US_ASCII).split(" ", -1);
+            }
+            if (fields.length != 3 || !sourceRevision.equals(fields[0])
+                    || !fields[1].matches("jpe?g|png|webp|gif") || !fields[2].matches("[0-9a-f]{64}")) return null;
+            staged = Files.createTempFile(stem.getParent(), ".retained-image-", ".part");
+            try (var copy = Files.newOutputStream(staged)) {
+                if (!fields[2].equals(originalDigest(original, copy, cancelled))) {
+                    LOG.warn("Retained artwork original failed verification: artwork={} attempt={} page={}",
+                            artworkId, attemptId, page + 1);
+                    return null;
+                }
+            }
+            checkCancelled(cancelled);
+            Files.move(staged, stem.resolveSibling(stem.getFileName() + "." + fields[1]),
+                    StandardCopyOption.REPLACE_EXISTING);
+            LOG.info("Retained artwork original reused: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
+            return fields[1];
+        } catch (IOException failure) {
+            LOG.warn("Retained artwork original could not be reused: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (staged != null) discard(staged);
+        }
+    }
+
+    private Path originalReceipt(int page) {
+        return retainedOriginals.resolve(page + ".source");
+    }
+
+    private static String originalDigest(Path file, OutputStream copy, BooleanSupplier cancelled) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                checkCancelled(cancelled);
+                total += read;
+                if (total > PixivImageTransferObserver.MAX_IMAGE_BYTES) throw new IOException("Retained image exceeds byte limit");
+                digest.update(buffer, 0, read);
+                copy.write(buffer, 0, read);
+            }
+            if (total == 0) throw new IOException("Empty retained image");
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     Path pageStem(int page, String base) throws IOException {
@@ -105,8 +188,8 @@ final class ArtworkRebuild implements AutoCloseable {
         };
     }
 
-    MediaSink partialPage(FileTransactionService transactions, DownloadPathGuard paths, long artworkId, PageRepair repair, Path folder, MediaSink save,
-                          BooleanSupplier cancelled) {
+    MediaSink partialPage(FileTransactionService transactions, DownloadPathGuard paths, long artworkId,
+                          PageRepair repair, Path folder, MediaSink save, BooleanSupplier cancelled) {
         return staging((page, stem, generated) -> {
             var manifest = publishableMedia(generated, repair.preserveThumbnail());
             var replacements = new LinkedHashMap<Path, Path>();
@@ -130,7 +213,9 @@ final class ArtworkRebuild implements AutoCloseable {
                 sources.remove(page);
                 throw occupied;
             }
-            if (sources.remove(page) != null) forgetOriginal(page);
+            downloadedPage(page, stem);
+            sources.remove(page);
+            forgetOriginal(page);
         }, false);
     }
 
@@ -157,6 +242,7 @@ final class ArtworkRebuild implements AutoCloseable {
     void publish(FileTransactionService transactions, DownloadPathGuard paths, Set<Path> previousFiles,
                  Map<Path, String> expectedHashes, ArtworkDownloadCompletion completion, MediaSink saveMedia,
                  Runnable commitRecord) throws IOException {
+        DownloadStepProgress.stage("batch-alt", "queue.step.publish.work").report();
         Map<Path, Path> replacements = new LinkedHashMap<>();
         for (int page = 0; page < completion.imageCount(); page++) {
             var manifest = media.get(page);
@@ -172,9 +258,10 @@ final class ArtworkRebuild implements AutoCloseable {
         obsolete.removeAll(replacements.keySet());
         var createOnly = new HashSet<>(replacements.keySet());
         createOnly.removeAll(previousFiles);
+        boolean[] recording = {false};
         try (var reservation = reserve(paths, completion.artworkId(), replacements, obsolete)) {
             changeFiles(transactions, replacements, obsolete, createOnly, expectedHashes, () -> {
-                recording = true;
+                recording[0] = true;
                 try {
                     for (var page : media.entrySet()) {
                         Path stem = completion.folder().resolve(completion.fileNames().get(page.getKey()));
@@ -186,7 +273,7 @@ final class ArtworkRebuild implements AutoCloseable {
                 commitRecord.run();
             });
         } catch (LocalizedException conflict) {
-            if (!recording) frameArchive = null;
+            if (!recording[0]) frameArchive = null;
             throw conflict;
         }
     }
@@ -203,21 +290,17 @@ final class ArtworkRebuild implements AutoCloseable {
         }
     }
 
-    void completed() {
+    void completedArtwork() {
         sources.clear();
         frameArchive = null;
         if (directory != null) {
-            discard(retainedOriginals());
+            discard(retainedOriginals);
             if (!preserveScratch && discard(directory)) directory = null;
         }
     }
 
-    private Path retainedOriginals() {
-        return directory.resolveSibling(directory.getFileName() + "-originals");
-    }
-
     private void retainFrames() {
-        Path originals = retainedOriginals();
+        Path originals = retainedOriginals;
         Path retained = originals.resolve("animation");
         Path previous = originals.resolve("previous-animation");
         try {
@@ -230,43 +313,66 @@ final class ArtworkRebuild implements AutoCloseable {
             }
             Files.move(frameArchive, retained, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             discard(previous);
-            LOG.info("Retained animation frame archive and timing at {}", retained);
+            LOG.info("Animation frame archive retained: artwork={} attempt={}", artworkId, attemptId);
         } catch (IOException failure) {
             preserveScratch = true;
-            LOG.warn("Could not move frame archive and timing {}; retaining staging directory", frameArchive, failure);
+            LOG.warn("Animation staging retained: artwork={} attempt={} reason={}", artworkId, attemptId, failure.getClass().getSimpleName());
         }
     }
 
     private synchronized void forgetOriginal(int page) {
-        Path originals = retainedOriginals();
-        if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
+        Path originals = retainedOriginals;
+        if (originals == null || !Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
         try {
+            Files.deleteIfExists(originalReceipt(page));
             if (Files.deleteIfExists(originals.resolve(Integer.toString(page)))) Files.delete(originals);
         } catch (java.nio.file.DirectoryNotEmptyException otherPages) {
             // 仍有其它页待重试。
         } catch (IOException failure) {
-            LOG.warn("Could not clear retained artwork original for page {}", page, failure);
+            LOG.warn("Retained original cleanup failed: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
         }
     }
 
     private synchronized void retainOriginal(int page, Path source) {
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) return;
+        Path retained = retainedOriginals.resolve(Integer.toString(page));
         try {
-            Path originals = Files.createDirectories(retainedOriginals());
-            if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
-            Path retained = originals.resolve(Integer.toString(page));
-            Files.move(source, retained, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            LOG.info("Retained original for incomplete artwork page {} at {}", page, retained);
+            Files.createDirectories(retainedOriginals);
+            if (!Files.isDirectory(retainedOriginals, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid artwork original directory");
+            Files.move(source, retained, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException failure) {
             preserveScratch = true;
-            LOG.warn("Could not move downloaded original {}; retaining staging directory", source, failure);
+            LOG.warn("Original staging retained: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
+            return;
+        }
+        LOG.info("Incomplete page original retained: artwork={} attempt={} page={}", artworkId, attemptId, page + 1);
+        try {
+            Path receipt = originalReceipt(page);
+            Files.deleteIfExists(receipt);
+            if (sourceRevision == null) return;
+            String name = source.getFileName().toString();
+            String extension = name.substring(name.lastIndexOf('.') + 1);
+            String digest = originalDigest(retained, OutputStream.nullOutputStream(), () -> false);
+            Path tempReceipt = Files.createTempFile(directory, ".original-source-", ".part");
+            try {
+                Files.writeString(tempReceipt, sourceRevision + " " + extension + " " + digest, StandardCharsets.US_ASCII);
+                Files.move(tempReceipt, receipt, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(tempReceipt);
+            }
+        } catch (IOException failure) {
+            LOG.warn("Retained artwork original receipt could not be saved: artwork={} attempt={} page={} reason={}",
+                    artworkId, attemptId, page + 1, failure.getClass().getSimpleName());
         }
     }
 
     void finishPage(int page, Path stage) {
         Path source = sources.remove(page);
         if (source != null) retainOriginal(page, source);
-        if (!preserveScratch) discard(stage);
+        // Successful pages remain available to the post-download visual index until this work closes.
+        if (source != null && !preserveScratch) discard(stage);
     }
 
     private static void changeFiles(FileTransactionService transactions, Map<Path, Path> replacements, Set<Path> obsolete,
@@ -295,35 +401,17 @@ final class ArtworkRebuild implements AutoCloseable {
     @Override public void close() {
         if (directory == null) return;
         if (frameArchive != null) retainFrames();
-        // 未解析的整作传输不留下无主的成功页。逐页任务在入队与执行间取消时也要留下已下载的原图。
-        for (var page : sources.entrySet()) {
-            if (initialFolder != null && !recording && media.containsKey(page.getKey())) continue;
-            Path source = page.getValue();
-            String name = source.getFileName().toString();
-            String extension = name.substring(name.lastIndexOf('.') + 1);
-            if (initialFolder == null || initialFormats.contains("original")
-                    || initialFormats.contains(extension.equals("jpeg") ? "jpg" : extension)) {
-                // 下次发布也需要这个正式路径，应保持空闲，避免未登记的应急原件阻塞重试。
-                retainOriginal(page.getKey(), source);
-                continue;
-            }
-            Path target = initialFolder.resolve(source.getFileName());
-            try {
-                sourceTransactions.changeFiles(Map.of(target, source), Set.of(), Set.of(target), () -> {});
-            } catch (IOException | RuntimeException unavailable) {
-                LOG.warn("Could not return downloaded original to {}", target, unavailable);
-                retainOriginal(page.getKey(), source);
-            }
-        }
+        // Unpublished sources remain private and recoverable by artwork ID and page.
+        sources.forEach(this::retainOriginal);
         if (!preserveScratch) discard(directory);
     }
 
-    static boolean discard(Path stage) {
+    private boolean discard(Path stage) {
         try {
             DownloadTemporaryFiles.deleteTree(stage);
             return true;
         } catch (IOException failure) {
-            LOG.warn("Could not remove artwork staging directory {}", stage, failure);
+            LOG.warn("Artwork staging cleanup failed: artwork={} attempt={} reason={}", artworkId, attemptId, failure.getClass().getSimpleName());
             return false;
         }
     }

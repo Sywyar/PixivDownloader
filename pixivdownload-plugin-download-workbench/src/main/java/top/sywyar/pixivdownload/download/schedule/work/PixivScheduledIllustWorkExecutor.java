@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @PluginManagedBean
 public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExecutor {
 
+    private static final long TRANSIENT_RETRY_DELAY_MILLIS = 15_000L;
     private static final String PIXIV_REFERER = "https://www.pixiv.net/artworks/";
     private static final Logger log = LoggerFactory.getLogger(PixivScheduledIllustWorkExecutor.class);
 
@@ -122,7 +123,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         }
         ScheduleTaskSnapshot snapshot = parseSnapshot(context);
         JsonNode item = snapshot.explicitItems().getOrDefault(id, snapshot.source());
-        boolean complete = snapshot.download().skipHistory() && localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download());
+        boolean complete = PixivScheduledLocalWorkLookup.checkHistory(localWorkLookup, work.key(), snapshot.download(), TRANSIENT_RETRY_DELAY_MILLIS);
         if (complete && !(snapshot.download().verifyFiles() && backfill.needsMetadata(artworkId))) {
             return ScheduledWorkResult.alreadyCompleted();
         }
@@ -142,22 +143,33 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         } catch (top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentialsUnavailableException unavailable) {
             throw ScheduledExecutionException.credentialsUnavailable(unavailable.retryAfterMillis());
         } catch (PixivAjaxException failure) {
+            log.warn("Scheduled Pixiv artwork request failed: artworkId={} runIdentity={} route={} reason={} httpStatus={} transportFailure={}",
+                    artworkId, context.task().taskId(), context.route().mode(), failure.failure(), failure.statusCode(),
+                    failure.transportFailure());
             if (failure.failure() == PixivAjaxFailure.HTTP_STATUS) {
                 int status = failure.statusCode();
                 if (status == 403 || status == 404) {
                     throw failure(ScheduledFailure.Category.NOT_FOUND, "pixiv.illust.gone");
                 }
-                throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK,
-                        "pixiv.illust.http-" + status);
+                String code = "pixiv.illust.http-" + status;
+                if (status == 408 || status == 502 || status == 503 || status == 504) {
+                    throw transientFailure(code, failure.retryAfterMillis());
+                }
+                throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, code);
             }
-            throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK,
-                    "pixiv.illust.fetch-failed");
+            if (failure.transportFailure().isTransient()) throw transientFailure("pixiv.illust.fetch-failed", 0);
+            throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.illust.fetch-failed");
         } catch (PixivFetchService.PixivFetchException failure) {
             throw failure(ScheduledFailure.Category.CREDENTIAL_INVALID,
                     "pixiv.illust.access-unavailable");
+        } catch (top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException unavailable) {
+            if (unavailable.isTransientNetworkFailure()) throw transientFailure("pixiv.illust.download-failed", 0);
+            throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK, "pixiv.illust.download-failed");
         } catch (top.sywyar.pixivdownload.core.database.DatabaseUnavailableException unavailable) {
             throw unavailable;
         } catch (Exception failure) {
+            log.warn("Scheduled Pixiv artwork failed: artworkId={} runIdentity={} route={} errorType={}",
+                    artworkId, context.task().taskId(), context.route().mode(), failure.getClass().getSimpleName());
             throw failure(ScheduledFailure.Category.RETRYABLE_NETWORK,
                     "pixiv.illust.fetch-failed");
         }
@@ -255,6 +267,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         other.setSeriesOrder(meta.seriesOrder());
         other.setIllustType(meta.illustType());
         other.setFileNameTemplate(download.fileNameTemplate());
+        other.setVerifyAfterUpload(download.verifyAfterUpload());
         other.setImageFormats(download.imageFormats());
         other.setUgoiraFormats(download.ugoiraFormats());
         other.setMediaQuality(download.mediaQuality());
@@ -293,6 +306,9 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         var status = artworkDownloader.getScheduleStatus(artworkId, other.getScheduleRunIdentity());
         if (!downloaded) {
             String code = status == null ? null : status.getErrorCode();
+            if (status != null && status.isTransientNetworkFailure()) {
+                throw transientFailure("pixiv.illust.download-failed", 0);
+            }
             throw switch (code) {
                 case "download.selection.layout-changed", "download.selection.library-registered",
                      "download.rebuild.target-exists", "download.rebuild.output-in-use" ->
@@ -311,6 +327,11 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         return new ScheduledWorkResult(
                 ScheduledWorkResult.Outcome.COMPLETED,
                 "pixiv.illust.completed", completedAttributes);
+    }
+
+    private static ScheduledExecutionException transientFailure(String code, long retryAfterMillis) {
+        return new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, code,
+                Math.max(TRANSIENT_RETRY_DELAY_MILLIS, retryAfterMillis));
     }
 
     @Override

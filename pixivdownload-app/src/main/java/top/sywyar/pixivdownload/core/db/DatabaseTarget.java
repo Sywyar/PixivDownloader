@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.locks.Lock;
 import java.util.function.UnaryOperator;
 
 /** 宿主只持有已验证 provider 的固定目标，连接和身份核验由该 provider 完整拥有。 */
@@ -118,6 +119,14 @@ public final class DatabaseTarget {
     public Connection openConnection(DatabaseConnectionTarget.OpenMode mode) throws SQLException { return endpoint().openConnection(mode); }
     public void prepareTransaction(Connection connection, boolean readOnly) throws SQLException {
         top.sywyar.pixivdownload.core.db.provider.DatabaseConnectionLease.prepareTransaction(connection, endpoint(), readOnly);
+    }
+
+    Optional<Lock> writeStartLock() throws SQLException {
+        return endpoint().writeStartLock();
+    }
+
+    void prepareTransaction(Connection connection, boolean readOnly, int lockWaitMillis) throws SQLException {
+        top.sywyar.pixivdownload.core.db.provider.DatabaseConnectionLease.prepareTransaction(connection, endpoint(), readOnly, lockWaitMillis);
     }
 
     /** 离线工具独占本次事务或保存点；结束时撤回未提交的工作，不关闭调用方连接。 */

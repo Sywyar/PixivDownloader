@@ -5,7 +5,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.support.JdbcTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.core.db.provider.DatabaseBootstrap;
 import top.sywyar.pixivdownload.core.db.provider.ProviderDataSource;
@@ -15,8 +14,6 @@ import org.springframework.core.env.Environment;
 
 import javax.sql.DataSource;
 import java.io.IOException;
-import java.sql.Connection;
-import java.sql.SQLException;
 
 @Slf4j
 @Configuration
@@ -69,21 +66,6 @@ public class DatabaseConfig {
 
     @Bean
     public JdbcTransactionManager transactionManager(DataSource dataSource, DatabaseTarget target) {
-        return new JdbcTransactionManager(dataSource) {
-            @Override
-            protected void doBegin(Object transaction, TransactionDefinition definition) {
-                if (UnavailableDataSource.isUnavailable(dataSource)) {
-                    throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
-                }
-                super.doBegin(transaction, definition);
-            }
-
-            @Override
-            protected void prepareTransactionalConnection(Connection connection, TransactionDefinition definition)
-                    throws SQLException {
-                super.prepareTransactionalConnection(connection, definition);
-                target.prepareTransaction(connection, definition.isReadOnly());
-            }
-        };
+        return new DatabaseTransactionManager(dataSource, target);
     }
 }

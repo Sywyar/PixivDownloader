@@ -73,7 +73,7 @@ class AdminArchiveExportServiceAdapterTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ArchiveExportEntry>> itemsCaptor =
                 ArgumentCaptor.forClass(List.class);
-        ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> completionCaptor = ArgumentCaptor.captor();
+        ArgumentCaptor<BiConsumer<Map<AdminArchiveService.ArchivedPath, String>, Runnable>> completionCaptor = ArgumentCaptor.captor();
         verify(archiveService).queueAdminFileArchive(
                 itemsCaptor.capture(),
                 org.mockito.ArgumentMatchers.eq("artworks"),
@@ -91,7 +91,9 @@ class AdminArchiveExportServiceAdapterTest {
         var archived = Map.of(image.toAbsolutePath().normalize(), "a".repeat(64));
         when(workDeletionService.deleteArchived(WorkType.ARTWORK, 101L, archived)).thenReturn(true);
         var committed = new java.util.concurrent.atomic.AtomicInteger();
-        completionCaptor.getValue().accept(archived, committed::incrementAndGet);
+        var source = new AdminArchiveService.ArchivedPath(101L, image.toAbsolutePath().normalize(),
+                top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference.file(image), false);
+        completionCaptor.getValue().accept(Map.of(source, "a".repeat(64)), committed::incrementAndGet);
         assertThat(committed).hasValue(1);
         verify(workDeletionService).deleteArchived(WorkType.ARTWORK, 101L, archived);
     }
@@ -118,7 +120,7 @@ class AdminArchiveExportServiceAdapterTest {
         when(assets.archiveSources(WorkType.NOVEL, 101L)).thenReturn(List.of(cover));
         adapter.export(new ArchiveExportRequest(List.of(ArchiveExportEntry.file(cover, "cover.jpg", 101L)),
                 "novels", 1, 1, "zip", new ArchiveWorkDeletion("NOVEL", List.of(101L))));
-        ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
+        ArgumentCaptor<BiConsumer<Map<AdminArchiveService.ArchivedPath, String>, Runnable>> callback = ArgumentCaptor.captor();
         verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("novels"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);
@@ -131,7 +133,7 @@ class AdminArchiveExportServiceAdapterTest {
         when(database.getArtwork(101L)).thenReturn(record(1L), record(2L));
         adapter.export(new ArchiveExportRequest(List.of(ArchiveExportEntry.file(Path.of("101.png"), "101.png", 101L)),
                 "artworks", 1, 1, "zip", new ArchiveWorkDeletion("ARTWORK", List.of(101L))));
-        ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
+        ArgumentCaptor<BiConsumer<Map<AdminArchiveService.ArchivedPath, String>, Runnable>> callback = ArgumentCaptor.captor();
         verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);
@@ -147,7 +149,7 @@ class AdminArchiveExportServiceAdapterTest {
         when(assets.archiveSources(WorkType.ARTWORK, 101L)).thenReturn(List.of(image));
         adapter.export(new ArchiveExportRequest(List.of(new ArchiveExportEntry(image, "manifest.json", new byte[]{1}, 101L)),
                 "artworks", 1, 1, "zip", new ArchiveWorkDeletion("ARTWORK", List.of(101L))));
-        ArgumentCaptor<BiConsumer<Map<Path, String>, Runnable>> callback = ArgumentCaptor.captor();
+        ArgumentCaptor<BiConsumer<Map<AdminArchiveService.ArchivedPath, String>, Runnable>> callback = ArgumentCaptor.captor();
         verify(archiveService).queueAdminFileArchive(anyList(), org.mockito.ArgumentMatchers.eq("artworks"),
                 org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(1), callback.capture(), org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.getValue().accept(Map.of(), () -> {})).isInstanceOf(IllegalStateException.class);

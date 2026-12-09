@@ -76,19 +76,36 @@ public final class PathPrefixTransfer {
     }
 
     private static String destinationKey(Path path, boolean compareRealPaths) {
-        if (compareRealPaths) {
+        Path resolved = compareRealPaths ? existingParent(path) : path;
+        return PathPrefixCodec.comparisonKey(resolved.normalize().toString());
+    }
+
+    /** Resolve the existing directory chain before appending any offline suffix. */
+    public static Path existingParent(Path path) {
+        Path existing = path;
+        while (true) {
             try {
-                return PathPrefixCodec.comparisonKey(path.toRealPath().toString());
-            } catch (java.io.IOException unavailable) {
-                // Offline destinations retain the lexical collision check. Never persist this key.
+                Path real = existing.toRealPath();
+                return existing.equals(path) ? real : real.resolve(path.subpath(existing.getNameCount(), path.getNameCount()));
+            } catch (java.nio.file.NoSuchFileException missing) {
+                if (existing.getParent() == null) return path;
+                existing = existing.getParent();
+            } catch (java.io.IOException inaccessible) {
+                return path;
             }
         }
-        return PathPrefixCodec.comparisonKey(path.normalize().toString());
     }
 
     public static BiFunction<TableSpec, List<Object>, List<Object>> mapper(MigrationSchema schema, Paths source,
             Map<Long, String> selected) {
-        var destination = destinations(source, selected);
+        var destination = new TreeMap<>(destinations(source, selected));
+        destination.replaceAll((id, value) -> {
+            if (Objects.equals(value, source.prefixes().get(id))) return value;
+            Path path = Path.of(value);
+            if (path.equals(path.normalize())) return value;
+            Path resolved = existingParent(path);
+            return resolved.equals(resolved.normalize()) ? resolved.toString() : value;
+        });
         String root = destination.get(0L);
         var encodeSource = PathPrefixCodec.archiveEncoder(source.prefixes());
         Map<String, Long> archiveRows = new HashMap<>();
@@ -109,7 +126,9 @@ public final class PathPrefixTransfer {
             if (declared == null) return row;
             long ordinal = archiveRows.merge(table.name(), 1L, Long::sum);
             var result = new ArrayList<>(row);
+            boolean workStorage = table.name().equals("work_storage_locations");
             for (String name : declared) {
+                if (workStorage && name.equals("windows_path_key")) continue;
                 int index = column(table, name);
                 String value = (String) row.get(index);
                 String encoded;
@@ -121,6 +140,25 @@ public final class PathPrefixTransfer {
                 if (encoded != null && (encoded.equals("{0}") || encoded.startsWith("{0}/") || encoded.startsWith("{0}\\")))
                     encoded = PathPrefixCodec.resolve(encoded, root, destination::get);
                 result.set(index, encoded);
+            }
+            if (workStorage) {
+                int index = column(table, "target_path");
+                String stored = (String) result.get(index);
+                try {
+                    Path resolved = Path.of(PathPrefixCodec.archiveSpelling(stored, destination));
+                    if (!resolved.isAbsolute() || resolved.getParent() == null) throw invalid();
+                    if (!resolved.equals(resolved.normalize())) {
+                        Path parent = existingParent(resolved.getParent());
+                        if (!parent.equals(parent.normalize())) throw new UnrepresentablePath(table.name(), "target_path", ordinal);
+                        stored = parent.resolve(resolved.getFileName()).toString().replace(java.io.File.separatorChar, '/');
+                    } else if (!stored.startsWith("{"))
+                        stored = resolved.toString().replace(java.io.File.separatorChar, '/');
+                } catch (java.nio.file.InvalidPathException unrepresentable) {
+                    throw new UnrepresentablePath(table.name(), "target_path", ordinal);
+                }
+                result.set(index, stored);
+                result.set(column(table, "windows_path_key"), java.io.File.separatorChar == '\\'
+                        ? PathPrefixCodec.windowsKey(stored) : null);
             }
             return result;
         };

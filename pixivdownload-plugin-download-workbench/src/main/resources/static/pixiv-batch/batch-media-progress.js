@@ -1,21 +1,10 @@
 'use strict';
 
-// 两版队列在原有进度区域呈现相同的媒体阶段；模型只保存机器码。
-function mediaProgressLabel(progress) {
-    const keys = {
-        'ffmpeg-waiting': 'queue.media.waiting',
-        ffmpeg: 'queue.media.converting',
-        verifying: 'queue.media.verifying',
-        thumbnail: 'queue.media.thumbnail',
-        finalizing: 'queue.media.finalizing'
-    };
-    const key = keys[progress && progress.phase];
-    if (!key) return '';
-    const parts = [bt(key, null)];
-    if (progress.outputFormat) parts.push(String(progress.outputFormat).toUpperCase());
-    if (Number.isInteger(progress.outputIndex) && Number.isInteger(progress.outputCount)
-            && progress.outputIndex > 0 && progress.outputIndex <= progress.outputCount) {
-        parts.push(progress.outputIndex + '/' + progress.outputCount);
-    }
-    return parts.join(' · ');
+function stepProgressValue(step) {
+    if (!step) return '';
+    const format = step.unit === 'BYTES' ? formatBytes : step.unit === 'MILLISECONDS'
+        ? ms => ms < 1000 ? ms + ' ms' : formatDurationMs(ms) : String;
+    const counts = step.total > 0 ? format(step.completed) + ' / ' + format(step.total)
+        : step.completed > 0 ? format(step.completed) : '';
+    return [step.detail, counts].filter(Boolean).join(' · ');
 }

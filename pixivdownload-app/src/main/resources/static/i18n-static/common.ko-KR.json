@@ -15,6 +15,13 @@
     "desktop.control-center.automation.interval": "{0}분마다",
     "desktop.control-center.automation.task": "예약 작업 {0}",
     "desktop.control-center.automation.unknown-trigger": "알 수 없는 트리거",
+    "download.checksum.saved": "저장된 미디어의 SHA-256 검증 중",
+    "download.checksum.size": "저장된 파일 크기 확인 중",
+    "download.checksum.staged": "게시할 파일의 SHA-256 계산 중",
+    "download.hash.compute": "중복 검사용 이미지 해시 계산 중",
+    "download.hash.index": "이미지 해시 색인 저장 중",
+    "download.hash.source": "중복 검사용 원본 이미지 읽는 중",
+    "download.storage.materialize": "저장소의 미디어를 임시 파일로 읽는 중",
     "error.feature-unavailable": "이 기능을 일시적으로 사용할 수 없습니다. 페이지를 새로고침한 후 다시 시도해 주세요.",
     "external-link.confirm.cancel": "취소",
     "external-link.confirm.message": "외부 링크를 열려고 합니다：\n{url}\n계속하시겠습니까?",
@@ -153,6 +160,16 @@
     "side-modules.type.pack": "작품 패키징",
     "side-modules.works": "{works}개 작품",
     "side-modules.works-files": "{works}개 작품 · {files}개 파일",
-    "status.loading": "로드 중…"
+    "status.loading": "로드 중…",
+    "storage.migration.copy-source": "원본 파일 읽기 및 체크섬 계산",
+    "storage.migration.verify-target": "대상 사본 검증",
+    "work.storage.reason.access-denied": "작품 저장소에 대한 접근이 거부되었습니다. 인증 정보와 접근 권한을 확인하세요.",
+    "work.storage.reason.client-error": "응답을 받기 전에 작품 저장소 요청이 실패했습니다. 저장소 연결 설정을 확인하세요.",
+    "work.storage.reason.configuration": "작품 저장소 설정이 잘못되었거나 불완전합니다. 저장소 설정을 확인하세요.",
+    "work.storage.reason.missing-credentials": "작품 저장소에 접근할 인증 정보가 없습니다. 저장소 설정에서 인증 정보를 추가하세요.",
+    "work.storage.reason.network": "작품 저장소에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.",
+    "work.storage.reason.provider-unavailable": "작품 저장소를 사용할 수 없습니다. 저장소 플러그인이 활성화되어 있는지 확인하세요.",
+    "work.storage.reason.service-error": "작품 저장소에서 오류가 발생했습니다. 저장소 서비스 상태를 확인하세요.",
+    "work.storage.reason.throttled": "작품 저장소가 요청 빈도를 제한하고 있습니다. 잠시 후 다시 시도하세요."
   }
 }

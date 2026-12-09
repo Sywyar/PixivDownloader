@@ -172,7 +172,10 @@ class DatabaseInitializerTest {
             try (Connection c = generatedDs.getConnection()) {
                 generated = snapshotSchema(c);
             }
-            assertThat(generated.keySet()).isEqualTo(legacy.keySet());
+            assertThat(generated.keySet()).containsAll(legacy.keySet());
+            var newTables = new java.util.HashSet<>(generated.keySet());
+            newTables.removeAll(legacy.keySet());
+            assertThat(newTables).containsExactlyInAnyOrder("work_storage_locations", "work_storage_cleanup", "novel_storage_files");
             for (Map.Entry<String, TableShape> entry : legacy.entrySet()) {
                 assertThat(generated.get(entry.getKey()))
                         .as("表 %s 的结构（列序 / 索引 / AUTOINCREMENT / CHECK）应与旧版 DDL 等价", entry.getKey())

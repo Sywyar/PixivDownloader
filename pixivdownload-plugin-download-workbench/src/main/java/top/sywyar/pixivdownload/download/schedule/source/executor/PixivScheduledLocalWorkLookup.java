@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.download.schedule.source.executor;
 
+import java.io.UncheckedIOException;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
+import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledExecutionException;
+import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledFailure;
 import top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey;
 import top.sywyar.pixivdownload.download.schedule.snapshot.ScheduleTaskSnapshot;
 
@@ -14,4 +18,18 @@ public interface PixivScheduledLocalWorkLookup {
      * {@code redownloadDeleted} 的既有去重语义。
      */
     boolean isAlreadyCompleted(ScheduledWorkKey key, ScheduleTaskSnapshot.Download download);
+
+    static boolean checkHistory(PixivScheduledLocalWorkLookup lookup, ScheduledWorkKey key,
+                                ScheduleTaskSnapshot.Download download, long transientDelayMillis)
+            throws ScheduledExecutionException {
+        try {
+            return download.skipHistory() && lookup.isAlreadyCompleted(key, download);
+        } catch (UncheckedIOException failure) {
+            if (!(failure.getCause() instanceof WorkStorageUnavailableException unavailable)) throw failure;
+            boolean retryable = unavailable.isTransientNetworkFailure();
+            var category = retryable ? ScheduledFailure.Category.RETRYABLE_NETWORK : ScheduledFailure.Category.ACCESS_UNAVAILABLE;
+            throw new ScheduledExecutionException(category, unavailable.reason().messageKey(),
+                    retryable ? transientDelayMillis : 0);
+        }
+    }
 }

@@ -60,7 +60,6 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     /** 作品统计口径：每个状态只属于一类，七类之和等于总数。 */
     record Counts(int total, long completed, long skipped, long failed, long cancelled, long paused, long active,
                   long pending, Map<String, Long> completedByType) {
-        int unfinished() { return Math.toIntExact(total - completed - skipped); }
         boolean remaining() { return paused + active + pending > 0; }
         Counts retriesQueued(int count) {
             return new Counts(total, completed, skipped, failed - count, cancelled, paused, active, pending + count, completedByType);
@@ -294,7 +293,9 @@ final class BatchWorkLedger extends ScheduleRunQueue {
                     store.pending(id, key, row);
                     return row;
                 });
-                update(replace(item, null, STATUS_PENDING, DISCOVERY_INCOMPLETE));
+                if (!STATUS_PENDING.equals(item.status()) || item.message() == null) {
+                    update(replace(item, null, STATUS_PENDING, DISCOVERY_INCOMPLETE));
+                }
             }
         }
 

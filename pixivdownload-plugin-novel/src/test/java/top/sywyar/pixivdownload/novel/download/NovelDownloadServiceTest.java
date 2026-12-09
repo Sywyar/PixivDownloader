@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
 import top.sywyar.pixivdownload.plugin.api.download.task.DownloadTaskProgress;
 
 import org.junit.jupiter.api.AfterEach;
@@ -61,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -120,15 +123,18 @@ class NovelDownloadServiceTest {
         lenient().when(runtimePaths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
         lenient().doAnswer(call -> {
             java.util.Map<Path, Path> files = call.getArgument(2);
-            for (var file : files.entrySet()) Files.copy(file.getValue(), file.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for (var file : files.entrySet()) {
+                Files.createDirectories(file.getKey().getParent());
+                Files.copy(file.getValue(), file.getKey(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             call.<Runnable>getArgument(3).run();
             return null;
         }).when(workAssets).publishFiles(any(), anyLong(), any(), any());
         LocaleContextHolder.setLocale(Locale.SIMPLIFIED_CHINESE);
         lenient().when(downloadConfig.directoryTemplate(org.mockito.ArgumentMatchers.nullable(String.class))).thenAnswer(call ->
                 tempDir + ("user".equals(call.getArgument(0)) ? "/{username}/{R18}/novel-{artwork_id}" : "/novel-{artwork_id}"));
-        lenient().doAnswer(call -> { Files.createDirectories(call.getArgument(2)); return null; })
-                .when(downloadPathGuard).prepareDirectory(any(), anyLong(), any());
+        lenient().when(downloadPathGuard.claimDirectoryIf(any(), anyLong(), any(), any()))
+                .thenAnswer(call -> call.<java.util.function.BooleanSupplier>getArgument(3).getAsBoolean());
         lenient().when(taskScheduler.schedule(any(Runnable.class), any(Instant.class)))
                 .thenReturn(org.mockito.Mockito.mock(ScheduledFuture.class));
         service = newService(downloadTaskExecutor);
@@ -192,6 +198,31 @@ class NovelDownloadServiceTest {
                 .containsExactly(primaryFatal ? termination : original);
         assertThat(tracker.activeTaskCount()).isZero();
         assertThat(terminated).hasValue(1);
+    }
+
+    @Test
+    void coverAndEmbeddedImagesReportTheirOwnMeasurements() {
+        var status = new NovelDownloadStatus(1L, "Novel", "epub", null);
+        status.plan(true, true, false, false);
+        status.setStage("preparing");
+        status.setStage("downloading-images");
+        status.setEmbeddedTotal(2);
+        status.setEmbeddedDone(1);
+        assertThat(status.currentStep().namespace()).isEqualTo("novel");
+        assertThat(status.currentStep().labelKey()).isEqualTo("queue.novel-images.label");
+        int embeddedPercent = status.overallPercent();
+        assertThat(embeddedPercent).isBetween(1, 98);
+        status.setStage("downloading-cover");
+        status.setCoverDownloadedBytes(4);
+        assertThat(status.currentStep().total()).isZero();
+        assertThat(status.currentStep().completed()).isEqualTo(4);
+        status.setCoverTotalBytes(8);
+        assertThat(status.overallPercent()).isBetween(embeddedPercent + 1, 98);
+        status.setStage("writing");
+        assertThat(status.currentStep().detail()).isEqualTo("EPUB");
+        assertThat(status.currentStep().total()).isZero();
+        status.complete();
+        assertThat(status.overallPercent()).isEqualTo(100);
     }
 
     @Test
@@ -265,12 +296,61 @@ class NovelDownloadServiceTest {
                 .containsOnly(events.getValue().attempt());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "MISSING_CREDENTIALS,true,ACCESS_UNAVAILABLE",
+            "ACCESS_DENIED,true,ACCESS_UNAVAILABLE",
+            "NETWORK,false,ACCESS_UNAVAILABLE",
+            "NETWORK,true,RETRYABLE_NETWORK"
+    })
+    void projectsStorageFailureToInteractiveStatus(
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason reason,
+            boolean transientFailure,
+            top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledFailure.Category category) throws Exception {
+        var failure = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException(
+                "s3", reason, new java.io.IOException("private endpoint token=private-value"), transientFailure);
+        doThrow(failure).when(workAssets).publishFiles(any(), anyLong(), any(), any());
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadService.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThat(service.downloadBlocking(txtRequest(90L, null), "owner")).isFalse();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+
+        var status = service.getStatus(90L, "owner");
+        String key = reason.messageKey();
+        var hostMessages = org.mockito.Mockito.mock(MessageResolver.class);
+        when(hostMessages.get(key)).thenReturn("Localized storage failure");
+        assertThat(status.isFailed()).isTrue();
+        assertThat(status.getErrorCode()).isEqualTo(key);
+        assertThat(status.errorMessage(hostMessages)).isEqualTo("Localized storage failure")
+                .doesNotContain("private-value", "private endpoint");
+        assertThat(status.getStorageFailure().category()).isEqualTo(category);
+        assertThat(status.getStorageFailure().retryAfterMillis()).isZero();
+        assertThat(events.list).filteredOn(event -> event.getFormattedMessage().startsWith("Novel download storage failed:"))
+                .singleElement().satisfies(event -> {
+                    assertThat(event.getFormattedMessage()).contains("reason=" + reason)
+                            .doesNotContain("private-value", "private endpoint");
+                    assertThat(event.getThrowableProxy()).isNull();
+                });
+        verify(novelDatabase, never()).saveFileBaseName(anyLong(), anyString());
+    }
+
     @Test
     @DisplayName("落盘失败只发布失败终态，不产生完成事件")
     void reportsPublicationFailure() throws Exception {
-        doThrow(new java.io.IOException("internal-probe C:/private/novel token=private-value"))
-                .when(workAssets).publishFiles(any(), anyLong(), any(), any());
+        org.mockito.Mockito.doAnswer(call -> {
+            var tracker = WorkUploadProgress.CURRENT.get();
+            tracker.schedule(10);
+            tracker.acknowledge(4);
+            throw new java.io.IOException("internal-probe C:/private/novel token=private-value");
+        }).when(workAssets).publishFiles(any(), anyLong(), any(), any());
         assertThat(service.downloadBlocking(txtRequest(90L, null), null)).isFalse();
+        assertThat(service.getStatus(90L).getUploadProgress()).isEqualTo(new WorkUploadProgress(4, 10));
         assertThat(service.getStatus(90L).getErrorMessage())
                 .isEqualTo(NOVEL_MESSAGES.get("error.unexpected"))
                 .doesNotContain("internal-probe", "private-value", "IOException");
@@ -296,6 +376,7 @@ class NovelDownloadServiceTest {
         request.getOther().setEmbeddedImages(Map.of("123", "https://i.pximg.net/embed.png"));
         when(pixivImageDownloader.downloadImage(any(), any(), any(), any(), any())).thenAnswer(call -> {
             Path stem = call.getArgument(2);
+            assertThat(stem.getParent().getParent()).isEqualTo(tempDir.resolve("runtime/temp/download-staging"));
             Files.writeString(stem.resolveSibling(stem.getFileName() + ".png"), "image");
             return "png";
         });
@@ -306,7 +387,7 @@ class NovelDownloadServiceTest {
         assertThat(tempDir.resolve("novel-7/embed_123.png")).doesNotExist();
         verify(novelDatabase, never()).clearNovelImages(7L);
         verify(novelDatabase, never()).saveNovelImage(anyLong(), any(), any());
-        try (var files = Files.list(tempDir.resolve("runtime/download-staging"))) { assertThat(files).isEmpty(); }
+        try (var files = Files.list(tempDir.resolve("runtime/temp/download-staging"))) { assertThat(files).isEmpty(); }
     }
 
     @ParameterizedTest
@@ -386,7 +467,7 @@ class NovelDownloadServiceTest {
         var folder = tempDir.resolve(seriesId == null ? "novel-104" : "42/novel-104");
         assertThat(folder.resolve("104_标题.txt")).exists();
         verify(downloadConfig).directoryTemplate(null);
-        verify(downloadPathGuard).prepareDirectory(WorkType.NOVEL, 104L, folder);
+        verify(downloadPathGuard).claimDirectoryIf(eq(WorkType.NOVEL), eq(104L), eq(folder), any());
         verifyNoInteractions(collectionDownloadRootResolver);
     }
 
@@ -635,7 +716,7 @@ class NovelDownloadServiceTest {
         assertThat(events.getAllValues()).extracting(event -> event.phase().name())
                 .containsExactly("STARTED", "CANCELLED");
         verify(workAssets, never()).publishFiles(any(), anyLong(), any(), any());
-        try (var files = Files.list(tempDir.resolve("runtime/download-staging"))) {
+        try (var files = Files.list(tempDir.resolve("runtime/temp/download-staging"))) {
             assertThat(files).isEmpty();
         }
     }

@@ -37,6 +37,7 @@ let state = {
         autoStartOnEnqueue: false,
         autoStartWhileDownloading: false,
         verifyHistoryFiles: false,
+        verifyAfterUpload: true,
         redownloadDeleted: false,
         bookmark: false,
         collectionId: null,

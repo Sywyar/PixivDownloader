@@ -140,7 +140,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 schema.mergedSchema(), top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages(), event -> {}).initialize();
         previous.execute("ALTER TABLE download_packet_selection DROP COLUMN initial_status");
         previous.execute("ALTER TABLE download_packet_items DROP COLUMN success_result_json");
-        previous.update("INSERT INTO download_packet_selection VALUES (?,?,?,?)",
+        previous.update("INSERT INTO download_packet_selection (packet_id, work_type, work_id, signature) VALUES (?,?,?,?)",
                 java.util.UUID.randomUUID().toString(), WORK, "previous-work", "previous-signature");
         var calls = new AtomicInteger();
         var fixture = service(sourceExecutor(1, context -> {
@@ -243,6 +243,107 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         } finally { release.countDown(); service.stop(); }
     }
 
+    @Test
+    void submittingConcurrentlyKeepsPositionAcrossDiscoveryPaginationAndResume() throws Exception {
+        var firstStarted = new CountDownLatch(1);
+        var threeStarted = new CountDownLatch(3);
+        var discoverMore = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var started = new CopyOnWriteArrayList<String>();
+        var fixture = service(sourceExecutor(3, context -> {
+            for (var item : JsonMapper.shared().readTree(context.task().definitionJson()).path("works")) {
+                String id = item.path("id").asString();
+                context.workSink().submit(work(id));
+                if ("500".equals(id)) awaitGate(discoverMore);
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), new ScheduledWorkExecutor() {
+            @Override public String workType() { return WORK; }
+            @Override public ScheduledWorkResult execute(ScheduledWork work, ScheduledWorkContext context)
+                    throws ScheduledExecutionException {
+                String id = work.key().id();
+                started.add(id);
+                if ("500".equals(id)) firstStarted.countDown();
+                threeStarted.countDown();
+                awaitGate(finish);
+                return ScheduledWorkResult.completed();
+            }
+        }, false, false, context -> ScheduledGuardDecision.proceed(), """
+                {"type":"object","examples":[{}],"properties":{"works":{"type":"array","maxItems":5}},
+                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
+                """, task -> Thread.startVirtualThread(task));
+        var service = fixture.service();
+        try {
+            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(3, 0));
+            var submission = new ManualBatchService.EnqueuePolicy(false, false, null);
+            var draft = service.enqueue(request(fixture.token(), "500", "400", "300", "200", "100"), "fixture-secret",
+                    null, submission).packet();
+            var id = draft.id();
+            assertThat(service.items(id, 0, 5).candidateWorks()).extracting(ScheduledWorkKey::id)
+                    .containsExactly("500", "400", "300", "200", "100");
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(id, draft.candidateRevision())));
+            assertThat(firstStarted.await(10, TimeUnit.SECONDS)).isTrue();
+            var first = service.items(id, 0, 2, true);
+            assertThat(first.workOrder()).extracting(ScheduledWorkKey::id).containsExactly("500", "400");
+            var waiting = service.items(id, 0, 5, true, ManualBatchService.WorkCategory.PENDING);
+            assertThat(waiting.undiscoveredWorks()).extracting(row -> row.key().id()).containsExactly("400", "300", "200", "100");
+
+            discoverMore.countDown();
+            assertThat(threeStarted.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(started).containsExactlyInAnyOrder("500", "400", "300");
+            var second = service.items(id, 2, 1, true);
+            assertThat(second.items()).extracting(row -> row.key().id()).containsExactly("300");
+            assertThat(second.offPageActiveWork().key().id()).isEqualTo("500");
+            var export = service.items(id, 0, 5, false, null, true);
+            assertThat(export.workOrder()).extracting(ScheduledWorkKey::id).containsExactly("500", "400", "300", "200", "100");
+
+            service.queuePaused(true);
+            finish.countDown();
+            awaitIdle(service);
+            service.queuePaused(false);
+            awaitCompleted(service, id);
+            assertThat(service.items(id, 0, 5).items()).extracting(row -> row.key().id())
+                    .containsExactly("500", "400", "300", "200", "100");
+            assertThat(started).containsExactlyInAnyOrder("500", "400", "300", "200", "100");
+        } finally {
+            discoverMore.countDown();
+            finish.countDown();
+            service.stop();
+        }
+    }
+
+    private static void awaitGate(CountDownLatch latch) throws ScheduledExecutionException {
+        try { assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue(); }
+        catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+    }
+
+    @Test
+    void restoresSubmittedOrderForExistingPacketsOnStartup() {
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            var policy = new ManualBatchService.EnqueuePolicy(false, false, null);
+            var draft = service.enqueue(request(fixture.token(), "30", "10", "20"), "fixture-secret", null, policy).packet();
+            service.stop();
+            fixture.jdbc().execute("DROP INDEX idx_packet_selection_order");
+            fixture.jdbc().execute("ALTER TABLE download_packet_selection DROP COLUMN ordinal");
+            var schema = top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins();
+            top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializer(fixture.jdbc(), schema.contributions(),
+                    schema.mergedSchema(), top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages(), event -> {}).initialize();
+            service.start();
+            assertThat(service.items(draft.id(), 0, 3, false, null, true).candidateWorks()).extracting(ScheduledWorkKey::id)
+                    .containsExactly("30", "10", "20");
+            service.item(draft.id(), work("10").key(), ManualBatchService.ItemAction.DELETE, null);
+            service.stop();
+            service.start();
+            assertThat(service.items(draft.id(), 0, 3).candidateWorks()).extracting(ScheduledWorkKey::id)
+                    .containsExactly("30", "20");
+            assertThat(fixture.jdbc().queryForList("SELECT ordinal FROM download_packet_selection ORDER BY ordinal", Long.class))
+                    .containsExactly(0L, 2L);
+        } finally { service.stop(); }
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void exportPagesKeepEverySelectedWorkWhenTheLastWorkIsDiscoveredFirst(boolean startFromCandidate) throws Exception {
@@ -254,7 +355,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             entered.countDown();
             try {
                 assertThat(discover.await(10, TimeUnit.SECONDS)).isTrue();
-                context.workSink().completeLocally(work("1201"), ScheduledWorkResult.alreadyCompleted());
+                context.workSink().completeLocally(work(startFromCandidate ? "1001" : "1201"), ScheduledWorkResult.alreadyCompleted());
                 published.countDown();
                 assertThat(finish.await(10, TimeUnit.SECONDS)).isTrue();
             } catch (InterruptedException interrupted) {
@@ -271,8 +372,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             java.util.UUID id;
             ManualBatchService.Items first;
             if (startFromCandidate) {
-                var reverse = List.of(expected).reversed().toArray(String[]::new);
-                var draft = service.enqueue(request(fixture.token(), reverse), "fixture-secret", null,
+                expected = List.of(expected).reversed().toArray(String[]::new);
+                var draft = service.enqueue(request(fixture.token(), expected), "fixture-secret", null,
                         new ManualBatchService.EnqueuePolicy(false, false, null)).packet();
                 id = draft.id();
                 first = service.items(id, 0, 200, false, null, true);
@@ -295,7 +396,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 assertThat(last.total()).isEqualTo(201);
                 var beforeDiscovery = new java.util.ArrayList<>(ids);
                 last.undiscoveredWorks().forEach(row -> beforeDiscovery.add(row.key().id()));
-                assertThat(beforeDiscovery).doesNotHaveDuplicates().containsExactlyInAnyOrder(expected);
+                assertThat(beforeDiscovery).containsExactly(expected);
             }
             discover.countDown();
             assertThat(published.await(10, TimeUnit.SECONDS)).isTrue();
@@ -307,8 +408,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var page = JsonMapper.shared().readTree(second);
             for (var row : page.path("items")) ids.add(row.path("key").path("id").asString());
             for (var row : page.path("undiscoveredWorks")) ids.add(row.path("key").path("id").asString());
-            assertThat(ids).doesNotHaveDuplicates().containsExactlyInAnyOrder(expected);
-            assertThat(service.items(id, 200, 200).undiscoveredWorks()).extracting(row -> row.key().id()).containsExactly("1200");
+            assertThat(ids).containsExactly(expected);
+            assertThat(service.items(id, 200, 200).items()).extracting(row -> row.key().id()).containsExactly(expected[200]);
         } finally {
             discover.countDown();
             finish.countDown();
@@ -3431,6 +3532,67 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(rejected).hasValue(4);
             assertThat(service.get(id).completed()).isOne();
             assertThat(service.items(id, 0, 1).items().getFirst().message()).isEqualTo("fixture.finalized");
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void autoRetriesOnlyTransientWorkOnceAfterOtherWorksDrain() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var executor = spy(workExecutor(context -> ScheduledWorkResult.completed()));
+        var repeatAttempts = new AtomicInteger();
+        doAnswer(call -> {
+            String id = call.<ScheduledWork>getArgument(0).key().id();
+            calls.add(id);
+            if (id.equals("temporary") || id.equals("recovers") && repeatAttempts.getAndIncrement() == 0)
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.transient", 25);
+            if (id.equals("unknown"))
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.unknown");
+            if (id.equals("long-cooldown"))
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.cooldown", 90_000);
+            return ScheduledWorkResult.completed();
+        }).when(executor).execute(any(), any());
+        var fixture = service(sourceExecutor(1, context -> {
+            for (String id : List.of("recovers", "temporary", "unknown", "long-cooldown", "good")) {
+                context.workSink().submit(work(id));
+                context.workSink().drain();
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), executor);
+        var service = fixture.service();
+        try {
+            service.create(request(fixture.token()), "fixture-secret");
+            var done = awaitIdle(service);
+            assertThat(done.run()).isEqualTo(1);
+            assertThat(done.completed()).isEqualTo(2);
+            assertThat(done.failed()).isEqualTo(3);
+            assertThat(calls).containsExactly("recovers", "temporary", "unknown", "long-cooldown", "good", "recovers", "temporary");
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void stoppingDuringNetworkBackoffPreventsAutomaticReplay(boolean pause) throws Exception {
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, context -> {
+            context.workSink().submit(work("waiting"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> {
+            calls.incrementAndGet();
+            throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.transient", 5_000);
+        }));
+        var service = fixture.service();
+        try {
+            var id = service.create(request(fixture.token()), "fixture-secret").id();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(service.items(id, 0, 1).items()).singleElement().satisfies(item -> {
+                        assertThat(item.status()).isEqualTo("pending");
+                        assertThat(item.message()).isEqualTo("fixture.transient");
+                    }));
+            service.stop(id, pause);
+            var done = awaitIdle(service);
+            assertThat(done.state()).isEqualTo(pause ? ManualBatchService.State.PAUSED : ManualBatchService.State.CANCELLED);
+            assertThat(done.pending()).isEqualTo(pause ? 1 : 0);
+            assertThat(calls).hasValue(1);
         } finally { service.stop(); }
     }
 

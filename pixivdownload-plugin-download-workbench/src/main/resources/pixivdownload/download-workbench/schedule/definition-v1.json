@@ -47,6 +47,7 @@
           "imageDelayMs": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "Delay between illustration images in milliseconds."},
           "pageDelayMs": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "Minimum milliseconds between the starts of successive Pixiv search page requests. When omitted, the interval is 0 for a fixed page count and 10000 for maxPages=-1. Set 0 to skip the extra wait. Other sources ignore this setting."},
           "skipHistory": {"type": "boolean", "default": true, "description": "Skip works already downloaded. Manual submissions snapshot this choice."},
+          "verifyAfterUpload": {"default": true, "type": "boolean", "description": "Verify uploaded content against its SHA-256 digest."},
           "verifyFiles": {"default": false, "type": "boolean", "description": "Check for local files when deciding whether an illustration has already been downloaded."},
           "redownloadDeleted": {"default": false, "type": "boolean", "description": "Allow a previously recorded work whose local files have been deleted to be downloaded again."},
           "novelFormat": {"default": "txt", "enum": ["txt", "html", "epub"], "description": "File format for individual novels."},

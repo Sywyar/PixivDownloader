@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaStore;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
@@ -105,7 +107,8 @@ public class UgoiraService {
                 null, sink, Objects.requireNonNull(archiveSink));
     }
 
-    private record LocalArchive(Path zip, Set<String> frameNames, int page, ArtworkMediaManifest media) {}
+    private record LocalArchive(Path zip, Set<String> frameNames, int page, ArtworkMediaManifest media,
+                                Path outputDirectory, boolean thumbnailExists) {}
 
     public static boolean hasRetainedFrames(Optional<ArtworkMediaManifest> media, Path stem) throws IOException {
         if (media.isEmpty() || !media.get().originalRetained() || !media.get().originalExtension().equals("zip")) return false;
@@ -130,10 +133,34 @@ public class UgoiraService {
         if (!hasRetainedFrames(previous, stem)) return false;
         Path zip = stem.resolveSibling(base + ".zip");
         Path timingFile = stem.resolveSibling(base + ".frames.properties");
+        return addMissingFormats(artworkId, rawFile.page(), stem, zip, timingFile, selectedFormats,
+                cancellationRequested, paths, false, false);
+    }
+
+    public boolean addStoredFormats(long artworkId, WorkAssetFile rawFile, Path zip, Path timingFile, String selectedFormats,
+                                    BooleanSupplier cancellationRequested, DownloadPathGuard paths, boolean thumbnailExists) throws IOException {
+        String name = rawFile.path().getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        if (dot < 1) throw new IOException("Invalid media filename");
+        return addMissingFormats(artworkId, rawFile.page(), rawFile.path().resolveSibling(name.substring(0, dot)),
+                zip, timingFile, selectedFormats, cancellationRequested, paths, true, thumbnailExists);
+    }
+
+    public static boolean validRetainedFrameSizes(long zipBytes, long timingBytes) {
+        return zipBytes > 0 && zipBytes <= MAX_ZIP_BYTES && timingBytes > 0 && timingBytes <= 128 * 1024;
+    }
+
+    private boolean addMissingFormats(long artworkId, int page, Path stem, Path zip, Path timingFile, String selectedFormats,
+                                      BooleanSupplier cancellationRequested, DownloadPathGuard paths, boolean stored,
+                                      boolean thumbnailExists) throws IOException {
+        var previous = mediaStore.find(artworkId, page);
+        if (previous.isEmpty() || !previous.get().originalRetained() || !previous.get().originalExtension().equals("zip")
+                || !validRetainedFrameSizes(Files.size(zip), Files.size(timingFile))) return false;
+        String base = stem.getFileName().toString();
         List<String> missing = new ArrayList<>();
         for (String format : top.sywyar.pixivdownload.download.media.MediaOutputSettings.parseFormats(selectedFormats,
                 top.sywyar.pixivdownload.download.media.MediaOutputSettings.UGOIRA_FORMATS)) {
-            if (!format.equals("zip") && !Files.exists(stem.resolveSibling(base + "." + format))) missing.add(format);
+            if (!format.equals("zip") && (stored || !Files.exists(stem.resolveSibling(base + "." + format)))) missing.add(format);
         }
         if (missing.isEmpty()) return true;
         Properties timing = new Properties();
@@ -152,8 +179,9 @@ public class UgoiraService {
         request.setFileNames(List.of(base));
         request.setUgoiraDelays(delays);
         request.setUgoiraFormats(String.join(",", missing));
-        var archive = new LocalArchive(zip, timing.stringPropertyNames(), rawFile.page(), previous.orElseThrow());
-        if (processArchive(artworkId, request, stem.getParent(), null, null, null, cancellationRequested, archive,
+        var archive = new LocalArchive(zip, timing.stringPropertyNames(), page, previous.orElseThrow(),
+                stem.getParent(), thumbnailExists);
+        if (processArchive(artworkId, request, zip.toAbsolutePath().getParent(), null, null, null, cancellationRequested, archive,
                 MediaSink.forMaintenance(artworkId, mediaStore, paths), null) != 1) {
             throw new IOException("Animation conversion failed");
         }
@@ -198,8 +226,10 @@ public class UgoiraService {
         if (sourceArchive == null) ArtworkDownloadExecutor.validatePixivUrl(other.getUgoiraZipUrl());
         String outputBaseName = resolveOutputBaseName(artworkId, other);
         List<String> formats = outputFormats(other);
-        if (sourceArchive != null) {
-            formats = formats.stream().filter(format -> !Files.exists(downloadPath.resolve(outputBaseName + "." + format))).toList();
+        Path destination = sourceArchive == null ? downloadPath : sourceArchive.outputDirectory();
+        boolean localOutput = sourceArchive == null || destination.toAbsolutePath().normalize().equals(downloadPath.toAbsolutePath().normalize());
+        if (sourceArchive != null && localOutput) {
+            formats = formats.stream().filter(format -> !Files.exists(destination.resolve(outputBaseName + "." + format))).toList();
         }
         var encodingSettings = other.resolveMediaOutputSettings();
 
@@ -287,7 +317,7 @@ public class UgoiraService {
                     if (sourceArchive != null) {
                         String name = outputBaseName + "." + format;
                         Path staged = outputDirectory.resolve(name);
-                        newFiles.put(downloadPath.resolve(name), staged);
+                        newFiles.put(destination.resolve(name), staged);
                         reservedBytes += Files.size(staged);
                     } else workspace.update(INPUT_TEMPORARY_BYTES);
                 }
@@ -295,9 +325,10 @@ public class UgoiraService {
                     publishProgress(progressListener, UgoiraProgress.builder()
                             .phase(UgoiraProgress.PHASE_FINALIZING).status(UgoiraProgress.STATUS_RUNNING)
                             .attempt(attempt).maxAttempts(maxAttempts).zipProgress(100).build());
-                    Path thumbnailPath = downloadPath.resolve(outputBaseName + "_thumb.jpg");
+                    Path thumbnailPath = destination.resolve(outputBaseName + "_thumb.jpg");
                     boolean thumbnailOwned = sourceArchive != null && sourceArchive.media().thumbnailOwned();
-                    if (Files.notExists(thumbnailPath, LinkOption.NOFOLLOW_LINKS)) {
+                    if (localOutput ? Files.notExists(thumbnailPath, LinkOption.NOFOLLOW_LINKS) : !sourceArchive.thumbnailExists()) {
+                        DownloadStepProgress.stage("batch-alt", "queue.media.thumbnail").report();
                         BufferedImage thumbnail = top.sywyar.pixivdownload.core.asset.ImageThumbnailScaler.scale(
                                 orderedFrames.get(0).getValue(), 1600, 1600);
                         Path temporary = Files.createTempFile(tempDir, ".media-thumb-", ".jpg");
@@ -308,7 +339,8 @@ public class UgoiraService {
                     LinkedHashSet<String> savedFormats = new LinkedHashSet<>();
                     if (sourceArchive != null) savedFormats.addAll(sourceArchive.media().extensions());
                     savedFormats.addAll(formats);
-                    sink.publishAndSave(transactions, newFiles, sourceArchive == null ? 0 : sourceArchive.page(), downloadPath.resolve(outputBaseName),
+                    DownloadStepProgress.stage("batch-alt", "queue.step.publish.animation").report();
+                    sink.publishAndSave(transactions, newFiles, sourceArchive == null ? 0 : sourceArchive.page(), destination.resolve(outputBaseName),
                             new ArtworkMediaManifest("zip", List.copyOf(savedFormats),
                                     savedFormats.contains("zip"), thumbnailOwned), cancellationRequested);
                     return 1;

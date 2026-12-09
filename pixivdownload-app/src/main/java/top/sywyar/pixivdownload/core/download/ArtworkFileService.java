@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.ExternalWorkFiles;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import org.springframework.stereotype.Service;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
@@ -8,6 +11,8 @@ import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
+import top.sywyar.pixivdownload.core.work.model.WorkType;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -38,6 +43,7 @@ public class ArtworkFileService {
 
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp", "apng", "mp4", "webm", "zip");
 
+    private final WorkStorageAccess storage;
     private final PixivDatabase pixivDatabase;
     private final ArtworkFileLocator artworkFileLocator;
     private final ArtworkMediaDecoder mediaDecoder;
@@ -55,10 +61,11 @@ public class ArtworkFileService {
 
     public ArtworkFileService(PixivDatabase pixivDatabase,
                               ArtworkFileLocator artworkFileLocator,
-                              ArtworkMediaDecoder mediaDecoder) {
+                              ArtworkMediaDecoder mediaDecoder, WorkStorageAccess storage) {
         this.pixivDatabase = pixivDatabase;
         this.artworkFileLocator = artworkFileLocator;
         this.mediaDecoder = mediaDecoder;
+        this.storage = storage;
     }
 
     public ThumbnailFile getThumbnailFile(Long artworkId, int page) throws IOException {
@@ -66,14 +73,18 @@ public class ArtworkFileService {
     }
 
     public ThumbnailFile existingThumbnail(Long artworkId, int page) throws IOException {
-        ArtworkRecord artwork = pixivDatabase.getArtwork(artworkId);
-        if (artwork == null || page < 0 || page >= artwork.count()) return null;
-        File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
+        var source = thumbnailSource(artworkId, page);
         if (source == null) return null;
-        String format = "png";
-        Path cache = thumbnailCachePath(artworkId, page, 512, false, source);
-        return isFreshThumbnailCache(cache, Files.getLastModifiedTime(source.toPath()))
-                ? new ThumbnailFile(cache, format) : null;
+        Path path = source.file().toPath();
+        if (source.external()) return existingLocalThumbnail(artworkId, page, path);
+        var remote = storage.registered(path);
+        if (remote.isPresent()) return remoteThumbnail(artworkId, page, 512, false, remote.get(), false);
+        return storage.withFile(WorkStorageReference.file(path), local -> existingLocalThumbnail(artworkId, page, local));
+    }
+
+    private ThumbnailFile existingLocalThumbnail(long artworkId, int page, Path file) throws IOException {
+        Path cache = thumbnailCachePath(artworkId, page, 512, false, file.toFile());
+        return isFreshThumbnailCache(cache, Files.getLastModifiedTime(file)) ? new ThumbnailFile(cache, "png") : null;
     }
 
     public ThumbnailFile getThumbnailFile(Long artworkId, int page, int maximumEdge) throws IOException {
@@ -85,17 +96,49 @@ public class ArtworkFileService {
         // 有限尺寸档避免任意请求参数产生无限缓存变体；预览沿用桌面的 1600 像素预算。
         int edge = 128;
         while (edge < maximumEdge && edge < 1600) edge = Math.min(1600, edge * 2);
-        ArtworkRecord artwork = pixivDatabase.getArtwork(artworkId);
-        if (artwork == null || artwork.count() <= page || page < 0) {
-            return null;
-        }
+        var source = thumbnailSource(artworkId, page);
+        if (source == null) return null;
+        if (source.external()) return generateThumbnail(artworkId, page, edge, cover, source.file());
+        var remote = storage.registered(source.file().toPath());
+        if (remote.isPresent()) return remoteThumbnail(artworkId, page, edge, cover, remote.get(), true);
+        int selectedEdge = edge;
+        return storage.withFile(WorkStorageReference.file(source.file().toPath()),
+                path -> generateThumbnail(artworkId, page, selectedEdge, cover, path.toFile()));
+    }
 
-        File imageFile = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
-        if (imageFile == null) {
-            return null;
+    private record ThumbnailSource(File file, boolean external) {}
+
+    private ThumbnailSource thumbnailSource(long id, int page) {
+        try (var ignored = WorkFileLock.acquire(WorkType.ARTWORK, id)) {
+            ArtworkRecord artwork = pixivDatabase.getArtwork(id);
+            if (artwork == null || page < 0 || page >= artwork.count()) return null;
+            File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
+            return source == null ? null : new ThumbnailSource(source, artworkFileLocator.isReadOnly(artwork));
         }
+    }
+
+    private ThumbnailFile remoteThumbnail(long id, int page, int edge, boolean cover, WorkStorageReference reference,
+                                          boolean generate) throws IOException {
+        var metadata = storage.stat(reference);
+        if (metadata.isEmpty()) return null;
+        String identity = reference.location() + "\n" + reference.key().length() + ":" + reference.key() + metadata.get().version();
+        Path cache = thumbnailCachePath(id, page, edge, cover, identity);
+        if (Files.isRegularFile(cache) && Files.size(cache) > 0) return new ThumbnailFile(cache, "png");
+        if (!generate) return null;
+        return storage.withFile(reference, path -> {
+            if (!storage.stat(reference).equals(metadata)) throw new IOException("Thumbnail source changed");
+            var rendered = generateThumbnail(id, page, edge, cover, path.toFile(), cache);
+            if (storage.stat(reference).equals(metadata)) removePreviousSources(cache);
+            return rendered;
+        });
+    }
+
+    private ThumbnailFile generateThumbnail(long artworkId, int page, int edge, boolean cover, File imageFile) throws IOException {
+        return generateThumbnail(artworkId, page, edge, cover, imageFile, thumbnailCachePath(artworkId, page, edge, cover, imageFile));
+    }
+
+    private ThumbnailFile generateThumbnail(long artworkId, int page, int edge, boolean cover, File imageFile, Path cachePath) throws IOException {
         String writeFormat = "png";
-        Path cachePath = thumbnailCachePath(artworkId, page, edge, cover, imageFile);
         FileTime sourceTime = Files.getLastModifiedTime(imageFile.toPath());
         if (isFreshThumbnailCache(cachePath, sourceTime)) {
             return new ThumbnailFile(cachePath, writeFormat);
@@ -165,7 +208,11 @@ public class ArtworkFileService {
     }
 
     Path thumbnailCachePath(Long artworkId, int page, int edge, boolean cover, File source) throws IOException {
-        var sourceKey = UUID.nameUUIDFromBytes(source.toPath().toRealPath().toString().getBytes(StandardCharsets.UTF_8));
+        return thumbnailCachePath(artworkId, page, edge, cover, source.toPath().toRealPath().toString());
+    }
+
+    private Path thumbnailCachePath(long artworkId, int page, int edge, boolean cover, String version) {
+        var sourceKey = UUID.nameUUIDFromBytes(version.getBytes(StandardCharsets.UTF_8));
         return RuntimeFiles.galleryThumbnailDirectory()
                 .resolve(String.valueOf(artworkId))
                 .resolve("p" + page + "-" + edge + (cover ? "-cover" : "-fit") + "-v4")
@@ -223,8 +270,9 @@ public class ArtworkFileService {
             String directory = artworkFileLocator.resolveArtworkDirectory(artwork);
             if (!StringUtils.hasText(directory)) throw new IllegalStateException("Missing artwork directory record");
             Path path = Path.of(directory);
-            if (Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
-            try (var entries = Files.newDirectoryStream(path)) {
+            if (Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!artworkFileLocator.hasRemoteFiles(path)) return false;
+            } else try (var entries = Files.newDirectoryStream(path)) {
                 entries.iterator().hasNext();
             } catch (IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
@@ -234,8 +282,12 @@ public class ArtworkFileService {
             if (file == null || !IMAGE_EXTENSIONS.contains(getFileExtension(file.getName()).toLowerCase(Locale.ROOT))) {
                 return false;
             }
-            try (var input = Files.newByteChannel(file.toPath())) {
-                if (input.size() == 0) return false;
+            try {
+                if (readOnly) {
+                    if (!ExternalWorkFiles.hasReadableContent(file.toPath())) return false;
+                } else try (var input = storage.open(WorkStorageReference.file(file.toPath()))) {
+                    if (input.read() < 0) return false;
+                }
             } catch (IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }

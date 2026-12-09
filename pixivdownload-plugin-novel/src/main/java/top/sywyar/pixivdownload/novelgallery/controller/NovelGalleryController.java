@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.novelgallery.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
 import top.sywyar.pixivdownload.core.web.HttpParameterException;
 import top.sywyar.pixivdownload.core.work.query.WorkQuery;
 import jakarta.validation.Valid;
@@ -25,6 +28,7 @@ import io.swagger.v3.oas.annotations.media.SchemaProperty;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -84,6 +88,7 @@ public class NovelGalleryController {
     private final WorkAssetService workAssetService;
     private final WorkVisibilityService workVisibilityService;
     private final MessageResolver messages;
+    private final WorkStorageAccess storage;
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json",
             schema = @Schema(implementation = NovelGalleryService.PagedNovels.class), examples = @ExampleObject(value = """
@@ -419,20 +424,31 @@ public class NovelGalleryController {
                 .toList();
     }
 
+    private ResponseEntity<InputStreamResource> image(Path path, String extension) throws IOException {
+        var mediaType = MediaType.parseMediaType(mimeFor(extension));
+        try {
+            return ResponseEntity.ok().contentType(mediaType)
+                    .cacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic())
+                    .body(new InputStreamResource(storage.open(WorkStorageReference.file(path))));
+        } catch (java.nio.file.NoSuchFileException missing) {
+            return ResponseEntity.notFound().build();
+        }
+    }
+
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/cover")
-    public ResponseEntity<byte[]> getNovelCover(@PathVariable long novelId,
+    public ResponseEntity<InputStreamResource> getNovelCover(@PathVariable long novelId,
                                                 WorkVisibilityScope visibilityScope) throws IOException {
         workVisibilityService.requireVisible(visibilityScope, WorkType.NOVEL, novelId);
+        if (!novelDatabase.hasActiveNovel(novelId)) return ResponseEntity.notFound().build();
         WorkAssetFile cover = workAssetService.thumbnail(WorkType.NOVEL, novelId, 0).orElse(null);
         if (cover == null) {
             return ResponseEntity.notFound().build();
         }
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(mimeFor(cover.extension())));
-        headers.setCacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic());
-        return ResponseEntity.ok().headers(headers).body(Files.readAllBytes(cover.path()));
+        return image(cover.path(), cover.extension());
     }
 
     /**
@@ -451,7 +467,7 @@ public class NovelGalleryController {
         lang = variant == null ? lang : variant;
         workVisibilityService.requireVisible(visibilityScope, WorkType.NOVEL, novelId);
         NovelRecord rec = novelDatabase.getNovel(novelId);
-        if (rec == null) {
+        if (rec == null || rec.deleted()) {
             return ResponseEntity.notFound().build();
         }
         String original = rec.rawContent() == null ? "" : rec.rawContent();
@@ -505,8 +521,10 @@ public class NovelGalleryController {
      */
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/embed/{imageId}")
-    public ResponseEntity<byte[]> getNovelEmbeddedImage(@PathVariable long novelId,
+    public ResponseEntity<InputStreamResource> getNovelEmbeddedImage(@PathVariable long novelId,
                                                         @PathVariable String imageId,
                                                         WorkVisibilityScope visibilityScope) throws IOException {
         workVisibilityService.requireVisible(visibilityScope, WorkType.NOVEL, novelId);
@@ -514,17 +532,11 @@ public class NovelGalleryController {
             return ResponseEntity.notFound().build();
         }
         NovelRecord rec = novelDatabase.getNovel(novelId);
-        if (rec == null) return ResponseEntity.notFound().build();
+        if (rec == null || rec.deleted()) return ResponseEntity.notFound().build();
         String ext = novelDatabase.getNovelImageExt(novelId, imageId);
         if (ext == null || ext.isBlank()) return ResponseEntity.notFound().build();
         Path file = Paths.get(rec.folder(), "embed_" + imageId + "." + ext);
-        if (!Files.isRegularFile(file)) {
-            return ResponseEntity.notFound().build();
-        }
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(mimeFor(ext)));
-        headers.setCacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic());
-        return ResponseEntity.ok().headers(headers).body(Files.readAllBytes(file));
+        return image(file, ext);
     }
 
     private static String mimeFor(String ext) {
@@ -565,8 +577,10 @@ public class NovelGalleryController {
 
     @ApiResponse(responseCode = "200", content = @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")))
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/series/{seriesId}/cover")
-    public ResponseEntity<byte[]> getSeriesCover(@PathVariable long seriesId,
+    public ResponseEntity<InputStreamResource> getSeriesCover(@PathVariable long seriesId,
                                                  WorkVisibilityScope visibilityScope) throws IOException {
         Set<Long> filter = resolveGuestNovelSeriesFilter(visibilityScope);
         if (filter != null && !filter.contains(seriesId)) {
@@ -580,14 +594,8 @@ public class NovelGalleryController {
         Path folder = (series.coverFolder() != null && !series.coverFolder().isBlank())
                 ? Path.of(series.coverFolder())
                 : novelSeriesService.resolveCoverDir(seriesId);
-        Path file = folder.resolve("cover." + series.coverExt());
-        if (!Files.isRegularFile(file)) {
-            return ResponseEntity.notFound().build();
-        }
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(mimeFor(series.coverExt())));
-        headers.setCacheControl(CacheControl.maxAge(7, TimeUnit.DAYS).cachePublic());
-        return ResponseEntity.ok().headers(headers).body(Files.readAllBytes(file));
+        Path file = SeriesCoverFiles.file(folder, series.coverExt());
+        return image(file, series.coverExt());
     }
 
     private Set<Long> resolveGuestNovelSeriesFilter(WorkVisibilityScope visibilityScope) {
@@ -596,6 +604,9 @@ public class NovelGalleryController {
         return novelGalleryService.visibleSeriesIds(restriction);
     }
 
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @PostMapping("/novels/downloaded-batch")
     public ResponseEntity<NovelDownloadedBatchResponse> downloadedBatch(
             @RequestBody NovelDownloadedBatchRequest request,

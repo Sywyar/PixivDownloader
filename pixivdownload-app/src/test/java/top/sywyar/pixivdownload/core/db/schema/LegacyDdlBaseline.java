@@ -319,8 +319,9 @@ final class LegacyDdlBaseline {
                     + "added INTEGER NOT NULL, request_hash TEXT NOT NULL, PRIMARY KEY(principal,request_id))",
             "CREATE INDEX idx_packet_receipt_packet ON download_packet_receipts(packet_id)",
             "CREATE TABLE download_packet_selection (packet_id TEXT NOT NULL, work_type TEXT NOT NULL, work_id TEXT NOT NULL,"
-                    + "signature TEXT NOT NULL, initial_status TEXT, PRIMARY KEY(packet_id,work_type,work_id))",
+                    + "signature TEXT NOT NULL, initial_status TEXT, ordinal INTEGER, PRIMARY KEY(packet_id,work_type,work_id))",
             "CREATE INDEX idx_packet_selection_work ON download_packet_selection(work_id,work_type)",
+            "CREATE UNIQUE INDEX idx_packet_selection_order ON download_packet_selection(packet_id,ordinal)",
             "CREATE TABLE download_packet_items (packet_id TEXT NOT NULL, work_type TEXT NOT NULL, work_id TEXT NOT NULL,"
                     + "ordinal INTEGER NOT NULL, work_json TEXT NOT NULL, selected INTEGER NOT NULL DEFAULT 0,"
                     + "item_json TEXT NOT NULL, success_time INTEGER NOT NULL DEFAULT 0, success_signature TEXT, success_result_json TEXT,"

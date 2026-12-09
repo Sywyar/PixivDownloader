@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.novel.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -104,10 +105,12 @@ class NovelDownloadHttpProjectionContractTest {
     void statusActionResultShapeIsStable() {
         JsonNode json = objectMapper.valueToTree(new NovelDownloadController.NovelDownloadStatusResponse(
                 true, "done", 7L, "title", "txt", "completed", true, false,
-                "path", 0, 0, 0L, 0L,
+                "path", 0, 0, 0L, 0L, new WorkUploadProgress(7, 10),
                 WorkActionResult.success("bookmarked"),
-                WorkActionResult.exists("exists"), null));
+                WorkActionResult.exists("exists"), null, 0, null));
 
+        assertThat(json.path("uploadProgress").path("uploadedBytes").asLong()).isEqualTo(7);
+        assertThat(json.path("uploadProgress").path("totalBytes").asLong()).isEqualTo(10);
         assertThat(json.path("bookmarkResult").path("status").asString()).isEqualTo("success");
         assertThat(json.path("bookmarkResult").path("message").asString()).isEqualTo("bookmarked");
         assertThat(json.path("collectionResult").path("status").asString()).isEqualTo("exists");

@@ -27,6 +27,7 @@ final class DesktopCoreConfigCatalog {
             group("interface", "gui.config.category.interface", 0),
             group(GuiConfigGroups.SERVER, "gui.config.group.server", 100),
             group(GuiConfigGroups.DATABASE, "gui.config.group.database", 150),
+            group(GuiConfigGroups.WORK_STORAGE, "gui.config.group.work-storage", 190),
             group(GuiConfigGroups.DOWNLOAD, "gui.config.group.download", 200),
             group(GuiConfigGroups.PLUGINS, "gui.config.group.plugins", 300),
             group(GuiConfigGroups.PROXY, "gui.config.group.proxy", 400),
@@ -57,6 +58,9 @@ final class DesktopCoreConfigCatalog {
             ));
         }
         return List.of(new GuiConfigSectionContribution(
+                "work-storage-destination", GuiConfigGroups.WORK_STORAGE, "", "", null, GuiConfigSectionLayout.FIELD_LIST,
+                -10, List.of(new GuiConfigFieldLayoutContribution(DesktopUiHost.WORK_STORAGE_SELECTOR, 0)), List.of(), List.of()
+        ), new GuiConfigSectionContribution(
                 "download-directories",
                 GuiConfigGroups.DOWNLOAD,
                 "gui.config.directory.illustration",
@@ -71,6 +75,10 @@ final class DesktopCoreConfigCatalog {
     }
 
     static List<GuiConfigFieldContribution> fields(DesktopUiHost host) {
+        return fields(host, List.of());
+    }
+
+    static List<GuiConfigFieldContribution> fields(DesktopUiHost host, List<String> storageSelectors) {
         List<GuiConfigFieldContribution> fields = new ArrayList<>();
         var databaseProviders = host.databaseSettings()
                 .map(top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings::providers).orElseGet(List::of);
@@ -724,6 +732,13 @@ final class DesktopCoreConfigCatalog {
                 List.of(),
                 List.of()
         ));
+        var storageChoices = new java.util.LinkedHashSet<>(List.of("file:/"));
+        storageChoices.addAll(storageSelectors);
+        fields.add(new GuiConfigFieldContribution(DesktopUiHost.WORK_STORAGE_SELECTOR, GuiConfigGroups.WORK_STORAGE,
+                "gui.config.field.download.storage-location.label", "gui.config.field.download.storage-location.help",
+                null, GuiConfigFieldType.ENUM, "file:/", order, false, GuiConfigEffect.PROCESS_RESTART,
+                List.copyOf(storageChoices), List.of(), List.of(), null, null, true,
+                Map.of("file:/", "gui.config.storage.local")));
         return List.copyOf(fields);
     }
 

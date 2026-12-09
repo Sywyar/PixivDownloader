@@ -15,6 +15,13 @@
     "desktop.control-center.automation.interval": "{0} 分ごと",
     "desktop.control-center.automation.task": "予定タスク {0}",
     "desktop.control-center.automation.unknown-trigger": "不明なトリガー",
+    "download.checksum.saved": "保存済みメディアの SHA-256 を検証中",
+    "download.checksum.size": "保存済みファイルのサイズを確認中",
+    "download.checksum.staged": "公開前ファイルの SHA-256 を計算中",
+    "download.hash.compute": "重複検出用の画像ハッシュを計算中",
+    "download.hash.index": "画像ハッシュの索引を書き込み中",
+    "download.hash.source": "重複検出用の元画像を読み込み中",
+    "download.storage.materialize": "ストレージから一時ファイルへメディアを読み込み中",
     "error.feature-unavailable": "この機能は一時的に利用できません。ページを再読み込みしてから、もう一度お試しください。",
     "external-link.confirm.cancel": "キャンセル",
     "external-link.confirm.message": "外部リンクを開こうとしています：\n{url}\n続行しますか？",
@@ -153,6 +160,16 @@
     "side-modules.type.pack": "作品のパッケージ化",
     "side-modules.works": "{works} 作品",
     "side-modules.works-files": "{works} 作品・{files} ファイル",
-    "status.loading": "読み込み中…"
+    "status.loading": "読み込み中…",
+    "storage.migration.copy-source": "移行元ファイルの読み取りとチェックサム計算",
+    "storage.migration.verify-target": "移行先のコピーを検証",
+    "work.storage.reason.access-denied": "作品ストレージへのアクセスが拒否されました。認証情報とアクセス権限を確認してください。",
+    "work.storage.reason.client-error": "応答を受信する前に作品ストレージへのリクエストが失敗しました。接続設定を確認してください。",
+    "work.storage.reason.configuration": "作品ストレージの設定が無効か、不足しています。ストレージ設定を確認してください。",
+    "work.storage.reason.missing-credentials": "作品ストレージの認証情報がありません。ストレージ設定で認証情報を追加してください。",
+    "work.storage.reason.network": "作品ストレージに接続できませんでした。ネットワーク接続を確認して再試行してください。",
+    "work.storage.reason.provider-unavailable": "作品ストレージを利用できません。ストレージプラグインが有効か確認してください。",
+    "work.storage.reason.service-error": "作品ストレージでエラーが発生しました。ストレージサービスの状態を確認してください。",
+    "work.storage.reason.throttled": "作品ストレージがリクエスト数を制限しています。しばらくしてから再試行してください。"
   }
 }

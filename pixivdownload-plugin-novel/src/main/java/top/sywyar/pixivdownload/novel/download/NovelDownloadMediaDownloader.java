@@ -43,12 +43,11 @@ final class NovelDownloadMediaDownloader {
      *
      * @return id → 实际落盘扩展名的映射（仅成功的条目）。
      */
-    Map<String, String> downloadEmbeddedImages(long novelId, String rawContent,
+    Map<String, String> downloadEmbeddedImages(long novelId, Set<String> ids,
                                                Map<String, String> urlMap,
                                                Path downloadPath, String cookie,
                                                NovelDownloadStatus status,
                                                AtomicLong remainingImageBytes, Consumer<DownloadTaskProgress> reportProgress) {
-        Set<String> ids = NovelMarkupParser.findUploadedImageIds(rawContent);
         if (ids.isEmpty() || urlMap == null || urlMap.isEmpty()) {
             // 没有占位符或者前端没传 URL（可能为公开 API 限制等），直接跳过
             return Map.of();

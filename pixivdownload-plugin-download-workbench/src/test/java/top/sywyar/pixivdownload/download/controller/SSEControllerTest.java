@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,7 +88,7 @@ class SSEControllerTest {
         pluginStreamRegistrar = new FakePluginStreamRegistrar();
         pluginRuntimeTaskRegistrar = new FakePluginRuntimeTaskRegistrar();
         closeTokenCodec = new AggregatedSseCloseTokenCodec();
-        controller = new SSEController(taskScheduler, requestOwnerIdentityResolver, WorkbenchTestMessages.messages(),
+        controller = new SSEController(taskScheduler, requestOwnerIdentityResolver, WorkbenchTestMessages.messages(), (ns, locale, key) -> java.util.Optional.of(key),
                 pluginStreamRegistrar, pluginRuntimeTaskRegistrar, closeTokenCodec, artworkDownloadExecutor);
         lenient().when(requestOwnerIdentityResolver.resolve(any()))
                 .thenReturn(RequestOwnerIdentity.adminScope());
@@ -171,6 +173,7 @@ class SSEControllerTest {
         status.setCurrentImageIndex(index);
         status.setDownloadedCount(downloaded);
         status.setFolderName("777");
+        status.setUploadProgress(new WorkUploadProgress(4, 10));
         status.setPresentationAttributes(Map.of("xRestrict", "1", "ai", "true", "illustType", "1"));
 
         controller.handleDownloadProgressEvent(new DownloadProgressEvent(this, 777L, status, "user-1"));
@@ -182,6 +185,7 @@ class SSEControllerTest {
 
         SseStatusData payload = (SseStatusData) event.payload;
         assertThat(payload.getArtworkId()).isEqualTo(777L);
+        assertThat(payload.getUploadProgress()).isEqualTo(new WorkUploadProgress(4, 10));
         assertThat(payload.getStatus()).isEqualTo("进度更新");
         assertThat(payload.getMessage()).isEqualTo("下载进度已更新");
         assertThat(payload.getCurrentImageIndex()).isEqualTo(index);

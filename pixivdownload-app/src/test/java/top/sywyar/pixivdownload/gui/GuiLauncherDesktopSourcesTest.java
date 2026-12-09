@@ -43,6 +43,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GuiLauncherDesktopSourcesTest {
     @Test
+    @DisplayName("后端停止时从活动插件声明生成存储选项并保留已保存的位置")
+    void offersStorageWithBackendStopped(@TempDir Path directory) throws Exception {
+        @top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider.Protocol("cloud")
+        class CustomStorage extends TestPlugin {}
+        var plugin = new CustomStorage();
+        var source = new DesktopUiPluginSource(plugin.id(), false, plugin, getClass().getClassLoader());
+        var config = new ConfigFileEditor(directory.resolve("config.yaml")).asConfigFile();
+        config.write("download.storage-location", "offline://prior-provider");
+        var host = new AppDesktopUiHost(0, config).withStorageSelectors(() -> GuiLauncher.offlineStorageSelectors(List.of(source)));
+        var field = host.coreConfigFields().stream().filter(item -> item.key().equals("download.storage-location")).findFirst().orElseThrow();
+        assertThat(host.workStorageProvider("file:/")).contains("storage-filesystem");
+        assertThat(host.workStorageProvider("cloud://fixture/library")).contains(plugin.id());
+        assertThat(host.workStorageProvider("invalid selector")).isEmpty();
+        assertThat(field.enumValues()).containsExactly("file:/", "cloud://fixture", "offline://prior-provider");
+        assertThat(field.type()).isEqualTo(GuiConfigFieldType.ENUM);
+        host.withStorageSelectors(List::of);
+        assertThat(host.coreConfigFields()).filteredOn(item -> item.key().equals(field.key())).singleElement()
+                .satisfies(item -> assertThat(item.enumValues()).containsExactly("file:/", "offline://prior-provider"));
+        assertThat(config.read("download.storage-location")).isEqualTo("offline://prior-provider");
+    }
+
+    @Test
     @DisplayName("配置能力随提供者启停刷新选项提示，不依赖插件名称或设置分组")
     void projectsConfigurationAvailabilityFromActiveProviders() {
         var field = new GuiConfigFieldContribution(
@@ -402,7 +424,7 @@ class GuiLauncherDesktopSourcesTest {
         }
     }
 
-    private static final class TestPlugin implements PixivFeaturePlugin {
+    private static class TestPlugin implements PixivFeaturePlugin {
         @Override public String id() { return "fixture"; }
         @Override public String displayName() { return "fixture"; }
         @Override public String description() { return "fixture"; }

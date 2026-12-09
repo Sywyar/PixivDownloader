@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.setup;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jsoup.Jsoup;
@@ -43,6 +44,7 @@ import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
 import top.sywyar.pixivdownload.quota.RateLimitService;
+import top.sywyar.pixivdownload.core.db.PixivDatabase;
 import top.sywyar.pixivdownload.setup.guest.GuestAccessGuard;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteService;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
@@ -120,7 +122,7 @@ class AuthFilterServletTest {
         Path file = tempDir.resolve("pixel.png");
         ImageIO.write(new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB), "png", file.toFile());
         image = Files.readAllBytes(file);
-        var assets = mock(WorkAssetService.class);
+        var assets = mock(WorkAssetService.class, org.mockito.Answers.CALLS_REAL_METHODS);
         when(assets.rawFile(eq(WorkType.ARTWORK), any(Long.class), eq(0)))
                 .thenReturn(Optional.of(new WorkAssetFile(0, file, "png")));
         when(assets.previewFile(eq(WorkType.ARTWORK), any(Long.class), eq(0)))
@@ -136,8 +138,10 @@ class AuthFilterServletTest {
             }
             return null;
         }).when(visibility).requireVisible(any(), eq(WorkType.ARTWORK), any(Long.class));
+        var artworks = mock(PixivDatabase.class);
+        when(artworks.hasActiveArtwork(12345L)).thenReturn(true);
         var controller = new WorkAssetFileController(assets,
-                new GuestAccessGuard(new GuestWorkVisibilityScopeFactory(), visibility));
+                new GuestAccessGuard(new GuestWorkVisibilityScopeFactory(), visibility), WorkStorageTestFixture.local(), artworks);
 
         context = new AnnotationConfigWebApplicationContext();
         context.register(WebConfig.class, StaticResourceConfig.class);

@@ -65,7 +65,7 @@ class NovelDownloadControllerMergeDownloadTest {
                 requestOwnerIdentityResolver,
                 JsonMapper.builderWithJackson2Defaults().build(),
                 mock(PixivAjaxClient.class),
-                messages,
+                messages, (ns, locale, key) -> java.util.Optional.of(key),
                 new NovelBrowserFetchTicketStore());
     }
 

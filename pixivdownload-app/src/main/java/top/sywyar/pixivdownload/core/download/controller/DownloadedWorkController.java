@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.download.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.web.KnownErrorCodes;
 import top.sywyar.pixivdownload.series.MangaSeriesService;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -66,6 +68,7 @@ public class DownloadedWorkController {
     private final GuestAccessGuard guestAccessGuard;
     private final GalleryRepository galleryRepository;
     private final AppMessages messages;
+    private final WorkStorageAccess storage;
 
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", content = @Content)
@@ -86,6 +89,9 @@ public class DownloadedWorkController {
 
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "404", content = @Content)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json",
+            schema = @Schema(implementation = top.sywyar.pixivdownload.plugin.api.web.ApiErrorResponse.Basic.class)))
     @GetMapping("/library/artworks/{artworkId}/partial")
     public ResponseEntity<PartialFiles> partial(@PathVariable long artworkId, HttpServletRequest request)
             throws java.io.IOException {
@@ -94,7 +100,7 @@ public class DownloadedWorkController {
             var partial = pixivDatabase.partialArtwork(artworkId);
             if (partial == null) return ResponseEntity.notFound().build();
             return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(
-                    new PartialFiles(artworkId, partial.totalPages(), partial.folder(), partial.availableFiles()));
+                    new PartialFiles(artworkId, partial.totalPages(), partial.folder(), partial.availableFiles(storage)));
         }
     }
 

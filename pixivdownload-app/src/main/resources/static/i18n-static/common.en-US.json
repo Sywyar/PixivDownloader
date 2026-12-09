@@ -15,6 +15,13 @@
     "desktop.control-center.automation.interval": "Every {0} minutes",
     "desktop.control-center.automation.task": "Scheduled task {0}",
     "desktop.control-center.automation.unknown-trigger": "Unknown trigger",
+    "download.checksum.saved": "Verifying saved media (SHA-256)",
+    "download.checksum.size": "Checking saved file sizes",
+    "download.checksum.staged": "Hashing the staged file (SHA-256)",
+    "download.hash.compute": "Computing image hashes for duplicate detection",
+    "download.hash.index": "Writing the image hash index",
+    "download.hash.source": "Opening the source image for duplicate detection",
+    "download.storage.materialize": "Reading stored media into a temporary file",
     "error.feature-unavailable": "This feature is temporarily unavailable. Refresh the page and try again.",
     "external-link.confirm.cancel": "Cancel",
     "external-link.confirm.message": "You are about to open an external link:\n{url}\nContinue?",
@@ -153,6 +160,16 @@
     "side-modules.type.pack": "Artwork pack",
     "side-modules.works": "{works} works",
     "side-modules.works-files": "{works} works · {files} files",
-    "status.loading": "Loading..."
+    "status.loading": "Loading...",
+    "storage.migration.copy-source": "Read and checksum the source file",
+    "storage.migration.verify-target": "Verify the destination copy",
+    "work.storage.reason.access-denied": "Work storage denied access. Check the storage credentials and access permissions.",
+    "work.storage.reason.client-error": "The work storage request failed before a response arrived. Check the storage connection settings.",
+    "work.storage.reason.configuration": "Work storage settings are invalid or incomplete. Check the storage settings.",
+    "work.storage.reason.missing-credentials": "Work storage credentials are missing. Add credentials in the storage settings.",
+    "work.storage.reason.network": "Could not connect to work storage. Check the network connection and try again.",
+    "work.storage.reason.provider-unavailable": "Work storage is unavailable. Check that the storage plugin is enabled.",
+    "work.storage.reason.service-error": "Work storage returned an error. Check the storage service status.",
+    "work.storage.reason.throttled": "Work storage is rate limiting requests. Try again later."
   }
 }

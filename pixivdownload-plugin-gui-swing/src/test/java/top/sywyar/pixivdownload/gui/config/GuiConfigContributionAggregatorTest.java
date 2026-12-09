@@ -96,6 +96,26 @@ class GuiConfigContributionAggregatorTest {
     }
 
     @Test
+    @DisplayName("保留插件分组的字段，供界面按实际可操作内容决定可见性")
+    void retainsPluginGroupCandidates() {
+        var controlled = new GuiConfigGroupContribution("driver", "Driver", null, 1, true);
+        var sibling = new GuiConfigGroupContribution("general", "General", 2);
+        var detail = new GuiConfigFieldContribution("demo.path", "driver", "Path", GuiConfigFieldType.STRING, "", 2);
+        var independent = new GuiConfigFieldContribution("demo.debug", "general", "Debug", GuiConfigFieldType.BOOL, "false", 1);
+        for (var choices : List.of(List.of("local"), List.of("local", "cloud"))) {
+            var selector = new GuiConfigFieldContribution("demo.driver", "driver", "Driver", "", null,
+                    GuiConfigFieldType.ENUM, "local", 1, false, null, choices, List.of(), List.of(), null, null);
+            var contribution = new GuiConfigContribution(List.of(controlled, sibling), List.of(selector, detail, independent));
+            var declarations = GuiConfigContributionAggregator.fromRegisteredPlugins(List.of(plugin("demo", contribution)));
+            assertThat(declarations.diagnostics()).isEmpty();
+            var groups = ConfigFieldRegistry.snapshot(declarations).groupSpecs();
+            assertThat(groups).extracting(ConfigGroupSpec::label).containsExactly("Driver", "General");
+            assertThat(declarations.fields()).extracting(ConfigFieldSpec::key)
+                    .containsExactlyInAnyOrder("demo.driver", "demo.path", "demo.debug");
+        }
+    }
+
+    @Test
     @DisplayName("非法显式分组不会通过默认名称回退重新接纳")
     void rejectedExplicitGroupIsNotReplacedByFallback() {
         GuiConfigGroupContribution group = new GuiConfigGroupContribution("invalid", "", 42);

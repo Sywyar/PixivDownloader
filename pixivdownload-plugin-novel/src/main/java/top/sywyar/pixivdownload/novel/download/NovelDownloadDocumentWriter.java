@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.novel.download;
 
 import lombok.extern.slf4j.Slf4j;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead;
 import top.sywyar.pixivdownload.core.time.EpochMillisNormalizer;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
@@ -21,9 +22,15 @@ import java.util.Map;
 public final class NovelDownloadDocumentWriter {
 
     private final MessageResolver messages;
+    private final WorkStorageRead.FileAction<byte[]> readImage;
 
     public NovelDownloadDocumentWriter(MessageResolver messages) {
+        this(messages, Files::readAllBytes);
+    }
+
+    public NovelDownloadDocumentWriter(MessageResolver messages, WorkStorageRead.FileAction<byte[]> readImage) {
         this.messages = messages;
+        this.readImage = readImage;
     }
 
     void write(
@@ -43,7 +50,7 @@ public final class NovelDownloadDocumentWriter {
                 render(format, novelId, title, other, raw, downloadPath, cover, coverExt, embeddedExts));
     }
 
-    /** 生成附件内容；只读取本地图片，不改写下载文件。 */
+    /** 生成附件内容，通过传入的读取端口取得封面和插图。 */
     public byte[] render(
             NovelDownloadService.NovelFormat format,
             long novelId,
@@ -165,7 +172,7 @@ public final class NovelDownloadDocumentWriter {
             return null;
         }
         try {
-            return new NovelEpubWriter.Cover(coverExt, Files.readAllBytes(cover));
+            return new NovelEpubWriter.Cover(coverExt, readImage.apply(cover));
         } catch (IOException e) {
             log.warn("EPUB cover read failed: novelId={}, errorType={}", novelId, e.getClass().getSimpleName());
             return null;
@@ -186,7 +193,7 @@ public final class NovelDownloadDocumentWriter {
                 images.add(new NovelEpubWriter.ImageResource(
                         entry.getKey(),
                         entry.getValue(),
-                        Files.readAllBytes(image)
+                        readImage.apply(image)
                 ));
             } catch (IOException e) {
                 log.warn("EPUB embedded image read failed: novelId={}, imageId={}, errorType={}",

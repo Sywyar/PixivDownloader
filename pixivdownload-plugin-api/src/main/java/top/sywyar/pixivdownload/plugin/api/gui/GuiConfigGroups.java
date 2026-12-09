@@ -9,6 +9,8 @@ public final class GuiConfigGroups {
     public static final String DATABASE = "database";
     /** 下载配置分组。 */
     public static final String DOWNLOAD = "download";
+    /** 作品存储方案及其配置分组。 */
+    public static final String WORK_STORAGE = "work-storage";
     /** 插件配置分组。 */
     public static final String PLUGINS = "plugins";
     /** 代理配置分组。 */

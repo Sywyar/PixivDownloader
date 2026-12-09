@@ -1,5 +1,6 @@
 PixivUserscriptI18n.register({
     'en-US': {
+        'queue.upload.label': 'Object storage upload',
         'packet.reason.retry-later': "The source is temporarily unavailable.",
         'packet.reason.unknown': "This Packet needs attention before it can continue.",
         'packet.resume': "Resume selected packet",
@@ -75,6 +76,7 @@ PixivUserscriptI18n.register({
         'download.options.tagsFuzzy': 'Partial tags (comma-separated, all required)',
         'download.options.bookmark': 'Pixiv bookmarks', 'download.options.page': 'Image pages',
         'download.options.words': 'Novel words', 'download.options.min': 'Minimum', 'download.options.max': 'Maximum',
+        'download.options.verifyAfterUpload': 'Verify SHA-256 after upload',
         'download.options.fileNameTemplate': 'Filename template',
         'download.options.template-hint': 'Blank uses the server default. Example: {artwork_title}_{artwork_id}_p{page}',
         'download.options.collection': 'Local collection', 'download.options.none': 'Do not add to a collection',
@@ -102,6 +104,7 @@ PixivUserscriptI18n.register({
         'download.options.translate.STOPPED': 'Stopped checking translation status; check the backend'
     },
     'zh-CN': {
+        'queue.upload.label': '对象存储上传',
         'packet.reason.retry-later': "来源暂时不可用。",
         'packet.reason.unknown': "下载包需要处理后才能继续。",
         'packet.resume': "继续所选下载包",
@@ -177,6 +180,7 @@ PixivUserscriptI18n.register({
         'download.options.tagsFuzzy': '模糊标签（逗号分隔，全部匹配）',
         'download.options.bookmark': 'Pixiv 收藏数', 'download.options.page': '图片页数',
         'download.options.words': '小说字数', 'download.options.min': '最小值', 'download.options.max': '最大值',
+        'download.options.verifyAfterUpload': '上传完成后检查 SHA-256',
         'download.options.fileNameTemplate': '文件名模板',
         'download.options.template-hint': '留空使用服务端默认值。例如：{artwork_title}_{artwork_id}_p{page}',
         'download.options.collection': '本地收藏夹', 'download.options.none': '不加入收藏夹',
@@ -204,6 +208,7 @@ PixivUserscriptI18n.register({
         'download.options.translate.STOPPED': '已停止查询翻译状态，请到后端查看'
     },
     'zh-Hant': {
+        'queue.upload.label': '物件儲存上傳',
         'packet.reason.retry-later': "來源暫時無法使用。",
         'packet.reason.unknown': "下載包需要處理後才能繼續。",
         'packet.resume': "繼續所選下載包",
@@ -279,6 +284,7 @@ PixivUserscriptI18n.register({
         'download.options.tagsFuzzy': '模糊標籤（逗號分隔，全部符合）',
         'download.options.bookmark': 'Pixiv 收藏數', 'download.options.page': '圖片頁數',
         'download.options.words': '小說字數', 'download.options.min': '最小值', 'download.options.max': '最大值',
+        'download.options.verifyAfterUpload': '上傳後檢查 SHA-256',
         'download.options.fileNameTemplate': '檔名範本',
         'download.options.template-hint': '留空使用伺服器預設值。例如：{artwork_title}_{artwork_id}_p{page}',
         'download.options.collection': '本機收藏夾', 'download.options.none': '不加入收藏夾',
@@ -306,6 +312,7 @@ PixivUserscriptI18n.register({
         'download.options.translate.STOPPED': '已停止查詢翻譯狀態，請到後端查看'
     },
     'ja-JP': {
+        'queue.upload.label': 'オブジェクトストレージへのアップロード',
         'packet.reason.retry-later': "取得元が一時的に利用できません。",
         'packet.reason.unknown': "この Packet は、対応してからでないと続行できません。",
         'packet.resume': "選択したパケットを再開",
@@ -381,6 +388,7 @@ PixivUserscriptI18n.register({
         'download.options.tagsFuzzy': '部分一致タグ（カンマ区切り、すべて必須）',
         'download.options.bookmark': 'Pixiv ブックマーク数', 'download.options.page': '画像ページ数',
         'download.options.words': '小説の文字数', 'download.options.min': '最小値', 'download.options.max': '最大値',
+        'download.options.verifyAfterUpload': 'アップロード後にSHA-256を検証する',
         'download.options.fileNameTemplate': 'ファイル名テンプレート',
         'download.options.template-hint': '空欄の場合はサーバーの既定値を使用します。例：{artwork_title}_{artwork_id}_p{page}',
         'download.options.collection': 'ローカルコレクション', 'download.options.none': 'コレクションに追加しない',
@@ -408,6 +416,7 @@ PixivUserscriptI18n.register({
         'download.options.translate.STOPPED': '翻訳状態の確認を停止しました。バックエンドで確認してください'
     },
     'ko-KR': {
+        'queue.upload.label': '객체 스토리지 업로드',
         'packet.reason.retry-later': "소스를 일시적으로 사용할 수 없습니다.",
         'packet.reason.unknown': "계속하려면 이 Packet에 조치가 필요합니다.",
         'packet.resume': "선택한 패킷 계속",
@@ -483,6 +492,7 @@ PixivUserscriptI18n.register({
         'download.options.tagsFuzzy': '부분 태그 (쉼표로 구분, 모두 일치)',
         'download.options.bookmark': 'Pixiv 북마크 수', 'download.options.page': '이미지 페이지 수',
         'download.options.words': '소설 글자 수', 'download.options.min': '최솟값', 'download.options.max': '최댓값',
+        'download.options.verifyAfterUpload': '업로드 후 SHA-256 확인',
         'download.options.fileNameTemplate': '파일 이름 템플릿',
         'download.options.template-hint': '비워 두면 서버 기본값을 사용합니다. 예: {artwork_title}_{artwork_id}_p{page}',
         'download.options.collection': '로컬 컬렉션', 'download.options.none': '컬렉션에 추가하지 않음',

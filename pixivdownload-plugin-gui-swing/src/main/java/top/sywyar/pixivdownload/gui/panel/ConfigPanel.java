@@ -21,6 +21,7 @@ import top.sywyar.pixivdownload.gui.config.FieldType;
 import top.sywyar.pixivdownload.gui.config.GuiConfigContributionDiagnostic;
 import top.sywyar.pixivdownload.gui.config.GuiConfigFieldLayoutSpec;
 import top.sywyar.pixivdownload.gui.config.GuiConfigSectionSpec;
+import top.sywyar.pixivdownload.gui.config.SettingVisibility;
 import top.sywyar.pixivdownload.gui.i18n.GuiMessages;
 import top.sywyar.pixivdownload.gui.panel.configtab.ConfigSection;
 import top.sywyar.pixivdownload.gui.panel.configtab.ConfigSectionContext;
@@ -107,9 +108,14 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     private final Map<JTabbedPane, List<ConfigMenuTree.Node<JComponent>>> renderedMenuNodes =
             new IdentityHashMap<>();
     private ConfigMenuTree<JComponent> configMenuTree = new ConfigMenuTree<>(List.of());
+    private final Map<String, List<JComponent>> menuContents = new LinkedHashMap<>();
+    private Set<String> hiddenMenus = Set.of();
+    private boolean visibilityRefreshQueued;
     private boolean expandAllConfigMenus;
     private InterfacePreferencesPanel interfacePreferencesPanel;
     private top.sywyar.pixivdownload.gui.panel.configtab.DatabaseSettingsPanel databasePanel;
+    private top.sywyar.pixivdownload.gui.panel.configtab.StorageMigrationPanel storageMigration;
+    private AutoCloseable storageSubscription;
 
     /** 调试模式解锁监听：彩蛋触发后在 EDT 上刷新可见性并提示。面板加入/移出窗口时随之注册/注销，避免泄漏。 */
     private final Runnable debugUnlockListener = () -> SwingUtilities.invokeLater(this::onDebugUnlocked);
@@ -233,11 +239,20 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     public void addNotify() {
         super.addNotify();
         DebugUnlockState.addListener(debugUnlockListener);
+        if (storageMigration != null) {
+            storageSubscription = SwingHost.host().subscribeBackend(state -> SwingUtilities.invokeLater(() -> {
+                if (isDisplayable()) storageMigration.refresh();
+            }));
+        }
     }
 
     @Override
     public void removeNotify() {
         DebugUnlockState.removeListener(debugUnlockListener);
+        if (storageSubscription != null) {
+            try { storageSubscription.close(); } catch (Exception ignored) {}
+            storageSubscription = null;
+        }
         noticeRevision++;
         noticeTimer.stop();
         noticeBar.setVisible(false);
@@ -364,6 +379,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
 
     private List<TopCategory> topCategories() {
         return List.of(
+                new TopCategory(GuiConfigGroups.WORK_STORAGE, SwingHost.host().message("gui.config.group.work-storage"),
+                        Set.of(GuiConfigGroups.WORK_STORAGE), false, false),
                 new TopCategory("download", message("gui.config.group.download"),
                         Set.of(GuiConfigGroups.DOWNLOAD), false, false),
                 new TopCategory("runtime-network", message("gui.config.category.runtime-network"),
@@ -385,7 +402,10 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         hostGroups.stream()
                 .filter(group -> categoryContains(category, group))
                 .forEach(groups::add);
-        if (category.pluginCategory()) groups.addAll(pluginGroups);
+        for (var group : pluginGroups) {
+            boolean storage = GuiConfigGroups.WORK_STORAGE.equals(group.spec().id());
+            if (storage ? category.id().equals(GuiConfigGroups.WORK_STORAGE) : category.pluginCategory()) groups.add(group);
+        }
         return List.copyOf(groups);
     }
 
@@ -397,29 +417,40 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     private JComponent buildCategoryPanel(TopCategory category,
                                           List<ScopedGroup> groups,
                                           Map<ConfigScope, Map<String, ConfigSection>> sectionsByScope) {
-        if (groups.size() == 1 && !category.showGroupHeadings()) {
-            ScopedGroup group = groups.get(0);
-            ConfigSection section = sectionsByScope.getOrDefault(group.scope(), Map.of()).get(group.label());
-            return section != null ? section.build() : buildGroupPanel(group);
-        }
-
         JPanel content = new ConfigContentPanel();
         content.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-        if (category.id().equals("access-control")) content.add(openProgramKeys);
-        String lastHeading = null;
-        for (ScopedGroup group : groups) {
-            if (!Objects.equals(lastHeading, group.label())) {
-                addGroupHeading(content, group.label());
-                lastHeading = group.label();
-            }
-            ConfigSection section = sectionsByScope.getOrDefault(group.scope(), Map.of()).get(group.label());
-            JComponent groupContent = ConfigSection.embeddedContent(section != null
-                    ? section.build()
-                    : buildGroupContent(group, false, false));
-            groupContent.setAlignmentX(Component.LEFT_ALIGNMENT);
-            content.add(groupContent);
-            content.add(Box.createVerticalStrut(8));
+        List<JComponent> parts = new ArrayList<>();
+        if (category.id().equals("access-control")) {
+            parts.add(openProgramKeys);
+            content.add(openProgramKeys);
         }
+        Map<ConfigGroupSpec, JPanel> bodies = new LinkedHashMap<>();
+        for (ScopedGroup group : groups) {
+            JPanel body = bodies.computeIfAbsent(group.spec(), spec -> {
+                JPanel panel = new ConfigContentPanel();
+                if (groups.size() > 1 || category.showGroupHeadings()) addGroupHeading(panel, group.label());
+                parts.add(panel);
+                content.add(panel);
+                return panel;
+            });
+            ConfigSection section = sectionsByScope.getOrDefault(group.scope(), Map.of()).get(group.label());
+            if (section == null) {
+                body.add(buildGroupContent(group));
+            } else {
+                body.add(ConfigSection.embeddedContent(section.build()));
+                var claimed = claimedFieldKeys(group.scope());
+                addFields(body, allFields.stream().filter(group.scope()::includesField)
+                        .filter(field -> matchesGroup(field, group.spec()) && !claimed.contains(field.key()))
+                        .filter(field -> !renderedFields.containsKey(field.key())).toList());
+            }
+            if (GuiConfigGroups.WORK_STORAGE.equals(group.spec().id()) && group.scope() == ConfigScope.HOST) {
+                storageMigration = new top.sywyar.pixivdownload.gui.panel.configtab.StorageMigrationPanel(SwingHost.host());
+                body.add(storageMigration);
+            }
+            body.add(Box.createVerticalStrut(8));
+        }
+        menuContents.put(category.id(), parts);
+        parts.forEach(part -> SettingVisibility.observe(part, this::queueVisibilityRefresh));
         content.add(Box.createVerticalGlue());
 
         JScrollPane sp = new JScrollPane(content);
@@ -450,12 +481,10 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         }
         TopCategory pluginSettingsCategory = new TopCategory(
                 "plugins:settings", message("gui.config.scope.plugins"), Set.of(), false, true);
-        ConfigMenuTree.Node<JComponent> pluginSettingsNode = pluginSettingGroups.isEmpty()
-                ? ConfigMenuTree.leaf(pluginSettingsCategory.id(), pluginSettingsCategory.label(),
-                buildEmptyScopePanel(ConfigScope.PLUGIN))
-                : ConfigMenuTree.branch(pluginSettingsCategory.id(), pluginSettingsCategory.label(),
-                buildPluginSettingNodes(pluginSettingGroups, sectionsByScope));
-        children.add(pluginSettingsNode);
+        if (!pluginSettingGroups.isEmpty()) {
+            children.add(ConfigMenuTree.branch(pluginSettingsCategory.id(), pluginSettingsCategory.label(),
+                    buildPluginSettingNodes(pluginSettingGroups, sectionsByScope)));
+        }
         return ConfigMenuTree.branch(category.id(), category.label(), children);
     }
 
@@ -494,7 +523,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 ? JTabbedPane.SCROLL_TAB_LAYOUT
                 : JTabbedPane.WRAP_TAB_LAYOUT);
 
-        List<ConfigMenuTree.Node<JComponent>> visibleRoots = configMenuTree.roots(expandAllConfigMenus);
+        var visibleRoots = visibleMenuNodes(configMenuTree.roots(expandAllConfigMenus));
         renderedMenuNodes.put(topTabs, visibleRoots);
         for (ConfigMenuTree.Node<JComponent> node : visibleRoots) {
             topTabs.addTab(node.label(), renderMenuNode(node));
@@ -504,6 +533,20 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         }
         topTabs.revalidate();
         topTabs.repaint();
+    }
+
+    private List<ConfigMenuTree.Node<JComponent>> visibleMenuNodes(List<ConfigMenuTree.Node<JComponent>> nodes) {
+        if (hiddenMenus.isEmpty()) return nodes;
+        List<ConfigMenuTree.Node<JComponent>> visible = new ArrayList<>();
+        for (var node : nodes) {
+            if (node instanceof ConfigMenuTree.Branch<JComponent> branch) {
+                var children = visibleMenuNodes(branch.children());
+                if (!children.isEmpty()) visible.add(ConfigMenuTree.branch(branch.id(), branch.label(), children));
+            } else if (!hiddenMenus.contains(node.id())) {
+                visible.add(node);
+            }
+        }
+        return visible;
     }
 
     private JComponent renderMenuNode(ConfigMenuTree.Node<JComponent> node) {
@@ -597,18 +640,6 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 .toList();
     }
 
-    private JComponent buildEmptyScopePanel(ConfigScope scope) {
-        JPanel content = new ConfigContentPanel();
-        content.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
-        JLabel label = new JLabel(message(scope.emptyMessageKey()));
-        label.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(label);
-        content.add(Box.createVerticalGlue());
-        JScrollPane sp = new JScrollPane(content);
-        sp.setBorder(null);
-        return sp;
-    }
-
     private boolean groupHasContent(ConfigGroupSpec groupSpec, ConfigScope scope, Set<String> claimedFieldKeys) {
         boolean hasField = allFields.stream()
                 .filter(ConfigFieldSpec::contributesGroupVisibility)
@@ -669,22 +700,8 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         return claimed;
     }
 
-    private JComponent buildGroupPanel(ScopedGroup group) {
-        JPanel content = buildGroupContent(group, true, true);
-        JScrollPane sp = new JScrollPane(content);
-        sp.setBorder(null);
-        sp.getVerticalScrollBar().setUnitIncrement(16);
-        // 任何分组在 init 阶段（字段锁定 / 预设回填 / 响应式重排）都可能让视口偏离 (0,0)；
-        // 首次显示时统一强制回到顶部，避免切到该标签页时字段区域停在底部。
-        applyScrollTopReset(sp);
-        return sp;
-    }
-
-    private JPanel buildGroupContent(ScopedGroup group, boolean includeBorder, boolean includeGlue) {
+    private JPanel buildGroupContent(ScopedGroup group) {
         JPanel content = new ConfigContentPanel();
-        if (includeBorder) {
-            content.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-        }
         Set<String> claimedFieldKeys = claimedFieldKeys(group.scope());
         boolean maintenance = isGroup(group, GuiConfigGroups.MAINTENANCE, maintenanceGroup);
         boolean server = isGroup(group, GuiConfigGroups.SERVER, serverGroup);
@@ -721,9 +738,6 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                         SwingHost.host(), settings, this::databaseDraft);
                 content.add(databasePanel);
             });
-        }
-        if (includeGlue) {
-            content.add(Box.createVerticalGlue());
         }
         return content;
     }
@@ -949,11 +963,12 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
             saveButton.setText(databaseChanged
                     ? SwingHost.host().message("gui.config.database.migrate") : message("gui.button.save"));
         }
+        var storageOwner = selectedStorageProvider(snap);
         boolean layoutChanged = false;
         for (ConfigFieldSpec spec : allFields) {
             FieldRenderer.RenderedField rf = renderedFields.get(spec.key());
             if (rf == null) continue;
-            boolean visible = spec.visibleWhen().test(snap);
+            boolean visible = selectedProvider(spec, storageOwner) && spec.visibleWhen().test(snap);
             if (rf.panel().isVisible() != visible) {
                 rf.panel().setVisible(visible);
                 layoutChanged = true;
@@ -965,10 +980,51 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         for (ConfigSection s : sections) {
             s.afterEnabledStates();
         }
+        updateGroupVisibility();
         if (layoutChanged) {
             revalidate();
             repaint();
         }
+    }
+
+    private void queueVisibilityRefresh() {
+        if (visibilityRefreshQueued) return;
+        visibilityRefreshQueued = true;
+        SwingUtilities.invokeLater(() -> {
+            visibilityRefreshQueued = false;
+            updateGroupVisibility();
+        });
+    }
+
+    private void updateGroupVisibility() {
+        Set<String> hidden = new HashSet<>();
+        menuContents.forEach((menu, parts) -> {
+            boolean visible = false;
+            for (var part : parts) {
+                boolean needed = SettingVisibility.keepsGroupVisible(part);
+                part.setVisible(needed);
+                visible |= needed;
+            }
+            if (!visible) hidden.add(menu);
+        });
+        if (!hidden.equals(hiddenMenus)) {
+            hiddenMenus = hidden;
+            renderConfigMenuTabs();
+        }
+    }
+
+    private static Optional<String> selectedStorageProvider(ConfigSnapshot snapshot) {
+        String selector = snapshot.get(DesktopUiHost.WORK_STORAGE_SELECTOR);
+        return selector == null || selector.isBlank() ? Optional.empty() : SwingHost.host().workStorageProvider(selector);
+    }
+
+    private static boolean selectedProvider(ConfigFieldSpec field, Optional<String> owner) {
+        return selectedProvider(field.groupId(), field.ownerPluginId(), owner);
+    }
+
+    private static boolean selectedProvider(String groupId, String pluginId, Optional<String> owner) {
+        return pluginId == null || ConfigFieldSpec.CORE_OWNER.equals(pluginId)
+                || !GuiConfigGroups.WORK_STORAGE.equals(groupId) || owner.filter(pluginId::equals).isPresent();
     }
 
     private void setControlEnabled(Container c, boolean enabled) {
@@ -1046,6 +1102,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 }
             }
         }
+        updateGroupVisibility();
         if (!errors.isEmpty()) {
             log.warn(logMessage("gui.config.log.validation-failed", String.join("; ", errors)));
             showNotice(message("gui.config.notice.validation-failed"));
@@ -1056,6 +1113,12 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                         JOptionPane.WARNING_MESSAGE);
             }
             if (firstInvalidField != null) {
+                for (var leaf : configMenuTree.leavesDepthFirst()) {
+                    if (SwingUtilities.isDescendingFrom(firstInvalidField.panel(), leaf.payload())) {
+                        selectMenuLeaf(topTabs, leaf.id());
+                        break;
+                    }
+                }
                 firstInvalidField.control().requestFocusInWindow();
                 firstInvalidField.panel().scrollRectToVisible(new Rectangle(
                         0, 0, firstInvalidField.panel().getWidth(), firstInvalidField.panel().getHeight()));
@@ -2265,7 +2328,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
     }
 
     private enum ConfigScope {
-        HOST("", true) {
+        HOST(true) {
             @Override
             boolean includesField(ConfigFieldSpec field) {
                 return field != null && !field.pluginContributed();
@@ -2276,7 +2339,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 return section != null && ConfigFieldSpec.CORE_OWNER.equals(section.pluginId());
             }
         },
-        PLUGIN("gui.config.scope.plugins.empty", false) {
+        PLUGIN(false) {
             @Override
             boolean includesField(ConfigFieldSpec field) {
                 return field != null && field.pluginContributed();
@@ -2288,21 +2351,15 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
             }
         };
 
-        private final String emptyMessageKey;
         private final boolean includeHostTransitionAdapters;
 
-        ConfigScope(String emptyMessageKey, boolean includeHostTransitionAdapters) {
-            this.emptyMessageKey = emptyMessageKey;
+        ConfigScope(boolean includeHostTransitionAdapters) {
             this.includeHostTransitionAdapters = includeHostTransitionAdapters;
         }
 
         abstract boolean includesField(ConfigFieldSpec field);
 
         abstract boolean includesSection(GuiConfigSectionSpec section);
-
-        private String emptyMessageKey() {
-            return emptyMessageKey;
-        }
 
         private boolean includeHostTransitionAdapters() {
             return includeHostTransitionAdapters;

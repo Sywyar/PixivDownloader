@@ -39,13 +39,14 @@ public final class NovelSubmissionHandler implements DownloadSubmissionHandler {
     public void submit(DownloadSubmission submission, DownloadAttempt attempt, String credential) {
         var options = submission.options();
         long id = submission.positiveDecimalWorkId();
-        if (!Set.of("fileNameTemplate", "format", "pathOverflowAction", "bookmark", "collectionId",
+        if (!Set.of("fileNameTemplate", "verifyAfterUpload", "format", "pathOverflowAction", "bookmark", "collectionId",
                         "autoTranslate", "autoTranslateLanguage", "autoTranslateSegmentSize", "autoTranslateMerge",
                         "autoTranslateMergeFormat", "acquisitionMode", "username").containsAll(options.keySet()))
             throw new InputFieldException("/options", "unknown_property");
         if (options.containsKey("format") && !Set.of("txt", "html", "epub").contains(options.get("format")))
             throw new InputFieldException("/options/format", "invalid_value");
         var choice = new top.sywyar.pixivdownload.novel.request.NovelDownloadCommand.Other();
+        submission.readOption("verifyAfterUpload", value -> choice.setVerifyAfterUpload(booleanOption(value)));
         choice.setFileNameTemplate(options.get("fileNameTemplate"));
         choice.setPathOverflowAction(options.get("pathOverflowAction"));
         choice.setFormat(options.get("format"));

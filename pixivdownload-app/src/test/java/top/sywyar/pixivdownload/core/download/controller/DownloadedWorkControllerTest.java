@@ -63,7 +63,8 @@ class DownloadedWorkControllerTest {
     void setUp() {
         DownloadedWorkController controller = new DownloadedWorkController(
                 downloadedArtworkService, artworkMetadataRecoveryService, downloadStatisticsService,
-                pixivDatabase, authorService, mangaSeriesService, guestAccessGuard, galleryRepository, APP_MESSAGES);
+                pixivDatabase, authorService, mangaSeriesService, guestAccessGuard, galleryRepository, APP_MESSAGES,
+                org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(APP_MESSAGES))
                 .build();

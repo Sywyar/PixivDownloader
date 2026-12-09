@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.core.asset;
 
 import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.common.PlainFilePathGuard;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageLocations;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
 import top.sywyar.pixivdownload.core.db.schema.DatabaseInitializer;
@@ -31,6 +32,12 @@ public final class DownloadDirectories {
 
     /** 在创建任何作品文件前提交归属；失败下载保留归属供同一作品恢复。 */
     public synchronized void prepare(WorkType type, long id, Path directory) throws IOException {
+        Path target = claim(type, id, directory);
+        PlainFilePathGuard.requirePlainParent(target.resolve(".directory-check"), true);
+        if (!PlainFilePathGuard.isPlainDirectory(target)) throw rejected("unsafe-path");
+    }
+
+    private Path claim(WorkType type, long id, Path directory) throws IOException {
         if (id <= 0) throw rejected("invalid-variable");
         Path target = canonical(directory);
         database.transaction(session -> {
@@ -42,8 +49,7 @@ public final class DownloadDirectories {
             saveClaim(session, type, id, target);
             return null;
         });
-        PlainFilePathGuard.requirePlainParent(target.resolve(".directory-check"), true);
-        if (!PlainFilePathGuard.isPlainDirectory(target)) throw rejected("unsafe-path");
+        return target;
     }
 
     /** Recovery may adopt existing page files. The claim and page registration commit together. */
@@ -77,11 +83,22 @@ public final class DownloadDirectories {
 
     public synchronized boolean prepareIf(WorkType type, long id, Path directory,
                                           java.util.function.BooleanSupplier registerLayout) throws IOException {
+        return claimIf(type, id, directory, registerLayout, true);
+    }
+
+    public synchronized boolean claimIf(WorkType type, long id, Path directory,
+                                        java.util.function.BooleanSupplier registerLayout) throws IOException {
+        return claimIf(type, id, directory, registerLayout, false);
+    }
+
+    private boolean claimIf(WorkType type, long id, Path directory, java.util.function.BooleanSupplier registerLayout,
+                            boolean createDirectory) throws IOException {
         try {
             return database.transaction(session -> {
                 if (!registerLayout.getAsBoolean()) return false;
                 try {
-                    prepare(type, id, directory);
+                    if (createDirectory) prepare(type, id, directory);
+                    else claim(type, id, directory);
                 } catch (IOException failure) {
                     throw new java.io.UncheckedIOException(failure);
                 }
@@ -112,6 +129,7 @@ public final class DownloadDirectories {
         var sources = canonicalFiles(files);
         if (sources.stream().anyMatch(this::insidePendingDirectory) || !Collections.disjoint(pendingDeletions.keySet(), sources)) throw rejected("occupied");
         database.read(session -> {
+            if (WorkStorageLocations.hasPendingLocalSource(session, sources)) throw rejected("occupied");
             session.scan(query(TABLE, Map.of("directory", column(TABLE, "directory")), null), row -> {
                 Path claimed = resolved(row.get("directory"));
                 for (Path file : sources) if (contains(claimed, file))
@@ -260,14 +278,23 @@ public final class DownloadDirectories {
     }
 
     public synchronized DeletionReservation reserveNovelDeletion(long id, Path directory) {
+        return reserveNovelDeletion(id, directory, List.of());
+    }
+
+    public synchronized DeletionReservation reserveNovelDeletion(long id, Path directory, Collection<Path> extraFiles) {
         Path target = canonicalEntry(directory);
         requireDirectoryAvailable(target);
         if (!foreignNovelDirectories(id, target).isEmpty()
                 || database.read(session -> hasReferencedFile(session, file -> file.startsWith(target)))) throw rejected("occupied");
+        var outside = extraFiles.stream().filter(file -> !canonicalEntry(file).startsWith(target)).toList();
+        var extra = reserveDeletion(outside);
         Object token = new Object();
         pendingNovelDirectories.put(target, token);
         return () -> {
-            synchronized (this) { pendingNovelDirectories.remove(target, token); }
+            synchronized (this) {
+                pendingNovelDirectories.remove(target, token);
+                extra.close();
+            }
         };
     }
 

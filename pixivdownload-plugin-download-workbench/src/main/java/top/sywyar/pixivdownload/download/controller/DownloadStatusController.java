@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
+
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.extensions.Extension;
 import io.swagger.v3.oas.annotations.extensions.ExtensionProperty;
@@ -33,6 +35,7 @@ public class DownloadStatusController {
     private final ArtworkDownloadExecutor artworkDownloadExecutor;
     private final RequestOwnerIdentityResolver requestOwnerIdentityResolver;
     private final MessageResolver messages;
+    private final NamespaceMessageResolver stepLabels;
 
 
     //获取作品下载状态
@@ -75,6 +78,9 @@ public class DownloadStatusController {
                 .bookmarkResult(status.getBookmarkResult())
                 .collectionResult(status.getCollectionResult())
                 .ugoiraProgress(status.getUgoiraProgress())
+                .overallPercent(status.overallPercent())
+                .stepProgress(status.currentStep().display(stepLabels, org.springframework.context.i18n.LocaleContextHolder.getLocale()))
+                .uploadProgress(status.getUploadProgress())
                 .imageProgress(status.getImageProgress())
                 .build());
     }

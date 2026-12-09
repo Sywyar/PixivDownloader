@@ -22,6 +22,7 @@ public final class PixivScheduleDefaults {
     public static final int DOWNLOAD_INTERVAL_MS = 0;
     public static final int DOWNLOAD_IMAGE_DELAY_MS = 0;
     public static final boolean DOWNLOAD_VERIFY_FILES = false;
+    public static final boolean DOWNLOAD_VERIFY_AFTER_UPLOAD = true;
     public static final boolean DOWNLOAD_SKIP_HISTORY = true;
     public static final boolean DOWNLOAD_REDOWNLOAD_DELETED = false;
     public static final String DOWNLOAD_NOVEL_FORMAT = "txt";

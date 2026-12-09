@@ -73,19 +73,35 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
         assertRun(target, "run", archive);
     }
 
-    @Test @DisplayName("确认后目标变化拒绝替换，失败不阻断原数据继续使用")
-    void targetChangesBeforeRestore() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @DisplayName("确认后目标变化或新增清理凭据，拒绝替换且保留原数据")
+    void targetChangesBeforeRestore(boolean workCleanup) throws Exception {
         Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
         Path archive = root.resolve("environment.pdbackup");
         assertRun(source, "export", archive);
         assertRun(target, "prepare", archive);
-        try (var connection = DatabaseProviderTestFixtures.openExisting(target.resolve("main.db")); var sql = connection.createStatement()) {
+        Path protectedFile = root.resolve("pending-cleanup.jpg");
+        if (workCleanup) {
+            Files.writeString(protectedFile, "keep source");
+            pendingFileOperation(target, protectedFile, true);
+        } else try (var connection = DatabaseProviderTestFixtures.openExisting(target.resolve("main.db")); var sql = connection.createStatement()) {
             sql.execute("UPDATE tags SET name='concurrent edit'");
         }
         assertRun(target, "run", archive);
         var job = json.readTree(target.resolve("data/environment-transfers/pending.json").toFile());
         assertThat(job.path("status").asString()).isEqualTo("FAILED");
-        assertThat(tag(target.resolve("main.db"))).isEqualTo("concurrent edit");
+        assertThat(tag(target.resolve("main.db"))).isEqualTo(workCleanup ? "old" : "concurrent edit");
+        if (workCleanup) {
+            assertThat(job.path("failureCode").asString()).isEqualTo("transfer.database-pending-files");
+            assertThat(Files.readString(target.resolve("run.log"))).contains(job.path("id").asString(), "transfer.database-pending-files");
+            assertThat(protectedFile).hasContent("keep source");
+            try (var connection = DatabaseProviderTestFixtures.openExisting(target.resolve("main.db"));
+                 var sql = connection.createStatement(); var row = sql.executeQuery("SELECT entry_id FROM work_storage_cleanup")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("fixture");
+            }
+        }
         assertThat(Files.readString(target.resolve("config/config.yaml"))).contains("server.port: 8222");
     }
 
@@ -143,33 +159,98 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
         return identity;
     }
 
-    @Test @DisplayName("源库与目标库仍有文件恢复意图时拒绝迁移，不发布归档或覆盖目标")
-    void rejectsPendingFileRecovery() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @DisplayName("源库与目标库仍有文件恢复意图时拒绝迁移，不发布归档或覆盖目标")
+    void rejectsPendingFileRecovery(boolean workCleanup) throws Exception {
         Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
-        pendingFileOperation(target);
+        Path protectedFile = Files.writeString(root.resolve("same-location.jpg"), "same bytes");
+        pendingFileOperation(target, protectedFile, workCleanup);
         Path archive = root.resolve("environment.pdbackup");
         assertRun(source, "export", archive);
         assertRun(target, "preview", archive);
         assertThat(json.readTree(target.resolve("preview.json").toFile()).path("databaseFailure").asString())
-                .isEqualTo("transfer.database-unavailable");
+                .isEqualTo("transfer.database-pending-files");
         assertThat(tag(target.resolve("main.db"))).isEqualTo("old");
         assertThat(target.resolve("data/environment-transfers")).doesNotExist();
-        pendingFileOperation(source);
+        pendingFileOperation(source, protectedFile, workCleanup);
         Path rejected = root.resolve("rejected.pdbackup");
         assertThat(MigrationProcessHarness.run(source, DatabaseTransferTestEntry.class, "pending-files", "export",
                 rejected.toString(), source.resolve("preview.json").toString())).isNotZero();
         assertThat(Files.readString(source.resolve("pending-files.log"))).contains("transfer.database-pending-files");
         assertThat(rejected).doesNotExist();
         assertThat(tag(source.resolve("main.db"))).isEqualTo("source");
+        assertThat(protectedFile).hasContent("same bytes");
+        if (workCleanup) {
+            Path fresh = setup("fresh-target", "keep", 8333);
+            var previousArchive = archiveWithPendingCleanup(archive, source);
+            assertRun(fresh, "preview", previousArchive);
+            assertThat(json.readTree(fresh.resolve("preview.json").toFile()).path("databaseFailure").asString())
+                    .isEqualTo("transfer.database-pending-files");
+            assertThat(fresh.resolve("data/environment-transfers")).doesNotExist();
+            assertThat(tag(fresh.resolve("main.db"))).isEqualTo("keep");
+            assertThat(protectedFile).hasContent("same bytes");
+        }
     }
 
-    private void pendingFileOperation(Path directory) throws Exception {
+    private Path archiveWithPendingCleanup(Path template, Path source) throws Exception {
+        var codec = new top.sywyar.pixivdownload.transfer.archive.TransferArchive();
+        char[] password = "fixture archive secret".toCharArray();
+        try {
+            var preview = codec.inspect(template, password);
+            Path extracted = root.resolve("archive-template");
+            codec.extract(template, password, extracted, preview);
+            var entries = new ArrayList<top.sywyar.pixivdownload.transfer.archive.TransferArchive.Source>();
+            var mapper = top.sywyar.pixivdownload.migration.database.MigrationSchemaJson.mapper();
+            top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema schema = null;
+            for (int i = 0; i < preview.items().size(); i++) {
+                var descriptor = preview.items().get(i).descriptor();
+                Path file = extracted.resolve(Integer.toString(i));
+                if (descriptor.category() == top.sywyar.pixivdownload.transfer.archive.TransferArchive.Category.DATABASE
+                        && descriptor.owner().equals("host") && !Set.of("catalog.json", "paths.json").contains(descriptor.path())) {
+                    if (descriptor.path().equals("metadata.json"))
+                        schema = mapper.readValue(file.toFile(),
+                                top.sywyar.pixivdownload.transfer.archive.ArchiveDatabaseSource.Metadata.class).schema();
+                    continue;
+                }
+                entries.add(new top.sywyar.pixivdownload.transfer.archive.TransferArchive.Source(descriptor, () -> Files.newInputStream(file)));
+            }
+            assertThat(schema).isNotNull();
+            var endpoint = DatabaseProviderTestFixtures.sqlite(source.resolve("main.db")).migrationEndpoint();
+            var request = new top.sywyar.pixivdownload.plugin.api.database.migration.MigrationRequest(
+                    schema, root.resolve("unused-backup"), endpoint.inspect(schema).rebuildObjects());
+            try (var snapshot = endpoint.export(request, (table, rows) -> {})) {
+                entries.addAll(top.sywyar.pixivdownload.transfer.archive.ArchiveDatabaseSource.write(root.resolve("previous-host"),
+                        snapshot, (table, rows) -> {}).archiveEntries("host"));
+            }
+            Path previous = root.resolve("previous.pdbackup");
+            codec.write(previous, password, "fixture", entries);
+            return previous;
+        } finally { Arrays.fill(password, '\0'); }
+    }
+
+    private void pendingFileOperation(Path directory, Path protectedFile, boolean workCleanup) throws Exception {
         var endpoint = DatabaseProviderTestFixtures.sqlite(directory.resolve("main.db")).migrationEndpoint();
         try (var connection = endpoint.target().openConnection(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget.OpenMode.READ_WRITE)) {
             endpoint.target().applySchema(connection, new top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema(1,
                     top.sywyar.pixivdownload.core.db.schema.contribution.CoreSchemaContribution.CONTRIBUTION.tables(), List.of(), List.of()), true);
-            try (var sql = connection.prepareStatement("INSERT INTO file_operation_entries(entry_id,operation_id,ordinal,target_path,committed) VALUES('fixture:0','fixture',0,?,0)")) {
-                sql.setString(1, directory.resolve("pending-file").toString());
+            if (workCleanup) {
+                try (var sql = connection.prepareStatement("""
+                        INSERT INTO work_storage_cleanup(entry_id,work_kind,work_id,logical_uri,source_uri,source_key,
+                                target_uri,target_key,sha256,logical_path,original_path_key,logical_path_key)
+                        VALUES('fixture','ARTWORK',42,?,'file:/',?,'s3://bucket','work',?,?,?,?)
+                        """)) {
+                    sql.setString(1, protectedFile.toUri().toASCIIString());
+                    sql.setString(2, protectedFile.toUri().toASCIIString());
+                    sql.setString(3, top.sywyar.pixivdownload.plugin.api.database.migration.MigrationFiles.digest(protectedFile));
+                    sql.setString(4, protectedFile.toString());
+                    sql.setString(5, protectedFile.toString());
+                    sql.setString(6, protectedFile.toString());
+                    sql.executeUpdate();
+                }
+            } else try (var sql = connection.prepareStatement(
+                    "INSERT INTO file_operation_entries(entry_id,operation_id,ordinal,target_path,committed) VALUES('fixture:0','fixture',0,?,0)")) {
+                sql.setString(1, protectedFile.toString());
                 sql.executeUpdate();
             }
         }

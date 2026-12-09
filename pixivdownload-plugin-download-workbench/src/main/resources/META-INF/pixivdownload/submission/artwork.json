@@ -30,6 +30,10 @@
           "examples": ["ASK", "TRUNCATE", "DEFAULT_NAME", "CANCEL"],
           "x-unrecognized-as": "ASK"
         },
+        "verifyAfterUpload": {
+          "type": "string",
+          "enum": ["true", "false"]
+        },
         "bookmark": {
           "type": "string",
           "enum": ["true", "false"]

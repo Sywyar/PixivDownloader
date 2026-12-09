@@ -59,19 +59,24 @@ public final class DatabaseProviderTestFixtures {
         return top.sywyar.pixivdownload.core.db.schema.DatabaseSchemaInspector.compare(target, schema);
     }
 
-    public static void initializePathPrefixes(javax.sql.DataSource source) {
-        var table = top.sywyar.pixivdownload.core.db.schema.contribution.CoreSchemaContribution.CONTRIBUTION
-                .tables().stream().filter(value -> value.name().equals("path_prefixes")).findFirst().orElseThrow();
+    public static void initializePathPrefixStorage(javax.sql.DataSource source) {
+        var tables = top.sywyar.pixivdownload.core.db.schema.contribution.CoreSchemaContribution.CONTRIBUTION
+                .tables().stream().filter(value -> List.of("path_prefixes", "work_storage_cleanup", "work_storage_locations").contains(value.name())).toList();
         try (var connection = source.getConnection()) {
             var target = new top.sywyar.pixivdownload.databasesqlite.SqliteDatabasePlugin().resolve(
                     new DatabaseConnectionSettings("", "", "", Path.of("target", "fixture.db").toAbsolutePath()));
             target.initializeStorage(connection, new top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema(
                     top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSnapshot.FORMAT_VERSION,
-                    List.of(table), List.of(), List.of()));
+                    tables, List.of(), List.of()));
         } catch (java.sql.SQLException failure) { throw new IllegalStateException(failure); }
     }
 
     public static MainDatabase main(javax.sql.DataSource source) {
+        return main(source, top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins());
+    }
+
+    public static MainDatabase main(javax.sql.DataSource source,
+            top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry registry) {
         DatabaseTarget target;
         if (UnavailableDataSource.isUnavailable(source)) target = DatabaseTarget.unavailable();
         else try (var connection = source.getConnection()) {
@@ -84,7 +89,7 @@ public final class DatabaseProviderTestFixtures {
                     Path.of("target", "neutral-session-fixture.db").toAbsolutePath()));
         } catch (java.sql.SQLException failure) { throw new IllegalStateException(failure); }
         return new MainDatabase(source, target,
-                top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins(),
+                registry,
                 new DatabaseConfig(null, null).transactionManager(source, target));
     }
 

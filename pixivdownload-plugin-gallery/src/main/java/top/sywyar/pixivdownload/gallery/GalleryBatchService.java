@@ -15,6 +15,7 @@ import top.sywyar.pixivdownload.gallery.web.GalleryWorkQueryFactory;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginManagedBean;
 import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 import top.sywyar.pixivdownload.core.work.model.WorkMetadata;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataRepository;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
@@ -94,12 +95,18 @@ public class GalleryBatchService {
                     : "artworks/" + ArchiveExportRules.authorSegment(meta.authorId(), meta.authorName())
                             + "/" + ArchiveExportRules.workSegment(meta.workId(), meta.title());
             List<Map<String, Object>> fileEntries = new ArrayList<>();
-            List<Path> files = deleteAfter ? workAssetService.archiveSources(WorkType.ARTWORK, meta.workId())
-                    : workAssetService.findAsset(WorkType.ARTWORK, meta.workId()).stream()
-                            .flatMap(asset -> asset.files().stream()).map(WorkAssetFile::path).toList();
+            List<Path> files;
+            boolean external;
+            try (var ignored = WorkFileLock.acquire(WorkType.ARTWORK, meta.workId())) {
+                external = workAssetService.isReadOnly(WorkType.ARTWORK, meta.workId());
+                files = deleteAfter ? workAssetService.archiveSources(WorkType.ARTWORK, meta.workId())
+                        : workAssetService.findAsset(WorkType.ARTWORK, meta.workId()).stream()
+                                .flatMap(asset -> asset.files().stream()).map(WorkAssetFile::path).toList();
+            }
             for (Path file : files) {
                 String entryName = entryNames.reserve(baseDir + "/" + ArchiveExportRules.safeFileName(file.getFileName().toString()));
-                entries.add(ArchiveExportEntry.file(file, entryName, meta.workId()));
+                entries.add(external ? ArchiveExportEntry.externalFile(file, entryName, meta.workId())
+                        : ArchiveExportEntry.file(file, entryName, meta.workId()));
                 fileEntries.add(fileManifest(entryName, file));
                 fileCount++;
             }

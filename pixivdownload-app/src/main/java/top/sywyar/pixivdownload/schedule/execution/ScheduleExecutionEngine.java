@@ -456,6 +456,7 @@ public final class ScheduleExecutionEngine {
                         coordinator.drain();
                         cancellation.throwIfCancellationRequested();
                         if (!pendingOnly && !intake.isCancellationRequested()) discoveryDrained.run();
+                        coordinator.replayTransientFailures();
                         finishExecutors(definition, route, cancellation, credential,
                                 execution.workExecutors(), coordinator);
                         guardInvoker.invoke(

@@ -16,7 +16,7 @@ import static org.mockito.Mockito.*;
 class RestoreDialogMessageTest {
     @ParameterizedTest
     @ValueSource(strings = {"transfer.database-path-unrepresentable", "transfer.database-path-collision",
-            "transfer.database-page-outside-root", "transfer.target-changed", "transfer.restore-failed"})
+            "transfer.database-page-outside-root", "transfer.database-pending-files", "transfer.target-changed", "transfer.restore-failed"})
     void showsLocalizedFailureAndSearchableJobId(String code) throws Exception {
         String job = UUID.randomUUID().toString();
         var captured = new AtomicReference<List<Object>>();

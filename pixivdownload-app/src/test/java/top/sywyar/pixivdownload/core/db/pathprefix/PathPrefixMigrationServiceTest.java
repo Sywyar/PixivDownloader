@@ -54,7 +54,7 @@ class PathPrefixMigrationServiceTest {
         codec.init();
 
         // 符号根改写需要触达全部路径前缀列：补建最小化的内容表
-        top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializePathPrefixes(dataSource);
+        top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializePathPrefixStorage(dataSource);
         createPathColumnTables();
 
         // 真实存在的目录：validatePath 要求目标必须是已存在的绝对目录
@@ -71,6 +71,30 @@ class PathPrefixMigrationServiceTest {
         service = new PathPrefixMigrationService(codec, mapper, PATH_COLUMNS, new DownloadConfig(),
                 TestI18nBeans.appMessages(), new org.springframework.jdbc.datasource.DataSourceTransactionManager(dataSource),
                 top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.main(dataSource), directories(codec));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void rejectsFileCollisionsBeforeApplyingOrPinningPrefixes(boolean pin) throws IOException {
+        long moved = pin ? PathPrefixCodec.SYMBOLIC_ROOT_ID : idA;
+        String source = "{" + moved + "}/page.jpg";
+        execute("INSERT INTO work_storage_locations(target_path,location_uri,object_key) VALUES('" + source
+                + "','test://bucket','moving'),('{" + idB + "}/nested/page.jpg','test://bucket','stationary')");
+        Path nested = Files.createDirectory(dirB.resolve("nested"));
+        var result = pin ? service.pinSymbolicRoot(nested.toString())
+                : service.apply(List.of(new PathPrefixUpdate(idA, nested.toString())), List.of());
+        assertThat(result.success()).isFalse();
+        assertThat(result.errors()).containsExactly(new PathPrefixMigrationService.PrefixError(moved, "conflict"));
+        assertThat(stored(idA)).isEqualTo(strip(dirA));
+        assertThat(mapper.findIdByPath(nested.toString())).isNull();
+        assertThat(codec.isSymbolicRootActive()).isTrue();
+        assertThat(queryString("SELECT target_path FROM work_storage_locations WHERE object_key='moving'")).isEqualTo(source);
+
+        execute("UPDATE work_storage_locations SET target_path='{" + idB + "}/nested/other.jpg' WHERE object_key='stationary'");
+        var allowed = pin ? service.pinSymbolicRoot(nested.toString())
+                : service.apply(List.of(new PathPrefixUpdate(idA, nested.toString())), List.of());
+        assertThat(allowed.success()).isTrue();
+        assertThat(mapper.findIdByPath(nested.toString())).isNotNull();
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -152,6 +176,7 @@ class PathPrefixMigrationServiceTest {
         try (var conn = dataSource.getConnection(); var st = conn.createStatement()) {
             st.execute("CREATE TABLE artwork_image_hashes(artwork_id INTEGER, page INTEGER)");
             for (var table : PATH_COLUMNS.all()) {
+                if (java.util.Set.of("work_storage_cleanup", "work_storage_locations").contains(table.table())) continue;
                 st.execute("CREATE TABLE " + table.table() + " (" + table.idColumn() + (table.idColumn().equals("reference_id") || table.idColumn().equals("entry_id")
                         ? " TEXT PRIMARY KEY, " : " INTEGER PRIMARY KEY, ")
                         + String.join(", ", table.columns().stream().map(column -> column + " TEXT").toList()) + ")");

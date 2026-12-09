@@ -7,6 +7,7 @@ import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import top.sywyar.pixivdownload.common.PixivRequestHeaders;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -87,7 +88,7 @@ public class PixivImageDownloadService implements PixivImageDownloader {
                     : e.getResponseHeaders().getFirst("Retry-After"));
             return false;
         } catch (RestClientException e) {
-            throw new IOException("Pixiv image transfer failed");
+            throw new PixivImageTransferException(OutboundTransportFailure.from(e));
         }
     }
 

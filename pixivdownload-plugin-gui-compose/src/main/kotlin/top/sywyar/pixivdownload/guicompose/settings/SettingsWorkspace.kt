@@ -299,6 +299,7 @@ private fun CategoryChanges(id: String, changed: Int, text: (TextToken) -> Strin
 
 internal fun categoryIcon(id: String) = when (id) {
     "interface" -> Icons.Default.Tune
+    "work-storage" -> Icons.Default.Storage
     "download" -> Icons.Default.Download
     "runtime-network" -> Icons.Default.Language
     "access-control" -> Icons.Default.Security

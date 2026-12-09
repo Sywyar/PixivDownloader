@@ -20,7 +20,8 @@ import java.util.*;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class StagedFileDeletion implements FileTransactionService {
+@org.springframework.context.annotation.Primary
+public class StagedFileDeletion implements top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations {
     private static final int MAX_FILES = 10_000;
     private final AppMessages messages;
     private final FileOperationJournal journal;
@@ -29,6 +30,7 @@ public class StagedFileDeletion implements FileTransactionService {
     public void recoverPending() {
         if (journal.isUnavailable()) return;
         for (String operation : journal.operations()) {
+            long started = System.nanoTime();
             try {
                 requireDatabase();
                 Path directory = stagingDirectory(operation);
@@ -40,8 +42,10 @@ public class StagedFileDeletion implements FileTransactionService {
                 cleanStaging(directory);
                 requireDatabase();
                 journal.forget(operation);
+                log.info("FILE_RECOVERY_COMPLETED operation={} action={} files={} elapsedMs={}", operation,
+                        committed ? "CLEANUP" : "ROLLBACK", entries.size(), (System.nanoTime() - started) / 1_000_000);
             } catch (IOException failure) {
-                throw new IllegalStateException("File operation recovery failed: " + operation, failure);
+                throw new IllegalStateException("File operation recovery failed: operation=" + operation + " reason=" + StorageDiagnostics.reason(failure));
             }
         }
     }
@@ -56,7 +60,7 @@ public class StagedFileDeletion implements FileTransactionService {
             changeFiles(Map.of(), files == null ? List.of() : files, commitRecord);
             return true;
         } catch (IOException failure) {
-            log.warn(messages.getForLog("download.delete.log.stage-failed", failure.getMessage()));
+            log.warn(messages.getForLog("download.delete.log.stage-failed", StorageDiagnostics.reason(failure)));
             return false;
         }
     }
@@ -70,7 +74,7 @@ public class StagedFileDeletion implements FileTransactionService {
             applyChanges(targets, Set.of(), archived, commitRecord);
             return true;
         } catch (IOException failure) {
-            log.warn(messages.getForLog("download.delete.log.stage-failed", failure.getMessage()));
+            log.warn(messages.getForLog("download.delete.log.stage-failed", StorageDiagnostics.reason(failure)));
             return false;
         }
     }
@@ -202,14 +206,20 @@ public class StagedFileDeletion implements FileTransactionService {
                 // 无法读取提交事实时保留全部备份，交给下次数据库可用时恢复。
                 requireDatabase();
                 // COMMIT 响应异常时重新读取耐久标记，不能把已提交的文件复原。
-                if (prepared && !journal.committed(operation)) restore(entries.subList(0, applied), directory);
+                boolean restoreNeeded = prepared && !journal.committed(operation);
+                if (restoreNeeded) restore(entries.subList(0, applied), directory);
                 if (prepared) cleanInstallTemporaries(entries, directory);
                 cleanStaging(directory);
-                requireDatabase();
-                journal.forget(operation);
+                // A refused prepare never inserted an intent. Skipping the delete avoids another lock wait.
+                if (prepared || !(failure instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException)) {
+                    requireDatabase();
+                    journal.forget(operation);
+                }
+                if (restoreNeeded) log.info("FILE_ROLLBACK_COMPLETED operation={} files={} reason={}", operation, applied,
+                        failure instanceof Exception exception ? StorageDiagnostics.reason(exception) : "ERROR");
             } catch (Exception recoveryFailure) {
                 failure.addSuppressed(recoveryFailure);
-                log.error(messages.getForLog("download.delete.log.staging-retained", directory));
+                log.error(messages.getForLog("download.delete.log.staging-retained", operation));
             }
             throw failure;
         }
@@ -220,7 +230,7 @@ public class StagedFileDeletion implements FileTransactionService {
             journal.forget(operation);
         } catch (IOException | RuntimeException failure) {
             // 提交已完成，残留只作清理，不把成功反报为失败或复原文件。
-            log.warn(messages.getForLog("download.delete.log.staging-cleanup-failed", directory), failure);
+            log.warn("{} reason={}", messages.getForLog("download.delete.log.staging-cleanup-failed", operation), StorageDiagnostics.reason(failure));
         }
     }
 

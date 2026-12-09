@@ -211,7 +211,7 @@ private fun SettingsRow(
                     }
                 }
                 else if (theme != null) ThemeChoices(theme, text, emit)
-                else SettingsControl(control, secrets, text, emit, Modifier.fillMaxWidth())
+                else SettingsControl(control, secrets, text, emit, if (control is Button) Modifier else Modifier.fillMaxWidth())
             }
         }
         Column(Modifier.fillMaxWidth()) {
@@ -220,9 +220,16 @@ private fun SettingsRow(
             } else Row(Modifier.fillMaxWidth().heightIn(min = if (override != null) 52.dp else 64.dp).padding(vertical = if (override != null) 6.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 Box(Modifier.weight(1f)) { label() }
-                input(Modifier.width(controlWidth))
+                // 行内动作按钮保持自身宽度并贴右，与输入类控件的右缘对齐。
+                input(if (control is Button) Modifier else Modifier.width(controlWidth))
             }
-            if (row.trailing() != null && row.trailing() !is Text) ComposeDesktopUiNodeRenderer.Render(row.trailing(), text, emit)
+            // 文字类附注并入名称提示；进度与结果等状态放在本行下方，与动作同属一组。
+            row.trailing()?.takeUnless { it is Text }?.let { trailing ->
+                Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    (if (trailing is Container && trailing.layout() == ContainerLayout.COLUMN) trailing.children() else listOf(trailing))
+                        .forEach { child -> key(child.id()) { SettingsContent(child, workspace, secrets, text, emit, groupDepth = 2) } }
+                }
+            }
             if (invalid) CupertinoText(text(settingsText("invalid")), color = palette.error, fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 10.dp).semantics { error(text(settingsText("invalid"))) })
             Box(Modifier.fillMaxWidth().height(1.dp).background(palette.separator.copy(alpha = .35f)))
@@ -287,6 +294,7 @@ private fun SettingsControl(node: DesktopUiNode, secrets: MutableMap<String, Pai
                 }
             }
         }
+        node is Button -> SettingsButton(node, text) { emit(Event(EventType.ACTIVATE, node.id(), Value.empty())) }
         node is Container -> Column(modifier) {
             node.children().forEach { child ->
                 if (child is Toggle) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

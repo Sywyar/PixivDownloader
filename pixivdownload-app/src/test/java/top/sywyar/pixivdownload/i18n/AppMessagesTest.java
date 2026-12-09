@@ -12,6 +12,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AppMessagesTest {
 
+    @Test
+    void storageReasonsResolveFromTheSharedHostBundleInEveryVisibleLocale() throws Exception {
+        var catalog = LocaleCatalog.defaultCatalog();
+        var messages = new AppMessages(new I18nConfig(null, catalog).messageSource(), catalog);
+        for (var locale : catalog.visibleLocales()) {
+            String suffix = locale.resourceSuffix().isEmpty() ? "" : "_" + locale.resourceSuffix();
+            var common = new java.util.Properties();
+            try (var resource = getClass().getResourceAsStream("/i18n/web/common" + suffix + ".properties");
+                 var reader = new java.io.InputStreamReader(java.util.Objects.requireNonNull(resource),
+                         java.nio.charset.StandardCharsets.UTF_8)) {
+                common.load(reader);
+            }
+            for (var reason : top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason.values()) {
+                String key = reason.messageKey();
+                assertThat(common.getProperty(key)).as("%s %s", locale.tag(), key).isNotBlank();
+                assertThat(messages.get(locale.toLocale(), key)).isEqualTo(common.getProperty(key));
+                assertThat(top.sywyar.pixivdownload.core.asset.storage.WorkStorageCleanupReason.messageKey(reason.name()))
+                        .isEqualTo(key);
+            }
+        }
+    }
+
     @AfterEach
     void resetLocaleContext() {
         LocaleContextHolder.resetLocaleContext();

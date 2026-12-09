@@ -31,8 +31,9 @@ public final class SettingsApiService {
     @Autowired
     public SettingsApiService(ApplicationArguments arguments, PluginBootstrapSession session, DatabaseTarget target,
                               PluginRegistry registry, DatabaseSettingsService database,
-                              top.sywyar.pixivdownload.core.importing.LocalImportConfig localImports) {
-        this(new AppDesktopUiHost(0, arguments.getSourceArgs(), session, target),
+                              top.sywyar.pixivdownload.core.importing.LocalImportConfig localImports,
+                              top.sywyar.pixivdownload.core.asset.storage.WorkStorage storage) {
+        this(new AppDesktopUiHost(0, arguments.getSourceArgs(), session, target).withStorageSelectors(storage::selectors),
                 () -> GuiLauncher.buildDesktopUiPluginSnapshots(GuiLauncher.buildDesktopUiPluginSources(registry)), registry, database);
         applyLocalPresets = localImports::setPresets;
     }

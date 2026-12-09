@@ -1,5 +1,6 @@
 package acceptance;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -166,7 +167,7 @@ final class DirectoryHashRecoveryAcceptance {
         var mapper = app.getBean(ImageHashMapper.class);
         var worker = new ArtworkHashIndexAdapter(mapper, library, new ArtworkHashService(mapper, locator,
                 app.getBean(AppMessages.class), app.getBean(PlatformTransactionManager.class),
-                app.getBean(ArtworkMediaDecoder.class), paths));
+                app.getBean(ArtworkMediaDecoder.class), paths, app.getBean(WorkStorageAccess.class)));
         try (var pool = Executors.newSingleThreadExecutor()) {
             var pending = pool.submit(() -> worker.rebuildArtwork(racing));
             try {

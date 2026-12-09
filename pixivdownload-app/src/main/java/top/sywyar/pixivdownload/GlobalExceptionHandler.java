@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -61,6 +62,7 @@ import top.sywyar.pixivdownload.core.work.service.WorkDeletionException;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityDeniedException;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
@@ -106,6 +108,23 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
     }
 
     private final AppMessages messages;
+    private final java.util.EnumMap<WorkStorageUnavailableException.Reason, StorageOutage> storageOutages =
+            new java.util.EnumMap<>(WorkStorageUnavailableException.Reason.class);
+
+    private static final class StorageOutage {
+        long occurrences;
+        long lastWarning;
+    }
+
+    private synchronized long reportStorageOutage(WorkStorageUnavailableException.Reason reason, long now) {
+        var outage = storageOutages.computeIfAbsent(reason, ignored -> new StorageOutage());
+        outage.occurrences++;
+        if (outage.occurrences == 1 || now - outage.lastWarning >= java.util.concurrent.TimeUnit.SECONDS.toNanos(30)) {
+            outage.lastWarning = now;
+            return outage.occurrences;
+        }
+        return 0;
+    }
 
     @ExceptionHandler(top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException.class)
     public ResponseEntity<ApiErrorResponse> handleDirectoryTemplate(
@@ -113,6 +132,12 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
         String code = "directory-template." + failure.reason();
         log.warn("Download directory rejected: reason={}", failure.reason());
         return ResponseEntity.badRequest().body(error(code, messages.get(locale, code, failure.variable())));
+    }
+
+    @ExceptionHandler(top.sywyar.pixivdownload.core.database.DatabaseBusyException.class)
+    public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(Locale locale) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(error(
+                top.sywyar.pixivdownload.core.database.DatabaseBusyException.CODE, messages.get(locale, "error.database.busy")));
     }
 
     @ExceptionHandler(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class)
@@ -347,6 +372,21 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
     private ResponseEntity<HttpParameterError> parameter(HttpParameterError error) {
         log.warn("HTTP input rejected: code={} in={} reason={}", error.code(), error.in(), error.reason());
         return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(error);
+    }
+
+    @ExceptionHandler(WorkStorageUnavailableException.class)
+    public ResponseEntity<ApiErrorResponse> handleWorkStorageUnavailable(WorkStorageUnavailableException failure, Locale locale) {
+        long count = reportStorageOutage(failure.reason(), System.nanoTime());
+        if (count > 0) log.warn("WORK_STORAGE_UNAVAILABLE reason={} scheme={} occurrences={}", failure.reason(), failure.scheme(), count);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(error("WORK_STORAGE_UNAVAILABLE", messages.get(locale, "work.storage.unavailable")));
+    }
+
+    @ExceptionHandler(UncheckedIOException.class)
+    public ResponseEntity<ApiErrorResponse> handleUncheckedIOException(UncheckedIOException failure, Locale locale) {
+        if (failure.getCause() instanceof WorkStorageUnavailableException unavailable)
+            return handleWorkStorageUnavailable(unavailable, locale);
+        return handleGeneric(failure, locale);
     }
 
     @ExceptionHandler(IOException.class)

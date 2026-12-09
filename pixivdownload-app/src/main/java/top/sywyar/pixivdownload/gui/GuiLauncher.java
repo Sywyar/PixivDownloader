@@ -351,6 +351,13 @@ public class GuiLauncher {
                     () -> pluginSession.manager().discoverFeaturePlugins(),
                     discovery -> buildDesktopUiPluginSources(pluginRegistry(pluginSession, discovery)),
                     pluginSession.startupDiscovery(), startupPluginSources);
+            desktopUiHost.withStorageSelectors(() -> {
+                try {
+                    return BackendLifecycleManager.requiredBean(top.sywyar.pixivdownload.core.asset.storage.WorkStorage.class).selectors();
+                } catch (IllegalStateException stopped) {
+                    return offlineStorageSelectors(currentDesktopSources.get());
+                }
+            });
             Supplier<List<DesktopUiPluginSnapshot>> currentDesktopSnapshots =
                     () -> buildDesktopUiPluginSnapshots(currentDesktopSources.get());
             Supplier<List<DesktopUiPluginSnapshot>> transferPluginSnapshots = () -> buildTransferPluginSnapshots(
@@ -841,6 +848,19 @@ public class GuiLauncher {
         return new PluginRegistry(BuiltInPlugins.createAll(),
                 togglesFromSnapshot(pluginSession.enabledSnapshot()),
                 discovery);
+    }
+
+    static List<String> offlineStorageSelectors(List<DesktopUiPluginSource> plugins) {
+        var choices = new java.util.TreeSet<String>();
+        for (var plugin : plugins) {
+            var protocol = plugin.plugin().getClass().getAnnotation(
+                    top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider.Protocol.class);
+            if (protocol != null && protocol.value().matches("[a-z][a-z0-9+.-]*")) {
+                var selector = java.net.URI.create(protocol.value() + "://" + plugin.id());
+                if (plugin.id().equals(selector.getHost())) choices.add(selector.toString());
+            }
+        }
+        return List.copyOf(choices);
     }
 
     static List<DesktopUiPluginSource> buildDesktopUiPluginSources(PluginRegistry registry) {

@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -39,7 +41,7 @@ class DownloadStatusControllerTest {
     @BeforeEach
     void setUp() {
         DownloadStatusController controller = new DownloadStatusController(
-                artworkDownloadExecutor, requestOwnerIdentityResolver, MESSAGES);
+                artworkDownloadExecutor, requestOwnerIdentityResolver, MESSAGES, (ns, locale, key) -> java.util.Optional.of(key));
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -125,11 +127,14 @@ class DownloadStatusControllerTest {
                 .outputIndex(1).outputCount(2).build();
         var download = new DownloadStatus(123L, "test", 1, "owner-a");
         download.setImageProgress(progress);
+        download.setUploadProgress(new WorkUploadProgress(3, 10));
         when(requestOwnerIdentityResolver.resolve(any())).thenReturn(RequestOwnerIdentity.owner("owner-a"));
         when(artworkDownloadExecutor.getDownloadStatus(123L, "owner-a", false)).thenReturn(download);
         mockMvc.perform(get("/api/download/status/123"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.completed").value(false))
+                .andExpect(jsonPath("$.uploadProgress.uploadedBytes").value(3))
+                .andExpect(jsonPath("$.uploadProgress.totalBytes").value(10))
                 .andExpect(jsonPath("$.imageProgress.phase").value("ffmpeg-waiting"))
                 .andExpect(jsonPath("$.imageProgress.outputFormat").value("png"))
                 .andExpect(jsonPath("$.imageProgress.progress").doesNotExist())

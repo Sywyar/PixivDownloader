@@ -118,7 +118,7 @@ class ArtworkSubmissionHandlerTest {
             var schema = mapper.readTree(stream);
             var choices = schema.at("/properties/options/properties");
             assertThat(choices.propertyNames()).containsExactlyInAnyOrder(
-                    "fileNameTemplate", "pathOverflowAction", "bookmark", "collectionId", "acquisitionMode", "username",
+                    "fileNameTemplate", "pathOverflowAction", "verifyAfterUpload", "bookmark", "collectionId", "acquisitionMode", "username",
                     "imageFormats", "ugoiraFormats", "mediaQuality", "mediaWebpLossless", "mediaMaximumEdge", "pages");
             assertThat(schema.path("examples").size()).isPositive();
             for (var example : schema.path("examples")) {

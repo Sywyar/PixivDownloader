@@ -20,7 +20,7 @@ import top.sywyar.pixivdownload.common.PixivRequestHeaders;
 import top.sywyar.pixivdownload.config.ProxyConfig;
 import top.sywyar.pixivdownload.config.RestTemplateConfig;
 
-import java.io.IOException;
+import java.net.UnknownHostException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -189,13 +189,14 @@ class PixivAjaxProxyClientTest {
     void shouldTranslateTransportFailure() {
         URI uri = URI.create("https://www.pixiv.net/ajax/novel/42");
         server.expect(requestTo(uri)).andRespond(request -> {
-            throw new IOException("timeout for sensitive target");
+            throw new UnknownHostException("sensitive target");
         });
 
         assertThatThrownBy(() -> new PixivAjaxProxyClient(restTemplate, retryService).get(uri, null))
                 .isInstanceOfSatisfying(PixivAjaxException.class, failure -> {
                     assertThat(failure.failure()).isEqualTo(PixivAjaxFailure.TRANSPORT);
                     assertThat(failure.statusCode()).isZero();
+                    assertThat(failure.transportFailure()).isEqualTo(top.sywyar.pixivdownload.config.OutboundTransportFailure.DNS);
                     assertThat(failure.getCause()).isNull();
                     assertThat(failure.getMessage()).doesNotContain("sensitive target");
                 });

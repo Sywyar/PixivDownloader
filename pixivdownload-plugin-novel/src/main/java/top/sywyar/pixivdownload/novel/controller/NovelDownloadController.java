@@ -1,5 +1,10 @@
 package top.sywyar.pixivdownload.novel.controller;
 
+import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
+
+import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
+
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.extensions.ExtensionProperty;
 import io.swagger.v3.oas.annotations.extensions.Extension;
@@ -89,6 +94,7 @@ public class NovelDownloadController {
     private final ObjectMapper objectMapper;
     private final PixivAjaxClient pixivAjaxClient;
     private final MessageResolver messages;
+    private final NamespaceMessageResolver stepLabels;
     private final NovelBrowserFetchTicketStore browserFetchTicketStore;
 
     @ExceptionHandler(DownloadPathPlan.NeedsAction.class)
@@ -283,7 +289,7 @@ public class NovelDownloadController {
         if (status == null) {
             return ResponseEntity.ok(new NovelDownloadStatusResponse(
                     false, messages.get("download.status.not-found"),
-                    novelId, null, null, null, false, false, null, 0, 0, 0L, 0L, null, null, null));
+                    novelId, null, null, null, false, false, null, 0, 0, 0L, 0L, null, null, null, null, 0, null));
         }
         NovelDownloadStatus.State state = status.getState();
         return ResponseEntity.ok(new NovelDownloadStatusResponse(
@@ -301,9 +307,12 @@ public class NovelDownloadController {
                 status.getEmbeddedDone(),
                 status.getCoverTotalBytes(),
                 status.getCoverDownloadedBytes(),
+                status.getUploadProgress(),
                 status.getBookmarkResult(),
                 status.getCollectionResult(),
-                status.getErrorCode()
+                status.getErrorCode(),
+                status.overallPercent(),
+                status.currentStep().display(stepLabels, org.springframework.context.i18n.LocaleContextHolder.getLocale())
         ));
     }
 
@@ -335,6 +344,9 @@ public class NovelDownloadController {
      * 下载工作台判重专用的三态查询：未下载 / 已下载 / 已下载但被画廊删除（软删除）。
      * 展示页也可通过 novel 插件的展示 API 读取同一事实；本端点服务下载队列的轻量状态查询。
      */
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/downloaded")
     public ResponseEntity<NovelDownloadedStateResponse> novelDownloadedState(@PathVariable long novelId) {
         try (var ignored = top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquire(WorkType.NOVEL, novelId)) {
@@ -547,9 +559,12 @@ public class NovelDownloadController {
             int embeddedDone,
             long coverTotalBytes,
             long coverDownloadedBytes,
+            @HttpApiNullable WorkUploadProgress uploadProgress,
             @HttpApiNullable WorkActionResult bookmarkResult,
             @HttpApiNullable WorkActionResult collectionResult,
-            @HttpApiNullable String errorCode
+            @HttpApiNullable String errorCode,
+            int overallPercent,
+            @HttpApiNullable DownloadStepProgress.Display stepProgress
     ) {}
 
     public record NovelDownloadedStateResponse(boolean downloaded, boolean deleted) {}

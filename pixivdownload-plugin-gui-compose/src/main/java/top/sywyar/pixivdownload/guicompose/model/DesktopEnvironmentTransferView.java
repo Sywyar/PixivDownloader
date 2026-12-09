@@ -108,7 +108,7 @@ final class DesktopEnvironmentTransferView {
                                         model.host.message(store.replacesExisting() ? "transfer.database-replace" : "transfer.database-create")), TextStyle.CAPTION, true, true));
                             }
                         }
-                        if (!preview.databaseFailure().isEmpty()) body.add(text("transfer.database-error", "transfer.database-unavailable", TextStyle.WARNING));
+                        if (!preview.databaseFailure().isEmpty()) body.add(text("transfer.database-error", preview.databaseFailure(), TextStyle.WARNING));
                         if (!preview.databasePaths().isEmpty()) body.add(text("transfer.database-path-hint", "transfer.database-path-hint", TextStyle.CAPTION));
                         for (var path : preview.databasePaths()) body.add(new TextInput("transfer.database-path." + path.id(),
                                 "transfer.database-path." + path.id(), appToken("transfer.database-path", path.id()), null,

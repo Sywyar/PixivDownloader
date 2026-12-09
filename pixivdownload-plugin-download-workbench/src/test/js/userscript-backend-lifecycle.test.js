@@ -576,7 +576,7 @@ for (const file of batchFiles) {
         assert.deepEqual([d.novelMergeFormat,d.novelTranslateMergeFormat,d.collectionId,d.novelTranslateSegmentSize], ['txt','html',3,22]);
         assert.equal(d.concurrent, undefined);
         assert.equal(d.intervalMs, undefined);
-        assert.deepEqual({...writes[0].headers}, {Accept:'application/json', 'X-Acquisition-Credentials':'primary',
+        assert.deepEqual({...writes[0].headers}, {Accept:'application/json', 'Accept-Language':'en-US', 'X-Acquisition-Credentials':'primary',
             Origin:'http://localhost:8101', 'Content-Type':'application/json'});
         assert.ok(r.requests.every(req => new URL(req.url).origin === 'http://localhost:8101'));
         assert.doesNotMatch(JSON.stringify(r.requests), /sensitive-test-value/);
@@ -762,7 +762,7 @@ for (const file of batchFiles) {
                 assert.equal(url.searchParams.get('scheduleRunIdentity'),identity);
                 assert.ok(url.pathname.endsWith('/42'));
                 return {body: url.pathname.includes('/novel/') ? {success:true,stage:'downloading-cover',
-                    coverDownloadedBytes:75, coverTotalBytes:100} : {success:true,totalImages:3,downloadedCount:1,
+                    coverDownloadedBytes:75, coverTotalBytes:100,uploadProgress:{uploadedBytes:7,totalBytes:10}} : {success:true,totalImages:3,downloadedCount:1,uploadProgress:{uploadedBytes:2,totalBytes:10},
                     imageProgress:{imageNumber:2,progress:22},ugoiraProgress:{phase:'processing'}}};
             }
         });
@@ -775,12 +775,33 @@ for (const file of batchFiles) {
         assert.equal(rows[0].ugoiraProgress.phase,'processing');
         assert.equal(rows[1].stage,'downloading-cover');
         assert.equal(rows[1].coverDownloadedBytes,75);
+        assert.equal(rows[0].uploadProgress.uploadedBytes,2);
+        assert.equal(rows[1].uploadProgress.uploadedBytes,7);
         assert.equal(rows[2].url,null);
         assert.equal(rows[3].totalImages,3);
         assert.equal(rows[3].downloadedCount,2);
         assert.equal(rows[3].bookmarkResult.status,'failed');
         assert.equal(rows[3].collectionResult.status,'exists');
         assert.equal(r.requests.filter(req => new URL(req.url).pathname.includes('/status/')).length,2);
+        r.events.get('pagehide')({});
+    });
+
+    test(file + ' renders an unknown backend step with its real count and escapes its name', () => {
+        const r = packetHarness(file);
+        for (const name of ['miniProgressHtml', 'clampProgressValue', 'escapeHtml']) {
+            const start = r.source.indexOf('    function ' + name + '(');
+            const end = r.source.indexOf('\n    }', start) + 6;
+            vm.runInContext(r.source.slice(start, end), r.context);
+        }
+        const htmlFor = (step) => {
+            r.context.fixtureStep = step;
+            return vm.runInContext("packetWorkProgressHtml({status:'downloading', stepProgress:fixtureStep})", r.context);
+        };
+        assert.match(htmlFor({label: '<layers>', unit: 'COUNT', completed: 2, total: 5}), /40%/);
+        assert.doesNotMatch(htmlFor({label: '<layers>', unit: 'COUNT', completed: 2, total: 5}), /<layers>/);
+        const pending = htmlFor({label: 'Preparing', unit: 'COUNT', completed: 0, total: 0});
+        assert.match(pending, /Preparing/);
+        assert.doesNotMatch(pending, />0%/);
         r.events.get('pagehide')({});
     });
 
@@ -831,6 +852,24 @@ for (const file of batchFiles) {
         assert.equal(r.ui.current, null);
         assert.equal(progressReads, 2);
         assert.deepEqual(Array.from(r.ui.rows, row => row.id), items.slice(0, 50).map(item => item.key.id));
+        r.events.get('pagehide')({});
+    });
+
+    test(file + ' retains submitted order and shows the first active work when the page has another active work', async () => {
+        const row = (id, status) => ({key: {workType: 'illust', id}, status});
+        const first = row('500', 'running'), next = row('400', 'pending'), current = row('300', 'running');
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith('/batches')) return {body: {total: 1, downloading: true,
+                packets: [{...entry(), state: 'RUNNING', active: 2}],
+                settings: {concurrency: 3, intervalMs: 0}, paused: false}};
+            if (url.pathname.endsWith('/items')) return {body: {total: 3, items: [current],
+                undiscoveredWorks: [next], workOrder: [next.key, current.key], offPageActiveWork: first}};
+        });
+        r.mount();
+        await r.manager.refresh();
+        assert.deepEqual(Array.from(r.ui.rows, item => item.id), ['400', '300']);
+        assert.equal(r.ui.current.id, '500');
         r.events.get('pagehide')({});
     });
 

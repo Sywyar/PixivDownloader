@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DesktopEnvironmentTransferTest {
     @Test void rendersRestoreReasonAndJob() throws Exception {
         for (String failure : List.of("transfer.database-path-unrepresentable", "transfer.database-path-collision",
-                "transfer.database-page-outside-root", "transfer.target-changed", "transfer.restore-failed"))
+                "transfer.database-page-outside-root", "transfer.database-pending-files", "transfer.target-changed", "transfer.restore-failed"))
             assertRestoreDialog(failure);
     }
 

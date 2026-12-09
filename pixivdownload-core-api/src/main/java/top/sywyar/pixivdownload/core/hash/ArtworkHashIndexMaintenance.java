@@ -8,6 +8,9 @@ import java.util.OptionalInt;
  */
 public interface ArtworkHashIndexMaintenance {
 
+    /** 当前下载产出的本地页面目录，索引完成前保持可用。 */
+    ScopedValue<java.util.Map<Integer, java.nio.file.Path>> DOWNLOADED_PAGES = ScopedValue.newInstance();
+
     /**
      * 返回插画作品数量。
      *

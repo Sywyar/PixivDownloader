@@ -394,6 +394,55 @@ class DesktopConfigurationActionTest {
         }
     }
 
+    @Test
+    void groupVisibilityUsesActionsAndNoticeSeverity() throws Exception {
+        for (var style : GuiConfigSectionNoticeStyle.values()) {
+            for (boolean withAction : List.of(false, true)) {
+                var notice = new GuiConfigSectionNoticeContribution("diagnostic", "notice.text", "demo", style, 1);
+                var action = new GuiConfigActionContribution("probe", "action.probe", "", "demo", null,
+                        "demo-probe", 1000, 1, List.of(), "", List.of(), null);
+                var section = new GuiConfigSectionContribution("demo.settings", "demo", "section.title", "", "demo",
+                        "", "", "", "", List.of(notice), GuiConfigSectionLayout.FIELD_LIST, 1, List.of(),
+                        withAction ? List.of(action) : List.of(), List.of(), false, true);
+                var plugin = new DesktopUiPluginSnapshot("demo", false, "demo", 1, false, "demo", "demo", List.of(),
+                        List.of(new GuiConfigContribution(List.of(new GuiConfigGroupContribution("demo", "demo", 1)),
+                                List.of(), List.of(section))), List.of(), List.of(WebRouteContribution.gui("/api/gui/demo-probe")), List.of());
+                try (var model = model(new AtomicReference<>(List.of(plugin)), DesktopUiHost.GuiResponse::unreachable)) {
+                    boolean expected = withAction || style != GuiConfigSectionNoticeStyle.HINT;
+                    var visible = (java.util.function.BooleanSupplier) () -> nodes(model)
+                            .anyMatch(node -> node.id().contains(".notice.diagnostic"));
+                    assertEquals(expected, visible.getAsBoolean());
+                    model.setBusy(true);
+                    model.rebuild();
+                    assertEquals(expected, visible.getAsBoolean());
+                    model.setBusy(false);
+                    model.rebuild();
+                    if (withAction) {
+                        var probe = nodes(model).filter(DesktopUiNode.Button.class::isInstance)
+                                .map(DesktopUiNode.Button.class::cast).filter(b -> b.label().key().equals("action.probe"))
+                                .findFirst().orElseThrow();
+                        assertTrue(probe.enabled());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void soleModelResultRequiresExplicitSelection() throws Exception {
+        var response = new DesktopUiHost.GuiResponse(true, 200,
+                DesktopUiHost.GuiValue.of(Map.of("items", List.of(Map.of("id", "available")))), "", false);
+        try (var model = model(new AtomicReference<>(List.of(source("demo.value", false))), () -> response)) {
+            activate(model, button(model).id());
+            await(model);
+            var choice = choices(model).findFirst().orElseThrow();
+            assertTrue(choice.selectedIds().isEmpty());
+            assertEquals("initial", input(model).value());
+            select(model, choice.id(), choice.options().getFirst().id());
+            assertEquals("available", input(model).value());
+        }
+    }
+
     static ComposeDesktopUiModel model(AtomicReference<List<DesktopUiPluginSnapshot>> sources,
                                                Response response) {
         DesktopUiHost.ConfigFile file = new DesktopUiHost.ConfigFile() {

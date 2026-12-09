@@ -211,7 +211,8 @@ class PixivImageDownloadServiceTest {
         URI referer = URI.create("https://www.pixiv.net/novel/show.php?id=42");
         when(restTemplate.execute(eq(source), eq(HttpMethod.GET),
                 any(RequestCallback.class), any(ResponseExtractor.class)))
-                .thenThrow(new ResourceAccessException("timeout for sensitive target"));
+                .thenThrow(new ResourceAccessException("timeout for sensitive target",
+                        new java.net.SocketTimeoutException("sensitive target")));
 
         assertThatThrownBy(() -> new PixivImageDownloadService(restTemplate, retryService).download(
                 source,
@@ -220,9 +221,10 @@ class PixivImageDownloadServiceTest {
                 "PHPSESSID=secret",
                 new PixivImageTransferObserver() {
                 }))
-                .isInstanceOfSatisfying(java.io.IOException.class, failure -> {
+                .isInstanceOfSatisfying(PixivImageTransferException.class, failure -> {
                     assertThat(failure.getMessage()).isEqualTo("Pixiv image transfer failed");
                     assertThat(failure.getCause()).isNull();
+                    assertThat(failure.transportFailure()).isEqualTo(top.sywyar.pixivdownload.config.OutboundTransportFailure.TIMEOUT);
                 });
     }
 

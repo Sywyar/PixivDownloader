@@ -1,13 +1,19 @@
 package top.sywyar.pixivdownload.core.download;
 
-import lombok.RequiredArgsConstructor;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStoragePath;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import org.springframework.beans.factory.annotation.Qualifier;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import top.sywyar.pixivdownload.common.PlainFilePathGuard;
 import top.sywyar.pixivdownload.core.asset.DownloadDirectories;
+import top.sywyar.pixivdownload.core.asset.ExternalWorkFiles;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion.UnsafeDeletionPathException;
+import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
@@ -33,7 +39,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,24 +51,45 @@ import java.util.Set;
 /**
  * {@link WorkAssetService} 的核心实现。插画侧代理 {@link ArtworkFileService}（缩略图缓存 /
  * 原图定位）与 {@link ArtworkFileLocator}（文件层删除），解析与删除语义同直接调用两者
- * 完全一致。小说侧自管 {@code novel-{id}} 独占目录（守卫 / 递归删除逻辑自小说画廊服务
- * 下沉，逐字保留）：{@code findAsset} 枚举目录下全部常规文件（页号 = 枚举序号），
- * 缩略图恒解析封面 {@code {存储基名}_thumb.{coverExt}}，语义详见接口 javadoc。
+ * 完全一致。小说按登记的相对路径枚举和删除文件，旧记录在首次迁移前沿用独占目录语义。
+ * 页号是当前枚举序号，缩略图取下载时登记的封面。
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class LocalWorkAssetService implements WorkAssetService {
 
+    private final WorkStorageAccess storage;
     private final ArtworkFileService artworkFileService;
     private final ArtworkFileLocator artworkFileLocator;
     private final PixivDatabase pixivDatabase;
     private final NovelMetadataRepository novelMetadataRepository;
     private final DownloadConfig downloadConfig;
     private final AppMessages messages;
-    private final StagedFileDeletion stagedFileDeletion;
+    private final WorkFileOperations workFiles;
     private final top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles;
     private final DownloadDirectories downloadDirectories;
+
+    public LocalWorkAssetService(
+            ArtworkFileService artworkFileService,
+            ArtworkFileLocator artworkFileLocator,
+            PixivDatabase pixivDatabase,
+            NovelMetadataRepository novelMetadataRepository,
+            DownloadConfig downloadConfig,
+            AppMessages messages,
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles,
+            top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles,
+            DownloadDirectories downloadDirectories, WorkStorageAccess storage) {
+        this.artworkFileService = artworkFileService;
+        this.artworkFileLocator = artworkFileLocator;
+        this.pixivDatabase = pixivDatabase;
+        this.novelMetadataRepository = novelMetadataRepository;
+        this.downloadConfig = downloadConfig;
+        this.messages = messages;
+        this.workFiles = workFiles;
+        this.externalFiles = externalFiles;
+        this.downloadDirectories = downloadDirectories;
+        this.storage = storage;
+    }
 
     @Override public boolean isReadOnly(WorkType type, long id) {
         requireDatabase();
@@ -75,7 +104,47 @@ public class LocalWorkAssetService implements WorkAssetService {
     public void publishFiles(WorkType type, long id, java.util.Map<Path, Path> files, Runnable records) throws IOException {
         requireDatabase();
         try (var ignored = WorkFileLock.acquire(type, id)) {
-            stagedFileDeletion.publishFiles(files, records);
+            var asset = isReadOnly(type, id) ? Optional.<LocalWorkAsset>empty() : findAsset(type, id);
+            var previous = asset.map(LocalWorkAsset::files).orElseGet(List::of);
+            Path existing = previous.stream().map(WorkAssetFile::path).filter(workFiles::registered).findFirst()
+                    .orElseGet(() -> previous.isEmpty() ? null : previous.getFirst().path());
+            ScopedValue.where(WorkStoragePath.EXISTING_OUTPUT, existing)
+                    .call(() -> {
+                        if (type == WorkType.NOVEL && !files.isEmpty()) publishNovelFiles(id, asset, files, records);
+                        else workFiles.publishFiles(files, records);
+                        return null;
+                    });
+        }
+    }
+
+    private void publishNovelFiles(long id, Optional<LocalWorkAsset> previous, Map<Path, Path> files,
+                                   Runnable records) throws IOException {
+        Path oldDirectory = previous.map(LocalWorkAsset::directory).orElse(null);
+        List<Path> tracked = oldDirectory == null ? List.of() : novelMetadataRepository.storageFiles(id, oldDirectory);
+        var outputs = files.keySet().stream().map(file -> file.toAbsolutePath().normalize()).toList();
+        boolean moved = oldDirectory != null && outputs.stream().noneMatch(path -> path.startsWith(oldDirectory));
+        Set<Path> remote = oldDirectory != null && (tracked.isEmpty() || moved)
+                ? Set.copyOf(workFiles.registeredBelow(oldDirectory)) : Set.of();
+        // 旧版本已经发布的对象可由独占目录与远端登记共同确认，本地相邻文件不能据此认领。
+        boolean recoverInventory = tracked.isEmpty() && !remote.isEmpty();
+        Collection<Path> owned = recoverInventory ? remote : tracked;
+        var retired = moved ? owned.stream().filter(remote::contains).toList() : List.<Path>of();
+        Runnable save = () -> {
+            records.run();
+            var record = novelMetadataRepository.getNovel(id);
+            if (record == null) return;
+            Path directory = Path.of(record.folder()).toAbsolutePath().normalize();
+            var result = new LinkedHashSet<>(outputs);
+            if (directory.equals(oldDirectory)) {
+                // 首次迁移前，本地旧记录继续使用独占目录。
+                if (owned.isEmpty()) return;
+                result.addAll(owned);
+            }
+            novelMetadataRepository.replaceStorageFiles(id, directory, result);
+        };
+        try (var reservation = recoverInventory || !retired.isEmpty() ? reserveNovelDeletion(id, oldDirectory) : null) {
+            if (retired.isEmpty()) workFiles.publishFiles(files, save);
+            else workFiles.changeFiles(files, retired, save);
         }
     }
 
@@ -92,45 +161,128 @@ public class LocalWorkAssetService implements WorkAssetService {
             if (isReadOnly(type, id)) {
                 List<Path> files = externalFiles.files(type, id);
                 if (files.isEmpty()) return false;
-                for (Path file : files) if (!completeFile(file)) return false;
+                for (Path file : files) if (!ExternalWorkFiles.hasReadableContent(file)) return false;
                 return true;
             }
             Path directory = exclusiveNovelDirectory(record, false);
-            if (directory == null || !StringUtils.hasText(record.extensions())) return false;
-            String baseName = resolveStoredNovelBaseName(record);
-            for (String extension : record.extensions().split(",")) {
-                if (!Set.of("txt", "html", "epub").contains(extension)
-                        || !completeFile(directory.resolve(baseName + "." + extension))) return false;
-            }
-            for (String name : novelMetadataRepository.getImageFileNames(id)) {
-                requireFileName(name);
-                if (!completeFile(directory.resolve(name))) return false;
-            }
-            if (StringUtils.hasText(record.coverExt())) {
-                String name = baseName + "_thumb." + record.coverExt();
-                requireFileName(name);
-                if (!completeFile(directory.resolve(name))) return false;
-            }
+            if (directory == null) return false;
+            var required = novelOutputs(record, directory);
+            if (required.isEmpty()) return false;
+            for (Path file : required) if (!completeFile(file)) return false;
             return true;
         } catch (IOException failure) {
             throw new java.io.UncheckedIOException(failure);
         }
     }
 
-    private static boolean completeFile(Path file) throws IOException {
-        if (file == null || Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
+    private List<Path> novelOutputs(NovelMetadataRow record, Path directory) {
+        if (!StringUtils.hasText(record.extensions())) return List.of();
+        String base = resolveStoredNovelBaseName(record);
+        List<Path> files = new ArrayList<>();
+        for (String extension : record.extensions().split(",")) {
+            if (!Set.of("txt", "html", "epub").contains(extension)) return List.of();
+            files.add(directory.resolve(base + "." + extension));
+        }
+        for (String name : novelMetadataRepository.getImageFileNames(record.novelId())) {
+            requireFileName(name);
+            files.add(directory.resolve(name));
+        }
+        if (StringUtils.hasText(record.coverExt())) {
+            String name = base + "_thumb." + record.coverExt();
+            requireFileName(name);
+            files.add(directory.resolve(name));
+        }
+        return files;
+    }
+
+    /** 在作品锁内枚举当前受管产物。缺少登记的正文或页面时，整件作品保留在原处。 */
+    public List<Path> migrationSources(WorkType type, long id) throws IOException {
+        return migrationSources(type, id, false);
+    }
+
+    public List<Path> migrationSources(WorkType type, long id, boolean localDestination) throws IOException {
+        return migrationSources(type, id, localDestination, files -> false);
+    }
+
+    public List<Path> migrationSources(WorkType type, long id, boolean localDestination,
+                                       java.util.function.Predicate<List<Path>> hasPendingCleanup) throws IOException {
+        if (isReadOnly(type, id)) return List.of();
+        if (type == WorkType.ARTWORK) {
+            var artwork = pixivDatabase.getArtwork(id);
+            if (artwork == null || artwork.deleted()) return List.of();
+            return artworkFileLocator.migrationSources(artwork, localDestination).stream().sorted().toList();
+        }
+        var novel = novelMetadataRepository.getNovel(id);
+        if (novel == null || novel.deleted()) return List.of();
+        if (!StringUtils.hasText(novel.folder())) throw new IOException("STORAGE_INCOMPLETE_WORK");
+        Path savedDirectory = Path.of(novel.folder());
+        if (!savedDirectory.isAbsolute() || !savedDirectory.equals(savedDirectory.normalize())) throw new IOException("STORAGE_INCOMPLETE_WORK");
+        Path dir = exclusiveNovelDirectory(novel, true);
+        if (dir == null) {
+            var recorded = novelMetadataRepository.storageFiles(id, savedDirectory);
+            var required = novelOutputs(novel, savedDirectory);
+            // The inventory identifies the affected paths even while the old copy is protected.
+            if (!required.isEmpty() && new java.util.HashSet<>(recorded).containsAll(required)
+                    && (localDestination || hasPendingCleanup.test(recorded))) return recorded;
+            throw new IOException("STORAGE_INCOMPLETE_WORK");
+        }
+        var required = novelOutputs(novel, dir);
+        if (required.isEmpty()) throw new IOException("STORAGE_INCOMPLETE_WORK");
+        // 仅登记产物和已发布在本小说目录内的对象可随记录切换；相邻的本地用户文件保留。
+        var files = new LinkedHashSet<>(required);
+        var inventory = novelMetadataRepository.storageFiles(id, dir);
+        if (inventory.isEmpty()) {
+            var remote = workFiles.registeredBelow(dir);
+            files.addAll(remote);
+            if (remote.isEmpty()) {
+                Path sidecar = dir.resolve(WorkSidecarFiles.fileName(id));
+                if (Files.exists(sidecar, LinkOption.NOFOLLOW_LINKS)) files.add(sidecar);
+            }
+        } else files.addAll(inventory);
+        return List.copyOf(files);
+    }
+
+    /** 与物理引用在同一主库事务内登记本次全部作品文件，包括已经位于目标存储的产物。 */
+    public void recordNovelMigration(long id, Collection<Path> files) {
+        var record = novelMetadataRepository.getNovel(id);
+        if (record == null || record.deleted()) throw incompleteNovelOwnership(id);
+        novelMetadataRepository.replaceStorageFiles(id, Path.of(record.folder()).toAbsolutePath().normalize(), files);
+    }
+
+    public DownloadDirectories.DeletionReservation reserveNovelMigration(long id, Collection<Path> files) {
+        NovelMetadataRow novel = novelMetadataRepository.getNovel(id);
+        if (novel == null) throw incompleteNovelOwnership(id);
+        try { return downloadDirectories.reserveNovelDeletion(id, Path.of(novel.folder()), files); }
+        catch (DirectoryTemplateException occupied) { throw incompleteNovelOwnership(id); }
+    }
+
+    private boolean completeFile(Path file) throws IOException {
+        if (file == null) return false;
+        if (workFiles.registered(file)) return storage.stat(WorkStorageReference.file(file)).filter(m -> m.length() > 0).isPresent();
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
         PlainFilePathGuard.requirePlainRegularFile(file);
         if (!Files.isReadable(file)) throw new IOException("Unreadable work file: " + file);
-        return Files.size(file) > 0;
+        try (var input = storage.open(WorkStorageReference.file(file))) {
+            return input.read() >= 0;
+        }
     }
 
     private static void requireFileName(String name) {
         if (!StringUtils.hasText(name) || name.contains("/") || name.contains("\\")
                 || name.equals(".") || name.equals("..")) throw new UnsafeDeletionPathException(name);
+        try {
+            if (Path.of(name).getRoot() != null) throw new UnsafeDeletionPathException(name);
+        } catch (InvalidPathException invalid) {
+            throw new UnsafeDeletionPathException(name);
+        }
     }
 
     @Override
     public List<Path> archiveSources(WorkType type, long workId) {
+        return archiveSources(type, workId, false);
+    }
+
+    private List<Path> archiveSources(WorkType type, long workId, boolean remoteSourcesRemoved) {
         requireDatabase();
         try (var ignored = WorkFileLock.acquire(type, workId)) {
             if (isReadOnly(type, workId)) {
@@ -138,13 +290,14 @@ public class LocalWorkAssetService implements WorkAssetService {
             }
             if (type == WorkType.ARTWORK) {
                 var record = pixivDatabase.getArtwork(workId);
-                return record == null ? List.of() : artworkFileLocator.archiveSources(record).stream().sorted().toList();
+                return record == null ? List.of()
+                        : artworkFileLocator.archiveSources(record, remoteSourcesRemoved).stream().sorted().toList();
             }
             var novel = novelMetadataRepository.getNovel(workId);
             Path dir = novel == null ? null : exclusiveNovelDirectory(novel, true);
             if (dir == null) return List.of();
             if (!downloadDirectories.foreignNovelDirectories(workId, dir).isEmpty()) throw incompleteNovelOwnership(workId);
-            var files = novelDeletionFiles(dir);
+            var files = remoteSourcesRemoved ? workFiles.registeredBelow(dir) : novelDeletionFiles(workId, dir);
             synchronized (downloadDirectories) {
                 if (!downloadDirectories.foreignNovelDirectories(workId, dir).isEmpty()
                         || !downloadDirectories.referencedFiles(files).isEmpty()) throw incompleteNovelOwnership(workId);
@@ -187,6 +340,30 @@ public class LocalWorkAssetService implements WorkAssetService {
         if (workType != WorkType.ARTWORK) return thumbnail(workType, workId, page);
         ArtworkFileService.ThumbnailFile file = artworkFileService.getThumbnailFile(workId, page, maximumEdge);
         return file == null ? Optional.empty() : Optional.of(new WorkAssetFile(page, file.path(), file.extension()));
+    }
+
+    @Override
+    public Optional<StoredFile> originalContent(WorkType type, long id, int page) {
+        try (var ignored = WorkFileLock.acquire(type, id)) {
+            boolean external = isReadOnly(type, id);
+            return rawFile(type, id, page).map(file -> storedPage(file, external));
+        }
+    }
+
+    @Override
+    public Optional<StoredFile> previewContent(WorkType type, long id, int page) throws IOException {
+        try (var ignored = WorkFileLock.acquire(type, id)) {
+            boolean external = isReadOnly(type, id);
+            var preview = previewFile(type, id, page);
+            if (preview.isPresent() && "zip".equalsIgnoreCase(preview.get().extension()))
+                return thumbnail(type, id, page).map(file -> new StoredFile(WorkStorageReference.file(file.path()), file.extension()));
+            return preview.map(file -> storedPage(file, external));
+        }
+    }
+
+    private StoredFile storedPage(WorkAssetFile file, boolean external) {
+        var local = WorkStorageReference.file(file.path());
+        return new StoredFile(external ? local : storage.registered(file.path()).orElse(local), file.extension());
     }
 
     @Override
@@ -249,9 +426,10 @@ public class LocalWorkAssetService implements WorkAssetService {
                 commitRecord.run();
                 return true;
             }
+            boolean remote = required.stream().allMatch(workFiles::registered);
             Runnable checkedCommit = () -> {
-                // 登记中的必需文件仍可能出现在清单中，但本次操作已将其移出作品目录。
-                var currentSources = archiveSources(type, id);
+                // The storage transaction has removed the remote locations before checking the work record.
+                var currentSources = archiveSources(type, id, remote);
                 if ((type == WorkType.ARTWORK && currentSources.isEmpty()) || currentSources.stream().anyMatch(file -> !archived.containsKey(file)
                         || !Files.notExists(file, LinkOption.NOFOLLOW_LINKS))) {
                     throw new IllegalStateException("Archive deletion sources changed: " + id);
@@ -265,8 +443,9 @@ public class LocalWorkAssetService implements WorkAssetService {
             Path dir = record == null ? null : exclusiveNovelDirectory(record, true);
             if (dir == null) return false;
             try (var reservation = reserveNovelDeletion(id, dir)) {
-                if (!stagedFileDeletion.deleteArchivedFiles(archived, checkedCommit)) return false;
-                removeEmptyDirectoryTree(dir, record);
+                var inventory = novelMetadataRepository.storageFiles(id, dir);
+                if (!workFiles.deleteArchivedFiles(archived, checkedCommit)) return false;
+                removeEmptyDirectoryTree(dir, record, inventory);
                 return true;
             }
         } catch (IOException failure) {
@@ -345,25 +524,29 @@ public class LocalWorkAssetService implements WorkAssetService {
         try {
             var blocked = downloadDirectories.foreignNovelDirectories(novel.novelId(), dir);
             if (blocked.contains(dir)) return List.of();
-            List<Path> paths = new ArrayList<>();
-            Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<>() {
+            var inventory = novelMetadataRepository.storageFiles(novel.novelId(), dir);
+            Set<Path> remote = Set.copyOf(workFiles.registeredBelow(dir));
+            List<Path> paths = new ArrayList<>(inventory.isEmpty() ? remote : inventory);
+            if (paths.isEmpty() && !Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<>() {
                 @Override public java.nio.file.FileVisitResult preVisitDirectory(Path child, java.nio.file.attribute.BasicFileAttributes attributes) {
                     return blocked.contains(child) ? java.nio.file.FileVisitResult.SKIP_SUBTREE : java.nio.file.FileVisitResult.CONTINUE;
                 }
                 @Override public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attributes) {
-                    if (attributes.isRegularFile() && !blocked.contains(file) && !WorkSidecarFiles.isSidecarFile(file)) paths.add(file);
+                    if (attributes.isRegularFile() && !blocked.contains(file)) paths.add(file);
                     return java.nio.file.FileVisitResult.CONTINUE;
                 }
             });
-            paths.sort(Comparator.comparing(Path::toString));
+            var distinctPaths = paths.stream().filter(path -> !WorkSidecarFiles.isSidecarFile(path))
+                    .filter(path -> inventory.isEmpty() || remote.contains(path) || PlainFilePathGuard.isPlainRegularFile(path))
+                    .distinct().sorted(Comparator.comparing(Path::toString)).toList();
             Set<Path> referenced;
             Set<Path> currentRoots;
             synchronized (downloadDirectories) {
                 currentRoots = downloadDirectories.foreignNovelDirectories(novel.novelId(), dir);
-                referenced = downloadDirectories.referencedFiles(paths);
+                referenced = downloadDirectories.referencedFiles(distinctPaths);
             }
-            List<WorkAssetFile> files = new ArrayList<>(paths.size() - referenced.size());
-            for (Path path : paths) {
+            List<WorkAssetFile> files = new ArrayList<>(distinctPaths.size() - referenced.size());
+            for (Path path : distinctPaths) {
                 if (referenced.contains(path) || insideForeignDirectory(path, currentRoots)) continue;
                 int page = files.size();
                 files.add(new WorkAssetFile(page, path, extensionOf(path.getFileName().toString())));
@@ -396,7 +579,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         } catch (InvalidPathException e) {
             return Optional.empty();
         }
-        if (!Files.isRegularFile(file)) {
+        if (!Files.isRegularFile(file) && !workFiles.registered(file)) {
             return Optional.empty();
         }
         return Optional.of(new WorkAssetFile(0, file, novel.coverExt()));
@@ -452,11 +635,13 @@ public class LocalWorkAssetService implements WorkAssetService {
                 commitRecord.run();
                 return true;
             }
-            if (!stagedFileDeletion.deleteAtomically(novelDeletionFiles(dir), commitRecord)) return false;
-            removeEmptyDirectoryTree(dir, record);
+            var inventory = novelMetadataRepository.storageFiles(workId, dir);
+            var files = inventory.isEmpty() ? legacyNovelDeletionFiles(dir) : inventory;
+            if (!workFiles.deleteAtomically(files, commitRecord)) return false;
+            removeEmptyDirectoryTree(dir, record, inventory);
             return true;
         } catch (IOException e) {
-            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(e)));
             return false;
         }
     }
@@ -470,26 +655,48 @@ public class LocalWorkAssetService implements WorkAssetService {
         return new WorkDeletionException(WorkDeletionException.Reason.INCOMPLETE_FILE_OWNERSHIP, WorkType.NOVEL, id);
     }
 
-    private List<Path> novelDeletionFiles(Path dir) throws IOException {
+    private List<Path> novelDeletionFiles(long id, Path dir) throws IOException {
+        var inventory = novelMetadataRepository.storageFiles(id, dir);
+        return inventory.isEmpty() ? legacyNovelDeletionFiles(dir) : inventory;
+    }
+
+    private List<Path> legacyNovelDeletionFiles(Path dir) throws IOException {
+        var remote = workFiles.registeredBelow(dir);
+        if (!remote.isEmpty() || Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return remote;
         try (var stream = Files.walk(dir)) {
             return stream.filter(path -> !path.equals(dir))
-                    .filter(path -> !PlainFilePathGuard.isPlainDirectory(path))
-                    .toList();
+                    .filter(path -> !PlainFilePathGuard.isPlainDirectory(path)).toList();
         }
     }
 
     /** 移除已清空的小说独占目录壳（子目录 + 目录本身）；可再生，删失败仅记日志、不影响删除成败。 */
-    private void removeEmptyDirectoryTree(Path dir, NovelMetadataRow record) {
-        try (var stream = Files.walk(dir)) {
-            stream.filter(PlainFilePathGuard::isPlainDirectory).sorted(Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.deleteIfExists(p);
-                } catch (IOException e) {
-                    log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+    private void removeEmptyDirectoryTree(Path dir, NovelMetadataRow record, List<Path> inventory) {
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return;
+        if (!inventory.isEmpty()) {
+            var parents = new java.util.TreeSet<Path>(Comparator.reverseOrder());
+            for (var file : inventory) {
+                for (Path parent = file.getParent(); parent != null && parent.startsWith(dir); parent = parent.getParent()) {
+                    parents.add(parent);
                 }
-            });
+            }
+            parents.forEach(parent -> removeEmptyDirectory(parent, record));
+            return;
+        }
+        try (var stream = Files.walk(dir)) {
+            stream.filter(PlainFilePathGuard::isPlainDirectory).sorted(Comparator.reverseOrder())
+                    .forEach(parent -> removeEmptyDirectory(parent, record));
         } catch (IOException e) {
-            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), record.folder()));
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(e)));
+        }
+    }
+
+    private void removeEmptyDirectory(Path directory, NovelMetadataRow record) {
+        try {
+            if (PlainFilePathGuard.isPlainDirectory(directory)) Files.deleteIfExists(directory);
+        } catch (java.nio.file.DirectoryNotEmptyException ignored) {
+            // 目录中可能还有用户自行存放的文件。
+        } catch (IOException failure) {
+            log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), StorageDiagnostics.reason(failure)));
         }
     }
 
@@ -514,15 +721,14 @@ public class LocalWorkAssetService implements WorkAssetService {
             dir = Paths.get(folder).toAbsolutePath().normalize();
         } catch (InvalidPathException e) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-invalid", record.novelId(), folder));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "INVALID_PATH"));
                 throw new UnsafeDeletionPathException(folder);
             }
             return null;
         }
-        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
-        }
-        if (!PlainFilePathGuard.isPlainDirectory(dir)) {
+        boolean absent = Files.notExists(dir, LinkOption.NOFOLLOW_LINKS);
+        if (absent && !workFiles.hasRegisteredBelow(dir)) return null;
+        if (!absent && !PlainFilePathGuard.isPlainDirectory(dir)) {
             if (logRefusals) {
                 throw new UnsafeDeletionPathException(dir);
             }
@@ -530,7 +736,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         }
         if (dir.getNameCount() < 1 || dir.equals(dir.getRoot())) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-root-refused", record.novelId(), dir));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "FILESYSTEM_ROOT"));
                 throw new UnsafeDeletionPathException(dir);
             }
             return null;
@@ -539,8 +745,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             Path downloadRoot = Paths.get(downloadConfig.getRootFolder()).toAbsolutePath().normalize();
             if (dir.equals(downloadRoot)) {
                 if (logRefusals) {
-                    log.warn(logMessage("novel.gallery.log.directory-root-folder-refused",
-                            record.novelId(), dir));
+                    log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "DOWNLOAD_ROOT"));
                     throw new UnsafeDeletionPathException(dir);
                 }
                 return null;
@@ -553,8 +758,7 @@ public class LocalWorkAssetService implements WorkAssetService {
         if ((name == null || !expectedName.equals(name.toString()))
                 && !downloadDirectories.hasDirectoryClaim(WorkType.NOVEL, record.novelId(), dir)) {
             if (logRefusals) {
-                log.warn(logMessage("novel.gallery.log.directory-not-exclusive",
-                        record.novelId(), dir, expectedName));
+                log.warn(logMessage("novel.gallery.log.clean-directory-failed", record.novelId(), "DIRECTORY_NOT_EXCLUSIVE"));
                 throw new UnsafeDeletionPathException(dir);
             }
             return null;

@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.core.download.DownloadCancellation;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.task.TaskExecutor;
 import tools.jackson.core.JacksonException;
@@ -30,6 +33,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,6 +53,8 @@ import java.util.function.Consumer;
  * 完成前必定已成为成功终态或已完整耐久进入 pending。
  */
 final class ScheduleWorkCoordinator implements ScheduledWorkSink {
+    private static final Logger LOG = LoggerFactory.getLogger(ScheduleWorkCoordinator.class);
+    private static final long MAX_MANUAL_RETRY_DELAY_MS = 30_000L;
 
     @FunctionalInterface
     interface BatchBarrier {
@@ -82,6 +88,9 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
     private final BatchBarrier batchBarrier;
     private final Consumer<ScheduleExecutionResult.PendingExhausted> pendingExhaustedListener;
     private final Map<ScheduledWorkKey, ScheduledPendingWork> pending = new LinkedHashMap<>();
+    private final Set<ScheduledWorkKey> automaticRetries = new LinkedHashSet<>();
+    private long retryDelayMillis;
+    private boolean replayingAutomaticRetries;
     private final Map<ScheduledWorkKey, Map<String, String>> userActions = new HashMap<>();
     private final Map<String, String> runUserActions = new HashMap<>();
     private final Set<ScheduledWorkKey> seen = new HashSet<>();
@@ -294,6 +303,10 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
 
     private void submitAccepted(ScheduledWork work, boolean retry) throws ScheduledExecutionException {
         ensureAcceptingAndNotCancelled();
+        dispatchAccepted(work, retry);
+    }
+
+    private void dispatchAccepted(ScheduledWork work, boolean retry) throws ScheduledExecutionException {
         throwTerminalFailure();
         ScheduledWorkExecutor executor = executors.get(work.key().workType());
         if (executor == null) {
@@ -491,6 +504,23 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         throwTerminalFailure();
     }
 
+    void replayTransientFailures() throws ScheduledExecutionException {
+        if (automaticRetries.isEmpty() || intake.isCancellationRequested()) return;
+        LOG.info("Manual packet automatic work retry scheduled runIdentity={} works={} delayMs={}",
+                taskId, automaticRetries.size(), retryDelayMillis);
+        sleepCancellable(retryDelayMillis);
+        replayingAutomaticRetries = true;
+        for (ScheduledWorkKey key : automaticRetries) {
+            intake.throwIfCancellationRequested();
+            ScheduledPendingWork row = pending.get(key);
+            if (row == null || runQueue.alreadyResolved(key)) continue;
+            seen.remove(key);
+            dispatchAccepted(persistenceCodec.fromPendingWork(row), true);
+        }
+        automaticRetries.clear();
+        drain();
+    }
+
     void stopAccepting() {
         accepting = false;
     }
@@ -650,7 +680,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
                 runQueue.mark(work.key(), ScheduleRunQueue.STATUS_CANCELLED, "batch.work.cancelled");
                 return;
             }
-            if (top.sywyar.pixivdownload.core.download.ManualPacketExecution.active() && cancellation.isCancellationRequested()) {
+            if (ManualPacketExecution.active() && cancellation.isCancellationRequested()) {
                 // 下载包收尾会保存未完成作品；用户中断不消费该作品的重试次数。
                 setTerminalFailure(ScheduledExecutionException.cancelled());
                 return;
@@ -678,7 +708,7 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         ScheduledFailure failure = completion.failure();
         boolean outputConflict = failure.category() == ScheduledFailure.Category.OUTPUT_CONFLICT;
         if (failure.category() == ScheduledFailure.Category.NOT_FOUND
-                || outputConflict && top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()) {
+                || outputConflict && ManualPacketExecution.active()) {
             store.deletePendingWork(taskId, work.key().workType(), work.key().id());
             pending.remove(work.key());
             typeStatistics.skipped++;
@@ -704,8 +734,18 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         store.upsertPendingWork(durable);
         pending.put(work.key(), durable);
         typeStatistics.pending++;
-        runQueue.mark(work.key(),
-                requiresAction || credentialsExhausted ? ScheduleRunQueue.STATUS_PAUSED : ScheduleRunQueue.STATUS_FAILED, failure.code());
+        if (ManualPacketExecution.active() && !replayingAutomaticRetries && !intake.isCancellationRequested()
+                && failure.category() == ScheduledFailure.Category.RETRYABLE_NETWORK
+                && failure.retryAfterMillis() > 0 && failure.retryAfterMillis() <= MAX_MANUAL_RETRY_DELAY_MS
+                && attempts < pendingMaxAttempts) {
+            automaticRetries.add(work.key());
+            retryDelayMillis = Math.max(retryDelayMillis, failure.retryAfterMillis());
+            runQueue.mark(work.key(), ScheduleRunQueue.STATUS_PENDING, failure.code());
+        } else {
+            runQueue.mark(work.key(),
+                    requiresAction || credentialsExhausted ? ScheduleRunQueue.STATUS_PAUSED : ScheduleRunQueue.STATUS_FAILED,
+                    failure.code());
+        }
         if (countRetry && attempts == pendingMaxAttempts) {
             ScheduledWorkNotificationPresentation presentation =
                     safeNotificationPresentation(work);
@@ -769,7 +809,10 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
     }
 
     private void sleepPolitely() throws ScheduledExecutionException {
-        long remaining = politeDelayMillis;
+        sleepCancellable(politeDelayMillis);
+    }
+
+    private void sleepCancellable(long remaining) throws ScheduledExecutionException {
         while (remaining > 0L) {
             intake.throwIfCancellationRequested();
             long slice = Math.min(remaining, 100L);

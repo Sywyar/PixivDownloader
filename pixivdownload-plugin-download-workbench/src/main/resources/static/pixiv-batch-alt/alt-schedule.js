@@ -125,6 +125,11 @@ function localizeScheduleMachineCode(value, sourceType) {
 }
 
 function scheduleCodeText(code, namespace) {
+    if (code.startsWith('work.storage.reason.')) {
+        const key = 'common:' + code;
+        const translated = pageI18n?.t(key, '');
+        return translated && translated !== key ? translated : null;
+    }
     if (code.startsWith('schedule.')) {
         const translated = bt(code, '');
         if (translated && translated !== code) return translated;

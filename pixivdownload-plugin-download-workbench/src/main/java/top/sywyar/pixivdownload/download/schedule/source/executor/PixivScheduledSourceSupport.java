@@ -531,9 +531,8 @@ public final class PixivScheduledSourceSupport {
         return budget;
     }
 
-    private boolean alreadyCompleted(ParsedDefinition definition, ScheduledWork work) {
-        return definition.snapshot().download().skipHistory()
-                && localWorkLookup.isAlreadyCompleted(work.key(), definition.snapshot().download());
+    private boolean alreadyCompleted(ParsedDefinition definition, ScheduledWork work) throws ScheduledExecutionException {
+        return PixivScheduledLocalWorkLookup.checkHistory(localWorkLookup, work.key(), definition.snapshot().download(), 0L);
     }
 
     private ScheduledWork createWork(String workType, String id) {

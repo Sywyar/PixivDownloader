@@ -1,5 +1,9 @@
 package top.sywyar.pixivdownload.archive;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorage;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.BeforeEach;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
@@ -61,7 +65,7 @@ class AdminArchiveServiceTest {
                 downloadConfig,
                 pixivDatabase,
                 TestI18nBeans.appMessages(),
-                DIRECT_EXECUTOR
+                DIRECT_EXECUTOR, WorkStorageTestFixture.local()
         );
     }
 
@@ -86,6 +90,33 @@ class AdminArchiveServiceTest {
         } finally {
             logger.detachAppender(events);
             events.stop();
+        }
+    }
+
+    @Test
+    void packsRegisteredFilesWithoutALocalArtworkDirectory() throws Exception {
+        Path folder = tempDir.resolve("42");
+        Path file = folder.resolve("page.jpg");
+        var ref = new WorkStorageReference(java.net.URI.create("test://bucket"), "object");
+        var storage = mock(WorkStorage.class);
+        when(storage.hasRegisteredBelow(folder)).thenReturn(true);
+        doAnswer(call -> {
+            call.<java.util.function.Consumer<Path>>getArgument(1).accept(file);
+            return null;
+        }).when(storage).forEachRegisteredBelow(eq(folder), any());
+        when(storage.registered(file)).thenReturn(java.util.Optional.of(ref));
+        when(storage.stat(ref)).thenReturn(java.util.Optional.of(new WorkStorageMetadata(3, "version")));
+        when(storage.open(ref)).thenReturn(new java.io.ByteArrayInputStream(new byte[]{1, 2, 3}));
+        var service = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
+                TestI18nBeans.appMessages(), DIRECT_EXECUTOR, storage);
+
+        assertThat(service.hasArchiveFolder(folder)).isTrue();
+        var archive = service.getArchive(service.triggerAdminArchive(List.of(folder)));
+        assertThat(archive.getStatus()).isEqualTo("ready");
+        try (var zip = new ZipInputStream(Files.newInputStream(archive.getArchivePath()))) {
+            assertThat(zip.getNextEntry().getName()).isEqualTo("42/page.jpg");
+            assertThat(zip.readAllBytes()).containsExactly(1, 2, 3);
+            assertThat(zip.getNextEntry()).isNull();
         }
     }
 
@@ -151,7 +182,7 @@ class AdminArchiveServiceTest {
 
         private void useExecutor(TaskExecutor executor) {
             archiveService = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
-                    TestI18nBeans.appMessages(), executor);
+                    TestI18nBeans.appMessages(), executor, WorkStorageTestFixture.local());
         }
 
         private String trigger(String kind) {
@@ -317,7 +348,7 @@ class AdminArchiveServiceTest {
         var deleted = new java.util.concurrent.atomic.AtomicBoolean();
         var pending = new ArrayList<Runnable>();
         var queued = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
-                TestI18nBeans.appMessages(), pending::add);
+                TestI18nBeans.appMessages(), pending::add, WorkStorageTestFixture.local());
         String token = queued.triggerAdminFileArchive(List.of(ArchiveExportEntry.file(source, "timing")),
                 "artworks", 1, () -> deleted.set(true));
         Path zipPath = RuntimeFiles.archiveDirectory().resolve(token + ".zip");
@@ -353,7 +384,7 @@ class AdminArchiveServiceTest {
         var available = new java.util.concurrent.atomic.AtomicBoolean(true);
         when(pixivDatabase.isUnavailable()).thenAnswer(call -> !available.get());
         var queued = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase, TestI18nBeans.appMessages(),
-                tasks::add);
+                tasks::add, WorkStorageTestFixture.local());
         var observed = new ArrayList<top.sywyar.pixivdownload.quota.response.ArchiveStatusResponse.SourceDeletion>();
         String token = queued.queueAdminFileArchive(List.of(ArchiveExportEntry.file(source, "body")), "artworks", 2, 2,
                 (hashes, committed) -> {
@@ -398,7 +429,7 @@ class AdminArchiveServiceTest {
     void cancelledBuildCannotDeleteSources() throws Exception {
         List<Runnable> submitted = new ArrayList<>();
         archiveService = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
-                TestI18nBeans.appMessages(), submitted::add);
+                TestI18nBeans.appMessages(), submitted::add, WorkStorageTestFixture.local());
         var called = new java.util.concurrent.atomic.AtomicBoolean();
         String token = archiveService.triggerAdminFileArchive(List.of(
                 ArchiveExportEntry.bytes("a.txt", new byte[]{1})), "artworks", 1, () -> called.set(true));
@@ -422,7 +453,7 @@ class AdminArchiveServiceTest {
         List<Runnable> submitted = new ArrayList<>();
         archiveConfig.setExpireMinutes(-1);
         archiveService = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
-                TestI18nBeans.appMessages(), submitted::add);
+                TestI18nBeans.appMessages(), submitted::add, WorkStorageTestFixture.local());
         var called = new java.util.concurrent.atomic.AtomicBoolean();
         String token = archiveService.triggerAdminFileArchive(List.of(
                 ArchiveExportEntry.bytes("a.txt", new byte[]{1})), "artworks", 1, () -> called.set(true));
@@ -455,7 +486,7 @@ class AdminArchiveServiceTest {
     void queuedExportKeepsEntrySnapshot() throws Exception {
         List<Runnable> submitted = new ArrayList<>();
         AdminArchiveService queued = new AdminArchiveService(archiveConfig, downloadConfig, pixivDatabase,
-                TestI18nBeans.appMessages(), submitted::add);
+                TestI18nBeans.appMessages(), submitted::add, WorkStorageTestFixture.local());
         var settings = mock(top.sywyar.pixivdownload.core.appconfig.ArchiveConfig.class);
         when(settings.getExpireMinutes()).thenReturn(60);
         var adapter = new AdminArchiveExportServiceAdapter(queued, settings, workDeletionService,

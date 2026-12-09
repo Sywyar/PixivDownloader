@@ -37,7 +37,7 @@ class NameSearchTest {
                         id, "work", "/fixture", id, id, id);
             }
             var authorService = new AuthorService(authors, null, null, null, null, null);
-            var seriesService = new MangaSeriesService(series, authorService, null, null, null, null, null, null, null, null);
+            var seriesService = new MangaSeriesService(series, authorService, null, null, null, null, null, null, null, null, null);
             var ids = Arrays.stream(expected.split(" ")).map(Long::valueOf).toList();
             List<Long> pageIds = page == 0 ? ids : List.of();
             for (Set<Long> filter : Arrays.asList(null, Set.of(1L, 2L, 3L, 4L, 5L))) {

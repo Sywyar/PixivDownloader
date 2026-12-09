@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.guicompose.model;
 
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiPluginSnapshot;
 
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
@@ -68,11 +69,9 @@ final class DesktopConfigurationLoader {
         model.directoryRows.clear();
         List<ConfigField> fields = new ArrayList<>();
         Map<String, GuiConfigGroupContribution> groups = new LinkedHashMap<>();
-        host.coreConfigGroups().forEach(group -> groups.put(
-                group.groupId(),
-                group
-        ));
-        for (GuiConfigFieldContribution spec : host.coreConfigFields()) {
+        var coreFields = host.coreConfigFields();
+        host.coreConfigGroups().forEach(group -> groups.put(group.groupId(), group));
+        for (GuiConfigFieldContribution spec : coreFields) {
             fields.add(new ConfigField(
                     new FieldKey(null, spec.key()),
                     null,
@@ -162,6 +161,7 @@ final class DesktopConfigurationLoader {
             });
         } while (rejectedRequiredField);
         Set<FieldKey> conditionSources = new LinkedHashSet<>();
+        conditionSources.add(new FieldKey(null, DesktopUiHost.WORK_STORAGE_SELECTOR));
         for (ConfigField field : fields) {
             java.util.stream.Stream.concat(
                     field.spec().enabledWhen().stream(),
@@ -475,7 +475,7 @@ final class DesktopConfigurationLoader {
                                         notice.textKey()
                                 ),
                                 Set.copyOf(noticeCardIds),
-                                notice.order()
+                                notice.style(), notice.order()
                         )).toList(),
                 ConfigNotice::id
         ).stream().sorted(Comparator.comparingInt(ConfigNotice::order).thenComparing(ConfigNotice::id)).toList();
@@ -499,9 +499,10 @@ final class DesktopConfigurationLoader {
         ).stream().sorted(Comparator.comparingInt((ConfigPreset preset) -> preset.spec().order()).thenComparing(
                 preset -> preset.spec().presetId())).toList();
 
+        boolean storageProvider = plugin.owner() != null && GuiConfigGroups.WORK_STORAGE.equals(group.groupId());
         return new ConfigSection(
-                spec.sectionId(),
-                group,
+                storageProvider ? plugin.owner() + "/" + spec.sectionId() : spec.sectionId(),
+                plugin.owner(), group,
                 spec.layout(),
                 spec.order(),
                 spec.mergeable(),
@@ -644,27 +645,19 @@ final class DesktopConfigurationLoader {
                         notice.id(),
                         notice,
                         (existing, incoming) -> {
-                            if (existing.cardIds().isEmpty() || incoming.cardIds().isEmpty()) {
-                                return new ConfigNotice(
-                                        existing.id(),
-                                        existing.text(),
-                                        Set.of(),
-                                        existing.order()
-                                );
+                            Set<String> cards = new LinkedHashSet<>();
+                            if (!existing.cardIds().isEmpty() && !incoming.cardIds().isEmpty()) {
+                                cards.addAll(existing.cardIds());
+                                cards.addAll(incoming.cardIds());
                             }
-                            Set<String> cardIds = new LinkedHashSet<>(existing.cardIds());
-                            cardIds.addAll(incoming.cardIds());
-                            return new ConfigNotice(
-                                    existing.id(),
-                                    existing.text(),
-                                    Set.copyOf(cardIds),
-                                    existing.order()
-                            );
+                            var message = existing.style().compareTo(incoming.style()) >= 0 ? existing : incoming;
+                            return new ConfigNotice(existing.id(), message.text(), Set.copyOf(cards),
+                                    message.style(), existing.order());
                         }
                 ));
         return new ConfigSection(
                 first.id(),
-                first.group(),
+                first.owner(), first.group(),
                 first.layout(),
                 Math.min(first.order(), second.order()),
                 true,
@@ -850,7 +843,7 @@ final class DesktopConfigurationLoader {
     }
 
     private static boolean validGroup(GuiConfigGroupContribution group) {
-        return group != null && group.visibleInTabs() && group.groupId() != null && group.groupId().matches(
+        return group != null && group.groupId() != null && group.groupId().matches(
                 "[A-Za-z0-9][A-Za-z0-9._:-]{0,80}") && group.labelKey() != null && !group.labelKey().isBlank();
     }
 }

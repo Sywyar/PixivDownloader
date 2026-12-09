@@ -13,6 +13,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRules;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportService;
@@ -167,7 +168,7 @@ class NovelBatchServiceTest {
         var http = new MockHttpServletRequest();
         http.setAttribute(ProgramIdentity.REQUEST_ATTRIBUTE, new ProgramIdentity(java.util.UUID.randomUUID(),
                 java.util.Set.of("novel:library.export")));
-        var controller = new NovelGalleryController(novelGalleryService, service, null, null, null, null, null);
+        var controller = new NovelGalleryController(novelGalleryService, service, null, null, null, null, null, null);
         assertThatThrownBy(() -> controller.exportNovels(request, http))
                 .isInstanceOfSatisfying(MissingProgramPermissionException.class,
                         error -> assertThat(error.permission()).isEqualTo("novel:library.delete"));
@@ -359,9 +360,10 @@ class NovelBatchServiceTest {
     @DisplayName("外部引用小说没有作品目录时仍能直接导出 TXT")
     void exportsReferencedNovelWithoutDirectory() throws Exception {
         Path original = translatedFixture();
+        when(workAssetService.isReadOnly(WorkType.NOVEL, 7L)).thenReturn(true);
         when(workAssetService.findAsset(WorkType.NOVEL, 7L)).thenReturn(Optional.of(
                 new LocalWorkAsset(WorkType.NOVEL, 7L, null, 1, List.of(new WorkAssetFile(0, original, "txt")))));
-        var controller = new NovelGalleryController(novelGalleryService, service, null, null, workAssetService, null, null);
+        var controller = new NovelGalleryController(novelGalleryService, service, null, null, workAssetService, null, null, null);
         var body = JsonMapper.shared().readValue("""
                 {"mode":"ids","ids":[7],"groupBy":"id","format":"zip"}
                 """, NovelBatchRequest.class);
@@ -376,6 +378,7 @@ class NovelBatchServiceTest {
         assertThat(file.get("archivePath").asString()).isEqualTo("7/content.txt");
         assertThat(Path.of(file.get("originalPath").asString())).isEqualTo(original);
         assertThat(request.entries().getFirst().sourcePath()).isEqualTo(original);
+        assertThat(request.entries().getFirst().sourceReference()).isEqualTo(WorkStorageReference.file(original));
         assertThat(request.deleteAfterReady()).isNull();
         assertThat(Files.readString(original)).isEqualTo("original text");
     }
@@ -432,7 +435,8 @@ class NovelBatchServiceTest {
         when(novels.getNovelImageExt(7, "7")).thenReturn("png");
         var renderer = new top.sywyar.pixivdownload.novel.export.NovelExportService(novels,
                 workMetadataRepository, workAssetService,
-                top.sywyar.pixivdownload.novel.testsupport.NovelTestMessages.messageResolver());
+                top.sywyar.pixivdownload.novel.testsupport.NovelTestMessages.messageResolver(),
+                org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
         service = new NovelBatchService(novelGalleryService, workMetadataRepository, novelWorkDetailsRepository,
                 workAssetService, workCollectionMembership, archiveExportService, JsonMapper.builderWithJackson2Defaults().build(), renderer);
 

@@ -248,7 +248,8 @@ public interface DesktopEnvironmentTransfer {
             if (status != Status.FAILED && status != Status.RECOVERY_REQUIRED) return "";
             return switch (failureCode == null ? "" : failureCode) {
                 case "transfer.database-path-unrepresentable", "transfer.database-path-collision",
-                        "transfer.database-path-unverified", "transfer.database-page-outside-root", "transfer.target-changed" -> failureCode;
+                        "transfer.database-path-unverified", "transfer.database-page-outside-root",
+                        "transfer.database-pending-files", "transfer.target-changed" -> failureCode;
                 default -> "";
             };
         }

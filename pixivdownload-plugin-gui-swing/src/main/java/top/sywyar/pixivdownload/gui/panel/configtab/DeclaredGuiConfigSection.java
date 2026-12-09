@@ -1,11 +1,14 @@
 package top.sywyar.pixivdownload.gui.panel.configtab;
 
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
 import top.sywyar.pixivdownload.guiswing.SwingHost;
 
 import lombok.extern.slf4j.Slf4j;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSpec;
 import top.sywyar.pixivdownload.gui.config.FieldRenderer;
 import top.sywyar.pixivdownload.gui.config.FieldType;
+import top.sywyar.pixivdownload.gui.config.SettingVisibility;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionNoticeStyle;
 import top.sywyar.pixivdownload.gui.config.GuiConfigActionSpec;
 import top.sywyar.pixivdownload.gui.config.GuiConfigActionResultSafety;
 import top.sywyar.pixivdownload.gui.config.GuiConfigActionResultRuleSpec;
@@ -70,6 +73,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
     private final ConfigSectionContext ctx;
     private final String group;
     private final List<GuiConfigSectionSpec> sections;
+    private final Map<JPanel, String> storagePanels = new LinkedHashMap<>();
     private final List<PresetState> presetStates = new ArrayList<>();
     private final List<DirectoryTemplatesEditor> directoryEditors = new ArrayList<>();
 
@@ -86,6 +90,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
 
     @Override
     public JComponent build() {
+        storagePanels.clear();
         presetStates.clear();
         directoryEditors.clear();
         JPanel content = ctx.newContentPanel();
@@ -93,26 +98,33 @@ final class DeclaredGuiConfigSection implements ConfigSection {
         Set<String> rendered = new LinkedHashSet<>();
 
         for (GuiConfigSectionSpec section : sections) {
-            addSectionNotices(content, section);
-            if (section.layout() != GuiConfigSectionLayout.DIRECTORY_TEMPLATES) addSectionHeader(content, section);
-            addPresetCombo(content, section, null);
+            JPanel sectionBody = content;
+            if (GuiConfigGroups.WORK_STORAGE.equals(section.groupId()) && !ConfigFieldSpec.CORE_OWNER.equals(section.pluginId())) {
+                sectionBody = ctx.newContentPanel();
+                sectionBody.setAlignmentX(Component.LEFT_ALIGNMENT);
+                storagePanels.put(sectionBody, section.pluginId());
+                content.add(sectionBody);
+            }
+            addSectionNotices(sectionBody, section);
+            if (section.layout() != GuiConfigSectionLayout.DIRECTORY_TEMPLATES) addSectionHeader(sectionBody, section);
+            addPresetCombo(sectionBody, section, null);
             if (section.layout() == GuiConfigSectionLayout.DIRECTORY_TEMPLATES) {
                 var editor = new DirectoryTemplatesEditor(ctx, section, fieldsFor(section, rendered));
                 directoryEditors.add(editor);
-                content.add(editor);
+                sectionBody.add(editor);
             } else if (section.layout() == GuiConfigSectionLayout.CARD_SWITCHER) {
                 Map<String, List<GuiConfigFieldLayoutSpec>> layoutsByCard = layoutsByCard(section);
                 if (!layoutsByCard.isEmpty()) {
-                    addCardSwitcher(content, section, rendered, layoutsByCard);
+                    addCardSwitcher(sectionBody, section, rendered, layoutsByCard);
                 } else {
-                    addFields(content, fieldsFor(section, rendered));
+                    addFields(sectionBody, fieldsFor(section, rendered));
                 }
             } else if (section.layout() == GuiConfigSectionLayout.COMPACT_GRID) {
-                addCompactGrid(content, section, rendered);
+                addCompactGrid(sectionBody, section, rendered);
             } else {
-                addFields(content, fieldsFor(section, rendered));
+                addFields(sectionBody, fieldsFor(section, rendered));
             }
-            addActions(content, section, null);
+            addActions(sectionBody, section, null);
         }
         content.add(Box.createVerticalGlue());
 
@@ -142,6 +154,10 @@ final class DeclaredGuiConfigSection implements ConfigSection {
 
     @Override
     public void afterEnabledStates() {
+        if (!storagePanels.isEmpty()) {
+            var owner = SwingHost.host().workStorageProvider(ctx.currentFieldValue(DesktopUiHost.WORK_STORAGE_SELECTOR));
+            storagePanels.forEach((panel, plugin) -> panel.setVisible(owner.filter(plugin::equals).isPresent()));
+        }
         directoryEditors.forEach(DirectoryTemplatesEditor::refreshVisibility);
         for (PresetState state : presetStates) {
             Object selected = state.combo().getSelectedItem();
@@ -201,6 +217,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
             label.setAlignmentX(Component.LEFT_ALIGNMENT);
             label.putClientProperty(NOTICE_ID_PROPERTY, notice.noticeId());
             label.putClientProperty(NOTICE_STYLE_PROPERTY, notice.style());
+            label.putClientProperty(SettingVisibility.KEEP_VISIBLE, notice.style() != GuiConfigSectionNoticeStyle.HINT);
             content.add(label);
             content.add(Box.createVerticalStrut(4));
         }
@@ -209,6 +226,8 @@ final class DeclaredGuiConfigSection implements ConfigSection {
     private static Color noticeColor(GuiConfigSectionNoticeSpec notice) {
         return switch (notice.style()) {
             case HINT -> HINT_COLOR;
+            case WARNING -> new Color(150, 80, 0);
+            case ERROR -> new Color(180, 40, 40);
         };
     }
 
@@ -572,6 +591,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
         choices.setVisible(false);
         String selectionKey = action.resultSummary() == null ? "" : action.resultSummary().selectionFieldKey();
         String original = selectionKey.isBlank() ? "" : ctx.currentFieldValue(selectionKey);
+        button.putClientProperty(SettingVisibility.KEEP_VISIBLE, true);
         button.setEnabled(false);
         ctx.showNotice(action.sendingNotice().isBlank()
                 ? message("gui.config.action.notice.sending", action.label())
@@ -585,6 +605,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
             log.warn(logMessage("gui.config.log.action.payload-failed", action.actionId(), safeMessage(e)), e);
             ctx.showNotice(message("gui.config.action.notice.failed", action.label(), safeMessage(e)));
             button.setEnabled(true);
+            button.putClientProperty(SettingVisibility.KEEP_VISIBLE, null);
             return;
         }
 
@@ -646,6 +667,7 @@ final class DeclaredGuiConfigSection implements ConfigSection {
                 } finally {
                     body.clear();
                     button.setEnabled(true);
+                    button.putClientProperty(SettingVisibility.KEEP_VISIBLE, null);
                 }
             }
         };

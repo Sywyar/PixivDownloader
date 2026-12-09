@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
+
 import io.swagger.v3.oas.annotations.extensions.Extension;
 import io.swagger.v3.oas.annotations.extensions.ExtensionProperty;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -66,6 +68,7 @@ public class SSEController {
     private final ArtworkDownloadExecutor artworkDownloadExecutor;
     private final RequestOwnerIdentityResolver requestOwnerIdentityResolver;
     private final MessageResolver messages;
+    private final NamespaceMessageResolver stepLabels;
     private final PluginStreamRegistrar pluginStreamRegistrar;
     private final PluginRuntimeTaskRegistrar pluginRuntimeTaskRegistrar;
     private final AggregatedSseCloseTokenCodec closeTokenCodec;
@@ -82,18 +85,18 @@ public class SSEController {
     public SSEController(
                          @Qualifier("downloadWorkbenchTaskScheduler") TaskScheduler taskScheduler,
                          RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-                         MessageResolver messages,
+                         MessageResolver messages, NamespaceMessageResolver stepLabels,
                          PluginStreamRegistrar pluginStreamRegistrar,
                          PluginRuntimeTaskRegistrar pluginRuntimeTaskRegistrar,
                          ArtworkDownloadExecutor artworkDownloadExecutor) {
-        this(taskScheduler, requestOwnerIdentityResolver, messages, pluginStreamRegistrar,
+        this(taskScheduler, requestOwnerIdentityResolver, messages, stepLabels, pluginStreamRegistrar,
                 pluginRuntimeTaskRegistrar, new AggregatedSseCloseTokenCodec(), artworkDownloadExecutor);
     }
 
     SSEController(
             @Qualifier("downloadWorkbenchTaskScheduler") TaskScheduler taskScheduler,
             RequestOwnerIdentityResolver requestOwnerIdentityResolver,
-            MessageResolver messages,
+            MessageResolver messages, NamespaceMessageResolver stepLabels,
             PluginStreamRegistrar pluginStreamRegistrar,
             PluginRuntimeTaskRegistrar pluginRuntimeTaskRegistrar,
             AggregatedSseCloseTokenCodec closeTokenCodec,
@@ -102,6 +105,7 @@ public class SSEController {
         this.artworkDownloadExecutor = Objects.requireNonNull(artworkDownloadExecutor, "artworkDownloadExecutor");
         this.requestOwnerIdentityResolver = requestOwnerIdentityResolver;
         this.messages = messages;
+        this.stepLabels = stepLabels;
         this.pluginStreamRegistrar = pluginStreamRegistrar;
         this.pluginRuntimeTaskRegistrar = pluginRuntimeTaskRegistrar;
         this.closeTokenCodec = Objects.requireNonNull(closeTokenCodec, "closeTokenCodec");
@@ -179,7 +183,7 @@ public class SSEController {
         });
         emitter.onTimeout(() -> {
             cleanupArtworkEmitter(subscriptionKey, subscription);
-            log.error(logMessage("sse.log.connection.timeout", id(artworkId)));
+            log.debug(logMessage("sse.log.connection.timeout", id(artworkId)));
         });
         emitter.onError((e) -> {
             cleanupArtworkEmitter(subscriptionKey, subscription);
@@ -812,6 +816,9 @@ public class SSEController {
                     .bookmarkResult(downloadStatus.getBookmarkResult())
                     .collectionResult(downloadStatus.getCollectionResult())
                     .ugoiraProgress(downloadStatus.getUgoiraProgress())
+                    .overallPercent(downloadStatus.overallPercent())
+                    .stepProgress(downloadStatus.currentStep().display(stepLabels, locale))
+                    .uploadProgress(downloadStatus.getUploadProgress())
                     .imageProgress(downloadStatus.getImageProgress());
 
             if (downloadStatus.isCancelled() || downloadStatus.isFailed() || downloadStatus.isCompleted()) {

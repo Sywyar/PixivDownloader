@@ -115,6 +115,6 @@ public class CoreWorkDeletionService implements WorkDeletionService {
                     ? "work.delete.ownership-incomplete" : "work.delete.file-failed";
             return messages.getForLog(code, typeNounForLog(workType), workId);
         }
-        return exception.getMessage();
+        return top.sywyar.pixivdownload.core.asset.StorageDiagnostics.reason(exception);
     }
 }

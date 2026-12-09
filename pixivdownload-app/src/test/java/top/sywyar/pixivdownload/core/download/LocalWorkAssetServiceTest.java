@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.download;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class LocalWorkAssetServiceTest {
@@ -63,7 +67,7 @@ class LocalWorkAssetServiceTest {
         service = new LocalWorkAssetService(artworkFileService, artworkFileLocator, pixivDatabase,
                 novelMetadataRepository, downloadConfig, TestI18nBeans.appMessages(),
                 new StagedFileDeletion(TestI18nBeans.appMessages(), top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.journal()), org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class),
-                directories);
+                directories, WorkStorageTestFixture.local());
     }
 
     @AfterEach
@@ -197,6 +201,121 @@ class LocalWorkAssetServiceTest {
     @Nested
     @DisplayName("小说侧（novel-{id} 独占目录语义）")
     class NovelAssetTests {
+
+        @Test
+        void refusedDeletionLogsOnlyNovelIdAndControlledReason() throws Exception {
+            Path dir = Files.createDirectory(tempDir.resolve("private-directory"));
+            when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+            when(novelMetadataRepository.getNovel(7L)).thenReturn(novel(7L, dir.toString(), null, null));
+            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(LocalWorkAssetService.class);
+            var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                assertThrows(UnsafeDeletionPathException.class, () -> service.deleteLocalFiles(WorkType.NOVEL, 7L));
+                org.assertj.core.api.Assertions.assertThat(events.list).singleElement().satisfies(event -> {
+                    org.assertj.core.api.Assertions.assertThat(event.getFormattedMessage())
+                            .contains("novel 7", "DIRECTORY_NOT_EXCLUSIVE")
+                            .doesNotContain(dir.toString(), dir.getFileName().toString());
+                    assertNull(event.getThrowableProxy());
+                });
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
+        }
+
+        @Test
+        void remoteOnlyNovelWithInventoryUsesAnExistenceCheckBeforeDeletion() {
+            Path dir = tempDir.resolve("novel-7");
+            var files = List.of(dir.resolve("saved.txt"), dir.resolve("embed_9.png"));
+            var workFiles = mock(WorkFileOperations.class);
+            var remoteService = new LocalWorkAssetService(artworkFileService, artworkFileLocator, pixivDatabase,
+                    novelMetadataRepository, downloadConfig, TestI18nBeans.appMessages(), workFiles,
+                    mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class), directories, WorkStorageTestFixture.local());
+            Runnable commit = mock(Runnable.class);
+            when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+            when(novelMetadataRepository.getNovel(7L)).thenReturn(novel(7L, dir.toString(), null, null));
+            when(novelMetadataRepository.storageFiles(7L, dir)).thenReturn(files);
+            when(workFiles.hasRegisteredBelow(dir)).thenReturn(true);
+            when(workFiles.deleteAtomically(files, commit)).thenReturn(true);
+
+            assertTrue(remoteService.deleteLocalFiles(WorkType.NOVEL, 7L, commit));
+
+            verify(workFiles).deleteAtomically(files, commit);
+            verify(workFiles, never()).registeredBelow(dir);
+        }
+
+        @Test
+        void migratedNovelOwnsItsSidecarWithoutExposingItOrConsumingNeighbours() throws Exception {
+            Path dir = novelDir(7L);
+            Path body = Files.writeString(dir.resolve("saved.txt"), "body");
+            Path sidecar = Files.writeString(dir.resolve("7.meta.json"), "{}");
+            Path notes = Files.writeString(dir.resolve("notes.txt"), "user notes");
+            Path empty = Files.createDirectory(dir.resolve("user-directory"));
+            when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+            when(novelMetadataRepository.getFileBaseName(7L)).thenReturn("saved");
+            when(novelMetadataRepository.getNovel(7L)).thenReturn(novel(7L, dir.toString(), null, null));
+            var files = List.of(body, sidecar);
+            assertEquals(java.util.Set.copyOf(files), java.util.Set.copyOf(service.migrationSources(WorkType.NOVEL, 7)));
+            service.recordNovelMigration(7, files);
+            org.mockito.Mockito.verify(novelMetadataRepository).replaceStorageFiles(7, dir, files);
+            when(novelMetadataRepository.storageFiles(7, dir)).thenReturn(files);
+            assertEquals(List.of(new WorkAssetFile(0, body, "txt")), service.findAsset(WorkType.NOVEL, 7).orElseThrow().files());
+            assertEquals(files, service.archiveSources(WorkType.NOVEL, 7));
+            assertTrue(service.deleteLocalFiles(WorkType.NOVEL, 7));
+            assertFalse(Files.exists(sidecar));
+            assertFalse(Files.exists(body));
+            assertTrue(Files.isDirectory(empty));
+            assertEquals("user notes", Files.readString(notes));
+        }
+
+        @Test
+        void newAndRepeatedNovelPublicationsKeepTheActualOutputNames() throws Exception {
+            Path dir = novelDir(7L);
+            Path body = dir.resolve("saved.txt");
+            Path epub = dir.resolve("saved.epub");
+            Path staging = Files.createDirectories(tempDir.resolve("staging"));
+            var record = novel(7L, dir.toString(), null, null);
+            when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+            service.publishFiles(WorkType.NOVEL, 7, java.util.Map.of(body, Files.writeString(staging.resolve("body"), "text")),
+                    () -> when(novelMetadataRepository.getNovel(7)).thenReturn(record));
+            org.mockito.Mockito.verify(novelMetadataRepository).replaceStorageFiles(7, dir, java.util.Set.of(body));
+            when(novelMetadataRepository.storageFiles(7, dir)).thenReturn(List.of(body));
+            Files.writeString(dir.resolve("notes.txt"), "user notes");
+            service.publishFiles(WorkType.NOVEL, 7, java.util.Map.of(epub, Files.writeString(staging.resolve("epub"), "book")), () -> {});
+            org.mockito.Mockito.verify(novelMetadataRepository).replaceStorageFiles(7, dir, java.util.Set.of(body, epub));
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+        void publishingToAnotherDirectoryRetiresOnlyOwnedRemoteObjects(boolean hasInventory) throws Exception {
+            Path oldDir = novelDir(7);
+            Path remoteBody = oldDir.resolve("old.txt");
+            Path otherObject = oldDir.resolve("unowned.txt");
+            Path local = Files.writeString(oldDir.resolve("local.txt"), "local");
+            Path newDir = Files.createDirectories(tempDir.resolve("other/novel-7"));
+            Path newFile = newDir.resolve("new.txt");
+            var writes = java.util.Map.of(newFile, Files.writeString(tempDir.resolve("staged"), "new text"));
+            var operations = mock(top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations.class);
+            when(operations.registeredBelow(oldDir)).thenReturn(List.of(remoteBody, otherObject));
+            when(operations.registered(remoteBody)).thenReturn(true);
+            when(downloadConfig.getRootFolder()).thenReturn(tempDir.toString());
+            var current = new java.util.concurrent.atomic.AtomicReference<>(novel(7, oldDir.toString(), null, null));
+            when(novelMetadataRepository.getNovel(7)).thenAnswer(ignored -> current.get());
+            when(novelMetadataRepository.storageFiles(7, oldDir)).thenReturn(hasInventory ? List.of(remoteBody, local) : List.of());
+            var scoped = new LocalWorkAssetService(artworkFileService, artworkFileLocator, pixivDatabase,
+                    novelMetadataRepository, downloadConfig, TestI18nBeans.appMessages(), operations,
+                    mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class), directories, WorkStorageTestFixture.local());
+            var retired = hasInventory ? java.util.Set.of(remoteBody) : java.util.Set.of(remoteBody, otherObject);
+            org.mockito.Mockito.doAnswer(call -> { call.<Runnable>getArgument(2).run(); return null; })
+                    .when(operations).changeFiles(org.mockito.Mockito.eq(writes), org.mockito.Mockito.argThat(paths -> java.util.Set.copyOf(paths).equals(retired)),
+                            org.mockito.Mockito.any());
+            scoped.publishFiles(WorkType.NOVEL, 7, writes, () -> current.set(novel(7, newDir.toString(), null, null)));
+            org.mockito.Mockito.verify(novelMetadataRepository).replaceStorageFiles(7, newDir, java.util.Set.of(newFile));
+            org.mockito.Mockito.verify(directories).reserveNovelDeletion(7, oldDir);
+            assertEquals("local", Files.readString(local));
+        }
 
         @Test
         @DisplayName("小说完整性检查正文和登记图片，沿用下载时名称，不以封面或旧产物代替正文")
@@ -439,7 +558,7 @@ class LocalWorkAssetServiceTest {
                     artworkFileService, artworkFileLocator, pixivDatabase, novelMetadataRepository,
                     downloadConfig, TestI18nBeans.appMessages(),
                     failOn(dir.resolve("7.meta.json")), org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.ExternalWorkFiles.class),
-                    mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class));
+                    mock(top.sywyar.pixivdownload.core.asset.DownloadDirectories.class), WorkStorageTestFixture.local());
 
             assertFalse(failingService.deleteLocalFiles(WorkType.NOVEL, 7L), "删除失败应返回 false");
             assertTrue(Files.exists(txt), "正文文件应被回滚复原");

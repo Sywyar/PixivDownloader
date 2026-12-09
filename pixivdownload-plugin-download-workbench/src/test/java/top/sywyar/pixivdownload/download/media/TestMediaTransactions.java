@@ -40,6 +40,7 @@ public final class TestMediaTransactions implements FileTransactionService {
         }
         try {
             for (var file : files.entrySet()) {
+                Files.createDirectories(file.getKey().getParent());
                 if (createOnly.contains(file.getKey())) {
                     Files.copy(file.getValue(), file.getKey());
                     before.put(file.getKey(), null);

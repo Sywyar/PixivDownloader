@@ -6,6 +6,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import top.sywyar.pixivdownload.config.DownloadSettings;
+import top.sywyar.pixivdownload.core.asset.storage.SeriesCoverFiles;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
@@ -43,6 +47,7 @@ public class NovelMergeService {
     private final NovelDatabase novelDatabase;
     private final WorkQueryService workQueryService;
     private final MessageResolver messages;
+    private final WorkStorageAccess storage;
 
     public record MergeResult(boolean success, String message, String mergedPath, int chapterCount) {}
 
@@ -378,13 +383,13 @@ public class NovelMergeService {
      * Best-effort：无封面记录 / 读失败一律返回 null（合订本不带封面页）。
      */
     private NovelEpubWriter.Cover readSeriesCover(NovelSeries series) {
-        if (series == null || series.coverExt() == null || series.coverExt().isBlank()
-                || series.coverFolder() == null || series.coverFolder().isBlank()) {
+        if (series == null || series.coverExt() == null || series.coverExt().isBlank()) {
             return null;
         }
-        Path cover = Paths.get(series.coverFolder()).resolve("cover." + series.coverExt());
-        try {
-            return new NovelEpubWriter.Cover(series.coverExt(), Files.readAllBytes(cover));
+        Path folder = SeriesCoverFiles.folder(WorkType.NOVEL, series.seriesId(), series.coverFolder(), downloadConfig.getRootFolder());
+        Path cover = SeriesCoverFiles.file(folder, series.coverExt());
+        try (var input = storage.open(WorkStorageReference.file(cover))) {
+            return new NovelEpubWriter.Cover(series.coverExt(), input.readAllBytes());
         } catch (IOException ex) {
             log.warn("merge epub cover read failed, skipped: {} — {}", cover, ex.getMessage());
             return null;
@@ -399,8 +404,8 @@ public class NovelMergeService {
             String ext = novelDatabase.getNovelImageExt(r.novelId(), id);
             if (ext == null || ext.isBlank()) continue;
             Path img = Paths.get(r.folder()).resolve("embed_" + id + "." + ext);
-            try {
-                sink.put(id, new NovelEpubWriter.ImageResource(id, ext, Files.readAllBytes(img)));
+            try (var input = storage.open(WorkStorageReference.file(img))) {
+                sink.put(id, new NovelEpubWriter.ImageResource(id, ext, input.readAllBytes()));
             } catch (IOException ex) {
                 log.warn("merge epub embed image read failed, skipped: {} — {}", img, ex.getMessage());
             }

@@ -39,7 +39,10 @@ final class PacketProgress {
         var emitter = new SseEmitter(300_000L);
         Runnable stop = () -> { synchronized (this) { ended.set(true); notifyAll(); } };
         emitter.onCompletion(stop);
-        emitter.onTimeout(stop);
+        emitter.onTimeout(() -> {
+            stop.run();
+            emitter.complete();
+        });
         emitter.onError(failure -> stop.run());
         Thread.startVirtualThread(() -> write(emitter, owner, initial, ended));
         return emitter;
@@ -66,12 +69,12 @@ final class PacketProgress {
                         .name("change").data(change.delta));
                 cursor = next;
             }
-            emitter.complete();
+            if (!ended.get()) emitter.complete();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            emitter.complete();
+            if (!ended.get()) emitter.complete();
         } catch (IOException | IllegalStateException disconnected) {
-            emitter.completeWithError(disconnected);
+            if (!ended.get()) emitter.completeWithError(disconnected);
         } finally { synchronized (this) { clients--; } }
     }
 

@@ -1,6 +1,9 @@
 package top.sywyar.pixivdownload.core.asset.artwork;
 
-import lombok.RequiredArgsConstructor;
+import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import top.sywyar.pixivdownload.core.asset.storage.WorkFileOperations;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -41,7 +44,6 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class ArtworkFileLocator {
 
     private static final Set<String> HASHABLE_IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp", "apng", "mp4", "webm", "zip");
@@ -49,14 +51,32 @@ public class ArtworkFileLocator {
     private final PixivDatabase pixivDatabase;
     private final DownloadConfig downloadConfig;
     private final AppMessages messages;
-    private final StagedFileDeletion stagedFileDeletion;
+    private final WorkFileOperations workFiles;
     private final top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore;
     private final top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles;
     private final DownloadDirectories directories;
 
+    public ArtworkFileLocator(
+            PixivDatabase pixivDatabase,
+            DownloadConfig downloadConfig,
+            AppMessages messages,
+            @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations workFiles,
+            top.sywyar.pixivdownload.core.asset.ArtworkMediaStore mediaStore,
+            top.sywyar.pixivdownload.core.asset.ExternalWorkFiles externalFiles,
+            DownloadDirectories directories) {
+        this.pixivDatabase = pixivDatabase;
+        this.downloadConfig = downloadConfig;
+        this.messages = messages;
+        this.workFiles = workFiles;
+        this.mediaStore = mediaStore;
+        this.externalFiles = externalFiles;
+        this.directories = directories;
+    }
+
     private static final List<String> READ_ORDER = List.of("webp", "png", "jpg", "jpeg", "gif", "apng", "mp4", "webm", "zip");
 
-    public record LocatedArtworkFile(File file, String extension) {
+    public record LocatedArtworkFile(File file, String extension, boolean external) {
+        public LocatedArtworkFile(File file, String extension) { this(file, extension, false); }
     }
 
     private enum ReadUse {
@@ -106,7 +126,8 @@ public class ArtworkFileLocator {
         if (artwork == null) return null;
         if (externalFiles.contains(top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, artwork.artworkId())) {
             Path file = externalFiles.file(top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, artwork.artworkId(), page);
-            return file == null ? null : new LocatedArtworkFile(file.toFile(), getFileExtension(file.getFileName().toString()).toLowerCase(Locale.ROOT));
+            return file == null ? null : new LocatedArtworkFile(file.toFile(),
+                    getFileExtension(file.getFileName().toString()).toLowerCase(Locale.ROOT), true);
         }
         String directoryPath = resolveArtworkDirectory(artwork);
         if (!StringUtils.hasText(directoryPath)) {
@@ -136,7 +157,6 @@ public class ArtworkFileLocator {
         String directoryPath = resolveArtworkDirectory(artwork);
         if (!StringUtils.hasText(directoryPath)) return null;
         String[] extensions = artwork.extensions() == null ? new String[0] : artwork.extensions().split(",");
-        LinkedHashSet<String> priority = new LinkedHashSet<>();
         ArtworkMediaManifest media = null;
         try {
             media = mediaStore.find(artwork.artworkId(), page).orElse(null);
@@ -144,6 +164,16 @@ public class ArtworkFileLocator {
             log.debug("Cannot read media manifest for {}", artwork.artworkId(), invalid);
         }
         requireDatabase();
+        return locatePage(directoryPath, baseName, extensions, media, use);
+    }
+
+    public LocatedArtworkFile resolvePartialHashSource(PartialArtwork partial, int page) {
+        return locatePage(partial.folder(), partial.baseNames().get(page), new String[0], partial.media().get(page), ReadUse.HASH);
+    }
+
+    private LocatedArtworkFile locatePage(String directoryPath, String baseName, String[] extensions,
+                                          ArtworkMediaManifest media, ReadUse use) {
+        LinkedHashSet<String> priority = new LinkedHashSet<>();
         if (media == null) {
             if (extensions.length == 1 && StringUtils.hasText(extensions[0])) priority.add(extensions[0]);
             priority.addAll(READ_ORDER);
@@ -156,20 +186,23 @@ public class ArtworkFileLocator {
         for (String extension : priority) {
             if (use != ReadUse.RAW && extension.equalsIgnoreCase("zip")) continue;
             Path file = Paths.get(directoryPath, baseName + "." + extension);
-            if (Files.isRegularFile(file)) {
+            if (Files.isRegularFile(file) || workFiles.registered(file)) {
                 if (thumbnail != null && use.prefersOwnedThumbnail(extension)
-                        && Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS)) file = thumbnail;
+                        && (Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(thumbnail))) file = thumbnail;
                 return new LocatedArtworkFile(file.toFile(), extension.toLowerCase(Locale.ROOT));
             }
         }
-        if (thumbnail != null && Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS))
+        if (thumbnail != null && (Files.isRegularFile(thumbnail, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(thumbnail)))
             return new LocatedArtworkFile(thumbnail.toFile(), "jpg");
         if (use != ReadUse.RAW && media != null && media.originalRetained() && media.originalExtension().equals("zip")) {
             Path archive = Paths.get(directoryPath, baseName + ".zip");
-            if (Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS)) return new LocatedArtworkFile(archive.toFile(), "zip");
+            if (Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(archive)) return new LocatedArtworkFile(archive.toFile(), "zip");
         }
         return null;
     }
+
+    public boolean registered(Path path) { return workFiles.registered(path); }
+    public boolean hasRemoteFiles(Path directory) { return workFiles.hasRegisteredBelow(directory); }
 
     private void requireDatabase() {
         if (pixivDatabase.isUnavailable()) throw new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException();
@@ -184,18 +217,42 @@ public class ArtworkFileLocator {
     public Set<Path> managedOutputs(ArtworkRecord artwork) throws IOException {
         if (isReadOnly(artwork)) return Set.of();
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return Set.of();
-        PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            if (!hasRemoteFiles(directory)) return Set.of();
+        } else PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
         var files = recordedOutputs(directory, artwork, OutputUse.REBUILD);
-        files.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS));
+        files.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS) && !workFiles.registered(file));
         return files;
     }
 
     /** 归档须覆盖实际待删除文件，并包含每一项必需的登记媒体。 */
     public Set<Path> archiveSources(ArtworkRecord artwork) throws IOException {
+        return archiveSources(artwork, false);
+    }
+
+    /** 迁移和远端归档复核按登记的逐页产物寻址，允许本地没有对应目录。 */
+    public Set<Path> archiveSources(ArtworkRecord artwork, boolean allowMissingLocalDirectory) throws IOException {
+        return recordedOutputs(archiveDirectory(artwork, allowMissingLocalDirectory), artwork, OutputUse.ARCHIVE);
+    }
+
+    public Set<Path> migrationSources(ArtworkRecord artwork, boolean localDestination) throws IOException {
+        Path directory = archiveDirectory(artwork, true);
+        try {
+            var files = recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
+            if (files.isEmpty()) throw new IOException("STORAGE_INCOMPLETE_WORK");
+            return files;
+        } catch (IncompleteArtworkFileNames incomplete) {
+            // A directory with no remote registrations already routes locally.
+            if (localDestination && !hasRemoteFiles(directory)) return Set.of();
+            throw incomplete;
+        }
+    }
+
+    private Path archiveDirectory(ArtworkRecord artwork, boolean allowMissingLocalDirectory) throws IOException {
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
-        PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
-        return recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
+        if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || (!allowMissingLocalDirectory && !hasRemoteFiles(directory)))
+            PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
+        return directory;
     }
 
     private enum OutputUse { REBUILD, DELETE, ARCHIVE, PROTECT }
@@ -280,18 +337,22 @@ public class ArtworkFileLocator {
         return new WorkDeletionException(WorkDeletionException.Reason.INCOMPLETE_FILE_OWNERSHIP, WorkType.ARTWORK, artwork.artworkId());
     }
 
-    private static void addExistingSidecar(Set<Path> files, Path path) {
-        if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) files.add(path);
+    private void addExistingSidecar(Set<Path> files, Path path) {
+        if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS) || workFiles.registered(path)) files.add(path);
     }
 
     public String resolveStoredFileBaseName(ArtworkRecord artwork, int page) {
         return resolveStoredFileBaseNames(artwork, Math.max(artwork.count(), page + 1)).get(page);
     }
 
+    public static final class IncompleteArtworkFileNames extends IllegalStateException {
+        private IncompleteArtworkFileNames() { super("Incomplete artwork filename record"); }
+    }
+
     private List<String> resolveStoredFileBaseNames(ArtworkRecord artwork, int count) {
         List<String> saved = pixivDatabase.getArtworkFileNames(artwork.artworkId());
         if (!saved.isEmpty()) {
-            if (saved.size() != count) throw new IllegalStateException("Incomplete artwork filename record");
+            if (saved.size() != count) throw new IncompleteArtworkFileNames();
             for (String name : saved) {
                 if (!StringUtils.hasText(name) || name.contains("/") || name.contains("\\")
                         || name.equals(".") || name.equals("..")) throw new UnsafeDeletionPathException(name);
@@ -365,7 +426,8 @@ public class ArtworkFileLocator {
             Path safeDir = resolveSafeArtworkDirectory(directoryPath, artwork.artworkId());
             boolean exists = !Files.notExists(safeDir, LinkOption.NOFOLLOW_LINKS);
             if (exists && !PlainFilePathGuard.isPlainDirectory(safeDir)) throw new UnsafeDeletionPathException(safeDir);
-            if (!exists && archived != null) return false;
+            boolean remote = !exists && hasRemoteFiles(safeDir);
+            if (!exists && !remote && archived != null) return false;
             try {
                 var files = archived == null ? recordedOutputs(safeDir, artwork, OutputUse.DELETE) : archived.keySet();
                 DownloadDirectories.DeletionReservation reservation;
@@ -374,8 +436,8 @@ public class ArtworkFileLocator {
                     throw incompleteOwnership(artwork);
                 }
                 try (reservation) {
-                    if (archived != null) filesDeleted = stagedFileDeletion.deleteArchivedFiles(archived, commitRecord);
-                    else if (exists) filesDeleted = stagedFileDeletion.deleteAtomically(files, commitRecord);
+                    if (archived != null) filesDeleted = workFiles.deleteArchivedFiles(archived, commitRecord);
+                    else if (exists || remote) filesDeleted = workFiles.deleteAtomically(files, commitRecord);
                     else commitRecord.run();
                 }
             } catch (IOException e) {

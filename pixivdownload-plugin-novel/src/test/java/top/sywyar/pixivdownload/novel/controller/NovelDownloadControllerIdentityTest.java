@@ -356,7 +356,7 @@ class NovelDownloadControllerIdentityTest {
                 requestOwnerIdentityResolver,
                 objectMapper,
                 pixivAjaxClient,
-                messages,
+                messages, (ns, locale, key) -> java.util.Optional.of(key),
                 browserFetchTicketStore);
     }
 

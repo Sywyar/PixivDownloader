@@ -6,6 +6,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataRepository;
@@ -33,8 +35,9 @@ class NovelExportServiceTest {
     private final NovelDatabase novels = mock(NovelDatabase.class);
     private final WorkAssetService assets = mock(WorkAssetService.class);
     private final NovelRecord novel = mock(NovelRecord.class);
+    private final WorkStorageAccess storage = mock(WorkStorageAccess.class);
     private final NovelExportService service = new NovelExportService(novels,
-            mock(WorkMetadataRepository.class), assets, NovelTestMessages.messageResolver());
+            mock(WorkMetadataRepository.class), assets, NovelTestMessages.messageResolver(), storage);
 
     private void existingNovel() {
         when(novels.getNovel(42)).thenReturn(novel);
@@ -80,9 +83,10 @@ class NovelExportServiceTest {
         when(novels.getTranslationDescription(42, "zh-CN@youdao")).thenReturn("译文简介");
         when(novels.getNovelImageIds(42)).thenReturn(List.of("7"));
         when(novels.getNovelImageExt(42, "7")).thenReturn("png");
-        Files.write(root.resolve("embed_7.png"), new byte[]{1, 2, 3});
+        when(storage.open(WorkStorageReference.file(root.resolve("embed_7.png"))))
+                .thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
         Path cover = root.resolve("original-cover.jpg");
-        Files.write(cover, new byte[]{4, 5, 6});
+        when(storage.open(WorkStorageReference.file(cover))).thenReturn(new ByteArrayInputStream(new byte[]{4, 5, 6}));
         WorkAssetFile coverAsset = mock(WorkAssetFile.class);
         when(coverAsset.path()).thenReturn(cover);
         when(coverAsset.extension()).thenReturn("jpg");

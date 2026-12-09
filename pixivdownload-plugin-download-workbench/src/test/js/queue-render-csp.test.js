@@ -188,7 +188,8 @@ test('新版小说复用主、子进度条，成功保留最终步骤，重试�
         ['novelCover', 'novel-cover', {done: 1, total: 4}, '25'],
         ['novelEmbedded', 'novel-images', {done: 1, total: 2}, '50']
     ]) {
-        Object.assign(q, {totalImages: 1, novelText: null, novelCover: null, novelEmbedded: null, [field]: value});
+        Object.assign(q, {totalImages: 1, novelText: null, novelCover: null, novelEmbedded: null, [field]: value,
+            stepProgress: {label, completed: value.done, total: value.total, unit: 'COUNT'}});
         f.sync(q); await f.flush();
         [f.list].forEach((root, index) => {
             assert.equal(bars(root).length, 2);
@@ -199,7 +200,7 @@ test('新版小说复用主、子进度条，成功保留最终步骤，重试�
         });
     }
     for (const status of ['completed', 'failed', 'pending', 'downloading']) {
-        Object.assign(q, {status, downloadedCount: status === 'completed' ? 1 : 0, novelEmbedded: null});
+        Object.assign(q, {status, downloadedCount: status === 'completed' ? 1 : 0, novelEmbedded: null, stepProgress: null});
         f.sync(q); await f.flush();
         assert.equal(bars(f.list).length, 2);
         bars(f.list).forEach((bar, i) => assert.equal(bar, initial[0][i]));
@@ -247,6 +248,7 @@ test('计划动图详情复用真实 Vue 行与当前卡，进度刷新不构造
 
 test('新版实际 Vue 行在换图、清空快照和切换格式时保留轨道节点', async () => {
     const f = await fixture(2, true), q = f.state.queue[0];
+    q.overallPercent = 12;
     q.imageProgress = {imageNumber: 1, totalImages: 3, progress: 25,
         processing: [{phase: 'ffmpeg-waiting', outputFormat: 'png'}]};
     f.sync(q); await f.flush();
@@ -256,6 +258,7 @@ test('新版实际 Vue 行在换图、清空快照和切换格式时保留轨道
     for (const imageProgress of [null,
         {imageNumber: 2, totalImages: 3, progress: 75, processing: [{phase: 'ffmpeg', outputFormat: 'webp'}]},
         {phase: 'processing', processing: [{phase: 'verifying', outputFormat: 'png'}]}, null]) {
+        q.stepProgress = imageProgress && {label: 'next', completed: imageProgress.progress || 0, total: 100};
         q.imageProgress = imageProgress;
         f.sync(q); await f.flush();
         tracks(row()).forEach((bar, i) => assert.equal(bar, initial[i]));
@@ -274,6 +277,7 @@ test('新版实际 Vue 行在换图、清空快照和切换格式时保留轨道
 test(('侧栏')+'真实队列同时显示下载与媒体处理，失败停止动画并保留可访问状态',async()=>{
     const f=await fixture(2,true), q=f.state.queue[0];
     const row=()=>byClass(f.list,'ab-queue-item')[0];
+    q.overallPercent=35; q.stepProgress={label:'queue.image-download.label',completed:1024,total:4096,unit:'BYTES'};
     q.imageProgress={imageNumber:3,totalImages:5,progress:25,downloadedBytes:1024,totalBytes:4096,
         processing:[{imageNumber:1,totalImages:5,phase:'ffmpeg-waiting'},
             {imageNumber:2,totalImages:5,phase:'verifying',outputFormat:'webp',outputIndex:1,outputCount:2}]};
@@ -282,6 +286,7 @@ test(('侧栏')+'真实队列同时显示下载与媒体处理，失败停止动
     const bars=all(row(),n=>n.props.role==='progressbar');
     assert.equal(bars.filter(n=>n.props['aria-busy']==='true').length,0);
     assert.equal(bars.filter(n=>n.props['aria-valuenow']==='25').length,1);
+    q.stepProgress={label:'queue.media.failed',failed:true,total:0};
     q.imageProgress={phase:'processing',processing:[{imageNumber:1,totalImages:5,phase:'thumbnail',status:'failed'}]};
     f.sync(q);await f.flush();
     assert.match(textOf(row()),/queue.media.failed/);
@@ -289,12 +294,13 @@ test(('侧栏')+'真实队列同时显示下载与媒体处理，失败停止动
     assert.equal(byClass(row(),'is-indeterminate').length,0);
     delete q.imageProgress;
     for(const phase of ['ffmpeg-waiting','finalizing']) {
+        q.stepProgress={label:phase==='finalizing'?'queue.media.finalizing':'queue.media.waiting',total:0};
         q.ugoiraProgress={phase};f.sync(q);await f.flush();
         assert.match(textOf(row()),phase==='finalizing'?/queue.media.finalizing/:/queue.media.waiting/);
         const bar=tracks(row()).at(-1);
         assert.equal(bar.props['aria-busy'],'true');
         assert.equal(bar.props['aria-valuenow'],undefined);
-        q.ugoiraProgress.status='failed';f.sync(q);await f.flush();
+        q.stepProgress={label:'queue.media.failed',failed:true,total:0}; q.ugoiraProgress.status='failed';f.sync(q);await f.flush();
         assert.equal(bar.props['aria-busy'],'false');
         assert.equal(byClass(row(),'is-indeterminate').length,0);
         assert.match(textOf(row()),/queue.ugoira.failed/);
@@ -404,7 +410,7 @@ test(('侧栏')+'长队列的纯进度只更新变动行，结束作品清除当
     f.metrics.rowVnodes=0;
     const progressText=textOf(rows()[1]);
     for(let i=1;i<=60;i++) {
-        next.downloadedCount=i;f.sync(next);await f.flush();
+        next.downloadedCount=i;next.overallPercent=i;next.stepProgress={label:'Index',completed:i,total:100};f.sync(next);await f.flush();
     }
     assert.equal(f.metrics.rowVnodes,0);
     assert.notEqual(textOf(rows()[1]),progressText,'变动行仍呈现最新进度');
@@ -472,13 +478,14 @@ test('新版真实展示函数保留行节点，覆盖图片、小说、动图�
     const f=await fixture(2,true), q=f.state.queue[0];
     const row=byClass(f.list,'ab-queue-item')[0];
     const name=byClass(row,'ab-queue-name')[0];
+    q.stepProgress={label:'Page',completed:25,total:100};
     q.imageProgress={downloadedBytes:1024,totalBytes:4096,progress:25};
     f.sync(q);await f.flush();
     const [overall,current]=tracks(row);
     const fill=byClass(current,'ab-mini-prog-fill')[0];
     f.metrics.detachedElements=0;
     for(let i=1;i<=100;i++) {
-        q.downloadedCount=i;q.imageProgress.progress=i;
+        q.downloadedCount=i;q.imageProgress.progress=i;q.overallPercent=i;q.stepProgress={...q.stepProgress,completed:i};
         f.sync(q);await f.flush();
     }
     assert.equal(f.metrics.detachedElements,0,'Vue 更新不创建中间 DOM');
@@ -490,7 +497,7 @@ test('新版真实展示函数保留行节点，覆盖图片、小说、动图�
     assert.notEqual(overall.props['aria-valuenow'],'100','整项完成回执前总进度不到 100%');
     // 行按作品类型与 ID 识别：换类型是另一件作品，行节点随之替换。
     const cur=()=>byClass(f.list,'ab-queue-item')[0];
-    q.kind='novel';delete q.imageProgress;
+    q.kind='novel';delete q.imageProgress;q.stepProgress={label:'Text',completed:3,total:0,unit:'BYTES'};
     q.novelText={done:3,total:0};q.novelCover={done:4,total:8};q.novelEmbedded={done:2,total:4};
     q.translatePhase='TRANSLATING';q.translateElapsed=12;
     f.sync(q);await f.flush();
@@ -499,15 +506,17 @@ test('新版真实展示函数保留行节点，覆盖图片、小说、动图�
     assert.equal(byClass(cur(),'ab-mini-badge--ai').length,1);
     assert.match(textOf(cur()),/"sec":12/);
     q.kind='illust';delete q.translatePhase;
+    q.stepProgress={label:'Frames',completed:4,total:10};
     q.ugoiraProgress={phase:'extract',zipProgress:100,totalFrames:10,extractedFrames:4};
     f.sync(q);await f.flush();
     assert.match(textOf(cur()),/4 \/ 10/);
     const ugoira=cur();
+    q.stepProgress={label:'FFmpeg',completed:1000,total:2000,unit:'MILLISECONDS'};
     q.ugoiraProgress={phase:'ffmpeg',ffmpegProgress:50,ffmpegOutTimeMs:1000,ffmpegDurationMs:2000};
     f.sync(q);await f.flush();
     assert.equal(cur(),ugoira);
-    assert.equal(byClass(ugoira,'is-ffmpeg')[0].props.style.transform,'translateX(-50%)');
-    q.ugoiraProgress.status='failed';f.sync(q);await f.flush();
+    assert.equal(byClass(tracks(ugoira)[1],'ab-mini-prog-fill')[0].props.style.transform,'translateX(-50%)');
+    q.stepProgress={label:'queue.media.failed',failed:true,total:0}; q.ugoiraProgress.status='failed';f.sync(q);await f.flush();
     assert.equal(byClass(ugoira,'ab-queue-note--error').length,1);
     const ugoiraTracks=tracks(ugoira);
     q.status='completed';f.sync(q);await f.flush();

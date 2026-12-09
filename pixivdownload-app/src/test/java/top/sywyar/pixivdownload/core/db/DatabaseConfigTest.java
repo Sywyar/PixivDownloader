@@ -117,6 +117,79 @@ class DatabaseConfigTest {
         assertThat(legacy).doesNotExist();
     }
 
+    @Test
+    void exhaustedWriteAdmissionReleasesConnectionAndLeavesCallbackUntouched() throws Exception {
+        var config = new DatabaseConfig(new DatabasePoolProperties(), mock(AppMessages.class));
+        var target = DatabaseProviderTestFixtures.sqlite(tempDir.resolve("data/busy.db"));
+        try (var source = (top.sywyar.pixivdownload.core.db.provider.ProviderDataSource)
+                config.dataSource(target, DatabaseProviderTestFixtures.registry(target), DatabaseProviderTestFixtures.session());
+             var blocker = source.getConnection(); var statement = blocker.createStatement()) {
+            var jdbc = new JdbcTemplate(source);
+            jdbc.execute("CREATE TABLE records (id INTEGER PRIMARY KEY)");
+            var manager = config.transactionManager(source, target);
+            var journal = top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.journal(source, manager);
+            var publisher = new top.sywyar.pixivdownload.core.asset.StagedFileDeletion(
+                    top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages(), journal);
+            Path staged = Files.writeString(tempDir.resolve("new"), "replacement");
+            Path output = Files.writeString(tempDir.resolve("published"), "original");
+            Runnable record = () -> jdbc.update("INSERT INTO records VALUES (1)");
+            statement.execute("BEGIN IMMEDIATE");
+            long started = System.nanoTime();
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    publisher.changeFiles(java.util.Map.of(output, staged), java.util.List.of(), record))
+                    .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseBusyException.class);
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isBetween(4_500L, 7_500L);
+            assertThat(Files.readString(output)).isEqualTo("original");
+            assertThat(journal.operations()).isEmpty();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM records", Integer.class)).isZero();
+            statement.execute("ROLLBACK");
+            publisher.changeFiles(java.util.Map.of(output, staged), java.util.List.of(), record);
+            assertThat(Files.readString(output)).isEqualTo("replacement");
+            assertThat(journal.operations()).isEmpty();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM records", Integer.class)).isOne();
+            assertThat(jdbc.queryForObject("PRAGMA busy_timeout", Integer.class)).isEqualTo(5000);
+        }
+    }
+
+    @Test
+    void waitingWriterCanBeInterruptedBeforeBorrowingAndDoesNotBlockReaders() throws Exception {
+        var config = new DatabaseConfig(new DatabasePoolProperties(), mock(AppMessages.class));
+        Path file = tempDir.resolve("data/interrupt.db");
+        var target = DatabaseProviderTestFixtures.sqlite(file);
+        var lock = (java.util.concurrent.locks.ReentrantLock) target.writeStartLock().orElseThrow();
+        assertThat(DatabaseProviderTestFixtures.sqlite(file).writeStartLock().orElseThrow()).isSameAs(lock);
+        assertThat(DatabaseProviderTestFixtures.sqlite(tempDir.resolve("other.db")).writeStartLock().orElseThrow()).isNotSameAs(lock);
+        try (var source = target.openPool(1)) {
+            var manager = config.transactionManager(source, target);
+            var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var writer = Thread.ofPlatform().unstarted(() -> {
+                try {
+                    new TransactionTemplate(manager).executeWithoutResult(status -> { throw new AssertionError("unexpected write"); });
+                } catch (Throwable caught) {
+                    failure.set(caught);
+                }
+            });
+            lock.lock();
+            try {
+                writer.start();
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (!lock.hasQueuedThread(writer) && System.nanoTime() < until) Thread.sleep(5);
+                assertThat(lock.hasQueuedThread(writer)).isTrue();
+                var read = new TransactionTemplate(manager);
+                read.setReadOnly(true);
+                Integer value = read.execute(status -> new JdbcTemplate(source).queryForObject("SELECT 1", Integer.class));
+                assertThat(value).isOne();
+                writer.interrupt();
+                writer.join(2000);
+                assertThat(failure.get()).isInstanceOf(java.util.concurrent.CancellationException.class);
+            } finally {
+                lock.unlock();
+                writer.interrupt();
+                writer.join(2000);
+            }
+        }
+    }
+
     private static void seed(Path database, String value) throws Exception {
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database);
              var statement = connection.createStatement()) {

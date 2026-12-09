@@ -49,3 +49,23 @@ test('简单日程自然显示，复杂 Cron 保留原文，下次时间只使�
     }
     assert.equal(context.scheduleStatusLight({enabled: true, suspendReason: 'MANUAL', lastOutcome: 'OK'}).text, 'schedule.light.paused');
 });
+
+test('计划运行结果从宿主 common 解析全部存储原因', () => {
+    for (const suffix of ['', '_en', '_ja', '_ko', '_zh-Hant']) {
+        const context = setup(null);
+        const path = '../../../../pixivdownload-app/src/main/resources/i18n/web/common' + suffix + '.properties';
+        const messages = readFileSync(resolve(__dirname, path), 'utf8');
+        const entries = messages.split(/\r?\n/).filter(line => line.startsWith('work.storage.reason.'));
+        assert.equal(entries.length, 8);
+        const translations = new Map(entries.map(line => {
+            const split = line.indexOf('=');
+            return [line.slice(0, split), line.slice(split + 1)];
+        }));
+        context.translateStorage = (key, fallback) => key.startsWith('common:') ? translations.get(key.slice(7)) ?? fallback : fallback;
+        vm.runInContext('pageI18n.t = translateStorage;', context);
+        for (const [code, text] of translations) {
+            assert.equal(context.scheduleFailureReason({sourceType: 'user-new', outcomeCode: code}), text);
+        }
+        assert.equal(context.scheduleFailureReason({sourceType: 'user-new', outcomeCode: 'work.storage.reason.unrecognized'}), null);
+    }
+});

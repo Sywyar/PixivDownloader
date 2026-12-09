@@ -19,6 +19,7 @@ public final class TestI18nBeans {
         return new CatalogMessageSource(
                 catalog,
                 "i18n/messages",
+                "i18n/web/common",
                 "i18n/ValidationMessages",
                 "i18n/mail/messages",
                 "i18n/push/messages"

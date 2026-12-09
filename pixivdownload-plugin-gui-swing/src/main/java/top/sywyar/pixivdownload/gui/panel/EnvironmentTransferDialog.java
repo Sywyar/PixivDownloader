@@ -128,7 +128,7 @@ final class EnvironmentTransferDialog {
             for (var store : preview.databases()) content.add(description("transfer.database-store", store.owner(), store.rows(),
                     host.message(store.replacesExisting() ? "transfer.database-replace" : "transfer.database-create")));
         }
-        if (!preview.databaseFailure().isEmpty()) content.add(description("transfer.database-unavailable"));
+        if (!preview.databaseFailure().isEmpty()) content.add(description(preview.databaseFailure()));
         Map<Long, JTextField> databasePaths = new LinkedHashMap<>();
         if (!preview.databasePaths().isEmpty()) content.add(description("transfer.database-path-hint"));
         for (var path : preview.databasePaths()) {

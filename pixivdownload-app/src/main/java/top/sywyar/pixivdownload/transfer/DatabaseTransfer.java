@@ -25,6 +25,7 @@ import java.util.*;
 
 /** 归档数据库始终通过当前可信提供者迁入；预览不初始化数据库、身份或凭据。 */
 final class DatabaseTransfer {
+    static final String PENDING_FILES = "transfer.database-pending-files";
     private static final tools.jackson.databind.ObjectMapper JSON = MigrationSchemaJson.mapper();
     private static final MigrationControl CONTROL = (table, rows) -> {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("transfer.cancelled");
@@ -114,6 +115,7 @@ final class DatabaseTransfer {
         String installation = InstallIdentity.readExisting().orElse("");
         var catalog = DatabaseMigration.declarations(session, null);
         var metadata = metadata(archive, contents, catalog.manifest());
+        requireNoPendingFiles(metadata.get("host").verification());
         PathPrefixTransfer.validate(metadata.get("host").verification(), paths(archive, contents));
         var target = endpoint(session, arguments);
         List<StorePlan> stores = new ArrayList<>();
@@ -128,7 +130,7 @@ final class DatabaseTransfer {
                 replacement = destination.provider().inspectReplacement(destination.target(), schema);
             if (owner.equals("host") && !replacement.isEmpty()
                     && top.sywyar.pixivdownload.core.asset.FileOperationJournal.hasPendingFileOperations(destination.target(), schema))
-                throw new IOException("transfer.database-pending-files");
+                throw new IOException(PENDING_FILES);
             long rows = 0;
             for (var table : entry.getValue().verification().tables().values()) rows = Math.addExact(rows, table.rows());
             stores.add(new StorePlan(owner, destination == null ? "" : destination.description(), replacement,
@@ -243,6 +245,8 @@ final class DatabaseTransfer {
                                 var mapped = pathMapper.apply(table, top.sywyar.pixivdownload.core.schedule.db.ScheduleTransferRows.paused(table, row));
                                 if (table.name().equals(SourcePageIdentities.TABLE))
                                     pages.check(table, row, mapped, SourcePageIdentities.next(identities));
+                                else if (table.name().equals("work_storage_locations"))
+                                    pages.checkWorkLocation(table, row, mapped);
                                 return mapped;
                             }, budget);
                 } else source.verifyRows(CONTROL);
@@ -250,7 +254,7 @@ final class DatabaseTransfer {
                         : target.privateStorage(PluginDatabaseFactory.privateSettings(planned.owner(), new PluginCredentialStore(), false));
                 if (planned.owner().equals("host") && !planned.replacementRevision().isEmpty()
                         && top.sywyar.pixivdownload.core.asset.FileOperationJournal.hasPendingFileOperations(destination.target(), schema))
-                    throw new IOException("transfer.database-pending-files");
+                    throw new IOException(PENDING_FILES);
                 if (!planned.target().isEmpty() && !planned.target().equals(destination.description())) throw new IOException("transfer.target-changed");
                 Path backup = run.resolve("database-backups").resolve(planned.owner() + ".backup");
                 var replacement = planned.replacementRevision().isEmpty() ? null : new MigrationReplacement(planned.replacementRevision(), backup);
@@ -265,7 +269,7 @@ final class DatabaseTransfer {
 
     private static void requireNoPendingFiles(MigrationVerification snapshot) throws IOException {
         if (top.sywyar.pixivdownload.core.asset.FileOperationJournal.hasPendingFileOperations(snapshot))
-            throw new IOException("transfer.database-pending-files");
+            throw new IOException(PENDING_FILES);
     }
 
     private void requireAvailable() throws IOException {

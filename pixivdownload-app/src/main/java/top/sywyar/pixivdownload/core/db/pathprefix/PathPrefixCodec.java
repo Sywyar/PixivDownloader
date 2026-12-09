@@ -18,6 +18,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -152,7 +155,17 @@ public class PathPrefixCodec implements StoredPathCodec {
     private PrefixSnapshot readSnapshot() {
         List<PathPrefix> all = mapper.findAll();
         List<PathPrefix> prefixes = all == null ? List.of() : List.copyOf(all);
-        return new PrefixSnapshot(prefixes, encodingCandidates(prefixes, symbolicRootActive, symbolicRootPath));
+        var byPath = new TreeMap<String, List<Long>>();
+        var byId = new HashMap<Long, String>();
+        for (var prefix : prefixes) {
+            byPath.computeIfAbsent(comparisonKey(prefix.path()), unused -> new ArrayList<>()).add(prefix.id());
+            byId.put(prefix.id(), prefix.path());
+        }
+        if (symbolicRootPath != null) {
+            byPath.computeIfAbsent(comparisonKey(symbolicRootPath), unused -> new ArrayList<>()).add(SYMBOLIC_ROOT_ID);
+        }
+        return new PrefixSnapshot(prefixes, encodingCandidates(prefixes, symbolicRootActive, symbolicRootPath),
+                byPath, Map.copyOf(byId));
     }
 
     private record EncodingPrefix(long id, String key, boolean windows) {}
@@ -400,7 +413,7 @@ public class PathPrefixCodec implements StoredPathCodec {
     }
 
     private PrefixSnapshot currentSnapshot() {
-        if (databaseUnavailable) return new PrefixSnapshot(List.of(), List.of());
+        if (databaseUnavailable) return new PrefixSnapshot(List.of(), List.of(), java.util.Collections.emptyNavigableMap(), Map.of());
         var transaction = transactionPrefixes();
         if (transaction != null) {
             if (transaction.snapshot == null) transaction.snapshot = readSnapshot();
@@ -424,7 +437,42 @@ public class PathPrefixCodec implements StoredPathCodec {
         return prefixes;
     }
 
-    private record PrefixSnapshot(List<PathPrefix> prefixes, List<EncodingPrefix> encoding) {}
+    private record PrefixSnapshot(List<PathPrefix> prefixes, List<EncodingPrefix> encoding,
+                                  NavigableMap<String, List<Long>> byPath, Map<Long, String> byId) {}
+
+    /** Return the registered identity of this exact physical directory without changing the database. */
+    public Long existingPrefixId(String directory) {
+        var ids = currentSnapshot().byPath().get(comparisonKey(directory));
+        return ids == null || ids.getFirst() == SYMBOLIC_ROOT_ID ? null : ids.getFirst();
+    }
+
+    /** Exact aliases stored under any prefix that contains this file, including a previously pinned root. */
+    public List<String> fileAliases(Path file) {
+        return containingPrefixes(file.getParent(), file, currentSnapshot().byPath()).toList();
+    }
+
+    /** Encoded directory prefixes for registrations above, at, or below the requested directory. */
+    public Stream<String> descendantPrefixes(Path directory) {
+        var byPath = currentSnapshot().byPath();
+        String key = comparisonKey(directory.toString());
+        String start = key.endsWith("/") ? key : key + "/";
+        var nested = Stream.iterate(byPath.ceilingEntry(start),
+                        entry -> entry != null && entry.getKey().startsWith(start),
+                        entry -> byPath.higherEntry(entry.getKey()))
+                .filter(entry -> !entry.getKey().equals(key))
+                .flatMap(entry -> entry.getValue().stream().map(id -> "{" + id + "}/"));
+        return Stream.concat(containingPrefixes(directory, directory, byPath)
+                .map(prefix -> prefix.endsWith("/") ? prefix : prefix + "/"), nested);
+    }
+
+    private static Stream<String> containingPrefixes(Path first, Path path, NavigableMap<String, List<Long>> byPath) {
+        return Stream.iterate(first, java.util.Objects::nonNull, Path::getParent).flatMap(parent -> {
+            var ids = byPath.get(comparisonKey(parent.toString()));
+            if (ids == null) return Stream.empty();
+            String suffix = parent.relativize(path).toString().replace(java.io.File.separatorChar, '/');
+            return ids.stream().map(id -> "{" + id + "}/" + suffix);
+        });
+    }
 
     /** 未提交的前缀只随当前事务存活，不发布给其它线程。 */
     private final class TransactionPrefixes implements TransactionSynchronization {
@@ -439,9 +487,8 @@ public class PathPrefixCodec implements StoredPathCodec {
     }
 
     private String lookupPrefix(long id) {
-        for (PathPrefix p : currentPrefixes()) {
-            if (p.id() == id) return p.path();
-        }
+        String existing = currentSnapshot().byId().get(id);
+        if (existing != null) return existing;
         // 缓存未命中（极罕见，例如启动期间外部并发写入），回源一次
         String fresh = mapper.findPathById(id);
         if (fresh != null) {
@@ -472,7 +519,7 @@ public class PathPrefixCodec implements StoredPathCodec {
         return stripTrailingSeparators(value);
     }
 
-    private static String windowsKey(String normalized) {
+    public static String windowsKey(String normalized) {
         // WindowsPath compares UTF-16 characters without expanding case mappings.
         char[] key = normalized.toCharArray();
         for (int i = 0; i < key.length; i++) key[i] = Character.toUpperCase(key[i]);

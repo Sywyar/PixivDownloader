@@ -12,6 +12,17 @@ import java.util.UUID;
  * @param workId 类型内的不透明作品键，非空、无控制字符，最多 512 个 UTF-16 单元
  */
 public record DownloadAttempt(UUID attemptId, String workType, String workId) {
+    /** 当前下载的执行 ID，仅用于关联诊断。 */
+    public static final ScopedValue<UUID> CURRENT_ID = ScopedValue.newInstance();
+
+    /**
+     * 在执行下载操作的线程上绑定执行 ID。
+     * @return 关闭时恢复旧执行 ID 的作用域
+     */
+    public ScopedValue.Carrier diagnosticScope() {
+        return ScopedValue.where(CURRENT_ID, attemptId);
+    }
+
     /**
      * 校验公开身份的格式和长度。
      * @param attemptId 本次执行的随机标识

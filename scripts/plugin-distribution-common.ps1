@@ -72,6 +72,12 @@ function Get-OfficialDefaultInstalledPlugins {
     param()
     $plugins = @(Get-OfficialRequiredPlugins)
     $plugins += @(
+        [pscustomobject]@{ Id = "storage-filesystem"; Module = "pixivdownload-plugin-storage-filesystem"; Format = "jar"; PrivateLibs = $false },
+        [pscustomobject]@{
+            Id = "storage-s3"; Module = "pixivdownload-plugin-storage-s3"; Format = "jar"; PrivateLibs = $true;
+            ClassPrefix = "top/sywyar/pixivdownload/storages3/";
+            RequiredLibPatterns = @("^s3-[0-9].*\.jar$", "^url-connection-client-[0-9].*\.jar$")
+        },
         [pscustomobject]@{
             Id = "download-workbench"; Module = "pixivdownload-plugin-download-workbench"; Format = "jar"; PrivateLibs = $false
             DeliveryPaths = @('Pixiv ', 'scripts/userscript-', 'scripts/build-userscript-bundle.ps1')

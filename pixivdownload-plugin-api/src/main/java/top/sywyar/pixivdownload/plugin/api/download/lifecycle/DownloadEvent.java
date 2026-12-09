@@ -25,7 +25,9 @@ public record DownloadEvent(DownloadAttempt attempt, Phase phase, FailureReason 
         /** 提交期间，提供方未找到请求的作品。 */
         WORK_NOT_FOUND,
         /** 提供方在提交时遇到来源限流。 */
-        UPSTREAM_RATE_LIMITED
+        UPSTREAM_RATE_LIMITED,
+        /** 数据库写事务等待锁超时，未能启动。 */
+        DATABASE_BUSY
     }
     /**
      * 构造没有附加失败原因的事件。

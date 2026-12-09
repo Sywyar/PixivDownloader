@@ -85,6 +85,34 @@
     "officialRequired": false,
     "changeNotes": ["首个外置版本"]
   },
+  "storage-filesystem": {
+    "defaultLocale": "zh-CN",
+    "documentationSources": {"readme":null,"changelog":null,"releaseNotes":null},
+    "description": {"zh":"按已登记的路径读取、发布和删除本地作品文件。", "en":"Reads, publishes and deletes work files at their registered filesystem paths."},
+    "author": "Sywyar",
+    "sourceType": "official",
+    "category": "utility",
+    "tags": ["storage", "filesystem"],
+    "homepageUrl": "https://sywyar.github.io/PixivDownloader/#/en/storage",
+    "license": "AGPL-3.0-only",
+    "recommended": true,
+    "officialRequired": false,
+    "changeNotes": ["提供本地作品存储引擎"]
+  },
+  "storage-s3": {
+    "defaultLocale": "zh-CN",
+    "documentationSources": {"readme":null,"changelog":null,"releaseNotes":null},
+    "description": {"zh":"通过 Amazon S3 或阿里云 OSS 读写作品文件。", "en":"Reads, publishes and deletes work files in Amazon S3 or Alibaba Cloud OSS."},
+    "author": "Sywyar",
+    "sourceType": "official",
+    "category": "utility",
+    "tags": ["storage", "s3"],
+    "homepageUrl": "https://sywyar.github.io/PixivDownloader/#/en/storage",
+    "license": "AGPL-3.0-only",
+    "recommended": false,
+    "officialRequired": false,
+    "changeNotes": ["提供 Amazon S3 与阿里云 OSS 作品存储"]
+  },
   "database-sqlite": {
     "defaultLocale": "zh-CN",
     "documentationSources": {"readme":null,"changelog":null,"releaseNotes":null},

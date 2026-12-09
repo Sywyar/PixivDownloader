@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.pixiv.thumbnail;
 
 import java.util.Objects;
+import top.sywyar.pixivdownload.config.OutboundTransportFailure;
 
 /**
  * Pixiv 缩略图请求的受控失败，不携带目标地址、凭证或具体 HTTP 客户端异常。
@@ -15,6 +16,8 @@ public final class PixivThumbnailFetchException extends RuntimeException {
      * 状态码。
      */
     private final int statusCode;
+    /** 不含请求或响应内容的出站传输诊断。 */
+    private final OutboundTransportFailure transportFailure;
 
     /**
      * 创建 {@code PixivThumbnailFetchException} 实例。
@@ -23,7 +26,19 @@ public final class PixivThumbnailFetchException extends RuntimeException {
      * @param statusCode 状态码
      */
     public PixivThumbnailFetchException(PixivThumbnailFailure failure, int statusCode) {
+        this(failure, statusCode, OutboundTransportFailure.UNKNOWN);
+    }
+
+    /** 创建 Pixiv 缩略图传输失败异常。
+     * @param transportFailure 已从底层异常提取的诊断 */
+    public PixivThumbnailFetchException(OutboundTransportFailure transportFailure) {
+        this(PixivThumbnailFailure.TRANSPORT, 0, transportFailure);
+    }
+
+    private PixivThumbnailFetchException(PixivThumbnailFailure failure, int statusCode,
+                                         OutboundTransportFailure transportFailure) {
         super(message(failure, statusCode));
+        this.transportFailure = Objects.requireNonNull(transportFailure);
         this.failure = failure;
         if (failure == PixivThumbnailFailure.HTTP_STATUS) {
             if (statusCode < 100 || statusCode > 599) {
@@ -51,6 +66,11 @@ public final class PixivThumbnailFetchException extends RuntimeException {
      */
     public int statusCode() {
         return statusCode;
+    }
+
+    /** {@return 脱敏的传输失败原因} */
+    public OutboundTransportFailure transportFailure() {
+        return transportFailure;
     }
 
     private static String message(PixivThumbnailFailure failure, int statusCode) {

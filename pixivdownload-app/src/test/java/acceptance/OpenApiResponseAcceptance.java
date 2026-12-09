@@ -586,6 +586,25 @@ public class OpenApiResponseAcceptance {
                 default -> get(client, admin.copy().uri(base.resolve("/api/openapi.json?lang=" + locale.getKey())));
             };
             var operations = document.required("paths");
+            for (String endpoint : List.of(
+                    "/api/downloaded/thumbnail/{artworkId}/{page}", "/api/downloaded/thumbnail-file/{artworkId}/{page}",
+                    "/api/downloaded/image/{artworkId}/{page}", "/api/downloaded/rawfile/{artworkId}/{page}",
+                    "/api/gallery/novel/{novelId}/cover", "/api/gallery/novel/{novelId}/embed/{imageId}",
+                    "/api/gallery/novel/series/{seriesId}/cover")) {
+                var failure = operations.required(endpoint).requiredAt("/get/responses/503");
+                for (String code : List.of("DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE")) {
+                    if (!failure.required("description").asString().contains(code)
+                            || !declaresCode(document, failure.requiredAt("/content/application~1json/schema"), code))
+                        throw new AssertionError("Missing " + code + " on " + endpoint + " in " + locale.getKey());
+                }
+            }
+            var storagePreview = operations.required("/api/settings/storage/migration-previews").requiredAt("/post/responses");
+            for (var errors : Map.of("409", List.of("STORAGE_MIGRATION_BUSY", "STORAGE_TARGET_CHANGED", "STORAGE_INCOMPLETE_WORK"),
+                    "500", List.of("STORAGE_MIGRATION_FAILED"), "503", List.of("WORK_STORAGE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DATABASE_BUSY")).entrySet()) {
+                var schema = storagePreview.required(errors.getKey()).requiredAt("/content/application~1json/schema");
+                for (String code : errors.getValue())
+                    if (!declaresCode(document, schema, code)) throw new AssertionError("Missing storage migration preview error: " + code);
+            }
             var cancel = operations.required("/api/tools/ffmpeg/tasks/{executionId}/cancel").required("post");
             String repairColumn = document.requiredAt("/components/schemas/top.sywyar.pixivdownload.plugin.api.gui.DesktopUiToolHost.FolderArtwork/properties/moved/description").asString();
             if (!repairColumn.contains("move_folder") || !repairColumn.contains("true") || !repairColumn.contains("false"))
@@ -692,6 +711,12 @@ public class OpenApiResponseAcceptance {
     private static void verifyBatchItemPagination(HttpClient client, HttpRequest.Builder admin, URI items, JsonNode operation)
             throws Exception {
         var registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+        var cacheControl = operation.requiredAt("/responses/200/headers/Cache-Control");
+        var cacheHeader = client.send(admin.copy().uri(items).GET().build(), HttpResponse.BodyHandlers.discarding())
+                .headers().firstValue("Cache-Control").orElseThrow();
+        if (!cacheControl.required("required").asBoolean() || !"no-store".equals(cacheHeader)
+                || !registry.getSchema(cacheControl.required("schema")).validate(JSON.valueToTree(cacheHeader)).isEmpty())
+            throw new AssertionError("Batch items must declare and return Cache-Control: no-store");
         for (String name : List.of("offset", "limit")) {
             boolean offset = name.equals("offset");
             var schema = checkQueryDefault(operation, name, offset ? 0 : 100);
@@ -947,6 +972,10 @@ public class OpenApiResponseAcceptance {
 
     private static void verifyContractBoundaries(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
+        var packUnavailable = paths.required("/api/archive/pack-artworks").requiredAt(
+                "/post/responses/503/content/application~1json/schema");
+        if (!declaresCode(spec, packUnavailable, "DATABASE_UNAVAILABLE"))
+            throw new AssertionError("Missing archive database outage");
         var notification = "/api/notifications/{id}/content";
         paths.required(notification).requiredAt("/get/responses/406");
         var html = client.send(admin.copy().uri(base.resolve("/api/notifications/missing/content"))

@@ -52,6 +52,7 @@ public class MigrationController {
     public SseEmitter migrateWithProgress(HttpServletRequest request) {
         ensureLocal(request);
         SseEmitter emitter = new SseEmitter(600_000L);
+        emitter.onTimeout(emitter::complete);
         migration.migrateAsync(emitter);
         return emitter;
     }
