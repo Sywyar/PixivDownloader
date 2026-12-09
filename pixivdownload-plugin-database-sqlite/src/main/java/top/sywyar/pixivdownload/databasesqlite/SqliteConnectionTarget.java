@@ -56,7 +56,7 @@ final class SqliteConnectionTarget implements DatabaseConnectionTarget {
     private final Path file;
     private final WriteQueue writers;
 
-    // Keep the canonical path alive while any target uses this queue, including across pool reopens.
+    // 当目标仍在使用写队列时保留规范路径，包括重建连接池的间隔。
     private record WriteQueue(Path file, ReentrantLock lock) {
         private static final Map<Path, WeakReference<WriteQueue>> QUEUES = new WeakHashMap<>();
 
@@ -197,8 +197,8 @@ final class SqliteConnectionTarget implements DatabaseConnectionTarget {
             connection.rollback();
         } catch (org.sqlite.SQLiteException failure) {
             if ((failure.getErrorCode() & 0xff) != org.sqlite.SQLiteErrorCode.SQLITE_BUSY.code) throw failure;
-            // Xerial rolled back the empty transaction before BEGIN IMMEDIATE failed. Pool cleanup
-            // still expects a transaction because JDBC auto-commit is false.
+            // Xerial 在 BEGIN IMMEDIATE 失败前已回滚空事务。JDBC 仍处于手动提交模式，
+            // 连接池清理时需要一个可回滚的事务。
             sqlite.getDatabase().exec("BEGIN DEFERRED", false);
             throw new java.sql.SQLTimeoutException("DATABASE_BUSY", "55P03");
         } finally {

@@ -134,30 +134,30 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
             this(listener, false);
         }
 
-        /** Create a tracker for a download with its snapshotted read-back policy.
-         * @param listener receives progress snapshots
-         * @param verifyAfterUpload whether to read the uploaded bytes back
+        /** 使用本次下载的回读策略快照创建追踪器。
+         * @param listener 接收进度快照的监听器
+         * @param verifyAfterUpload 是否回读已上传的字节
          */
         public Tracker(Consumer<WorkUploadProgress> listener, boolean verifyAfterUpload) {
             this.listener = Objects.requireNonNull(listener);
             this.verifyAfterUpload = verifyAfterUpload;
         }
 
-        /** Whether this download requires checking the bytes received by the object store.
-         * @return whether to verify uploaded bytes
+        /** 查询本次下载是否需要核验对象存储收到的字节。
+         * @return 是否核验上传内容
          */
         public boolean verifyAfterUpload() { return verifyAfterUpload; }
 
-        /** Record a successfully checked immutable upload for this execution only.
-         * @param ref uploaded object
-         * @param sha256 observed digest
+        /** 为本次执行记录已完成校验的不可变上传对象。
+         * @param ref 已上传的对象引用
+         * @param sha256 实际读取的摘要
          */
         public synchronized void verified(WorkStorageReference ref, String sha256) { checkedUploads.put(ref, sha256); }
 
-        /** Whether the provider verified this exact payload during this execution.
-         * @param ref uploaded object
-         * @param sha256 expected digest
-         * @return whether this upload was verified
+        /** 查询提供方在本次执行中是否已核验此内容。
+         * @param ref 已上传的对象引用
+         * @param sha256 预期摘要
+         * @return 对象是否通过本次校验
          */
         public synchronized boolean verifiedUpload(WorkStorageReference ref, String sha256) {
             return sha256.equalsIgnoreCase(checkedUploads.get(ref));

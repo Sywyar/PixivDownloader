@@ -13,7 +13,6 @@ import top.sywyar.pixivdownload.plugin.api.storage.relational.Expression;
 import top.sywyar.pixivdownload.plugin.api.storage.relational.Query;
 import top.sywyar.pixivdownload.schedule.ScheduleRunQueue;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -241,7 +240,7 @@ public class PacketStore {
         if (database.read(s -> s.query(query(SELECTION, missing, null, 1, 0, "ordinal"))).isEmpty()) return 0;
 
         return database.transaction(s -> {
-            var selection = new PacketSelection(json, header.layout(), definition(s, header.id()));
+            var selection = new PacketSelection(json, header.layout(), definitionQuery(header.id()).run(s));
             int updated = 0;
             long ordinal = 0;
             for (var key : selection.items.keySet()) {
@@ -348,11 +347,11 @@ public class PacketStore {
     }
 
     String definition(UUID id) {
-        return database.read(s -> definition(s, id));
+        return database.read(definitionQuery(id));
     }
 
-    private static String definition(DatabaseSession session, UUID id) throws SQLException {
-        return (String) session.query(query(PACKETS, eq(PACKETS, "packet_id", id.toString()), null, 1, 0,
+    private static DatabaseSession.Work<String> definitionQuery(UUID id) {
+        return session -> (String) session.query(query(PACKETS, eq(PACKETS, "packet_id", id.toString()), null, 1, 0,
                 "definition_json")).getFirst().get("definition_json");
     }
 

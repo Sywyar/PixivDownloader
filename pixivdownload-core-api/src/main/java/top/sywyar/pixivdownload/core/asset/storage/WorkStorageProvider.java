@@ -6,11 +6,11 @@ import java.util.Optional;
 
 /** 作品存储引擎在自己的插件上下文中贡献此同步能力。宿主验证作品归属与访问权后才调用。 */
 public interface WorkStorageProvider {
-    /** Declare the engine scheme on the feature plugin so users can select it before the backend starts. */
+    /** 在功能插件入口声明存储协议，使用户可在后端启动前选择此引擎。 */
     @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
     @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)
     @interface Protocol {
-        /** {@return the same scheme as the running storage provider} */
+        /** {@return 与运行中存储引擎一致的协议名} */
         String value();
     }
 
@@ -18,10 +18,10 @@ public interface WorkStorageProvider {
     String scheme();
 
     /**
-     * Bind a configured destination to a durable location for new objects.
-     * @param selector configured location, possibly without a bucket
-     * @return location to retain with the work record
-     * @throws IOException configuration cannot be used
+     * 将配置中的目标解析为新对象使用的持久存储位置。
+     * @param selector 配置中的位置，可不含桶名
+     * @return 随作品记录保存的位置
+     * @throws IOException 无法使用此配置
      */
     default URI writeLocation(URI selector) throws IOException { return selector; }
 
@@ -34,10 +34,10 @@ public interface WorkStorageProvider {
     Optional<WorkStorageMetadata> stat(WorkStorageReference ref) throws IOException;
 
     /**
-     * Open the specified version for one synchronous read. Supply a local file for file-only consumers,
-     * or an input stream positioned at the requested offset. The engine closes its stream on return.
-     * When {@link WorkStorageRead#requiresStorageRead()} is true, obtain the selected version from the
-     * storage medium on this call, including empty objects. If it cannot be read, throw an IOException.
+     * 同步读取一次指定版本。只接受文件的调用方使用本地文件，
+     * 其他调用方可使用已定位到请求偏移量的输入流。引擎在返回前关闭自己打开的流。
+     * 当 {@link WorkStorageRead#requiresStorageRead()} 为真时，本次调用必须从存储介质读取指定版本，
+     * 包括空对象。无法读取时抛出 {@link IOException}。
      * @param ref 已登记的作品文件引用
      * @param version 必须匹配的对象版本
      * @param request 仅在当前调用有效的读取请求
@@ -55,13 +55,13 @@ public interface WorkStorageProvider {
     void publish(URI location, WorkStorageChanges changes, WorkStorageCommit commit) throws IOException;
 
     /**
-     * Revalidate the published source immediately before committing a migration.
-     * Providers with their own ownership or digest records also check those records against the current object.
-     * @param ref original physical reference
-     * @param expected source version and length selected before copying
-     * @param sha256 SHA-256 of the copied bytes
-     * @return whether the copied source is still current
-     * @throws IOException if storage access fails
+     * 提交迁移前重新核验已发布的源对象。
+     * 提供方保存了属主或摘要记录时，还须用当前源对象复核这些记录。
+     * @param ref 原始物理引用
+     * @param expected 复制前选定的源版本及长度
+     * @param sha256 已复制内容的 SHA-256
+     * @return 已复制的源版本是否仍有效
+     * @throws IOException 无法访问存储
      */
     default boolean isMigrationSourceCurrent(WorkStorageReference ref, WorkStorageMetadata expected, String sha256) throws IOException {
         return stat(ref).filter(expected::equals).isPresent();

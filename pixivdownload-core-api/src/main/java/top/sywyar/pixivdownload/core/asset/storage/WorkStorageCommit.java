@@ -13,9 +13,9 @@ public final class WorkStorageCommit {
     private String conflictingKey;
 
     /**
-     * Report a create-only conflict using the object key from the submitted change set.
-     * @param key conflicting target key
-     * @return failure to throw after rolling back or preserving recoverable state
+     * 使用提交的变更清单中的对象键报告仅创建冲突。
+     * @param key 发生冲突的目标键
+     * @return 回滚或保留可恢复状态后应抛出的异常
      */
     public IOException alreadyExists(String key) {
         if (thread != Thread.currentThread() || action == null || key == null)

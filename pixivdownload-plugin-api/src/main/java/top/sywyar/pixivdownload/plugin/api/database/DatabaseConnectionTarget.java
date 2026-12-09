@@ -124,19 +124,19 @@ public interface DatabaseConnectionTarget {
     void prepareTransaction(Connection connection, boolean readOnly) throws SQLException;
 
     /**
-     * Optional admission lock shared by writers to this target. The host acquires it before
-     * borrowing a connection and releases it as soon as a write transaction has started.
-     * @return an ordered lock for single-writer targets, otherwise empty
+     * 同一目标的写入方可共享启动锁。宿主取得锁后，
+     * 才借用连接，并在写事务启动后立即释放锁。
+     * @return 单写入目标的排队锁，其余目标返回空
      */
     default Optional<Lock> writeStartLock() { return Optional.empty(); }
 
     /**
-     * Prepares a transaction before business SQL. Providers supporting bounded write-lock waits
-     * signal contention with SQLTimeoutException (SQL state 55P03).
-     * @param connection current transaction connection
-     * @param readOnly whether this transaction is read-only
-     * @param lockWaitMillis maximum lock wait for this attempt, zero for an immediate attempt
-     * @throws SQLException if the transaction cannot start
+     * 在执行业务 SQL 前准备事务。支持写锁限时等待的提供方，
+     * 在锁等待超时后应抛出 SQLTimeoutException，SQL 状态使用 55P03。
+     * @param connection 当前事务连接
+     * @param readOnly 此事务是否只读
+     * @param lockWaitMillis 本次尝试的锁等待上限，零表示立即尝试
+     * @throws SQLException 无法启动事务
      */
     default void prepareTransaction(Connection connection, boolean readOnly, int lockWaitMillis) throws SQLException {
         prepareTransaction(connection, readOnly);

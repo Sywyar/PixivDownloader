@@ -7,7 +7,7 @@ package top.sywyar.pixivdownload.core.asset.storage;
  */
 public record WorkStorageMetadata(long length, String version) {
     /**
-     * Validate the supplied storage values.
+     * 校验存储对象声明的值。
      * @param length 字节总数
      * @param version 引擎用于条件读取的不透明版本
      */

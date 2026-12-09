@@ -71,6 +71,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class S3PublicationRecoveryTest {
+    /** 已登记的待删除标记。 */
+    private static final String DELETE_MARKER = "-";
     @TempDir Path directory;
     private final S3Target target = new S3Target("aws", "us-east-1", "fixture-bucket");
     private final S3Client client = mock(S3Client.class);
@@ -173,7 +175,7 @@ class S3PublicationRecoveryTest {
             assertThat(count(sql, "s3_work_paths")).isZero();
             assertThat(objects).hasSize(1);
             clientUnavailable.set(false);
-            storage.recoverPublication();
+            storage.run();
             assertThat(objects).isEmpty();
             assertThat(count(sql, "s3_work_object_cleanup")).isZero();
         }
@@ -195,7 +197,7 @@ class S3PublicationRecoveryTest {
         assertThat(count(sql, "s3_work_object_cleanup")).isZero();
         assertThat(count(privateSql, "staged_work_objects")).isOne();
         try (var restarted = storage(Clock.offset(clock, S3StagingJournal.RETENTION))) {
-            restarted.recoverPublication();
+            restarted.run();
             assertThat(objects).isEmpty();
             assertThat(count(privateSql, "staged_work_objects")).isZero();
         }
@@ -223,7 +225,7 @@ class S3PublicationRecoveryTest {
             assertThat(current.generation()).isEqualTo(pending.pending());
 
             objects.put(pending.key(), ownedObject(pending));
-            storage.recoverPublication();
+            storage.run();
             assertThat(objects).containsOnlyKeys(pending.key());
             S3Index.Entry finished = owner.read(s -> S3Index.find(s, id));
             assertThat(finished.generation()).isEqualTo(pending.key());
@@ -232,13 +234,13 @@ class S3PublicationRecoveryTest {
 
     @Test void restoredFirstCopyDoesNotReplaceANewerObjectWithTheSameOwner() throws Exception {
         // The archived database has initial publication evidence, but the bucket has since advanced.
-        var pending = owner.transaction(s -> schedule(s, "page.jpg", S3Paths.STAGING + UUID.randomUUID()));
+        var pending = owner.transaction(s -> schedule(s, "page.jpg", S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID()));
         var newer = HeadObjectResponse.builder().eTag("newer").metadata(
-                Map.of("pixivdownload-owner", pending.token(), "pixivdownload-revision", S3Paths.STAGING + UUID.randomUUID())).build();
+                Map.of("pixivdownload-owner", pending.token(), "pixivdownload-revision", S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID())).build();
         objects.put(pending.key(), newer);
         objects.put(pending.pending(), HeadObjectResponse.builder().contentLength(4L).eTag("stage").build());
         try (var restarted = storage(clock)) {
-            restarted.recoverPublication();
+            restarted.run();
             assertThat(objects).containsEntry(pending.key(), newer).containsKey(pending.pending());
             assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "path_id", pending.id())).pending())
                     .isEqualTo(pending.pending());
@@ -273,24 +275,24 @@ class S3PublicationRecoveryTest {
         }).when(client).deleteObject(org.mockito.ArgumentMatchers.<Consumer<DeleteObjectRequest.Builder>>any());
         owner.transaction(s -> {
             for (int i = 0; i < 20; i++) {
-                schedule(s, "denied-copy-%02d.jpg".formatted(i), S3Paths.STAGING + UUID.randomUUID());
-                var deletion = schedule(s, "denied-delete-%02d.jpg".formatted(i), S3Paths.DELETE);
+                schedule(s, "denied-copy-%02d.jpg".formatted(i), S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID());
+                var deletion = schedule(s, "denied-delete-%02d.jpg".formatted(i), DELETE_MARKER);
                 objects.put(deletion.key(), ownedObject(deletion));
             }
-            objects.put("ok-copy.jpg", ownedObject(schedule(s, "ok-copy.jpg", S3Paths.STAGING + UUID.randomUUID())));
-            objects.put("ok-delete.jpg", ownedObject(schedule(s, "ok-delete.jpg", S3Paths.DELETE)));
+            objects.put("ok-copy.jpg", ownedObject(schedule(s, "ok-copy.jpg", S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID())));
+            objects.put("ok-delete.jpg", ownedObject(schedule(s, "ok-delete.jpg", DELETE_MARKER)));
             return null;
         });
 
         assertThat(sql.queryForObject("SELECT COUNT(*) FROM s3_work_paths WHERE retry_at=0", Long.class)).isEqualTo(42L);
         try (var storage = storage(clock)) {
-            storage.recoverPublication();
+            storage.run();
             assertThat(calls).hasSize(32);
             assertThat(objects).containsKeys("ok-copy.jpg", "ok-delete.jpg");
             // The first page is due again when the bucket cursor wraps.
             assertThat(sql.update("UPDATE s3_work_paths SET retry_at=1 WHERE retry_at>0")).isEqualTo(32);
-            storage.recoverPublication();
-            storage.recoverPublication();
+            storage.run();
+            storage.run();
             assertThat(calls).hasSize(40);
             assertThat(calls.values()).allMatch(count -> count == 1 || count == 2);
             assertThat(objects).hasSize(21).containsKey("ok-copy.jpg").doesNotContainKey("ok-delete.jpg");
@@ -350,7 +352,7 @@ class S3PublicationRecoveryTest {
         owner.transaction(s -> {
             String id = S3Index.id(target.location(), "appeared.jpg");
             // 普通删除排队时对象不存在，恢复时出现的对象没有经过版本核验。
-            var absent = new S3Paths(id, id, UUID.randomUUID().toString(), S3Paths.DELETE, "", "", "", "", false);
+            var absent = new S3Paths(id, id, UUID.randomUUID().toString(), DELETE_MARKER, "", "", "", "", false);
             assertThat(absent.schedule(s, target.location(), null)).isTrue();
             objects.put(absent.key(), ownedObject(absent));
             return null;
@@ -358,7 +360,7 @@ class S3PublicationRecoveryTest {
         sql.execute("UPDATE s3_work_paths SET retry_at=0");
         denyDelete.set(false);
         try (var restarted = storage(clock)) {
-            restarted.recoverPublication();
+            restarted.run();
             assertThat(deleted).containsExactly("unchanged.jpg");
             assertThat(objects).containsOnlyKeys("changed.jpg", "appeared.jpg");
             assertThat(objects.get("changed.jpg").eTag()).isEqualTo("replacement");
@@ -366,8 +368,8 @@ class S3PublicationRecoveryTest {
 
             objects.remove("appeared.jpg");
             sql.execute("UPDATE s3_work_paths SET retry_at=0");
-            restarted.recoverPublication();
-            restarted.recoverPublication();
+            restarted.run();
+            restarted.run();
             assertThat(deleted).containsExactly("unchanged.jpg");
             assertThat(count(sql, "s3_work_paths")).isOne();
         }
@@ -378,7 +380,7 @@ class S3PublicationRecoveryTest {
         String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(contents));
         String key = "retiring.jpg";
         String id = S3Index.id(target.location(), key);
-        String generation = S3Paths.STAGING + UUID.randomUUID();
+        String generation = S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID();
         var job = new S3Paths(id, id, UUID.randomUUID().toString(), generation, "", "", "", "", false);
         owner.transaction(s -> {
             assertThat(job.schedule(s, target.location(), null)).isTrue();
@@ -427,7 +429,7 @@ class S3PublicationRecoveryTest {
         assertThat(staleCopy.get(5, TimeUnit.SECONDS)).isFalse();
         verify(client, never()).copyObject(any(CopyObjectRequest.class));
         try (var restarted = storage(clock)) {
-            restarted.recoverPublication();
+            restarted.run();
             assertThat(count(sql, "s3_work_paths")).isOne();
             restarted.removeVerified(new WorkStorageReference(target.location(), key), hash);
             assertThat(count(sql, "s3_work_paths")).isZero();
@@ -440,7 +442,7 @@ class S3PublicationRecoveryTest {
         byte[] bytes = "committed retirement".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         var source = new WorkStorageReference(target.location(), "retiring.jpg");
-        String generation = S3Paths.STAGING + UUID.randomUUID();
+        String generation = S3WorkStorageTest.STAGED_OBJECT_PREFIX + UUID.randomUUID();
         String id = S3Index.id(target.location(), source.key());
         var job = new S3Paths(id, id, UUID.randomUUID().toString(), generation, "", "", "", "", false);
         owner.transaction(s -> {
@@ -462,8 +464,8 @@ class S3PublicationRecoveryTest {
         var afterLease = Clock.offset(clock, S3StagingJournal.RETENTION.plusSeconds(1));
         try (var restarted = storage(afterLease)) {
             clientUnavailable.set(true);
-            restarted.recoverPublication();
-            restarted.recoverPublication();
+            restarted.run();
+            restarted.run();
             assertThat(clientOpenFailed).isFalse();
             clientUnavailable.set(false);
             assertThat(count(privateSql, "staged_work_objects")).isZero();
@@ -494,7 +496,7 @@ class S3PublicationRecoveryTest {
         var job = new S3Paths(id, id, UUID.randomUUID().toString(), pending, "", "", "", "", false);
         if (job.deleting()) job = job.deletion("named\n", "", "", "", false);
         assertThat(job.schedule(s, target.location(), null)).isTrue();
-        if (!pending.equals(S3Paths.DELETE))
+        if (!pending.equals(DELETE_MARKER))
             assertThat(S3Index.replace(s, id, null, new S3Index.Entry(pending, "a".repeat(64)))).isTrue();
         return job;
     }

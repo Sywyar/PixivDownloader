@@ -26,11 +26,18 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
-import top.sywyar.pixivdownload.core.asset.storage.*;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageChanges;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageCommit;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
+import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
 
-/** Immutable blobs become visible together when their index rows and the work records commit. */
-public final class S3Storage implements WorkStorageProvider, AutoCloseable {
+/** 不可变对象在索引和作品记录一起提交后可见。 */
+public final class S3Storage implements WorkStorageProvider, AutoCloseable, Runnable {
     private static final Logger LOG = LoggerFactory.getLogger(S3Storage.class);
     private final FailureWarnings cleanupWarnings = new FailureWarnings();
     private final FailureWarnings recoveryWarnings = new FailureWarnings();
@@ -68,13 +75,11 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     }
 
     void startRecovery(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar tasks) {
-        multipart.start(tasks, clients, () -> {
-            cache.cleanExpired();
-            recoverPublication();
-        });
+        multipart.start(tasks, clients, this);
     }
 
-    void recoverPublication() {
+    @Override public void run() {
+        cache.cleanExpired();
         try {
             settleStaging(staging.due());
         } catch (SQLException | RuntimeException failure) {

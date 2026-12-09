@@ -1,19 +1,19 @@
 package top.sywyar.pixivdownload.core.download;
 
-/** A share of one download. Parallel children accumulate independently and repeated measurements are idempotent. */
+/** 单次下载的一份进度额度。并行子步骤独立累计，重复测量不重复计数。 */
 public final class DownloadProgressBudget {
-    /** Share assigned by the enclosing operation. */
+    /** 外层操作分配的进度额度。 */
     public static final ScopedValue<DownloadProgressBudget> CURRENT = ScopedValue.newInstance();
-    /** Leaf receiving the current step's measurements. */
+    /** 接收当前步骤实测量的末级进度额度。 */
     public static final ScopedValue<DownloadProgressBudget> MEASUREMENT = ScopedValue.newInstance();
 
     /**
-     * Route measurements to this leaf while its operation runs.
-     * @param <T> returned value
-     * @param <X> operation failure
-     * @param action operation reporting measurements
-     * @return operation result
-     * @throws X when the operation fails
+     * 操作执行期间，将测量结果归入此末级额度。
+     * @param <T> 操作结果类型
+     * @param <X> 操作异常类型
+     * @param action 上报测量结果的操作
+     * @return 操作结果
+     * @throws X 操作失败
      */
     public <T, X extends Throwable> T measuring(ScopedValue.CallableOp<T, X> action) throws X {
         return ScopedValue.where(MEASUREMENT, this).call(action);
@@ -24,7 +24,7 @@ public final class DownloadProgressBudget {
     private final double share;
     private double fraction;
 
-    /** Create the root for one execution attempt. */
+    /** 为一次执行创建根进度额度。 */
     public DownloadProgressBudget() {
         parent = null;
         lock = this;
@@ -37,10 +37,10 @@ public final class DownloadProgressBudget {
         this.share = share;
     }
 
-    /** The owner declares the weights of sibling operations before starting them.
-     * @param weight relative cost of this operation
-     * @param totalWeight sum of all sibling weights
-     * @return independent share for the child
+    /** 启动同级操作前，由执行方声明各操作权重。
+     * @param weight 此操作的相对权重
+     * @param totalWeight 所有同级操作的权重总和
+     * @return 子操作独立的进度额度
      */
     public DownloadProgressBudget child(double weight, double totalWeight) {
         if (!(weight >= 0 && weight <= totalWeight && totalWeight > 0))
@@ -49,9 +49,9 @@ public final class DownloadProgressBudget {
     }
 
     /**
-     * Update this operation from an absolute count. Retried work never contributes twice.
-     * @param completed amount completed
-     * @param total known total in the same unit
+     * 按绝对计数更新此操作的进度，重复尝试不重复计量。
+     * @param completed 已完成的数量
+     * @param total 使用同一单位的已知总量
      */
     public void measure(double completed, double total) {
         if (total <= 0 || !Double.isFinite(completed) || !Double.isFinite(total)) return;
@@ -65,11 +65,11 @@ public final class DownloadProgressBudget {
         if (parent != null) parent.advance(increase * share);
     }
 
-    /** Mark this share complete. Repeated calls have no effect. */
+    /** 标记此额度已完成。重复调用无副作用。 */
     public void finish() { measure(1, 1); }
 
-    /** Read the accumulated progress.
-     * @return whole percentage of this share
+    /** 读取已累计的进度。
+     * @return 此进度额度的整数百分比
      */
     public int percent() {
         synchronized (lock) { return (int) Math.floor(fraction * 100 + 1e-9); }

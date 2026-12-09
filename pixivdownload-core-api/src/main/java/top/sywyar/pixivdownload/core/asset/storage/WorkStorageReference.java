@@ -14,7 +14,7 @@ public record WorkStorageReference(URI location, String key) {
     public static final URI FILESYSTEM = URI.create("file:/");
 
     /**
-     * Validate the supplied storage values.
+     * 校验存储对象声明的值。
      * @param location 稳定的位置标识，不含凭据、查询或片段
      * @param key 引擎解释的不透明对象键
      */

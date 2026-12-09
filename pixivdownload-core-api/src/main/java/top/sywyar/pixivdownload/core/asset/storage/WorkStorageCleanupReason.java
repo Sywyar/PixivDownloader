@@ -4,7 +4,9 @@ package top.sywyar.pixivdownload.core.asset.storage;
 public final class WorkStorageCleanupReason {
     private WorkStorageCleanupReason() {}
 
-    /** @return 对应的文案键，未知原因使用通用说明 */
+    /** 将清理失败原因转换为可显示的文案键。
+     * @param code 存储迁移提供的受控原因码
+     * @return 对应的文案键，未知原因使用通用说明 */
     public static String messageKey(String code) {
         for (var reason : WorkStorageUnavailableException.Reason.values()) {
             if (reason.name().equals(code)) return reason.messageKey();

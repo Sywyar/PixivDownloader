@@ -18,6 +18,7 @@ public final class PixivAjaxException extends RuntimeException {
     private final int statusCode;
     /** 上游要求的冷却等待毫秒数。 */
     private final long retryAfterMillis;
+    /** 不含请求或响应内容的出站传输诊断。 */
     private final OutboundTransportFailure transportFailure;
 
     /**
@@ -40,7 +41,8 @@ public final class PixivAjaxException extends RuntimeException {
         this(failure, statusCode, retryAfterMillis, OutboundTransportFailure.UNKNOWN);
     }
 
-    /** @param transportFailure 已从底层异常提取的诊断 */
+    /** 创建 Pixiv AJAX 请求的传输失败异常。
+     * @param transportFailure 已从底层异常提取的诊断 */
     public PixivAjaxException(OutboundTransportFailure transportFailure) {
         this(PixivAjaxFailure.TRANSPORT, 0, 0, transportFailure);
     }

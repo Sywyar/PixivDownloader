@@ -26,7 +26,7 @@ public record DownloadEvent(DownloadAttempt attempt, Phase phase, FailureReason 
         WORK_NOT_FOUND,
         /** 提供方在提交时遇到来源限流。 */
         UPSTREAM_RATE_LIMITED,
-        /** The database write transaction could not start before its lock wait expired. */
+        /** 数据库写事务等待锁超时，未能启动。 */
         DATABASE_BUSY
     }
     /**

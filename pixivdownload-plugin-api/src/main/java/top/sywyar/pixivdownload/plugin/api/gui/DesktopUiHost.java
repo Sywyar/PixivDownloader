@@ -132,9 +132,9 @@ public interface DesktopUiHost extends DesktopUiToolHost {
     List<GuiConfigFieldContribution> coreConfigFields();
 
     /**
-     * Resolve a draft storage location, including host-defined aliases, without accessing the store.
-     * @param selector configured storage location
-     * @return provider ID, or an empty result for an unrecognized location
+     * 解析草稿中的存储位置及宿主定义的别名，不连接存储提供方。
+     * @param selector 草稿中的存储位置
+     * @return 存储提供方 ID，位置无法识别时返回空
      */
     java.util.Optional<String> workStorageProvider(String selector);
 

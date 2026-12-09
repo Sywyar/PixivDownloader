@@ -333,11 +333,11 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
     }
 
     /**
-     * Verify previous remote outputs before uploading any new page. A matching storage version
-     * lets the completion check reuse the result without reading the object body again.
-     * @param storage storage holding the recorded files
-     * @return verified versions by registered path
-     * @throws IOException if a read fails
+     * 在上传新页前核验已有远端产物。存储版本保持一致时，
+     * 完成检查可复用核验结果，省去再次读取对象内容。
+     * @param storage 已登记文件的存储读取端口
+     * @return 按登记路径索引的已核验版本
+     * @throws IOException 读取失败
      */
     public Map<Path, WorkStorageMetadata> checkRemoteVersions(WorkStorageAccess storage) throws IOException {
         var versions = new java.util.HashMap<Path, WorkStorageMetadata>();
@@ -364,13 +364,13 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
         return versions;
     }
 
-    /** Check the current publication without downloading freshly verified or explicitly unchecked uploads again.
-     * @param pages pages to validate
-     * @param checkedRemote previously verified versions, or null for ordinary existing-file verification
-     * @param freshPages pages uploaded in this attempt
-     * @param storage storage holding the recorded files
-     * @return available outputs by page
-     * @throws IOException if a storage read fails
+    /** 检查本次发布结果。本轮已校验或按设置免校验的上传文件无需再次下载。
+     * @param pages 要检查的页面
+     * @param checkedRemote 已核验的远端版本，使用普通现有文件校验时为 {@code null}
+     * @param freshPages 本次尝试已上传的页面
+     * @param storage 已登记文件的存储读取端口
+     * @return 按页面索引的可用输出
+     * @throws IOException 无法读取存储文件
      */
     public Map<Integer, List<String>> publishedFiles(Set<Integer> pages, Set<Integer> freshPages, Map<Path, WorkStorageMetadata> checkedRemote, WorkStorageAccess storage) throws IOException {
         return availableFiles(pages, true, storage, freshPages, checkedRemote);

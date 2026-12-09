@@ -1,11 +1,11 @@
 package top.sywyar.pixivdownload.core.database;
 
-/** The write transaction could not start before its lock wait expired. */
+/** 写事务在锁等待期内未能启动。 */
 public final class DatabaseBusyException extends RuntimeException {
-    /** Stable error code for retryable transaction admission failures. */
+    /** 可重试的事务启动失败错误码。 */
     public static final String CODE = "DATABASE_BUSY";
 
-    /** Creates a failure without exposing driver details. */
+    /** 创建隐藏驱动细节的异常。 */
     public DatabaseBusyException() {
         super(CODE);
     }

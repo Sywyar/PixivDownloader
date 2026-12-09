@@ -42,6 +42,7 @@ class DirectoryToolsControllerTest {
     @BeforeEach void setUp() throws Exception {
         var database = directory.resolve("artworks.db");
         dataSource.setUrl("jdbc:sqlite:" + database);
+        DatabaseProviderTestFixtures.initializePathPrefixStorage(dataSource);
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
             statement.execute("CREATE TABLE artwork_image_hashes(artwork_id INTEGER, page INTEGER)");
             statement.execute("CREATE TABLE artworks (artwork_id INTEGER PRIMARY KEY, title TEXT, folder TEXT, moved INTEGER, move_folder TEXT, deleted INTEGER, time INTEGER)");
@@ -197,7 +198,6 @@ class DirectoryToolsControllerTest {
     }
 
     private void register(Path... paths) throws Exception {
-        jdbc.execute("CREATE TABLE path_prefixes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)");
         var directories = java.util.Arrays.stream(paths).map(Path::toString).toList();
         mvc.perform(post("/api/tools/path-prefixes").contentType("application/json")
                 .content(json.writeValueAsBytes(Map.of("registerPaths", directories))))

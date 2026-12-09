@@ -11,16 +11,16 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
-/** A single synchronous read. The caller owns the destination and the engine owns the source. */
+/** 一次同步读取。调用方管理输出目标，存储引擎管理读取来源。 */
 public final class WorkStorageRead {
     /**
-     * Local processors must finish using the read-only file before returning.
-     * @param <T> type of the result
+     * 本地处理函数必须在返回前完成对只读文件的使用。
+     * @param <T> 处理结果类型
      */
     @FunctionalInterface
     public interface FileAction<T> {
         /**
-         * {@return the result of processing the file}
+         * {@return 处理文件后的结果}
          * @param file 已登记的本地文件
          * @throws IOException 文件、引擎调用或处理失败
          */
@@ -53,13 +53,13 @@ public final class WorkStorageRead {
         this.processor = processor;
     }
 
-    /** {@return first byte requested} */
+    /** {@return 请求的起始字节偏移量} */
     public long offset() { return offset; }
-    /** {@return number of bytes requested} */
+    /** {@return 请求的字节数} */
     public long length() { return length; }
-    /** {@return whether a local read-only file must be supplied for a decoder or external tool} */
+    /** {@return 解码器或外部工具是否需要本地只读文件} */
     public boolean requiresFile() { return processor != null; }
-    /** {@return whether the provider must read this version from the storage medium, bypassing read caches} */
+    /** {@return 提供方是否必须跳过缓存并从存储介质读取此版本} */
     public boolean requiresStorageRead() { return requiresStorageRead; }
 
     private void claim() throws IOException {
@@ -68,7 +68,7 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Consume the positioned stream. Its owner closes it when this call returns.
+     * 读取已定位的流。当前调用返回后由开流方关闭。
      * @param input 已定位到请求偏移的输入流
      * @throws IOException 文件、引擎调用或处理失败
      */
@@ -82,7 +82,7 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Consume the supplied local version without copying it to a second file.
+     * 直接使用提供的本地版本，省去复制到另一个文件。
      * @param path 与所选版本对应的只读文件
      * @throws IOException 文件、引擎调用或处理失败
      */
@@ -128,7 +128,7 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Read exactly the requested bytes into a caller-owned buffer.
+     * 按请求的字节数精确读取到调用方的缓冲区。
      * @param engine 负责该位置的存储引擎
      * @param ref 已登记的作品文件引用
      * @param version 必须匹配的对象版本
@@ -148,7 +148,7 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Copy exactly one range in one provider invocation.
+     * 一次提供方调用精确复制一个字节范围。
      * @param engine 负责该位置的存储引擎
      * @param ref 已登记的作品文件引用
      * @param version 必须匹配的对象版本
@@ -164,12 +164,12 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Copy a complete version directly from the storage medium for verification.
-     * @param engine storage provider
-     * @param ref selected physical object
-     * @param metadata selected length and version
-     * @param output caller-owned destination
-     * @throws IOException if the medium cannot supply the selected version
+     * 直接从存储介质复制完整的指定版本，供校验使用。
+     * @param engine 负责该位置的存储引擎
+     * @param ref 已选定的物理对象引用
+     * @param metadata 已选定的长度和版本
+     * @param output 调用方管理的输出流
+     * @throws IOException 无法从介质读取指定版本
      */
     public static void transferFromStorage(WorkStorageProvider engine, WorkStorageReference ref,
                                            WorkStorageMetadata metadata, OutputStream output) throws IOException {
@@ -190,7 +190,7 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Run a path-based media tool while the provider holds the materialized version.
+     * 在提供方持有所选版本的本地文件期间运行媒体工具。
      * @param <T> 处理结果类型
      * @param engine 负责该位置的存储引擎
      * @param ref 已登记的作品文件引用
@@ -205,15 +205,15 @@ public final class WorkStorageRead {
     }
 
     /**
-     * Materialize a streamed object only for the duration of the processor callback.
-     * @param engine selected storage provider
-     * @param ref durable object reference
-     * @param metadata length and version captured before reading
-     * @param processor synchronous consumer
-     * @param scratch instance scratch directory, or null when the provider must supply a file
-     * @param <T> result type
-     * @return result of the processor
-     * @throws IOException on incomplete reads or processor failure
+     * 仅在处理回调期间将对象流保存为本地文件。
+     * @param engine 负责该位置的存储引擎
+     * @param ref 持久对象引用
+     * @param metadata 读取前取得的长度及版本
+     * @param processor 同步处理函数
+     * @param scratch 实例暂存目录，必须由提供方交付文件时为 {@code null}
+     * @param <T> 处理结果类型
+     * @return 处理函数的结果
+     * @throws IOException 读取不完整或处理失败
      */
     public static <T> T withFile(WorkStorageProvider engine, WorkStorageReference ref, WorkStorageMetadata metadata,
                                  FileAction<T> processor, Path scratch) throws IOException {

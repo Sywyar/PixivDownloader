@@ -16,6 +16,7 @@ public final class PixivThumbnailFetchException extends RuntimeException {
      * 状态码。
      */
     private final int statusCode;
+    /** 不含请求或响应内容的出站传输诊断。 */
     private final OutboundTransportFailure transportFailure;
 
     /**
@@ -28,7 +29,8 @@ public final class PixivThumbnailFetchException extends RuntimeException {
         this(failure, statusCode, OutboundTransportFailure.UNKNOWN);
     }
 
-    /** @param transportFailure 已从底层异常提取的诊断 */
+    /** 创建 Pixiv 缩略图传输失败异常。
+     * @param transportFailure 已从底层异常提取的诊断 */
     public PixivThumbnailFetchException(OutboundTransportFailure transportFailure) {
         this(PixivThumbnailFailure.TRANSPORT, 0, transportFailure);
     }

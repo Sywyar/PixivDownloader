@@ -3,7 +3,9 @@ package top.sywyar.pixivdownload.storages3;
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.ResourceBundleMessageResolver;
+import top.sywyar.pixivdownload.plugin.api.storage.PluginMainDatabase;
 import top.sywyar.pixivdownload.i18n.LocaleCatalog;
 import top.sywyar.pixivdownload.i18n.CatalogLocaleBundlePolicy;
 
@@ -77,17 +79,19 @@ import static org.assertj.core.api.Assertions.*;
 
 @ResourceLock("runtime-paths")
 class S3WorkStorageTest {
-    private static final String STAGED_OBJECT_PREFIX = S3Paths.STAGING;
+    /** 已持久化的暂存对象键格式，用来构造恢复场景。 */
+    static final String STAGED_OBJECT_PREFIX = "pixivdownloader/objects/";
 
-    private static void runStartupTasks(S3MultipartUploads uploads, S3Storage.Clients clients) {
+    private static void runStartupTasks(S3MultipartUploads uploads, S3Storage.Clients clients, Path cache) throws IOException {
         var tasks = Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar.class);
         var actions = new ArrayList<Runnable>();
         Mockito.when(tasks.registerPeriodic(ArgumentMatchers.any())).thenAnswer(call -> {
             actions.add(call.getArgument(0, Runnable.class));
             return Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTask.class);
         });
-        try (uploads) {
-            uploads.start(tasks, clients, null);
+        try (var storage = new S3Storage(() -> null, clients, Mockito.mock(PluginMainDatabase.class),
+                Mockito.mock(MessageResolver.class), uploads, Mockito.mock(S3StagingJournal.class), cache, 0)) {
+            storage.startRecovery(tasks);
             actions.forEach(Runnable::run);
         }
     }
@@ -99,8 +103,8 @@ class S3WorkStorageTest {
         var location = target.location();
         var client = Mockito.mock(S3Client.class);
         var attempts = new LinkedHashMap<String, Integer>();
-        String early = S3Paths.STAGING + "early-ok";
-        String late = S3Paths.STAGING + "late-ok";
+        String early = STAGED_OBJECT_PREFIX + "early-ok";
+        String late = STAGED_OBJECT_PREFIX + "late-ok";
         Mockito.when(client.deleteObject(ArgumentMatchers.<Consumer<software.amazon.awssdk.services.s3.model.DeleteObjectRequest.Builder>>any()))
                 .thenAnswer(call -> {
                     var builder = software.amazon.awssdk.services.s3.model.DeleteObjectRequest.builder();
@@ -123,7 +127,7 @@ class S3WorkStorageTest {
             try (var ownerDb = main.forOwner(plugin.id(), List.of())) {
                 ownerDb.transaction(session -> {
                     for (int i = 0; i < 40; i++)
-                        S3Index.enqueue(session, location, S3Paths.STAGING + "denied-" + i, 10L + i);
+                        S3Index.enqueue(session, location, STAGED_OBJECT_PREFIX + "denied-" + i, 10L + i);
                     S3Index.enqueue(session, location, early, 11L);
                     S3Index.enqueue(session, location, late, 100L);
                     return null;
@@ -132,15 +136,15 @@ class S3WorkStorageTest {
                         new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog()), "i18n.web.storage-s3");
                 try (var engine = new S3Storage(() -> target, ignored -> client, ownerDb, storageMessages,
                         Mockito.mock(S3MultipartUploads.class), Mockito.mock(S3StagingJournal.class), dir.resolve("cache"), 30)) {
-                    engine.recoverPublication();
+                    engine.run();
                     assertThat(attempts).containsEntry(early, 1).doesNotContainKey(late).hasSize(32);
-                    engine.recoverPublication(); // Wrap the bucket cursor.
-                    engine.recoverPublication();
+                    engine.run(); // Wrap the bucket cursor.
+                    engine.run();
                     assertThat(attempts).containsEntry(late, 1).hasSize(42);
                     assertThat(attempts.values()).allMatch(count -> count == 1);
                     long retryAt = System.currentTimeMillis() + Duration.ofMinutes(1).toMillis();
                     List<String> retryable = ownerDb.read(session -> S3Index.due(session, location, retryAt));
-                    assertThat(retryable).hasSize(32).allMatch(blob -> blob.startsWith(S3Paths.STAGING + "denied-"));
+                    assertThat(retryable).hasSize(32).allMatch(blob -> blob.startsWith(STAGED_OBJECT_PREFIX + "denied-"));
                     int publishable = ownerDb.transaction(session -> S3Index.publishable(session, retryable.getFirst()));
                     assertThat(publishable).isZero();
                     assertThat(new JdbcTemplate(pool).queryForObject("SELECT COUNT(*) FROM s3_work_object_cleanup", Long.class))
@@ -190,7 +194,7 @@ class S3WorkStorageTest {
                         return AbortMultipartUploadResponse.builder().build();
                     });
 
-            runStartupTasks(afterRestart, target -> client);
+            runStartupTasks(afterRestart, target -> client, dir.resolve("recovery-cache"));
 
             ArgumentCaptor<Consumer<AbortMultipartUploadRequest.Builder>>
                     aborts = ArgumentCaptor.captor();
@@ -549,7 +553,7 @@ class S3WorkStorageTest {
                 int copiesBeforeRead = copyRequests.get();
                 for (int i = 0; i < 5; i++) {
                     assertThat(original.storage().stat(WorkStorageReference.file(relative)).orElseThrow().version())
-                            .startsWith(S3Paths.STAGING);
+                            .startsWith(STAGED_OBJECT_PREFIX);
                 }
                 assertThat(copyRequests.get()).isEqualTo(copiesBeforeRead);
                 deniedMethod.set(null);
@@ -685,10 +689,11 @@ class S3WorkStorageTest {
                         line.contains("WARN") && line.contains("reason=ACCESS_DENIED"));
                 assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads WHERE upload_id <> ''", Integer.class)).isOne();
                 var recovery = new S3MultipartUploads(privateDb, Clock.offset(clock, Duration.ofMinutes(2)));
-                runStartupTasks(recovery, clients);
+                runStartupTasks(recovery, clients, dir.resolve("recovery-cache"));
                 assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads", Integer.class)).isOne();
                 deniedMethod.set(null);
-                runStartupTasks(new S3MultipartUploads(privateDb, Clock.offset(clock, Duration.ofMinutes(4))), clients);
+                runStartupTasks(new S3MultipartUploads(privateDb, Clock.offset(clock, Duration.ofMinutes(4))),
+                        clients, dir.resolve("recovery-cache"));
                 assertThat(privateSql.queryForObject("SELECT count(*) FROM multipart_uploads", Integer.class)).isZero();
                 assertThat(objects.get("/second-bucket/" + WorkStoragePath.of(movie, dir))).isEqualTo(large);
                 selected.set(new S3Target("aws", "us-east-1", "first-bucket"));
@@ -833,8 +838,8 @@ class S3WorkStorageTest {
                 transfer.remove(newOwner, hash, () -> {});
                 assertThat(objects).doesNotContainKey(migratedKey).containsKey(sourceKey);
 
-                String activeBlob = S3Paths.STAGING + UUID.randomUUID();
-                String retiredBlob = S3Paths.STAGING + UUID.randomUUID();
+                String activeBlob = STAGED_OBJECT_PREFIX + UUID.randomUUID();
+                String retiredBlob = STAGED_OBJECT_PREFIX + UUID.randomUUID();
                 objects.put("/first-bucket/" + activeBlob, archivedBytes);
                 objects.put("/second-bucket/" + retiredBlob, archivedBytes);
                 ownerDb.transaction(s -> {
@@ -843,9 +848,9 @@ class S3WorkStorageTest {
                     return null;
                 });
                 deniedMethod.set("DELETE");
-                engine.recoverPublication();
+                engine.run();
                 deniedMethod.set(null);
-                engine.recoverPublication();
+                engine.run();
                 assertThat(objects).containsKey("/first-bucket/" + activeBlob).doesNotContainKey("/second-bucket/" + retiredBlob);
                 assertThatThrownBy(() -> noCredentials.stat(reference)).isInstanceOfSatisfying(WorkStorageUnavailableException.class,
                         failure -> assertThat(failure.reason()).isEqualTo(WorkStorageUnavailableException.Reason.MISSING_CREDENTIALS));
@@ -1095,7 +1100,7 @@ class S3WorkStorageTest {
                     assertThat(a).hasBinaryContent(replacement);
 
                     deniedDelete.set(null);
-                    s3.recoverPublication();
+                    s3.run();
                     assertThat(s3.stat(aRef)).isEmpty();
                     assertThat(owner.<S3Paths>read(s -> S3Paths.dueForWork(s, aId, Long.MAX_VALUE))).isNull();
                     var samePath = new WorkStorageChanges(Map.of("contender.jpg", stage), Set.of(), Set.of(), Map.of(),
@@ -1206,7 +1211,7 @@ class S3WorkStorageTest {
                 restartedContext.refresh();
                 try (var loaded = open(storage, locations, restartedContext)) {
                     ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
-                    restarted.recoverPublication();
+                    restarted.run();
                     assertThat(objects.get(migrationSource.get())).isEqualTo(replacement);
                     assertThat(migrationDeletes.get()).isZero();
                     assertThat(migration.preview().pendingCleanup()).isOne();

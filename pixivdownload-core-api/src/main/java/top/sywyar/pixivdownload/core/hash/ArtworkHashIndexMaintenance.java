@@ -8,7 +8,7 @@ import java.util.OptionalInt;
  */
 public interface ArtworkHashIndexMaintenance {
 
-    /** Local output directories for pages produced by the active download, held until indexing finishes. */
+    /** 当前下载产出的本地页面目录，索引完成前保持可用。 */
     ScopedValue<java.util.Map<Integer, java.nio.file.Path>> DOWNLOADED_PAGES = ScopedValue.newInstance();
 
     /**

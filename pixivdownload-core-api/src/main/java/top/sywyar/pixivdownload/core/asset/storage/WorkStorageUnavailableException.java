@@ -4,16 +4,16 @@ import java.io.IOException;
 
 /** 该存储位置的引擎当前不可用，作品登记仍然有效。 */
 public final class WorkStorageUnavailableException extends IOException {
-    /** Bounded operational reasons suitable for host diagnostics. */
+    /** 可供宿主诊断的受控失败原因。 */
     public enum Reason {
-        /** The provider is absent or has been withdrawn. */ PROVIDER_UNAVAILABLE,
-        /** Required configuration is incomplete or invalid. */ CONFIGURATION,
-        /** The provider has no credentials for this service. */ MISSING_CREDENTIALS,
-        /** The service refused authentication or authorization. */ ACCESS_DENIED,
-        /** The client could not reach the service. */ NETWORK,
-        /** The service asked the client to slow down. */ THROTTLED,
-        /** The service returned another unsuccessful response. */ SERVICE_ERROR,
-        /** The transport failed before a service response was available. */ CLIENT_ERROR;
+        /** 存储提供方缺席或已撤回。 */ PROVIDER_UNAVAILABLE,
+        /** 必要配置不完整或无效。 */ CONFIGURATION,
+        /** 缺少此服务所需的凭据。 */ MISSING_CREDENTIALS,
+        /** 服务拒绝身份验证或访问授权。 */ ACCESS_DENIED,
+        /** 客户端无法连接服务。 */ NETWORK,
+        /** 服务对客户端限流。 */ THROTTLED,
+        /** 服务返回其他失败响应。 */ SERVICE_ERROR,
+        /** 传输发生故障，未获得服务响应。 */ CLIENT_ERROR;
 
         /** {@return 由宿主 common 语言目录解析的错误文案键} */
         public String messageKey() {
@@ -21,45 +21,46 @@ public final class WorkStorageUnavailableException extends IOException {
         }
     }
 
-    /** Operational category retained across the plugin boundary. */
+    /** 跨插件边界保留的失败分类。 */
     private final Reason reason;
-    /** Registered protocol safe to include in diagnostics. */
+    /** 可安全用于诊断的已登记存储协议。 */
     private final String scheme;
+    /** 提供方判定短暂退避后是否可能恢复。 */
     private final boolean transientNetworkFailure;
 
     /**
-     * Report a storage engine that is unavailable.
-     * @param scheme unavailable storage protocol
+     * 报告存储引擎不可用。
+     * @param scheme 不可用的存储协议
      */
     public WorkStorageUnavailableException(String scheme) {
         this(scheme, null);
     }
 
     /**
-     * Preserve the failure that interrupted access.
-     * @param scheme unavailable storage protocol
-     * @param cause underlying storage failure
+     * 保留导致存储访问中断的异常。
+     * @param scheme 不可用的存储协议
+     * @param cause 底层存储异常
      */
     public WorkStorageUnavailableException(String scheme, Throwable cause) {
         this(scheme, Reason.PROVIDER_UNAVAILABLE, cause);
     }
 
     /**
-     * Create a failure with a safe diagnostic reason.
-     * @param scheme protocol of the storage provider
-     * @param reason operational reason
-     * @param cause optional underlying cause
+     * 创建带受控诊断原因的异常。
+     * @param scheme 存储提供方的协议
+     * @param reason 受控失败原因
+     * @param cause 可为空的底层异常
      */
     public WorkStorageUnavailableException(String scheme, Reason reason, Throwable cause) {
         this(scheme, reason, cause, false);
     }
 
     /**
-     * Preserve a provider's bounded retry decision independently of its diagnostic category.
-     * @param scheme protocol of the storage provider
-     * @param reason operational category
-     * @param cause optional underlying cause
-     * @param transientNetworkFailure whether the operation may recover after short backoff
+     * 记录提供方的有限重试判断及独立的失败分类。
+     * @param scheme 存储提供方的协议
+     * @param reason 受控失败分类
+     * @param cause 可为空的底层异常
+     * @param transientNetworkFailure 等待短暂退避后是否可能恢复
      */
     public WorkStorageUnavailableException(String scheme, Reason reason, Throwable cause, boolean transientNetworkFailure) {
         super("Work storage engine unavailable: " + safeScheme(scheme) + " reason=" + java.util.Objects.requireNonNull(reason), cause);
@@ -68,7 +69,7 @@ public final class WorkStorageUnavailableException extends IOException {
         this.transientNetworkFailure = reason == Reason.NETWORK && transientNetworkFailure;
     }
 
-    /** {@return whether the provider identified a transient network failure} */
+    /** {@return 提供方是否判定为临时网络故障} */
     public boolean isTransientNetworkFailure() {
         return transientNetworkFailure;
     }
@@ -78,14 +79,14 @@ public final class WorkStorageUnavailableException extends IOException {
     }
 
     /**
-     * Identifies the affected storage protocol.
-     * @return the protocol, or {@code unknown} for an invalid scheme
+     * 标识受影响的存储协议。
+     * @return 存储协议，协议无效时为 {@code unknown}
      */
     public String scheme() { return scheme; }
 
     /**
-     * Classifies the failure without exposing remote response text.
-     * @return the diagnostic category
+     * 返回失败分类，隐藏远端响应文本。
+     * @return 受控诊断分类
      */
     public Reason reason() {
         return reason;

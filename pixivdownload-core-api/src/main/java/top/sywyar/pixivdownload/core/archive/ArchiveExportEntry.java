@@ -34,22 +34,22 @@ public record ArchiveExportEntry(Path sourcePath, String entryName, byte[] bytes
     }
 
     /**
-     * Create an entry from inline bytes or a path that the host resolves during export.
-     * @param sourcePath source path
-     * @param entryName relative archive entry name
-     * @param bytes inline content
-     * @param workId owning work ID
+     * 以字节内容创建条目，或由宿主在导出时解析来源路径。
+     * @param sourcePath 来源路径
+     * @param entryName 归档内的相对条目名称
+     * @param bytes 直接写入归档的字节内容
+     * @param workId 所属作品 ID
      */
     public ArchiveExportEntry(Path sourcePath, String entryName, byte[] bytes, Long workId) {
         this(sourcePath, entryName, bytes, workId, null);
     }
 
     /**
-     * Select the registered external file as the physical source of an archive entry.
-     * @param sourcePath physical file path
-     * @param entryName relative archive entry name
-     * @param workId owning work ID
-     * @return the file entry
+     * 选择已登记的外部文件作为归档条目的物理来源。
+     * @param sourcePath 物理文件路径
+     * @param entryName 归档内的相对条目名称
+     * @param workId 所属作品 ID
+     * @return 文件条目
      */
     public static ArchiveExportEntry externalFile(Path sourcePath, String entryName, Long workId) {
         return new ArchiveExportEntry(sourcePath, entryName, null, workId, WorkStorageReference.file(sourcePath));
