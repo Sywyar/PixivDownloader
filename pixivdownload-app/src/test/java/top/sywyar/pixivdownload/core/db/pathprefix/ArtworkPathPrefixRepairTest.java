@@ -108,8 +108,9 @@ class ArtworkPathPrefixRepairTest {
         long legacyId = codec.getOrCreatePrefixId(root.resolve("42").toString());
         artwork(41, "{" + storedId + "}");
         artwork(42, "{" + legacyId + "}");
-        jdbc.update("INSERT INTO work_storage_locations(target_path,location_uri,object_key) VALUES(?,?,?)",
-                "{" + storedId + "}/page.jpg", "s3://bucket/page.jpg", "object");
+        String stored = "{" + storedId + "}/page.jpg";
+        jdbc.update("INSERT INTO work_storage_locations(target_path,location_uri,object_key,windows_path_key) VALUES(?,?,?,?)",
+                stored, "s3://bucket/page.jpg", "object", PathPrefixCodec.windowsKey(stored));
         var locations = new WorkStorageLocations(DatabaseProviderTestFixtures.main(sqlite), codec);
 
         assertThat(repair.runOnce()).isOne();

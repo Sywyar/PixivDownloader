@@ -13,7 +13,12 @@ public final class WorkStorageUnavailableException extends IOException {
         /** The client could not reach the service. */ NETWORK,
         /** The service asked the client to slow down. */ THROTTLED,
         /** The service returned another unsuccessful response. */ SERVICE_ERROR,
-        /** The transport failed before a service response was available. */ CLIENT_ERROR
+        /** The transport failed before a service response was available. */ CLIENT_ERROR;
+
+        /** {@return 由宿主 common 语言目录解析的错误文案键} */
+        public String messageKey() {
+            return "work.storage.reason." + name().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+        }
     }
 
     /** Operational category retained across the plugin boundary. */

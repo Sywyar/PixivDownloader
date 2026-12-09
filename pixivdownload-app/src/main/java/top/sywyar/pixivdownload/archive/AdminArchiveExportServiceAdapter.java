@@ -3,7 +3,7 @@ package top.sywyar.pixivdownload.archive;
 import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRules;
 import top.sywyar.pixivdownload.core.appconfig.ArchiveConfig;
-import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
+import top.sywyar.pixivdownload.archive.AdminArchiveService.ArchivedPath;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportService;
@@ -74,7 +74,7 @@ public class AdminArchiveExportServiceAdapter implements ArchiveExportService {
         String token = archiveService.queueAdminFileArchive(
                 request.entries(), request.exportType(), request.workCount(), deleteWorkIds.size(), deleteWorkType == null
                         ? null
-                        : prepareDeletion(deleteWorkType, deleteWorkIds, request.entries()),
+                        : prepareDeletion(deleteWorkType, deleteWorkIds),
                 () -> deleteWorkType == null ? () -> {}
                         : top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquireAll(deleteWorkType, deleteWorkIds));
         long expireSeconds = (long) archiveConfig.getExpireMinutes() * 60;
@@ -82,34 +82,39 @@ public class AdminArchiveExportServiceAdapter implements ArchiveExportService {
     }
 
     /** 排队期间重下载或元数据变化时保留源作品，避免旧导出任务删除新登记。 */
-    private BiConsumer<Map<Path, String>, Runnable> prepareDeletion(WorkType type, List<Long> ids, List<ArchiveExportEntry> entries) {
+    private BiConsumer<Map<ArchivedPath, String>, Runnable> prepareDeletion(WorkType type, List<Long> ids) {
         var expected = new LinkedHashMap<Long, Object>();
-        Map<Long, Set<Path>> archivedFiles = entries.stream()
-                .filter(entry -> entry != null && entry.workId() != null && entry.sourcePath() != null && entry.bytes() == null)
-                .collect(Collectors.groupingBy(ArchiveExportEntry::workId, Collectors.mapping(
-                        entry -> entry.sourcePath().toAbsolutePath().normalize(), Collectors.toSet())));
         for (Long id : ids) {
             expected.put(id, record(type, id));
         }
         return (hashes, deleted) -> {
+            var externalWorks = new java.util.HashSet<Long>();
             for (var work : expected.entrySet()) {
                 if (work.getValue() == null || !work.getValue().equals(record(type, work.getKey()))) {
                     throw new IllegalStateException("Archive source work changed: " + work.getKey());
                 }
+                if (workAssetService.isReadOnly(type, work.getKey())) externalWorks.add(work.getKey());
             }
+            var byWork = new LinkedHashMap<Long, Map<Path, String>>();
+            hashes.forEach((source, digest) -> {
+                if (!expected.containsKey(source.workId())) return;
+                if (source.external() != externalWorks.contains(source.workId()))
+                    throw new IllegalStateException("Archive source ownership changed: " + source.workId());
+                var paths = byWork.computeIfAbsent(source.workId(), id -> new LinkedHashMap<>());
+                if (paths.putIfAbsent(source.path(), digest) != null)
+                    throw new IllegalStateException("Conflicting archived sources for work: " + source.workId());
+            });
             for (Long id : expected.keySet()) {
-                Set<Path> archived = archivedFiles.getOrDefault(id, Set.of());
+                Set<Path> archived = byWork.getOrDefault(id, Map.of()).keySet();
                 var required = workAssetService.archiveSources(type, id).stream()
                         .map(file -> file.toAbsolutePath().normalize()).collect(Collectors.toSet());
-                if (!workAssetService.hasCompleteFiles(type, id) || required.isEmpty() || !archived.equals(required)
-                        || !hashes.keySet().containsAll(archived)) {
+                if (!workAssetService.hasCompleteFiles(type, id) || required.isEmpty() || !archived.equals(required)) {
                     throw new IllegalStateException("Archive does not contain all work files: " + id);
                 }
             }
             for (Long id : expected.keySet()) {
                 // 逐项传播失败，ZIP 仍由任务 owner 保留。
-                var sources = archivedFiles.get(id).stream().collect(Collectors.toMap(path -> path, hashes::get));
-                if (!workDeletionService.deleteArchived(type, id, sources)) {
+                if (!workDeletionService.deleteArchived(type, id, byWork.get(id))) {
                     throw new IllegalStateException("Archive source work was not deleted: " + id);
                 }
                 deleted.run();

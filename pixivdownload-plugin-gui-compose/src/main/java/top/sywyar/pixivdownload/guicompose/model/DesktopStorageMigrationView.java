@@ -5,6 +5,7 @@ import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode;
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.ButtonStyle;
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.TextStyle;
 import top.sywyar.pixivdownload.guicompose.model.document.DesktopUiNode.TextToken;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageCleanupReason;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,6 +48,21 @@ final class DesktopStorageMigrationView {
             }
             if (!current.error().isEmpty()) status.add(text("storage.migration.failure",
                     DesktopWorkStorageMigration.errorKey(current.error()), TextStyle.ERROR));
+            if (current.state() == DesktopWorkStorageMigration.State.PARTIAL)
+                status.add(new DesktopUiNode.Text("storage.migration.blockedResult",
+                        appToken("storage.migration.blockedResult", current.blockedWorks(), current.blockedFiles()),
+                        TextStyle.CAPTION, true, true));
+            if (current.pendingCleanup() != null && current.pendingCleanup() > 0) {
+                status.add(new DesktopUiNode.Text("storage.migration.cleanupResult",
+                        appToken("storage.migration.cleanupResult", current.pendingCleanup()),
+                        TextStyle.CAPTION, true, true));
+                current.cleanupReasons().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+                    String reason = model.host.message(WorkStorageCleanupReason.messageKey(entry.getKey()));
+                    status.add(new DesktopUiNode.Text("storage.migration.cleanupReason." + entry.getKey(),
+                            appToken("storage.migration.cleanupReason", reason, entry.getValue()), TextStyle.CAPTION, true, true));
+                });
+                status.add(text("storage.migration.cleanupPending", "storage.migration.STORAGE_CLEANUP_PENDING", TextStyle.CAPTION));
+            }
         }
         DesktopUiNode.Button action;
         if (current != null && current.active()) {

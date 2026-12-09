@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import top.sywyar.pixivdownload.common.PlainFilePathGuard;
 import top.sywyar.pixivdownload.core.asset.DownloadDirectories;
+import top.sywyar.pixivdownload.core.asset.ExternalWorkFiles;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion;
 import top.sywyar.pixivdownload.core.asset.StagedFileDeletion.UnsafeDeletionPathException;
 import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
@@ -160,7 +161,7 @@ public class LocalWorkAssetService implements WorkAssetService {
             if (isReadOnly(type, id)) {
                 List<Path> files = externalFiles.files(type, id);
                 if (files.isEmpty()) return false;
-                for (Path file : files) if (!completeFile(file)) return false;
+                for (Path file : files) if (!ExternalWorkFiles.hasReadableContent(file)) return false;
                 return true;
             }
             Path directory = exclusiveNovelDirectory(record, false);
@@ -196,13 +197,20 @@ public class LocalWorkAssetService implements WorkAssetService {
 
     /** 在作品锁内枚举当前受管产物。缺少登记的正文或页面时，整件作品保留在原处。 */
     public List<Path> migrationSources(WorkType type, long id) throws IOException {
+        return migrationSources(type, id, false);
+    }
+
+    public List<Path> migrationSources(WorkType type, long id, boolean localDestination) throws IOException {
+        return migrationSources(type, id, localDestination, files -> false);
+    }
+
+    public List<Path> migrationSources(WorkType type, long id, boolean localDestination,
+                                       java.util.function.Predicate<List<Path>> hasPendingCleanup) throws IOException {
         if (isReadOnly(type, id)) return List.of();
         if (type == WorkType.ARTWORK) {
             var artwork = pixivDatabase.getArtwork(id);
             if (artwork == null || artwork.deleted()) return List.of();
-            var files = artworkFileLocator.archiveSources(artwork, true);
-            if (files.isEmpty()) throw new IOException("STORAGE_INCOMPLETE_WORK");
-            return files.stream().sorted().toList();
+            return artworkFileLocator.migrationSources(artwork, localDestination).stream().sorted().toList();
         }
         var novel = novelMetadataRepository.getNovel(id);
         if (novel == null || novel.deleted()) return List.of();
@@ -210,7 +218,14 @@ public class LocalWorkAssetService implements WorkAssetService {
         Path savedDirectory = Path.of(novel.folder());
         if (!savedDirectory.isAbsolute() || !savedDirectory.equals(savedDirectory.normalize())) throw new IOException("STORAGE_INCOMPLETE_WORK");
         Path dir = exclusiveNovelDirectory(novel, true);
-        if (dir == null) throw new IOException("STORAGE_INCOMPLETE_WORK");
+        if (dir == null) {
+            var recorded = novelMetadataRepository.storageFiles(id, savedDirectory);
+            var required = novelOutputs(novel, savedDirectory);
+            // The inventory identifies the affected paths even while the old copy is protected.
+            if (!required.isEmpty() && new java.util.HashSet<>(recorded).containsAll(required)
+                    && (localDestination || hasPendingCleanup.test(recorded))) return recorded;
+            throw new IOException("STORAGE_INCOMPLETE_WORK");
+        }
         var required = novelOutputs(novel, dir);
         if (required.isEmpty()) throw new IOException("STORAGE_INCOMPLETE_WORK");
         // 仅登记产物和已发布在本小说目录内的对象可随记录切换；相邻的本地用户文件保留。
@@ -234,10 +249,11 @@ public class LocalWorkAssetService implements WorkAssetService {
         novelMetadataRepository.replaceStorageFiles(id, Path.of(record.folder()).toAbsolutePath().normalize(), files);
     }
 
-    public DownloadDirectories.DeletionReservation reserveNovelMigration(long id) {
+    public DownloadDirectories.DeletionReservation reserveNovelMigration(long id, Collection<Path> files) {
         NovelMetadataRow novel = novelMetadataRepository.getNovel(id);
         if (novel == null) throw incompleteNovelOwnership(id);
-        return reserveNovelDeletion(id, Path.of(novel.folder()));
+        try { return downloadDirectories.reserveNovelDeletion(id, Path.of(novel.folder()), files); }
+        catch (DirectoryTemplateException occupied) { throw incompleteNovelOwnership(id); }
     }
 
     private boolean completeFile(Path file) throws IOException {
@@ -324,6 +340,30 @@ public class LocalWorkAssetService implements WorkAssetService {
         if (workType != WorkType.ARTWORK) return thumbnail(workType, workId, page);
         ArtworkFileService.ThumbnailFile file = artworkFileService.getThumbnailFile(workId, page, maximumEdge);
         return file == null ? Optional.empty() : Optional.of(new WorkAssetFile(page, file.path(), file.extension()));
+    }
+
+    @Override
+    public Optional<StoredFile> originalContent(WorkType type, long id, int page) {
+        try (var ignored = WorkFileLock.acquire(type, id)) {
+            boolean external = isReadOnly(type, id);
+            return rawFile(type, id, page).map(file -> storedPage(file, external));
+        }
+    }
+
+    @Override
+    public Optional<StoredFile> previewContent(WorkType type, long id, int page) throws IOException {
+        try (var ignored = WorkFileLock.acquire(type, id)) {
+            boolean external = isReadOnly(type, id);
+            var preview = previewFile(type, id, page);
+            if (preview.isPresent() && "zip".equalsIgnoreCase(preview.get().extension()))
+                return thumbnail(type, id, page).map(file -> new StoredFile(WorkStorageReference.file(file.path()), file.extension()));
+            return preview.map(file -> storedPage(file, external));
+        }
+    }
+
+    private StoredFile storedPage(WorkAssetFile file, boolean external) {
+        var local = WorkStorageReference.file(file.path());
+        return new StoredFile(external ? local : storage.registered(file.path()).orElse(local), file.extension());
     }
 
     @Override

@@ -49,6 +49,29 @@ class PathPrefixTransferTest {
                 .isInstanceOf(PathPrefixTransfer.UnrepresentablePath.class).hasMessage("table=items, column=folder, archiveRow=2");
     }
 
+    @Test
+    void regeneratesWorkLocationKeysFromTheMappedDestinationPath() {
+        var schema = top.sywyar.pixivdownload.core.db.schema.CoreMigrationSchema
+                .create(top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins(), true);
+        var locations = schema.tables().stream().filter(table -> table.name().equals("work_storage_locations"))
+                .findFirst().orElseThrow();
+        var source = new PathPrefixTransfer.Paths(1, Map.of(0L, "/library", 7L, "/library/sub"));
+        var destination = Map.of(0L, temp.toString(), 7L, temp.resolve("mapped").toString());
+        var mapper = PathPrefixTransfer.mapper(schema, source, destination);
+        String address = "{7}/Picture.jpg";
+        String frozen = temp.resolve("sub/Picture.jpg").toString().replace(java.io.File.separatorChar, '/');
+        for (String oldKey : Arrays.asList(null, "obsolete-key")) {
+            assertThat(mapper.apply(locations, Arrays.asList(address, "s3://bucket", "object", oldKey)))
+                    .containsExactly(address, "s3://bucket", "object", restoredWindowsKey(address));
+            assertThat(mapper.apply(locations, Arrays.asList("{0}/sub/Picture.jpg", "s3://bucket", "object", oldKey)))
+                    .containsExactly(frozen, "s3://bucket", "object", restoredWindowsKey(frozen));
+        }
+    }
+
+    private static String restoredWindowsKey(String stored) {
+        return java.io.File.separatorChar == '\\' ? PathPrefixCodec.windowsKey(stored) : null;
+    }
+
     @Test @DisplayName("未知前缀、相对目标、碰撞和过大的源路径拒绝进入恢复计划")
     void rejectsInvalidMappingsAndSource() {
         var paths = new PathPrefixTransfer.Paths(1, Map.of(0L, temp.toString(), 1L, temp.resolve("one").toString(),

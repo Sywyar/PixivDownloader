@@ -165,6 +165,38 @@ class ArtworkFileServiceTest {
         }
     }
 
+    @Test void doesNotReuseRemoteThumbnailsAcrossObjectsWithTheSameVersion() throws Exception {
+        var db = mock(PixivDatabase.class);
+        var locator = mock(ArtworkFileLocator.class);
+        var artwork = mock(ArtworkRecord.class);
+        var storage = mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class);
+        var logical = tempDir.resolve("page.jpg");
+        when(db.getArtwork(42L)).thenReturn(artwork);
+        when(artwork.count()).thenReturn(1);
+        when(locator.resolveThumbnailSourceFile(artwork, 0)).thenReturn(logical.toFile());
+        var service = new ArtworkFileService(db, locator, new top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder(
+                mock(top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner.class), JsonMapper.shared()), storage);
+        try (var runtime = mockStatic(RuntimeFiles.class)) {
+            runtime.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(tempDir.resolve("cache"));
+            for (int i = 0; i < 3; i++) {
+                var ref = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference(
+                        java.net.URI.create(i < 2 ? "test://first" : "test://second"), i == 0 ? "a.jpg" : "b.jpg");
+                var local = tempDir.resolve("render-" + i + ".jpg");
+                int width = 16 + i;
+                ImageIO.write(new BufferedImage(width, 12, BufferedImage.TYPE_INT_RGB), "jpeg", local.toFile());
+                when(storage.registered(logical)).thenReturn(java.util.Optional.of(ref));
+                when(storage.stat(ref)).thenReturn(java.util.Optional.of(
+                        new top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata(Files.size(local), "1")));
+                when(storage.withFile(org.mockito.ArgumentMatchers.eq(ref), org.mockito.ArgumentMatchers.any()))
+                        .thenAnswer(call -> call.<top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead.FileAction<?>>getArgument(1).apply(local));
+                if (i > 0) assertThat(service.existingThumbnail(42L, 0)).isNull();
+                var thumbnail = service.getThumbnailFile(42L, 0);
+                assertThat(ImageIO.read(thumbnail.path().toFile()).getWidth()).isEqualTo(width);
+                assertThat(service.existingThumbnail(42L, 0)).isEqualTo(thumbnail);
+            }
+        }
+    }
+
     // ========== findFileByName ==========
 
     @Test

@@ -10,6 +10,7 @@ import java.io.*;
 import java.net.URI;
 import java.nio.file.*;
 import java.security.*;
+import java.sql.SQLException;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +42,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     private final S3PathPublisher paths;
     private final S3ReadCache cache;
     private final S3MultipartUploads multipart;
+    private final S3StagingJournal staging;
     private final MessageResolver messages;
     private String lastRecoveryLocation = "";
 
@@ -54,14 +56,15 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     }
 
     S3Storage(Supplier<S3Target> selected, Clients clients, PluginMainDatabase database, MessageResolver messages,
-              S3MultipartUploads multipart, Path cacheDirectory, int ttlMinutes) {
+              S3MultipartUploads multipart, S3StagingJournal staging, Path cacheDirectory, int ttlMinutes) {
         this.cache = new S3ReadCache(cacheDirectory, ttlMinutes);
         this.selected = selected;
         this.clients = clients;
         this.messages = messages;
         this.database = database;
         this.multipart = multipart;
-        this.paths = new S3PathPublisher(database, multipart);
+        this.staging = staging;
+        this.paths = new S3PathPublisher(database, multipart, staging);
     }
 
     void startRecovery(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar tasks) {
@@ -73,11 +76,16 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
 
     void recoverPublication() {
         try {
+            settleStaging(staging.due());
+        } catch (SQLException | RuntimeException failure) {
+            cleanupFailure("s3", 0, 1, diagnosticReason(failure));
+        }
+        try {
             String stored = database.read(s -> S3Index.nextLocation(s, lastRecoveryLocation));
             if (stored == null) { lastRecoveryLocation = ""; return; }
             lastRecoveryLocation = stored;
             URI location = URI.create(stored);
-            boolean due = database.read(s -> !S3Paths.due(s, location).isEmpty() || !S3Index.due(s, location, System.currentTimeMillis()).isEmpty());
+            boolean due = database.read(s -> !S3Paths.due(s, location, System.currentTimeMillis()).isEmpty() || !S3Index.due(s, location, System.currentTimeMillis()).isEmpty());
             if (!due) return;
             var target = S3Target.resolve(location);
             try (var client = clients.open(target)) { collect(location, target, client, List.of(), null); }
@@ -89,6 +97,16 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
 
     @Override public void close() throws IOException {
         try { multipart.close(); } finally { cache.close(); }
+    }
+
+    @Override public boolean isMigrationSourceCurrent(WorkStorageReference ref, WorkStorageMetadata expected, String sha256) throws IOException {
+        var target = S3Target.resolve(ref.location());
+        try (var client = clients.open(target)) {
+            return paths.isMigrationSourceCurrent(client, target, ref, expected, sha256);
+        } catch (S3Exception failure) {
+            if (failure.statusCode() == 404 || failure.statusCode() == 412) return false;
+            throw failure(failure);
+        } catch (SdkException failure) { throw failure(failure); }
     }
 
     @Override public void removeVerified(WorkStorageReference ref, String sha256) throws IOException {
@@ -111,21 +129,21 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     @Override public Optional<WorkStorageMetadata> stat(WorkStorageReference ref) throws IOException {
         var target = S3Target.resolve(ref.location());
         String id = S3Index.id(ref.location(), ref.key());
-        var indexed = database.read(s -> S3Index.find(s, id));
-        if (indexed == null) return Optional.empty();
+        var source = paths.source(id);
+        if (source.entry() == null) return Optional.empty();
         try (var client = clients.open(target)) {
-            var entry = indexed;
-            if (S3Paths.isGeneration(entry.generation())) {
-                var pending = database.read(s -> S3Paths.find(s, "work_id", id));
-                if (pending != null && !pending.pending().isEmpty()) {
+            if (S3Paths.isGeneration(source.entry().generation())) {
+                var pending = database.read(s -> S3Paths.dueForWork(s, id, System.currentTimeMillis()));
+                if (pending != null) {
                     collect(ref.location(), target, client, List.of(pending), null);
-                    entry = database.read(s -> S3Index.find(s, id));
-                    if (entry == null) return Optional.empty();
+                    source = paths.source(id);
+                    if (source.entry() == null) return Optional.empty();
                 }
             }
-            String physicalKey = entry.generation();
+            String physicalKey = source.entry().generation();
             var meta = client.headObject(r -> r.bucket(target.bucket()).key(physicalKey));
-            return Optional.of(new WorkStorageMetadata(meta.contentLength(), entry.generation() + "\n" + meta.eTag()));
+            if (!source.ownsReadObject(meta.metadata())) return Optional.empty();
+            return Optional.of(new WorkStorageMetadata(meta.contentLength(), physicalKey + "\n" + meta.eTag()));
         } catch (S3Exception failure) {
             if (failure.statusCode() == 404) return Optional.empty();
             throw failure(failure);
@@ -134,17 +152,23 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
 
     @Override public void read(WorkStorageReference ref, String version, WorkStorageRead read) throws IOException {
         var target = S3Target.resolve(ref.location());
-        var entry = database.read(s -> S3Index.find(s, S3Index.id(ref.location(), ref.key())));
+        var source = paths.source(S3Index.id(ref.location(), ref.key()));
+        var entry = source.entry();
         if (entry == null || !version.startsWith(entry.generation() + "\n")) throw new IOException("S3 object changed");
-        if (read.length() == 0 && !read.requiresFile()) { read.fromStream(InputStream.nullInputStream()); return; }
+        if (read.length() == 0 && !read.requiresFile() && !read.requiresStorageRead()) {
+            read.fromStream(InputStream.nullInputStream());
+            return;
+        }
         String etag = version.substring(entry.generation().length() + 1);
         String extension = ref.key().substring(ref.key().lastIndexOf('.') + 1);
         String name = S3ReadCache.name(S3Index.id(ref.location(), ref.key()), version, entry.sha256(), extension);
-        try (var client = clients.open(target); var lease = cache.acquire(name, read.offset() == 0)) {
+        try (var client = clients.open(target);
+             var lease = read.requiresStorageRead() ? null : cache.acquire(name, read.offset() == 0)) {
             Path local = lease == null ? null : lease.hit(entry.sha256());
             if (local != null) {
                 // A previously selected version must still be available to the current credentials.
                 var current = client.headObject(r -> r.bucket(target.bucket()).key(entry.generation()).ifMatch(etag));
+                if (!source.ownsReadObject(current.metadata())) throw new IOException("STORAGE_OWNERSHIP_CONFLICT");
                 if (!etag.equals(current.eTag()) || current.contentLength() != Files.size(local))
                     throw new IOException("S3 object changed");
                 if (read.offset() > current.contentLength() || read.length() > current.contentLength() - read.offset())
@@ -157,6 +181,10 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
             var get = GetObjectRequest.builder().bucket(target.bucket()).key(entry.generation()).ifMatch(etag);
             if (read.length() > 0) get.range("bytes=" + read.offset() + "-" + (Math.addExact(read.offset(), read.length()) - 1));
             try (var response = client.getObject(get.build())) {
+                if (!source.ownsReadObject(response.response().metadata())) {
+                    response.abort();
+                    throw new IOException("STORAGE_OWNERSHIP_CONFLICT");
+                }
                 if (response.response().contentLength() != read.length() ||
                         (read.length() > 0 && !validRange(response, read))) {
                     response.abort();
@@ -213,39 +241,39 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                 old.put(key, previous);
                 if (previous != null && changes.createOnly().contains(key)) throw commit.alreadyExists(key);
                 var named = database.read(s -> S3Paths.find(s, "work_id", id));
+                if (previous != null && named == null) throw new IOException("STORAGE_REFERENCE_CHANGED");
+                String expected = changes.expectedHashes().get(key);
                 if (changes.writes().containsKey(key)) {
                     String path = named == null ? changes.paths().getOrDefault(key, key) : named.key();
                     if (named == null) named = database.read(s -> S3Paths.find(s, "path_id", S3Index.id(location, path)));
                     try {
                         var next = S3Paths.next(location, path, id, named, S3Paths.STAGING + UUID.randomUUID());
                         publication.request = "HEAD_DESTINATION";
-                        S3PathPublisher.destination(client, target, next);
+                        scheduled.put(key, paths.rememberNamed(client, target, next, named, previous));
                         publication.request = null;
-                        scheduled.put(key, next);
                     } catch (FileAlreadyExistsException conflict) {
                         if (changes.createOnly().contains(key)) throw commit.alreadyExists(key);
                         throw conflict;
                     }
-                } else if (named != null) {
-                    scheduled.put(key, S3Paths.next(location, named.key(), id, named, S3Paths.DELETE));
+                    if (expected != null) {
+                        publication.request = "GET_EXISTING";
+                        S3PathPublisher.verifyWriteSource(client, target, previous, expected);
+                        publication.request = null;
+                    }
+                } else if (named != null && !named.deleting()) {
+                    publication.request = expected == null ? "HEAD_DESTINATION" : "GET_EXISTING";
+                    scheduled.put(key, paths.deletion(client, target, named, previous, expected, false));
+                    publication.request = null;
+                } else if (expected != null) {
+                    throw new IOException("STORAGE_REFERENCE_CHANGED");
                 }
                 previousPaths.put(key, named);
-                String expected = changes.expectedHashes().get(key);
-                if (expected != null) {
-                    if (previous == null || !expected.equalsIgnoreCase(previous.sha256()))
-                        throw new IOException("S3 work object has changed");
-                    publication.request = "GET_EXISTING";
-                    try (var remote = client.getObject(r -> r.bucket(target.bucket()).key(previous.generation()))) {
-                        LOG.debug("S3 media read: source=OBJECT_STORE purpose=VERIFY_EXISTING bytes={}", remote.response().contentLength());
-                        if (!expected.equalsIgnoreCase(digest(remote, remote.response().contentLength(), "queue.upload.verify-existing"))) throw new IOException("Archived S3 contents have changed");
-                    }
-                    publication.request = null;
-                }
                 checks.measure(++checkedKeys, keys.size());
                 reportFiles("queue.path.check", checkedKeys, keys.size());
             }
             boolean outerTransaction = TransactionSynchronizationManager.isSynchronizationActive();
-            if (outerTransaction) afterTransaction(location, target, List.copyOf(scheduled.values()), publication);
+            var journalEntries = new ArrayList<S3StagingJournal.Entry>();
+            if (outerTransaction) afterTransaction(location, target, List.copyOf(scheduled.values()), publication, journalEntries);
             publication.stage = "UPLOAD";
             long bytes = 0;
             var sizes = new HashMap<String, Long>();
@@ -274,9 +302,17 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                 checksum.finish();
                 staged.put(write.getKey(), entry);
                 database.transaction(s -> {
-                    S3Index.enqueue(s, location, blob, java.time.Instant.now().plus(java.time.Duration.ofDays(1)).toEpochMilli());
+                    S3Index.enqueue(s, location, blob, java.time.Instant.now().plus(S3StagingJournal.RETENTION).toEpochMilli());
                     return null;
                 });
+                if (outerTransaction) {
+                    try {
+                        // The main cleanup row rolls back with the work transaction.
+                        journalEntries.add(staging.record(location, job));
+                    } catch (SQLException failure) {
+                        throw new IOException("Could not persist S3 staging recovery information", failure);
+                    }
+                }
                 if (progress != null) progress.stage(WorkUploadProgress.Phase.UPLOADING);
                 sending.measuring(() -> {
                     upload(client, target, blob, write.getValue(), size, tracker, publication);
@@ -321,7 +357,8 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                         throw new UncheckedIOException(conflict);
                     }
                     var previous = old.get(key);
-                    if (previous != null && S3Paths.isGeneration(previous.generation()))
+                    if (previous != null && S3Paths.isGeneration(previous.generation())
+                            && (nextPath == null || !previous.generation().equals(nextPath.stagedKey())))
                         S3Index.enqueue(s, location, previous.generation(), 0L);
                 }
                 commit.commit();
@@ -367,25 +404,19 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                         progress.phase() == WorkUploadProgress.Phase.FAILED);
     }
 
-    private void afterTransaction(URI location, S3Target target, List<S3Paths> jobs, Publication publication) {
+    private void afterTransaction(URI location, S3Target target, List<S3Paths> jobs, Publication publication,
+                                  List<S3StagingJournal.Entry> journalEntries) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void afterCompletion(int status) {
                 if (status != STATUS_COMMITTED && publication.prepared) {
                     LOG.warn(messages.getForLog("log.publish.transaction", target.service(), publication.id, publication.attempt,
                             status == STATUS_ROLLED_BACK ? "ROLLED_BACK" : "UNKNOWN"));
                 }
-                if (status == STATUS_UNKNOWN) return;
                 // Use a fresh transaction after Spring releases the caller's commit or rollback.
                 Thread.startVirtualThread(() -> {
+                    settleStaging(journalEntries);
+                    if (status == STATUS_UNKNOWN) return;
                     try (var client = clients.open(target)) {
-                        if (status == STATUS_ROLLED_BACK) {
-                            database.transaction(s -> {
-                                for (var job : jobs) {
-                                    if (!S3Paths.DELETE.equals(job.pending())) S3Index.enqueue(s, location, job.pending(), 0L);
-                                }
-                                return null;
-                            });
-                        }
                         boolean accepted = status == STATUS_COMMITTED && publication.prepared;
                         collect(location, target, client, accepted ? jobs : List.of(), accepted ? publication : null);
                     } catch (IOException | RuntimeException failure) {
@@ -395,6 +426,23 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                 });
             }
         });
+    }
+
+    private void settleStaging(Collection<S3StagingJournal.Entry> entries) {
+        for (var entry : entries) {
+            try {
+                synchronized (staging) {
+                    if (!staging.contains(entry.generation())) continue;
+                    database.transaction(s -> {
+                        S3Index.recoverStaging(s, entry);
+                        return null;
+                    });
+                    staging.forget(entry.generation());
+                }
+            } catch (SQLException | RuntimeException failure) {
+                cleanupFailure("s3", 0, 1, diagnosticReason(failure));
+            }
+        }
     }
 
     private void upload(S3Client client, S3Target target, String key, Path source, long size,
@@ -452,7 +500,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
         try {
             var backlog = new LinkedHashSet<S3Paths>();
             if (publication == null) backlog.addAll(scheduled);
-            backlog.addAll(database.read(s -> S3Paths.due(s, location)));
+            backlog.addAll(database.read(s -> S3Paths.due(s, location, System.currentTimeMillis())));
             if (publication != null) backlog.removeAll(scheduled);
             if (!backlog.isEmpty()) finishPaths(location, target, client, backlog, null);
         } catch (RuntimeException failure) {
@@ -461,20 +509,31 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
                 LOG.warn(messages.getForLog("log.path.unavailable", target.service(), null, null, diagnosticReason(failure), occurrences));
         }
         try {
-            var expired = database.read(s -> S3Index.due(s, location, System.currentTimeMillis()));
+            long now = System.currentTimeMillis();
+            var expired = database.read(s -> S3Index.due(s, location, now));
             int checked = 0;
+            int deferred = 0;
+            String firstReason = null;
             if (!expired.isEmpty()) reportFiles("queue.path.cleanup", 0, expired.size());
             for (String blob : expired) {
-                if (database.transaction(s -> S3Index.claim(s, blob)) != 0) {
-                    client.deleteObject(r -> r.bucket(target.bucket()).key(blob));
-                    database.transaction(s -> S3Index.forget(s, blob));
-                    removed++;
+                long retryAt = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(S3MultipartUploads.INTERVAL_SECONDS);
+                try {
+                    // A failed or interrupted DELETE stays claimed and goes behind the currently due work.
+                    if (database.transaction(s -> S3Index.claim(s, blob, now, retryAt)) != 0) {
+                        client.deleteObject(r -> r.bucket(target.bucket()).key(blob));
+                        database.transaction(s -> S3Index.forget(s, blob));
+                        removed++;
+                    }
+                } catch (RuntimeException failure) {
+                    deferred++;
+                    if (firstReason == null) firstReason = diagnosticReason(failure);
                 }
                 reportFiles("queue.path.cleanup", ++checked, expired.size());
             }
             if (removed > 0) info("log.cleanup.completed", target.service(), removed);
+            if (deferred > 0) cleanupFailure(target.service(), removed, deferred, firstReason);
         } catch (RuntimeException failure) {
-            cleanupFailure(target, removed, failure);
+            cleanupFailure(target.service(), removed, 1, diagnosticReason(failure));
         }
     }
 
@@ -489,14 +548,26 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
         for (var job : jobs) {
             try {
                 if (sample == null) sample = job;
-                var copy = publication == null ? null : publication.copies.get(job.key());
-                boolean finished = copy == null ? paths.finish(client, target, location, job)
-                        : copy.measuring(() -> paths.finish(client, target, location, job));
-                if (copy != null) copy.finish();
-                if (finished) applied++;
-                else noLongerPending++;
+                long now = System.currentTimeMillis();
+                long retryAt = now + TimeUnit.SECONDS.toMillis(S3MultipartUploads.INTERVAL_SECONDS);
+                if (publication == null && !database.transaction(s -> job.claimDue(s, now, retryAt))) {
+                    noLongerPending++;
+                } else {
+                    var copy = publication == null ? null : publication.copies.get(job.key());
+                    boolean finished = copy == null ? paths.finish(client, target, location, job)
+                            : copy.measuring(() -> paths.finish(client, target, location, job));
+                    if (copy != null) copy.finish();
+                    if (finished) applied++;
+                    else noLongerPending++;
+                }
             } catch (RuntimeException failure) {
                 deferred++;
+                long retryAt = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(S3MultipartUploads.INTERVAL_SECONDS);
+                try {
+                    database.transaction(s -> job.defer(s, retryAt));
+                } catch (RuntimeException deferFailure) {
+                    cleanupFailure(target.service(), 0, 1, diagnosticReason(deferFailure));
+                }
                 if (firstReason == null) {
                     firstReason = diagnosticReason(failure);
                     sample = job;
@@ -531,12 +602,19 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
         if (failure instanceof FileAlreadyExistsException) return "PATH_IN_USE";
         if (failure instanceof java.util.concurrent.CancellationException) return "CANCELLED";
         if (failure instanceof SdkException) return reason(failure).name();
+        if (failure instanceof IOException && failure.getMessage() != null) {
+            switch (failure.getMessage()) {
+                case "STORAGE_SOURCE_CHANGED", "STORAGE_REFERENCE_CHANGED", "STORAGE_DELETE_PRECONDITION_FAILED",
+                     "STORAGE_DELETE_EVIDENCE_MISSING" -> { return failure.getMessage(); }
+                default -> { }
+            }
+        }
         return failure instanceof IOException ? "IO_ERROR" : "INTERNAL_ERROR";
     }
 
-    private void cleanupFailure(S3Target target, int removed, RuntimeException failure) {
-        long failures = cleanupWarnings.record(1);
-        if (failures > 0) LOG.warn(messages.getForLog("log.cleanup.deferred", target.service(), removed, failures, diagnosticReason(failure)));
+    private void cleanupFailure(String service, int removed, int deferred, String reason) {
+        long failures = cleanupWarnings.record(deferred);
+        if (failures > 0) LOG.warn(messages.getForLog("log.cleanup.deferred", service, removed, failures, reason));
     }
 
     private static final class FailureWarnings {
@@ -572,7 +650,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable {
     }
 
     private static IOException failure(SdkException e) {
-        if (e instanceof S3Exception service && service.statusCode() == 412) return new IOException("S3 object version changed", e);
+        if (e instanceof S3Exception service && service.statusCode() == 412) return new IOException("STORAGE_REFERENCE_CHANGED");
         return new WorkStorageUnavailableException("s3", reason(e), null, OutboundTransportFailure.from(e).isTransient());
     }
 

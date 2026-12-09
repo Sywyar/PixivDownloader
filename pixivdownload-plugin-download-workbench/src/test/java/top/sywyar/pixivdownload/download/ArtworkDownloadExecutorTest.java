@@ -129,6 +129,7 @@ class ArtworkDownloadExecutorTest {
     private top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle downloadLifecycle;
     private final top.sywyar.pixivdownload.download.media.MemoryMediaStore mediaStore = new top.sywyar.pixivdownload.download.media.MemoryMediaStore();
     @Mock private top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider paths;
+    @Mock private top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage;
     @org.mockito.Spy private TestMediaTransactions fileTransactions = new TestMediaTransactions();
     private ArtworkDownloadExecutor artworkDownloadExecutor;
     private final InteractiveDownloadExecutionLane downloadTaskExecutor = Runnable::run;
@@ -162,7 +163,7 @@ class ArtworkDownloadExecutorTest {
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance,
                 workMetadataCapture, MESSAGES, downloadLifecycle, databaseAvailable::get, paths, fileTransactions,
-                mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess.class));
+                storage);
     }
 
     private ArtworkDownloadCompletion capturedDownloadCompletion() {
@@ -1445,7 +1446,11 @@ class ArtworkDownloadExecutorTest {
                     assertThat(result.get(5, TimeUnit.SECONDS)).isFalse();
                     assertThat(drain.awaitDrained(System.nanoTime() + TimeUnit.SECONDS.toNanos(1))).isTrue();
                     assertThat(downloaded.get()).isEqualTo(2);
-                    for (Path source : sources) assertThat(folder.resolve(source.getFileName())).isNotEmptyFile();
+                    Path originals = tempDir.resolve("runtime/artwork-rebuild/12345-originals");
+                    for (int page = 0; page < sources.size(); page++) {
+                        assertThat(originals.resolve(Integer.toString(page))).isNotEmptyFile();
+                        assertThat(folder.resolve(sources.get(page).getFileName())).doesNotExist();
+                    }
                     verify(artworkDownloadHistory, never()).record(any());
                 } else {
                     release.countDown();
@@ -1486,7 +1491,9 @@ class ArtworkDownloadExecutorTest {
             assertThat(status.isFailed()).isTrue();
             assertThat(status.getDownloadedCount()).isZero();
             assertThat(status.getImageProgress()).isNull();
-            assertThat(Path.of(status.getDownloadPath()).resolve(other.getFileNames().get(0) + ".jpg")).exists();
+            Path original = tempDir.resolve("runtime/artwork-rebuild/12345-originals/0");
+            assertThat(Files.readAllBytes(original)).isEqualTo(bytes.toByteArray());
+            assertThat(Path.of(status.getDownloadPath()).resolve(other.getFileNames().get(0) + ".jpg")).doesNotExist();
             verify(artworkDownloadHistory, never()).record(any());
         }
 
@@ -2348,7 +2355,6 @@ class ArtworkDownloadExecutorTest {
         Path recovery = tempDir.resolve("runtime/artwork-rebuild/67890-originals");
         for (int generation = 1; generation <= 2; generation++) {
             try (var rebuild = new ArtworkRebuild()) {
-                rebuild.initialSources(folder, fileTransactions, Set.of("png"));
                 Path stage = rebuild.start(paths, id, null).resolve("p0");
                 Files.write(stage.resolveSibling("p0.jpg"), new byte[]{(byte) generation});
                 rebuild.downloadedSource(0, stage, "jpg");
@@ -2399,6 +2405,86 @@ class ArtworkDownloadExecutorTest {
         assertThat(privateOriginal.getParent()).doesNotExist();
         if (selectedRetry) verify(artworkDownloadHistory, never()).completePartial(any());
         else verify(artworkDownloadHistory).completePartial(any());
+    }
+
+    @Test
+    void selectedRetryKeepsAnUnpublishedSiblingOriginalUntilItIsReused() throws Exception {
+        long id = 67890L;
+        when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
+        trackPartialArtwork(id);
+        var urls = List.of("https://i.pximg.net/0.jpg", "https://i.pximg.net/1.jpg");
+        var options = new DownloadRequest.Other();
+        options.setResolvedPageList(true);
+        options.setFileNameTemplate("p{page}");
+        stubSuccessfulImageDownload(urls.getFirst(), new byte[]{4, 2});
+        stubSuccessfulImageDownload(urls.getLast(), new byte[]{4, 3});
+        var offline = new IOException("storage unavailable");
+        doThrow(offline).doThrow(offline).doCallRealMethod().when(fileTransactions)
+                .changeFiles(anyMap(), anyCollection(), anySet(), any());
+
+        assertThat(download(id, urls, options)).isFalse();
+        Path originals = tempDir.resolve("runtime/artwork-rebuild/67890-originals");
+        assertThat(Files.readAllBytes(originals.resolve("0"))).containsExactly(4, 2);
+        assertThat(Files.readAllBytes(originals.resolve("1"))).containsExactly(4, 3);
+
+        options.setSelectedPages(Set.of(0));
+        assertThat(download(id, urls, options)).isTrue();
+        assertThat(originals.resolve("0")).doesNotExist();
+        assertThat(originals.resolve("0.source")).doesNotExist();
+        assertThat(Files.readAllBytes(originals.resolve("1"))).containsExactly(4, 3);
+        assertThat(originals.resolve("1.source")).exists();
+        assertThat(tempDir.resolve("67890/p1.jpg")).doesNotExist();
+
+        options.setSelectedPages(Set.of(1));
+        assertThat(download(id, urls, options)).isTrue();
+        assertThat(Files.readAllBytes(tempDir.resolve("67890/p1.jpg"))).containsExactly(4, 3);
+        for (String url : urls) verify(pixivImageDownloader).downloadImage(
+                eq(URI.create(url)), any(), any(), nullable(String.class), any());
+        verify(artworkDownloadHistory).completePartial(any());
+        assertThat(originals).doesNotExist();
+    }
+
+    @Test
+    void failedUnresolvedPngDownloadKeepsJpegPrivateUntilRetrySucceeds() throws Exception {
+        long id = 67890L;
+        when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
+        var urls = List.of("https://i.pximg.net/0.jpg");
+        var options = new DownloadRequest.Other();
+        options.setFileNameTemplate("p{page}");
+        options.setMediaOutputEnabled(true);
+        options.setImageFormats("png");
+        var jpeg = new java.io.ByteArrayOutputStream();
+        var pixels = new java.awt.image.BufferedImage(7, 5, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        javax.imageio.ImageIO.write(pixels, "jpg", jpeg);
+        stubSuccessfulImageDownload(urls.getFirst(), jpeg.toByteArray());
+        var failures = new java.util.concurrent.atomic.AtomicInteger(2);
+        top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner encoder = (tool, args, cwd, out, limit, timeout, cancel, progress) -> {
+            if (failures.getAndDecrement() > 0) throw new IOException("encoding failed");
+            javax.imageio.ImageIO.write(pixels, "png", out.toFile());
+            return "";
+        };
+        ReflectionTestUtils.setField(artworkDownloadExecutor, "imageOutputService",
+                new top.sywyar.pixivdownload.download.media.ImageOutputService(encoder,
+                        JsonMapper.builderWithJackson2Defaults().build(), mediaStore, new TestMediaTransactions()));
+        for (int retry = 0; retry < 2; retry++) {
+            assertThat(artworkDownloadExecutor.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/",
+                    options, null, null)).isFalse();
+            assertThat(Files.readAllBytes(tempDir.resolve("runtime/artwork-rebuild/67890-originals/0")))
+                    .isEqualTo(jpeg.toByteArray());
+        }
+        verifyNoInteractions(fileTransactions);
+        verify(artworkDownloadHistory, never()).record(any());
+
+        var original = tempDir.resolve("67890/p0.jpg");
+        var png = original.resolveSibling("p0.png");
+        assertThat(artworkDownloadExecutor.downloadImagesBlocking(id, "title", urls, "https://www.pixiv.net/",
+                options, null, null)).isTrue();
+        assertThat(original).doesNotExist();
+        assertThat(png).exists();
+        assertThat(tempDir.resolve("runtime/artwork-rebuild/67890-originals")).doesNotExist();
+        verify(pixivImageDownloader, times(3)).downloadImage(
+                eq(URI.create(urls.getFirst())), any(), any(), nullable(String.class), any());
+        verify(artworkDownloadHistory).record(any());
     }
 
     @ParameterizedTest

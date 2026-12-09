@@ -35,7 +35,7 @@ public final class StorageMigrationController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"STORAGE_MIGRATION_BUSY", "STORAGE_TARGET_CHANGED", "STORAGE_INCOMPLETE_WORK"})
+    @KnownErrorCodes(status = "409", value = {"STORAGE_MIGRATION_BUSY", "STORAGE_TARGET_CHANGED", "STORAGE_INCOMPLETE_WORK", "STORAGE_REFERENCE_CHANGED"})
     @KnownErrorCodes(status = "500", value = "STORAGE_MIGRATION_FAILED")
     @KnownErrorCodes(status = "503", value = {"WORK_STORAGE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DATABASE_BUSY"})
     @PostMapping("/migration-previews")

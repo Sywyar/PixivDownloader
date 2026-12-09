@@ -162,7 +162,10 @@ public class PathPrefixMigrationService {
             String oldRoot = codec.getSymbolicRootPath();
             if (!java.util.Objects.equals(oldRoot, stripped)) {
                 if (reserved(oldRoot, stripped)) return new PathPrefixMigrationResult(false, 0, List.of(new PrefixError(id, "conflict")));
-                invalidateHashSources(currentPrefixes(), Map.of(), oldRoot, stripped);
+                var previous = currentPrefixes();
+                Long conflict = fileCollision(previous, Map.of(), oldRoot, stripped);
+                if (conflict != null) return new PathPrefixMigrationResult(false, 0, List.of(new PrefixError(conflict, "conflict")));
+                invalidateHashSources(previous, Map.of(), oldRoot, stripped);
             }
             rewriteSymbolicRoot(codec.forceCreatePrefixId(stripped));
             return new PathPrefixMigrationResult(true, 1, List.of());
@@ -304,8 +307,11 @@ public class PathPrefixMigrationService {
         if (!java.util.Objects.equals(oldRoot, newRoot) && reserved(oldRoot, newRoot))
             errors.add(new PrefixError(PathPrefixCodec.SYMBOLIC_ROOT_ID, "conflict"));
         if (!errors.isEmpty()) return new PathPrefixMigrationResult(false, 0, errors);
-        if (!replacements.isEmpty() || !java.util.Objects.equals(oldRoot, newRoot))
+        if (!replacements.isEmpty() || !java.util.Objects.equals(oldRoot, newRoot)) {
+            Long conflict = fileCollision(existing, replacements, oldRoot, newRoot);
+            if (conflict != null) return new PathPrefixMigrationResult(false, 0, List.of(new PrefixError(conflict, "conflict")));
             invalidateHashSources(existing, replacements, oldRoot, newRoot);
+        }
 
         applyPending(pending);
         if (symbolicTarget != null) rewriteSymbolicRoot(codec.getOrCreatePrefixId(symbolicTarget));
@@ -338,6 +344,11 @@ public class PathPrefixMigrationService {
             existing.put(p.id(), PathPrefixCodec.stripTrailingSeparators(p.path()));
         }
         return existing;
+    }
+
+    private Long fileCollision(Map<Long, String> previous, Map<Long, String> replacements, String oldRoot, String newRoot) {
+        return PathPrefixFileCollisions.affectedPrefix(database, path -> PathPrefixCodec.resolve(path, oldRoot, previous::get),
+                path -> PathPrefixCodec.resolve(path, newRoot, id -> replacements.getOrDefault(id, previous.get(id))));
     }
 
     private void invalidateHashSources(Map<Long, String> previous, Map<Long, String> replacements,

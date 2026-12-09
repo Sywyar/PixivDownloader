@@ -604,6 +604,9 @@ public class NovelGalleryController {
         return novelGalleryService.visibleSeriesIds(restriction);
     }
 
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @PostMapping("/novels/downloaded-batch")
     public ResponseEntity<NovelDownloadedBatchResponse> downloadedBatch(
             @RequestBody NovelDownloadedBatchRequest request,

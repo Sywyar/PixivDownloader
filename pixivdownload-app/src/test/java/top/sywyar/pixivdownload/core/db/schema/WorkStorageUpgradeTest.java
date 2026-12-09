@@ -40,9 +40,6 @@ class WorkStorageUpgradeTest {
         try (var originalDatabase = new SingleConnectionDataSource(url, true)) {
             var sql = new JdbcTemplate(originalDatabase);
             LegacyDdlBaseline.STATEMENTS.forEach(sql::execute);
-            sql.execute("DROP TABLE work_storage_locations");
-            sql.execute("DROP TABLE work_storage_cleanup");
-            sql.execute("DROP TABLE novel_storage_files");
             sql.update("INSERT INTO path_prefixes(id,path) VALUES(1,?)", root.toString());
             sql.update("""
                     INSERT INTO artworks(artwork_id,title,folder,count,extensions,time,moved,move_folder)

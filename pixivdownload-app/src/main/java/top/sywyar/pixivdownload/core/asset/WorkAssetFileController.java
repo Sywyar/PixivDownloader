@@ -120,7 +120,7 @@ public class WorkAssetFileController {
     private ResponseEntity<Resource> fileResponse(Optional<StoredFile> content) throws IOException {
         if (content.isEmpty()) return ResponseEntity.notFound().build();
         var file = content.get();
-        var resource = storage.resource(file.reference());
+        var resource = storage.resourceAt(file.reference());
         if (resource.isEmpty()) return ResponseEntity.notFound().build();
         var body = resource.get();
         var reference = file.reference();

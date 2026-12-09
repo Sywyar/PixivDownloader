@@ -82,6 +82,56 @@ class StorageMigrationControllerTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void statusAndFinishedLogDistinguishCleanupRecordsFromBlockedWorks(boolean partial) throws Exception {
+        var migration = mock(WorkStorageMigration.class);
+        int blockedWorks = partial ? 1 : 0;
+        int blockedFiles = partial ? 3 : 0;
+        String state = partial ? "PARTIAL" : "SUCCEEDED";
+        var plan = new WorkStorageMigration.Plan("file:/", 2 + blockedWorks, 2 + blockedFiles, 1, java.util.List.of());
+        when(migration.preview()).thenReturn(plan);
+        when(migration.preview(any())).thenReturn(plan);
+        when(migration.migrate(anyString(), any(), any())).thenReturn(
+                new WorkStorageMigration.Result(2, 2, 1, blockedWorks, blockedFiles, java.util.Map.of("STORAGE_PATH_OCCUPIED", 1L)));
+        var jobs = new StorageMigrationJobs(migration, (namespace, locale, key) -> java.util.Optional.empty());
+        var mvc = MockMvcBuilders.standaloneSetup(new StorageMigrationController(jobs, TestI18nBeans.appMessages())).build();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(StorageMigrationJobs.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var start = mvc.perform(post(ROOT).param("token", jobs.preview().token().toString()))
+                    .andExpect(status().isAccepted()).andReturn();
+            String location = start.getResponse().getHeader("Location");
+            assertNotNull(location);
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                while (jobs.current().orElseThrow().active()) Thread.sleep(5);
+            });
+            jobs.close();
+            mvc.perform(get(location)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value(state))
+                    .andExpect(jsonPath("$.works").value(2)).andExpect(jsonPath("$.files").value(2))
+                    .andExpect(jsonPath("$.pendingCleanup").value(1))
+                    .andExpect(jsonPath("$.blockedWorks").value(blockedWorks))
+                    .andExpect(jsonPath("$.blockedFiles").value(blockedFiles))
+                    .andExpect(jsonPath("$.cleanupReasons.STORAGE_PATH_OCCUPIED").value(1));
+            String execution = location.substring(location.lastIndexOf('/') + 1);
+            org.assertj.core.api.Assertions.assertThat(events.list)
+                    .filteredOn(event -> event.getFormattedMessage().contains("WORK_STORAGE_MIGRATION_FINISHED id=" + execution))
+                    .singleElement().satisfies(event -> {
+                        assertEquals(partial ? ch.qos.logback.classic.Level.WARN : ch.qos.logback.classic.Level.INFO, event.getLevel());
+                        org.assertj.core.api.Assertions.assertThat(event.getFormattedMessage()).contains(
+                                "state=" + state + " groups=2 files=2", "pendingCleanup=1",
+                                "blockedGroups=" + blockedWorks + " blockedFiles=" + blockedFiles,
+                                "cleanupReasons={STORAGE_PATH_OCCUPIED=1}");
+                    });
+        } finally {
+            jobs.close();
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
     @Test void changedInventoryInvalidatesTokenAndProviderDetailsStayPrivate() throws Exception {
         var migration = mock(WorkStorageMigration.class);
         var local = java.util.List.of(new WorkStorageMigration.Source("file:/", 3));

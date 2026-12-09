@@ -76,9 +76,12 @@ public final class WorkStorageTransfer {
             String key = entry.getValue().key();
             var source = snapshot(sources.get(path));
             Path staged = Files.createTempFile(scratch, "part-", ".tmp");
+            String digest;
             try (var output = Files.newOutputStream(staged, LinkOption.NOFOLLOW_LINKS)) {
-                hashes.put(path, source.transfer(output, "storage.migration.copy-source"));
+                digest = source.transfer(output, "storage.migration.copy-source", false);
             }
+            source.verifySource(digest);
+            hashes.put(path, digest);
             versions.put(path, source);
             writes.put(key, staged);
             paths.put(key, storage.locations().storagePath(path));
@@ -92,9 +95,9 @@ public final class WorkStorageTransfer {
                         for (var entry : targets.entrySet()) {
                             Path path = entry.getKey();
                             var target = entry.getValue();
-                            versions.get(path).requireCurrent();
                             if (!verified.verifiedUpload(target, hashes.get(path))) verify(target, hashes.get(path));
                         }
+                        for (var entry : versions.entrySet()) entry.getValue().verifySource(hashes.get(entry.getKey()));
                     } catch (IOException failure) {
                         throw new UncheckedIOException(failure);
                     }
@@ -109,7 +112,7 @@ public final class WorkStorageTransfer {
 
     public void verify(WorkStorageReference ref, String sha256) throws IOException {
         var captured = snapshot(ref);
-        if (!captured.transfer(OutputStream.nullOutputStream(), "storage.migration.verify-target").equalsIgnoreCase(sha256))
+        if (!captured.transfer(OutputStream.nullOutputStream(), "storage.migration.verify-target", true).equalsIgnoreCase(sha256))
             throw new IOException("STORAGE_CHECKSUM_MISMATCH");
         captured.requireCurrent();
     }
@@ -128,14 +131,21 @@ public final class WorkStorageTransfer {
     }
 
     private record Snapshot(WorkStorageProvider engine, WorkStorageReference ref, WorkStorageMetadata metadata) {
-        private String transfer(OutputStream output, String step) throws IOException {
+        private String transfer(OutputStream output, String step, boolean fromStorage) throws IOException {
             MessageDigest digest;
             try { digest = MessageDigest.getInstance("SHA-256"); }
             catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
             var measured = DownloadStepProgress.measureBytes(new DigestOutputStream(output, digest), "common", step, null, metadata.length());
-            try { WorkStorageRead.transfer(engine, ref, metadata.version(), 0, metadata.length(), measured); }
-            finally { DownloadStepProgress.clear(); }
+            try {
+                if (fromStorage) WorkStorageRead.transferFromStorage(engine, ref, metadata, measured);
+                else WorkStorageRead.transfer(engine, ref, metadata.version(), 0, metadata.length(), measured);
+            } finally { DownloadStepProgress.clear(); }
             return HexFormat.of().formatHex(digest.digest());
+        }
+
+        private void verifySource(String sha256) throws IOException {
+            guardLocal(ref);
+            if (!engine.isMigrationSourceCurrent(ref, metadata, sha256)) throw new IOException("STORAGE_REFERENCE_CHANGED");
         }
 
         private void requireCurrent() throws IOException {

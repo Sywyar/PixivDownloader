@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import top.sywyar.pixivdownload.config.DownloadSettings;
 import top.sywyar.pixivdownload.config.OutboundProxyOverride;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxFailure;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
@@ -162,6 +163,34 @@ class PixivScheduledIllustWorkExecutorTest {
                         download.redownloadDeleted() == redownloadDeleted
                                 && download.verifyFiles() == verifyFiles));
         verifyNoInteractions(artworkDownloader);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void replayPreservesStorageFailureFromHistoryCheck(boolean transientNetwork) throws Exception {
+        var task = task("""
+                {"kind":"illust","source":{"seriesId":"42"},"download":{"skipHistory":true,"verifyFiles":true}}
+                """);
+        var reason = transientNetwork ? WorkStorageUnavailableException.Reason.NETWORK
+                : WorkStorageUnavailableException.Reason.PROVIDER_UNAVAILABLE;
+        var fixture = context(task, ScheduledNetworkRoute.direct());
+        when(localWorkLookup.isAlreadyCompleted(eq(work("42").key()), any())).thenThrow(new java.io.UncheckedIOException(
+                new WorkStorageUnavailableException("s3", reason, new java.io.IOException("private provider details"), transientNetwork)))
+                .thenReturn(true);
+        var executor = executor();
+        assertThatThrownBy(() -> executor.execute(work("42"), fixture.context()))
+                .isInstanceOfSatisfying(ScheduledExecutionException.class, failure -> {
+                    assertThat(failure.category()).isEqualTo(transientNetwork
+                            ? ScheduledFailure.Category.RETRYABLE_NETWORK : ScheduledFailure.Category.ACCESS_UNAVAILABLE);
+                    assertThat(failure.code()).isEqualTo(transientNetwork ? "work.storage.reason.network" : "work.storage.reason.provider-unavailable");
+                    if (transientNetwork) assertThat(failure.retryAfterMillis()).isPositive();
+                    else assertThat(failure.retryAfterMillis()).isZero();
+                    assertThat(failure.getCause()).isNull();
+                    assertThat(failure).hasMessageNotContaining("private provider details");
+                });
+        assertThat(executor.execute(work("42"), context(task, ScheduledNetworkRoute.direct()).context()).outcome())
+                .isEqualTo(ScheduledWorkResult.Outcome.ALREADY_COMPLETED);
+        verifyNoInteractions(fetchService, artworkDownloader);
     }
 
     @ParameterizedTest(name = "HTTP {0} 归类为作品不存在")

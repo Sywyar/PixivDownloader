@@ -9,7 +9,6 @@ import top.sywyar.pixivdownload.core.artwork.download.ArtworkDownloadCompletion;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork.PageRepair;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.FileTransactionService;
-import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
 import top.sywyar.pixivdownload.core.pixiv.PixivImageTransferObserver;
 import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.service.DownloadPathGuard;
@@ -53,10 +52,6 @@ final class ArtworkRebuild implements AutoCloseable {
 
     Map<Integer, Path> downloadedPages() { return Map.copyOf(downloadedPages); }
 
-    private Path initialFolder;
-    private FileTransactionService sourceTransactions;
-    private Set<String> initialFormats = Set.of();
-    private boolean recording;
     private Path frameArchive;
     private volatile boolean preserveScratch;
     private Path directory;
@@ -103,12 +98,6 @@ final class ArtworkRebuild implements AutoCloseable {
         }
         if (frameArchive != null) discard(frameArchive);
         frameArchive = pair;
-    }
-
-    void initialSources(Path folder, FileTransactionService transactions, Set<String> formats) {
-        initialFolder = folder;
-        sourceTransactions = transactions;
-        initialFormats = Set.copyOf(formats);
     }
 
     void downloadedSource(int page, Path stem, String extension) {
@@ -199,8 +188,8 @@ final class ArtworkRebuild implements AutoCloseable {
         };
     }
 
-    MediaSink partialPage(FileTransactionService transactions, DownloadPathGuard paths, long artworkId, PageRepair repair, Path folder, MediaSink save,
-                          BooleanSupplier cancelled) {
+    MediaSink partialPage(FileTransactionService transactions, DownloadPathGuard paths, long artworkId,
+                          PageRepair repair, Path folder, MediaSink save, BooleanSupplier cancelled) {
         return staging((page, stem, generated) -> {
             var manifest = publishableMedia(generated, repair.preserveThumbnail());
             var replacements = new LinkedHashMap<Path, Path>();
@@ -225,7 +214,8 @@ final class ArtworkRebuild implements AutoCloseable {
                 throw occupied;
             }
             downloadedPage(page, stem);
-            if (sources.remove(page) != null) forgetOriginal(page);
+            sources.remove(page);
+            forgetOriginal(page);
         }, false);
     }
 
@@ -268,9 +258,10 @@ final class ArtworkRebuild implements AutoCloseable {
         obsolete.removeAll(replacements.keySet());
         var createOnly = new HashSet<>(replacements.keySet());
         createOnly.removeAll(previousFiles);
+        boolean[] recording = {false};
         try (var reservation = reserve(paths, completion.artworkId(), replacements, obsolete)) {
             changeFiles(transactions, replacements, obsolete, createOnly, expectedHashes, () -> {
-                recording = true;
+                recording[0] = true;
                 try {
                     for (var page : media.entrySet()) {
                         Path stem = completion.folder().resolve(completion.fileNames().get(page.getKey()));
@@ -282,7 +273,7 @@ final class ArtworkRebuild implements AutoCloseable {
                 commitRecord.run();
             });
         } catch (LocalizedException conflict) {
-            if (!recording) frameArchive = null;
+            if (!recording[0]) frameArchive = null;
             throw conflict;
         }
     }
@@ -299,7 +290,7 @@ final class ArtworkRebuild implements AutoCloseable {
         }
     }
 
-    void completed() {
+    void completedArtwork() {
         sources.clear();
         frameArchive = null;
         if (directory != null) {
@@ -331,7 +322,7 @@ final class ArtworkRebuild implements AutoCloseable {
 
     private synchronized void forgetOriginal(int page) {
         Path originals = retainedOriginals;
-        if (!Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
+        if (originals == null || !Files.isDirectory(originals, LinkOption.NOFOLLOW_LINKS)) return;
         try {
             Files.deleteIfExists(originalReceipt(page));
             if (Files.deleteIfExists(originals.resolve(Integer.toString(page)))) Files.delete(originals);
@@ -410,28 +401,8 @@ final class ArtworkRebuild implements AutoCloseable {
     @Override public void close() {
         if (directory == null) return;
         if (frameArchive != null) retainFrames();
-        // 未解析的整作传输不留下无主的成功页。逐页任务在入队与执行间取消时也要留下已下载的原图。
-        for (var page : sources.entrySet()) {
-            if (initialFolder != null && !recording && media.containsKey(page.getKey())) continue;
-            Path source = page.getValue();
-            String name = source.getFileName().toString();
-            String extension = name.substring(name.lastIndexOf('.') + 1);
-            if (initialFolder == null || initialFormats.contains("original")
-                    || initialFormats.contains(extension.equals("jpeg") ? "jpg" : extension)) {
-                // 下次发布也需要这个正式路径，应保持空闲，避免未登记的应急原件阻塞重试。
-                retainOriginal(page.getKey(), source);
-                continue;
-            }
-            Path target = initialFolder.resolve(source.getFileName());
-            try {
-                sourceTransactions.changeFiles(Map.of(target, source), Set.of(), Set.of(target), () -> {});
-            } catch (IOException | RuntimeException unavailable) {
-                LOG.warn("Original publication failed: artwork={} attempt={} page={} reason={}", artworkId, attemptId,
-                        page.getKey() + 1, unavailable instanceof WorkStorageUnavailableException storage
-                                ? storage.reason().name() : unavailable.getClass().getSimpleName());
-                retainOriginal(page.getKey(), source);
-            }
-        }
+        // Unpublished sources remain private and recoverable by artwork ID and page.
+        sources.forEach(this::retainOriginal);
         if (!preserveScratch) discard(directory);
     }
 

@@ -75,7 +75,8 @@ public class ArtworkFileLocator {
 
     private static final List<String> READ_ORDER = List.of("webp", "png", "jpg", "jpeg", "gif", "apng", "mp4", "webm", "zip");
 
-    public record LocatedArtworkFile(File file, String extension) {
+    public record LocatedArtworkFile(File file, String extension, boolean external) {
+        public LocatedArtworkFile(File file, String extension) { this(file, extension, false); }
     }
 
     private enum ReadUse {
@@ -125,7 +126,8 @@ public class ArtworkFileLocator {
         if (artwork == null) return null;
         if (externalFiles.contains(top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, artwork.artworkId())) {
             Path file = externalFiles.file(top.sywyar.pixivdownload.core.work.model.WorkType.ARTWORK, artwork.artworkId(), page);
-            return file == null ? null : new LocatedArtworkFile(file.toFile(), getFileExtension(file.getFileName().toString()).toLowerCase(Locale.ROOT));
+            return file == null ? null : new LocatedArtworkFile(file.toFile(),
+                    getFileExtension(file.getFileName().toString()).toLowerCase(Locale.ROOT), true);
         }
         String directoryPath = resolveArtworkDirectory(artwork);
         if (!StringUtils.hasText(directoryPath)) {
@@ -230,10 +232,27 @@ public class ArtworkFileLocator {
 
     /** 迁移和远端归档复核按登记的逐页产物寻址，允许本地没有对应目录。 */
     public Set<Path> archiveSources(ArtworkRecord artwork, boolean allowMissingLocalDirectory) throws IOException {
+        return recordedOutputs(archiveDirectory(artwork, allowMissingLocalDirectory), artwork, OutputUse.ARCHIVE);
+    }
+
+    public Set<Path> migrationSources(ArtworkRecord artwork, boolean localDestination) throws IOException {
+        Path directory = archiveDirectory(artwork, true);
+        try {
+            var files = recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
+            if (files.isEmpty()) throw new IOException("STORAGE_INCOMPLETE_WORK");
+            return files;
+        } catch (IncompleteArtworkFileNames incomplete) {
+            // A directory with no remote registrations already routes locally.
+            if (localDestination && !hasRemoteFiles(directory)) return Set.of();
+            throw incomplete;
+        }
+    }
+
+    private Path archiveDirectory(ArtworkRecord artwork, boolean allowMissingLocalDirectory) throws IOException {
         Path directory = resolveSafeArtworkDirectory(resolveArtworkDirectory(artwork), artwork.artworkId());
         if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS) || (!allowMissingLocalDirectory && !hasRemoteFiles(directory)))
             PlainFilePathGuard.requirePlainParent(directory.resolve(".directory-check"), false);
-        return recordedOutputs(directory, artwork, OutputUse.ARCHIVE);
+        return directory;
     }
 
     private enum OutputUse { REBUILD, DELETE, ARCHIVE, PROTECT }
@@ -326,10 +345,14 @@ public class ArtworkFileLocator {
         return resolveStoredFileBaseNames(artwork, Math.max(artwork.count(), page + 1)).get(page);
     }
 
+    public static final class IncompleteArtworkFileNames extends IllegalStateException {
+        private IncompleteArtworkFileNames() { super("Incomplete artwork filename record"); }
+    }
+
     private List<String> resolveStoredFileBaseNames(ArtworkRecord artwork, int count) {
         List<String> saved = pixivDatabase.getArtworkFileNames(artwork.artworkId());
         if (!saved.isEmpty()) {
-            if (saved.size() != count) throw new IllegalStateException("Incomplete artwork filename record");
+            if (saved.size() != count) throw new IncompleteArtworkFileNames();
             for (String name : saved) {
                 if (!StringUtils.hasText(name) || name.contains("/") || name.contains("\\")
                         || name.equals(".") || name.equals("..")) throw new UnsafeDeletionPathException(name);

@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @PluginManagedBean
 public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExecutor {
 
+    private static final long TRANSIENT_RETRY_DELAY_MILLIS = 15_000L;
     private static final String PIXIV_REFERER = "https://www.pixiv.net/artworks/";
     private static final Logger log = LoggerFactory.getLogger(PixivScheduledIllustWorkExecutor.class);
 
@@ -122,7 +123,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         }
         ScheduleTaskSnapshot snapshot = parseSnapshot(context);
         JsonNode item = snapshot.explicitItems().getOrDefault(id, snapshot.source());
-        boolean complete = snapshot.download().skipHistory() && localWorkLookup.isAlreadyCompleted(work.key(), snapshot.download());
+        boolean complete = PixivScheduledLocalWorkLookup.checkHistory(localWorkLookup, work.key(), snapshot.download(), TRANSIENT_RETRY_DELAY_MILLIS);
         if (complete && !(snapshot.download().verifyFiles() && backfill.needsMetadata(artworkId))) {
             return ScheduledWorkResult.alreadyCompleted();
         }
@@ -330,7 +331,7 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
 
     private static ScheduledExecutionException transientFailure(String code, long retryAfterMillis) {
         return new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, code,
-                Math.max(15_000L, retryAfterMillis));
+                Math.max(TRANSIENT_RETRY_DELAY_MILLIS, retryAfterMillis));
     }
 
     @Override

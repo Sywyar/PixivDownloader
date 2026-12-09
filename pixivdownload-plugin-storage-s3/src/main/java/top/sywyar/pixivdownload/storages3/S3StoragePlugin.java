@@ -35,7 +35,7 @@ public final class S3StoragePlugin implements PixivFeaturePlugin {
     }
 
     @Override public List<SchemaContribution> privateSchema() {
-        return List.of(new SchemaContribution(List.of(S3MultipartUploads.schema()), List.of(), List.of()));
+        return List.of(new SchemaContribution(List.of(S3MultipartUploads.schema(), S3StagingJournal.schema()), List.of(), List.of()));
     }
 
     @Override public List<GuiConfigContribution> guiConfigContributions() {

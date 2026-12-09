@@ -115,7 +115,10 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
                 DatabaseTransfer.Plan data = null;
                 String databaseFailure = "";
                 try { data = databases.preview(preview, contents); }
-                catch (Exception unavailable) { databaseFailure = "transfer.database-unavailable"; }
+                catch (Exception unavailable) {
+                    databaseFailure = unavailable instanceof IOException && DatabaseTransfer.PENDING_FILES.equals(unavailable.getMessage())
+                            ? DatabaseTransfer.PENDING_FILES : "transfer.database-unavailable";
+                }
                 Set<ConfigurationTransfer.Key> requiredAddresses = new HashSet<>();
                 if (!structuredCredentialPreview) {
                     for (var change : config.changes()) {
@@ -156,7 +159,10 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
             PendingPreview pending = prepared;
             if (pending == null || !pending.display().token().equals(token)) throw new IOException("transfer.preview-changed");
             if (selected.isEmpty() && !includeDatabases && fileGroups.isEmpty()) throw new IOException("transfer.config-selection-invalid");
-            if (includeDatabases && pending.databases() == null) throw new IOException("transfer.database-unavailable");
+            if (includeDatabases && pending.databases() == null) {
+                String failure = pending.display().databaseFailure();
+                throw new IOException(failure.isEmpty() ? "transfer.database-unavailable" : failure);
+            }
             if (!includeDatabases && !databasePaths.isEmpty()) throw new IOException("transfer.config-selection-invalid");
             Map<ConfigurationTransfer.Key, String> mapped = new LinkedHashMap<>();
             paths.forEach((key, value) -> mapped.put(key(key), value));
@@ -260,11 +266,15 @@ public final class EnvironmentTransferService implements DesktopEnvironmentTrans
                 recover(job, transaction, PathPrefixTransfer.UnrepresentablePath.CODE);
             } catch (RestoredPagePaths.Conflict conflict) {
                 LOG.warn(
-                        "Restore {} rejected page mappings: {} ({})", job.id(), conflict.getMessage(), conflict.code);
+                        "Restore {} rejected database path mappings: {} ({})", job.id(), conflict.getMessage(), conflict.code);
                 recover(job, transaction, conflict.code);
             } catch (Exception failed) {
-                recover(job, transaction, failed instanceof IOException && "transfer.target-changed".equals(failed.getMessage())
-                        ? "transfer.target-changed" : "transfer.restore-failed");
+                String reason = failed.getMessage();
+                if (failed instanceof IOException && DatabaseTransfer.PENDING_FILES.equals(reason))
+                    LOG.warn("Restore {} rejected pending database file operations: {}", job.id(), reason);
+                recover(job, transaction, failed instanceof IOException
+                        && ("transfer.target-changed".equals(reason) || DatabaseTransfer.PENDING_FILES.equals(reason))
+                        ? reason : "transfer.restore-failed");
             }
         }
     }

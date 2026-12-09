@@ -30,22 +30,6 @@ final class LegacySchemaBaseline {
                 column("work_id", "INTEGER", true, null, 0),
                 column("directory", "TEXT", true, null, 0)
         ), List.of(uniqueConstraint("directory"))));
-        tables.put("work_storage_locations", new TableSpec("work_storage_locations", List.of(
-                column("target_path", "TEXT", true, null, 0),
-                column("location_uri", "TEXT", true, null, 0),
-                column("object_key", "TEXT", true, null, 1)
-        ), List.of(uniqueConstraint("target_path"))));
-        tables.put("work_storage_cleanup", new TableSpec("work_storage_cleanup", List.of(
-                column("entry_id", "TEXT", true, null, 1),
-                column("work_kind", "TEXT", true, null, 0),
-                column("work_id", "INTEGER", true, null, 0),
-                column("logical_uri", "TEXT", true, null, 0),
-                column("source_uri", "TEXT", true, null, 0),
-                column("source_key", "TEXT", true, null, 0),
-                column("target_uri", "TEXT", true, null, 0),
-                column("target_key", "TEXT", true, null, 0),
-                column("sha256", "TEXT", true, null, 0)
-        ), List.of(uniqueConstraint("logical_uri"))));
         tables.put("file_operation_entries", new TableSpec("file_operation_entries", List.of(
                 column("entry_id", "TEXT", true, null, 1),
                 column("operation_id", "TEXT", true, null, 0),
@@ -475,10 +459,6 @@ final class LegacySchemaBaseline {
                 )
         ));
 
-        tables.put("novel_storage_files", new TableSpec("novel_storage_files", List.of(
-                column("novel_id", "INTEGER", true, null, 1),
-                column("relative_path", "TEXT", true, null, 2)
-        ), List.of()));
         tables.put("novel_images", new TableSpec(
                 "novel_images",
                 List.of(

@@ -6,6 +6,7 @@ import top.sywyar.pixivdownload.plugin.api.schema.TableSpec;
 import java.util.List;
 
 import static top.sywyar.pixivdownload.core.db.schema.SchemaSpecs.column;
+import static top.sywyar.pixivdownload.core.db.schema.SchemaSpecs.explicitIndex;
 import static top.sywyar.pixivdownload.core.db.schema.SchemaSpecs.uniqueConstraint;
 
 /**
@@ -33,8 +34,10 @@ public final class CoreSchemaContribution {
                 new TableSpec("work_storage_locations", List.of(
                         column("target_path", "TEXT", true, null, 0),
                         column("location_uri", "TEXT", true, null, 0),
-                        column("object_key", "TEXT", true, null, 1)
-                ), List.of(uniqueConstraint("target_path"))),
+                        column("object_key", "TEXT", true, null, 1),
+                        column("windows_path_key", "TEXT", false, null, 0)
+                ), List.of(uniqueConstraint("target_path"),
+                        explicitIndex("idx_work_storage_windows_path", true, "windows_path_key"))),
                 new TableSpec("work_storage_cleanup", List.of(
                         column("entry_id", "TEXT", true, null, 1),
                         column("work_kind", "TEXT", true, null, 0),
@@ -44,8 +47,13 @@ public final class CoreSchemaContribution {
                         column("source_key", "TEXT", true, null, 0),
                         column("target_uri", "TEXT", true, null, 0),
                         column("target_key", "TEXT", true, null, 0),
-                        column("sha256", "TEXT", true, null, 0)
-                ), List.of(uniqueConstraint("logical_uri"))),
+                        column("sha256", "TEXT", true, null, 0),
+                        column("logical_path", "TEXT", true, null, 0),
+                        column("original_path_key", "TEXT", true, null, 0),
+                        column("logical_path_key", "TEXT", true, null, 0)
+                ), List.of(uniqueConstraint("logical_uri"),
+                        explicitIndex("idx_work_cleanup_original_path", false, "original_path_key"),
+                        explicitIndex("idx_work_cleanup_logical_path", false, "logical_path_key"))),
                 new TableSpec("novel_storage_files", List.of(
                         column("novel_id", "INTEGER", true, null, 1),
                         column("relative_path", "TEXT", true, null, 2)
@@ -85,6 +93,8 @@ public final class CoreSchemaContribution {
         return new SchemaContribution(tables, List.of(), List.of(
                 new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("download_directories", "claim_id", List.of("directory")),
                 new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("external_work_files", "reference_id", List.of("root_path", "file_path")),
-                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("work_storage_locations", "object_key", List.of("target_path"))));
+                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("work_storage_locations", "object_key",
+                        List.of("target_path", "windows_path_key")),
+                new top.sywyar.pixivdownload.plugin.api.schema.PathColumnSpec("work_storage_cleanup", "entry_id", List.of("logical_path", "logical_path_key"))));
     }
 }

@@ -8,7 +8,9 @@ import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageInventory.Kind;
 import top.sywyar.pixivdownload.core.download.LocalWorkAssetService;
+import top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException;
 import top.sywyar.pixivdownload.core.work.model.WorkType;
+import top.sywyar.pixivdownload.core.work.service.WorkDeletionException;
 import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 import top.sywyar.pixivdownload.i18n.MessageBundles;
 
@@ -21,6 +23,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 
 /** 用户显式发起的逐作品迁移，切换下载默认值不触发此服务。 */
 @Service
@@ -54,8 +57,13 @@ public final class WorkStorageMigration {
     }
     /** 一个现有位置上的待迁文件数。 */
     public record Source(String location, long files) {}
-    /** 已成功切换引用的作品组与文件数。 */
-    public record Result(long works, long files) {}
+    /** 本次已切换的组和文件数、历次遗留的清理记录数，以及本次受阻的组数和已识别的文件数。 */
+    public record Result(long works, long files, long pendingCleanup, long blockedWorks, long blockedFiles,
+                         Map<String, Long> cleanupReasons) {
+        public Result { cleanupReasons = Map.copyOf(cleanupReasons); }
+    }
+
+    public long pendingCleanup() { return cleanup.count(); }
 
     public Plan preview() throws IOException {
         return preview(() -> false);
@@ -68,7 +76,7 @@ public final class WorkStorageMigration {
             var totals = new Totals();
             long indexed = storage.locations().countOutside(target);
             if (indexed != 0 || !target.equals(WorkStorageReference.FILESYSTEM))
-                visit(target, cancelled, (kind, id, files, sources) -> totals.add(sources));
+                visit(target, cancelled, (kind, id, files, sources) -> totals.add(sources), id -> totals.works++);
             // 未能归属到作品的对象不能由迁移程序猜测归属或删除。
             if (totals.remoteFiles != indexed) throw new IOException("STORAGE_INCOMPLETE_WORK");
             return new Plan(target.toASCIIString(), totals.works, totals.files, cleanup.count(), totals.sources());
@@ -82,24 +90,41 @@ public final class WorkStorageMigration {
     public Result migrate(String expectedTarget, BooleanSupplier cancelled, BiConsumer<Long, Long> progress) throws IOException {
         enter();
         var totals = new Totals();
+        var cleanupReasons = new TreeMap<String, Long>();
         try {
             URI target = destination();
             if (!target.toASCIIString().equals(expectedTarget)) throw new IOException("STORAGE_TARGET_CHANGED");
             LOG.info(MessageBundles.getForLog("storage.migration.log.start", target.getScheme()));
             transfer.recoverStaging();
-            recover(cancelled);
+            recover(cancelled, cleanupReasons);
+            var blocked = new Totals();
             if (!target.equals(WorkStorageReference.FILESYSTEM) || storage.locations().countOutside(target) != 0) {
                 visit(target, cancelled, (kind, id, files, sources) -> {
+                    if (!cleanupReasons.isEmpty()) {
+                        try { storage.locations().requireNoPending(files); }
+                        catch (IOException pending) {
+                            if (!"STORAGE_CLEANUP_PENDING".equals(pending.getMessage())) throw pending;
+                            blocked.add(sources);
+                            return;
+                        }
+                    }
                     try (var reservation = reserve(kind, id, sources.keySet())) {
                         var retired = copy(kind, id, files, sources, target);
                         totals.add(sources);
                         progress.accept(totals.works, totals.files);
-                        for (var item : retired) retire(item);
+                        for (var item : retired)
+                            attemptCleanup(item, cancelled, cleanupReasons, () -> retire(item, item.originalPath()));
                     }
+                }, id -> {
+                    if (Long.bitCount(++blocked.incompleteWorks) == 1)
+                        LOG.warn("WORK_STORAGE_MIGRATION_SKIPPED kind=ARTWORK workId={} reason=STORAGE_INCOMPLETE_WORK incompleteGroups={}",
+                                id, blocked.incompleteWorks);
                 });
             }
-            if (storage.locations().countOutside(target) != 0) throw new IOException("STORAGE_INCOMPLETE_WORK");
-            return new Result(totals.works, totals.files);
+            if (storage.locations().countOutside(target) != blocked.remoteFiles) throw new IOException("STORAGE_INCOMPLETE_WORK");
+            checkCancellation(cancelled);
+            return new Result(totals.works, totals.files, cleanup.count(), blocked.works + blocked.incompleteWorks,
+                    blocked.files, cleanupReasons);
         } finally { busy.set(false); }
     }
 
@@ -136,7 +161,7 @@ public final class WorkStorageMigration {
     }
 
     private static final class Totals {
-        long works, files, remoteFiles;
+        long works, files, remoteFiles, incompleteWorks;
         // 键是作品已登记的存储位置，数量随配置过的位置增长，而不是随作品数增长。
         private final Map<URI, Long> locations = new HashMap<>();
         void add(Map<Path, WorkStorageReference> sources) {
@@ -156,7 +181,7 @@ public final class WorkStorageMigration {
         void accept(Kind kind, long id, List<Path> files, Map<Path, WorkStorageReference> sources) throws IOException;
     }
 
-    private void visit(URI target, BooleanSupplier cancelled, Action action) throws IOException {
+    private void visit(URI target, BooleanSupplier cancelled, Action action, LongConsumer skipIncompleteArtwork) throws IOException {
         for (Kind kind : Kind.values()) {
             long cursor = 0;
             while (true) {
@@ -167,10 +192,18 @@ public final class WorkStorageMigration {
                     checkCancellation(cancelled);
                     try (var lease = lock(kind, id)) {
                         var sources = new LinkedHashMap<Path, WorkStorageReference>();
-                        var files = files(kind, id);
-                        for (Path file : files) {
-                            Path path = file.toAbsolutePath().normalize();
-                            var ref = physical(path);
+                        List<Path> files;
+                        try { files = files(kind, id, target); }
+                        catch (ArtworkFileLocator.IncompleteArtworkFileNames incomplete) {
+                            // Do not infer which files belong to this work. The remote registration total still has to reconcile.
+                            skipIncompleteArtwork.accept(id);
+                            continue;
+                        }
+                        var paths = files.stream().map(file -> file.toAbsolutePath().normalize()).toList();
+                        var registered = storage.locations().findAll(paths);
+                        for (Path path : paths) {
+                            var ref = registered.get(path);
+                            if (ref == null) ref = WorkStorageReference.file(path);
                             if (!ref.location().equals(target)) sources.put(path, ref);
                         }
                         if (!sources.isEmpty()) action.accept(kind, id, files, sources);
@@ -187,10 +220,11 @@ public final class WorkStorageMigration {
         }
     }
 
-    private List<Path> files(Kind kind, long id) throws IOException {
+    private List<Path> files(Kind kind, long id, URI target) throws IOException {
         return switch (kind) {
-            case ARTWORK -> assets.migrationSources(WorkType.ARTWORK, id);
-            case NOVEL -> assets.migrationSources(WorkType.NOVEL, id);
+            case ARTWORK -> assets.migrationSources(WorkType.ARTWORK, id, target.equals(WorkStorageReference.FILESYSTEM));
+            case NOVEL -> assets.migrationSources(WorkType.NOVEL, id, target.equals(WorkStorageReference.FILESYSTEM),
+                    storage.locations()::hasPending);
             case PARTIAL -> assets.isReadOnly(WorkType.ARTWORK, id) ? List.of() : inventory.partialFiles(id);
             case SERIES, MANGA_SERIES -> inventory.seriesFiles(kind, id);
         };
@@ -208,7 +242,7 @@ public final class WorkStorageMigration {
     private DownloadDirectories.DeletionReservation reserve(Kind kind, long id, Collection<Path> files) throws IOException {
         return switch (kind) {
             case ARTWORK, PARTIAL -> artworkFiles.reserveOutputs(id, files);
-            case NOVEL -> assets.reserveNovelMigration(id);
+            case NOVEL -> assets.reserveNovelMigration(id, files);
             case SERIES, MANGA_SERIES -> directories.reserveDeletion(files);
         };
     }
@@ -217,31 +251,72 @@ public final class WorkStorageMigration {
         return storage.registered(path).orElseGet(() -> WorkStorageReference.file(path));
     }
 
-    private void recover(BooleanSupplier cancelled) throws IOException {
+    private void recover(BooleanSupplier cancelled, Map<String, Long> reasons) {
+        String cursor = "";
         while (true) {
-            var pending = cleanup.pending(PAGE_SIZE);
+            checkCancellation(cancelled);
+            var pending = cleanup.pending(cursor, PAGE_SIZE);
             if (pending.isEmpty()) return;
             for (var item : pending) {
-                checkCancellation(cancelled);
-                try (var lease = lock(item.kind(), item.workId());
-                     var reservation = reserve(item.kind(), item.workId(), List.of(item.path()))) {
-                    retire(item);
-                }
+                attemptCleanup(item, cancelled, reasons, () -> {
+                    try (var lease = lock(item.kind(), item.workId())) {
+                        Path path;
+                        WorkStorageCleanup.Item current;
+                        DownloadDirectories.DeletionReservation reservation;
+                        synchronized (directories) {
+                            current = cleanup.current(item.id());
+                            path = cleanup.path(current);
+                            reservation = reserveCleanup(current, path);
+                        }
+                        try (reservation) { retire(current, path); }
+                    }
+                });
             }
+            cursor = pending.getLast().id();
         }
     }
 
-    private void retire(WorkStorageCleanup.Item item) throws IOException {
-        if (!physical(item.path()).equals(item.target()) || item.target().equals(item.source()))
+    private DownloadDirectories.DeletionReservation reserveCleanup(WorkStorageCleanup.Item item, Path path) throws IOException {
+        try {
+            if (item.source().location().equals(WorkStorageReference.FILESYSTEM) && !path.equals(item.originalPath()))
+                return reserve(item.kind(), item.workId(), List.of(path, item.originalPath()));
+            return reserve(item.kind(), item.workId(), List.of(path));
+        } catch (DirectoryTemplateException conflict) {
+            if (!"occupied".equals(conflict.reason()) || !conflict.configurationKey().isEmpty()) throw conflict;
+            throw new IOException("STORAGE_PATH_OCCUPIED");
+        } catch (WorkDeletionException conflict) {
+            if (conflict.reason() != WorkDeletionException.Reason.INCOMPLETE_FILE_OWNERSHIP) throw conflict;
+            throw new IOException("STORAGE_OWNERSHIP_CONFLICT");
+        }
+    }
+
+    @FunctionalInterface
+    private interface Retirement { void run() throws IOException; }
+
+    private static void attemptCleanup(WorkStorageCleanup.Item item, BooleanSupplier cancelled,
+                                       Map<String, Long> reasons, Retirement retirement) {
+        checkCancellation(cancelled);
+        try { retirement.run(); }
+        catch (IOException | UncheckedIOException failure) {
+            checkCancellation(cancelled);
+            String reason = StorageDiagnostics.reason(failure);
+            if (reasons.merge(reason, 1L, Long::sum) == 1)
+                LOG.warn(MessageBundles.getForLog("storage.migration.log.cleanup", item.kind(), item.workId(), reason));
+        }
+    }
+
+    private void retire(WorkStorageCleanup.Item item, Path path) throws IOException {
+        var original = WorkStorageReference.file(item.originalPath());
+        var target = item.target();
+        if (target.location().equals(WorkStorageReference.FILESYSTEM)) {
+            if (!target.equals(original)) throw new IOException("STORAGE_REFERENCE_CHANGED");
+            target = WorkStorageReference.file(path);
+        }
+        if (!physical(path).equals(target) || target.equals(item.source()))
             throw new IOException("STORAGE_REFERENCE_CHANGED");
         if (item.source().location().equals(WorkStorageReference.FILESYSTEM)
-                && !WorkStorageReference.file(item.path()).equals(item.source())) throw new IOException("STORAGE_REFERENCE_CHANGED");
-        try {
-            transfer.verify(item.target(), item.digest());
-            transfer.remove(item.source(), item.digest(), () -> cleanup.finish(item));
-        } catch (IOException failure) {
-            LOG.warn(MessageBundles.getForLog("storage.migration.log.cleanup", item.kind(), item.workId(), StorageDiagnostics.reason(failure)));
-            throw new IOException("STORAGE_CLEANUP_PENDING", failure);
-        }
+                && !original.equals(item.source())) throw new IOException("STORAGE_REFERENCE_CHANGED");
+        transfer.verify(target, item.digest());
+        transfer.remove(item.source(), item.digest(), () -> cleanup.finish(item));
     }
 }

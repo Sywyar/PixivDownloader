@@ -75,6 +75,15 @@ public class ExternalWorkFiles {
         }
     }
 
+    /** Checks content on the selected local file without consulting managed storage registrations. */
+    public static boolean hasReadableContent(Path file) throws IOException {
+        if (file == null || Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false;
+        PlainFilePathGuard.requirePlainRegularFile(file);
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            return input.read() >= 0;
+        }
+    }
+
     /** Shared by the gallery and restore preflight. The page need not have been copied yet. */
     public static Path containedPage(Path root, Path file) throws IOException {
         Path directory = resolveParents(root);

@@ -27,6 +27,18 @@ final class S3Index {
                 DatabaseSession.Conflict.error());
     }
 
+    static void recoverStaging(DatabaseSession s, S3StagingJournal.Entry entry) throws SQLException {
+        var blob = entry.generation();
+        if (!S3Paths.isGeneration(blob)) throw new IllegalStateException("Invalid S3 staging generation");
+        // Serialize with the original staging insert before checking the committed owners.
+        if (s.insert(GARBAGE, Map.of("generation", blob, "location_uri", entry.location().toASCIIString(),
+                "expires_at", 0L, "collecting", 0L), DatabaseSession.Conflict.ignore("generation")) == 0) return;
+        var work = find(s, entry.work());
+        var path = S3Paths.find(s, "path_id", entry.path());
+        if ((work != null && blob.equals(work.generation()))
+                || (path != null && (blob.equals(path.pending()) || blob.equals(path.stagedKey())))) forget(s, blob);
+    }
+
     private static Expression generation(String blob) { return call(EQUAL, column(GARBAGE, "generation"), value(blob)); }
     static int publishable(DatabaseSession s, String blob) throws SQLException {
         return s.delete(GARBAGE, call(AND, generation(blob), call(EQUAL, column(GARBAGE, "collecting"), value(0L))));
@@ -35,7 +47,8 @@ final class S3Index {
         var where = call(AND, call(EQUAL, column(GARBAGE, "location_uri"), value(location.toASCIIString())),
                 call(LESS_EQUAL, column(GARBAGE, "expires_at"), value(now)));
         return s.query(new Query(GARBAGE, Map.of("generation", column(GARBAGE,"generation")), where, List.of(),
-                List.of(new Query.Order(column(GARBAGE, "expires_at"), false, false)), 32, 0))
+                List.of(new Query.Order(column(GARBAGE, "expires_at"), false, false),
+                        new Query.Order(column(GARBAGE, "generation"), false, false)), 32, 0))
                 .stream().map(row -> (String)row.get("generation")).toList();
     }
 
@@ -54,8 +67,9 @@ final class S3Index {
                 List.of(new Query.Order(location, false, false)), 1, 0));
         return rows.isEmpty() ? null : (String) rows.getFirst().get("location");
     }
-    static int claim(DatabaseSession s, String blob) throws SQLException {
-        return s.update(GARBAGE, Map.of("collecting", value(1L)), generation(blob));
+    static int claim(DatabaseSession s, String blob, long now, long retryAt) throws SQLException {
+        return s.update(GARBAGE, Map.of("collecting", value(1L), "expires_at", value(retryAt)),
+                call(AND, generation(blob), call(LESS_EQUAL, column(GARBAGE, "expires_at"), value(now))));
     }
     static int forget(DatabaseSession s, String blob) throws SQLException { return s.delete(GARBAGE, generation(blob)); }
 

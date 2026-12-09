@@ -140,8 +140,12 @@ public final class WorkStorage implements WorkStorageAccess {
     }
 
     public Optional<StoredWorkResource> resource(WorkStorageReference reference) throws IOException {
-        var resolved = resolve(reference);
-        WorkStorageProvider engine = engine(resolved.location());
-        return engine.stat(resolved).map(metadata -> new StoredWorkResource(resolved, engine, metadata));
+        return resourceAt(resolve(reference));
+    }
+
+    /** Reads the selected physical object, including external files that may share a managed logical address. */
+    public Optional<StoredWorkResource> resourceAt(WorkStorageReference reference) throws IOException {
+        WorkStorageProvider engine = engine(reference.location());
+        return engine.stat(reference).map(metadata -> new StoredWorkResource(reference, engine, metadata));
     }
 }

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.gui.panel.configtab;
 
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageCleanupReason;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration;
 
@@ -68,6 +69,16 @@ public final class StorageMigrationPanel extends JPanel {
         }
         String text = task == null ? "" : host.message("storage.migration." + task.state(), task.works(), task.files());
         if (task != null && !task.error().isEmpty()) text += "\n" + host.message(DesktopWorkStorageMigration.errorKey(task.error()));
+        if (task != null && task.state() == DesktopWorkStorageMigration.State.PARTIAL)
+            text += "\n" + host.message("storage.migration.blockedResult", task.blockedWorks(), task.blockedFiles());
+        if (task != null && task.pendingCleanup() != null && task.pendingCleanup() > 0) {
+            text += "\n" + host.message("storage.migration.cleanupResult", task.pendingCleanup());
+            for (var entry : task.cleanupReasons().entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).toList()) {
+                String reason = host.message(WorkStorageCleanupReason.messageKey(entry.getKey()));
+                text += "\n" + host.message("storage.migration.cleanupReason", reason, entry.getValue());
+            }
+            text += "\n" + host.message("storage.migration.STORAGE_CLEANUP_PENDING");
+        }
         if (inspecting) text = host.message("storage.migration.inspecting");
         if (jobs.isEmpty()) text = host.message("storage.migration.offline");
         if (!text.equals(status.getText())) status.setText(text);

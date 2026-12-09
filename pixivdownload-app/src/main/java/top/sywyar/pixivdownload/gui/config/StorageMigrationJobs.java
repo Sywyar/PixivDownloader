@@ -14,6 +14,7 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopWorkStorageMigration;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
@@ -58,7 +59,7 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
         if (closing || latest != null && latest.active()) throw new IllegalStateException("STORAGE_MIGRATION_BUSY");
         if (prepared == null || !prepared.token().equals(token)) throw new IllegalStateException("STORAGE_TARGET_CHANGED");
         Plan confirmed = prepared;
-        var receipt = new Task(UUID.randomUUID(), State.RUNNING, 0, 0, confirmed.works(), null, "");
+        var receipt = new Task(UUID.randomUUID(), State.RUNNING, 0, 0, confirmed.works(), null, "", null, null, null, Map.of());
         var next = Thread.ofVirtual().name("work-storage-migration").unstarted(() -> run(receipt.id(), confirmed));
         next.start();
         worker = next;
@@ -81,7 +82,7 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
             if (!matches(confirmed, actual)) throw new IOException("STORAGE_TARGET_CHANGED");
             result = ScopedValue.where(DownloadStepProgress.CURRENT, this::measure)
                     .call(() -> migration.migrate(confirmed.target(), this::cancelRequested, this::progress));
-            outcome = State.SUCCEEDED;
+            outcome = result.blockedWorks() == 0 ? State.SUCCEEDED : State.PARTIAL;
             error = "";
         } catch (CancellationException cancelled) {
             outcome = State.CANCELLED;
@@ -89,16 +90,32 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
         } catch (Exception failure) {
             error = failureCode(failure);
         } finally {
+            var reasons = result == null ? Map.<String, Long>of() : result.cleanupReasons();
+            Long pending = result == null ? pendingCleanup(id) : Long.valueOf(result.pendingCleanup());
+            Long blockedWorks = result == null ? null : result.blockedWorks();
+            Long blockedFiles = result == null ? null : result.blockedFiles();
             Task finished;
             synchronized (this) {
                 long works = result == null ? latest.works() : result.works();
                 long files = result == null ? latest.files() : result.files();
-                update(outcome, works, files, error);
-                finished = latest;
+                finished = new Task(id, outcome, works, files, latest.totalWorks(), null, error,
+                        pending, blockedWorks, blockedFiles, reasons);
+                latest = finished;
+                measurement = null;
             }
-            var log = outcome == State.FAILED ? LOG.atWarn() : LOG.atInfo();
-            log.log("WORK_STORAGE_MIGRATION_FINISHED id={} state={} groups={} files={} error={} elapsedMs={}",
-                    id, outcome, finished.works(), finished.files(), error, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            var log = outcome == State.FAILED || outcome == State.PARTIAL ? LOG.atWarn() : LOG.atInfo();
+            log.log("WORK_STORAGE_MIGRATION_FINISHED id={} state={} groups={} files={} error={} pendingCleanup={} blockedGroups={} blockedFiles={} cleanupReasons={} elapsedMs={}",
+                    id, outcome, finished.works(), finished.files(), error, pending, blockedWorks, blockedFiles, reasons,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        }
+    }
+
+    private Long pendingCleanup(UUID id) {
+        try { return migration.pendingCleanup(); }
+        catch (RuntimeException failure) {
+            LOG.warn("WORK_STORAGE_MIGRATION_CLEANUP_COUNT_UNAVAILABLE id={} reason={}", id,
+                    top.sywyar.pixivdownload.core.asset.StorageDiagnostics.reason(failure));
+            return null;
         }
     }
 
@@ -126,7 +143,7 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
         if (measurement == null || latest == null || !latest.active()) return Optional.ofNullable(latest);
         var detail = measurement.display(messages, org.springframework.context.i18n.LocaleContextHolder.getLocale());
         var step = new Step(detail.label(), detail.detail(), detail.unit().name(), detail.completed(), detail.total());
-        return Optional.of(new Task(latest.id(), latest.state(), latest.works(), latest.files(), latest.totalWorks(), step, latest.error()));
+        return Optional.of(new Task(latest.id(), latest.state(), latest.works(), latest.files(), latest.totalWorks(), step, latest.error(), null, null, null, Map.of()));
     }
 
     @Override public synchronized Task cancel(UUID id) {
@@ -136,8 +153,7 @@ public final class StorageMigrationJobs implements DesktopWorkStorageMigration {
     }
 
     private void update(State state, long works, long files, String error) {
-        latest = new Task(latest.id(), state, works, files, latest.totalWorks(), null, error);
-        if (!latest.active()) measurement = null;
+        latest = new Task(latest.id(), state, works, files, latest.totalWorks(), null, error, null, null, null, Map.of());
     }
 
     @PreDestroy void close() throws InterruptedException {

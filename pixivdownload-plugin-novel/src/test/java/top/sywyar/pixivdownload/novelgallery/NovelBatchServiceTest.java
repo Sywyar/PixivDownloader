@@ -13,6 +13,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportEntry;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRequest;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportResult;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportRules;
 import top.sywyar.pixivdownload.core.archive.ArchiveExportService;
@@ -359,6 +360,7 @@ class NovelBatchServiceTest {
     @DisplayName("外部引用小说没有作品目录时仍能直接导出 TXT")
     void exportsReferencedNovelWithoutDirectory() throws Exception {
         Path original = translatedFixture();
+        when(workAssetService.isReadOnly(WorkType.NOVEL, 7L)).thenReturn(true);
         when(workAssetService.findAsset(WorkType.NOVEL, 7L)).thenReturn(Optional.of(
                 new LocalWorkAsset(WorkType.NOVEL, 7L, null, 1, List.of(new WorkAssetFile(0, original, "txt")))));
         var controller = new NovelGalleryController(novelGalleryService, service, null, null, workAssetService, null, null, null);
@@ -376,6 +378,7 @@ class NovelBatchServiceTest {
         assertThat(file.get("archivePath").asString()).isEqualTo("7/content.txt");
         assertThat(Path.of(file.get("originalPath").asString())).isEqualTo(original);
         assertThat(request.entries().getFirst().sourcePath()).isEqualTo(original);
+        assertThat(request.entries().getFirst().sourceReference()).isEqualTo(WorkStorageReference.file(original));
         assertThat(request.deleteAfterReady()).isNull();
         assertThat(Files.readString(original)).isEqualTo("original text");
     }

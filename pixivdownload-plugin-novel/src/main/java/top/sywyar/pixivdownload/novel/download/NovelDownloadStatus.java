@@ -5,6 +5,8 @@ import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
+import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledFailure;
 import lombok.Data;
 import lombok.AccessLevel;
 import lombok.Setter;
@@ -14,6 +16,8 @@ import top.sywyar.pixivdownload.core.work.WorkActionResult;
 public class NovelDownloadStatus {
     private String scheduleRunIdentity;
     private volatile String errorCode;
+    @Setter(AccessLevel.NONE)
+    private ScheduledFailure storageFailure;
     private String errorMessageKey;
     private Object[] errorMessageArgs = new Object[0];
     private Long novelId;
@@ -98,6 +102,20 @@ public class NovelDownloadStatus {
 
     public synchronized void complete() {
         if (!state.cancelled()) state = new State("completed", true, false, false, null);
+    }
+
+    synchronized void failStorage(WorkStorageUnavailableException unavailable) {
+        if (state.cancelled()) return;
+        storageFailure = storageFailure(unavailable);
+        errorCode = storageFailure.code();
+        errorMessageKey = errorCode;
+        fail(null);
+    }
+
+    public static ScheduledFailure storageFailure(WorkStorageUnavailableException unavailable) {
+        var category = unavailable.isTransientNetworkFailure()
+                ? ScheduledFailure.Category.RETRYABLE_NETWORK : ScheduledFailure.Category.ACCESS_UNAVAILABLE;
+        return new ScheduledFailure(category, unavailable.reason().messageKey(), 0L);
     }
 
     public synchronized void fail(String errorMessage) {

@@ -35,7 +35,7 @@ final class S3MultipartUploads implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(S3MultipartUploads.class);
     private static final String TABLE = "multipart_uploads";
     private static final Duration LEASE = Duration.ofMinutes(1);
-    private static final long INTERVAL_SECONDS = 15;
+    static final long INTERVAL_SECONDS = 15;
     private static final int RECOVERY_BATCH = 32;
     private final PluginDatabase database;
     private final Clock clock;

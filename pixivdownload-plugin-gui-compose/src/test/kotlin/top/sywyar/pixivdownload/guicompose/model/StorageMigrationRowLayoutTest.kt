@@ -74,6 +74,7 @@ class StorageMigrationRowLayoutTest {
         val suffix = if (locale == Locale.SIMPLIFIED_CHINESE) "" else "_en"
         val app = Properties().apply {
             File("../pixivdownload-app/src/main/resources/i18n/messages$suffix.properties").reader(Charsets.UTF_8).use(::load)
+            File("../pixivdownload-app/src/main/resources/i18n/web/common$suffix.properties").reader(Charsets.UTF_8).use(::load)
         }
         val messages = Properties().apply {
             StorageMigrationRowLayoutTest::class.java.getResourceAsStream("/i18n/web/gui-compose$suffix.properties")!!
@@ -110,7 +111,7 @@ class StorageMigrationRowLayoutTest {
             override fun start(token: UUID): DesktopWorkStorageMigration.Task {
                 starts.incrementAndGet()
                 return DesktopWorkStorageMigration.Task(UUID.randomUUID(), DesktopWorkStorageMigration.State.RUNNING, 3, 40, works,
-                    DesktopWorkStorageMigration.Step("Uploading", "", "BYTES", 1024, 4096), "").also(current::set)
+                    DesktopWorkStorageMigration.Step("Uploading", "", "BYTES", 1024, 4096), "", null, null, null, emptyMap()).also(current::set)
             }
             override fun current() = Optional.ofNullable(current.get())
             override fun cancel(id: UUID) = throw AssertionError("Unexpected cancellation")
@@ -248,6 +249,39 @@ class StorageMigrationRowLayoutTest {
             assertTrue(progress.top >= cancelBounds.bottom && progress.bottom <= runningRow.bottom, "progress $progress row $runningRow")
             onNodeWithText("Uploading", substring = true).performScrollTo().assertIsDisplayed()
             capture("running")
+
+            if (pendingCleanup > 0) {
+                val blocked = MessageFormat(app.getProperty("storage.migration.blockedResult"), locale)
+                    .format(arrayOf<Any>("1", "3"))
+                val complete = MessageFormat(app.getProperty("storage.migration.SUCCEEDED"), locale)
+                    .format(arrayOf<Any>(works.toString(), files.toString()))
+                val incomplete = MessageFormat(app.getProperty("storage.migration.PARTIAL"), locale)
+                    .format(arrayOf<Any>(works.toString(), files.toString()))
+                for (partial in listOf(false, true)) {
+                    val state = if (partial) DesktopWorkStorageMigration.State.PARTIAL else DesktopWorkStorageMigration.State.SUCCEEDED
+                    current.set(DesktopWorkStorageMigration.Task(current.get()!!.id(), state, works, files, works,
+                        null, "", pendingCleanup, if (partial) 1L else 0L, if (partial) 3L else 0L,
+                        mapOf("ACCESS_DENIED" to pendingCleanup)))
+                    model.refreshStorageMigration()
+                    val pending = MessageFormat(app.getProperty("storage.migration.cleanupResult"), locale)
+                        .format(arrayOf<Any>(pendingCleanup.toString()))
+                    onNodeWithText(pending).performScrollTo().assertIsDisplayed()
+                    val reason = MessageFormat(app.getProperty("storage.migration.cleanupReason"), locale)
+                        .format(arrayOf<Any>(app.getProperty("work.storage.reason.access-denied"), pendingCleanup.toString()))
+                    onNodeWithText(reason).performScrollTo().assertIsDisplayed()
+                    onNodeWithText("ACCESS_DENIED", substring = true).assertDoesNotExist()
+                    onNodeWithText(app.getProperty("storage.migration.STORAGE_CLEANUP_PENDING")).performScrollTo().assertIsDisplayed()
+                    if (partial) {
+                        onNodeWithText(incomplete).performScrollTo().assertIsDisplayed()
+                        onNodeWithText(blocked).performScrollTo().assertIsDisplayed()
+                        onNodeWithText(complete).assertDoesNotExist()
+                    } else {
+                        onNodeWithText(complete).performScrollTo().assertIsDisplayed()
+                        onNodeWithText(blocked).assertDoesNotExist()
+                    }
+                }
+            }
+
             assertEquals(mapOf(DesktopUiHost.WORK_STORAGE_SELECTOR to "file:/"), stored)
         } finally {
             subscription.close()

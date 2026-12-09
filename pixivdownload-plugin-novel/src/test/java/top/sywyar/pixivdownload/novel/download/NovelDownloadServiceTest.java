@@ -63,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -293,6 +294,50 @@ class NovelDownloadServiceTest {
                 .containsExactly("STARTED", "COMPLETED");
         assertThat(events.getAllValues()).extracting(event -> event.attempt())
                 .containsOnly(events.getValue().attempt());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "MISSING_CREDENTIALS,true,ACCESS_UNAVAILABLE",
+            "ACCESS_DENIED,true,ACCESS_UNAVAILABLE",
+            "NETWORK,false,ACCESS_UNAVAILABLE",
+            "NETWORK,true,RETRYABLE_NETWORK"
+    })
+    void projectsStorageFailureToInteractiveStatus(
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason reason,
+            boolean transientFailure,
+            top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledFailure.Category category) throws Exception {
+        var failure = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException(
+                "s3", reason, new java.io.IOException("private endpoint token=private-value"), transientFailure);
+        doThrow(failure).when(workAssets).publishFiles(any(), anyLong(), any(), any());
+        var logger = (Logger) LoggerFactory.getLogger(NovelDownloadService.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThat(service.downloadBlocking(txtRequest(90L, null), "owner")).isFalse();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+
+        var status = service.getStatus(90L, "owner");
+        String key = reason.messageKey();
+        var hostMessages = org.mockito.Mockito.mock(MessageResolver.class);
+        when(hostMessages.get(key)).thenReturn("Localized storage failure");
+        assertThat(status.isFailed()).isTrue();
+        assertThat(status.getErrorCode()).isEqualTo(key);
+        assertThat(status.errorMessage(hostMessages)).isEqualTo("Localized storage failure")
+                .doesNotContain("private-value", "private endpoint");
+        assertThat(status.getStorageFailure().category()).isEqualTo(category);
+        assertThat(status.getStorageFailure().retryAfterMillis()).isZero();
+        assertThat(events.list).filteredOn(event -> event.getFormattedMessage().startsWith("Novel download storage failed:"))
+                .singleElement().satisfies(event -> {
+                    assertThat(event.getFormattedMessage()).contains("reason=" + reason)
+                            .doesNotContain("private-value", "private endpoint");
+                    assertThat(event.getThrowableProxy()).isNull();
+                });
+        verify(novelDatabase, never()).saveFileBaseName(anyLong(), anyString());
     }
 
     @Test

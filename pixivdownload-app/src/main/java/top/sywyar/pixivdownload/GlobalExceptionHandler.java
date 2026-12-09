@@ -62,6 +62,7 @@ import top.sywyar.pixivdownload.core.work.service.WorkDeletionException;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityDeniedException;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
@@ -379,6 +380,13 @@ public class GlobalExceptionHandler implements ResponseBodyAdvice<Object> {
         if (count > 0) log.warn("WORK_STORAGE_UNAVAILABLE reason={} scheme={} occurrences={}", failure.reason(), failure.scheme(), count);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(error("WORK_STORAGE_UNAVAILABLE", messages.get(locale, "work.storage.unavailable")));
+    }
+
+    @ExceptionHandler(UncheckedIOException.class)
+    public ResponseEntity<ApiErrorResponse> handleUncheckedIOException(UncheckedIOException failure, Locale locale) {
+        if (failure.getCause() instanceof WorkStorageUnavailableException unavailable)
+            return handleWorkStorageUnavailable(unavailable, locale);
+        return handleGeneric(failure, locale);
     }
 
     @ExceptionHandler(IOException.class)

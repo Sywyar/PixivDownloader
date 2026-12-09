@@ -59,15 +59,15 @@ public final class DatabaseProviderTestFixtures {
         return top.sywyar.pixivdownload.core.db.schema.DatabaseSchemaInspector.compare(target, schema);
     }
 
-    public static void initializePathPrefixes(javax.sql.DataSource source) {
-        var table = top.sywyar.pixivdownload.core.db.schema.contribution.CoreSchemaContribution.CONTRIBUTION
-                .tables().stream().filter(value -> value.name().equals("path_prefixes")).findFirst().orElseThrow();
+    public static void initializePathPrefixStorage(javax.sql.DataSource source) {
+        var tables = top.sywyar.pixivdownload.core.db.schema.contribution.CoreSchemaContribution.CONTRIBUTION
+                .tables().stream().filter(value -> List.of("path_prefixes", "work_storage_cleanup", "work_storage_locations").contains(value.name())).toList();
         try (var connection = source.getConnection()) {
             var target = new top.sywyar.pixivdownload.databasesqlite.SqliteDatabasePlugin().resolve(
                     new DatabaseConnectionSettings("", "", "", Path.of("target", "fixture.db").toAbsolutePath()));
             target.initializeStorage(connection, new top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema(
                     top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSnapshot.FORMAT_VERSION,
-                    List.of(table), List.of(), List.of()));
+                    tables, List.of(), List.of()));
         } catch (java.sql.SQLException failure) { throw new IllegalStateException(failure); }
     }
 

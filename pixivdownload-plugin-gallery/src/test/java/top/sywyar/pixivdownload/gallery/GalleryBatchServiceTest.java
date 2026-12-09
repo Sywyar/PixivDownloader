@@ -376,6 +376,13 @@ class GalleryBatchServiceTest {
         assertThat(members.get(3).entryName()).endsWith(".webp");
     }
 
+    @Test void includesThePhysicalFileForAReadOnlyArtwork() throws Exception {
+        when(workAssetService.isReadOnly(WorkType.ARTWORK, 10L)).thenReturn(true);
+        var file = exportSingleArtwork("id", false).entries().getFirst();
+        assertThat(file.sourceReference()).isEqualTo(
+                top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference.file(file.sourcePath()));
+    }
+
     private ArchiveExportRequest exportSingleArtwork(String groupBy, boolean deleteAfter) throws Exception {
         WorkMetadata meta = new WorkMetadata(10L, "Title", null, 0, false,
                 99L, "Artist", null, null, null, List.of(), 0L, 1, "jpg", tempDir.toString(),

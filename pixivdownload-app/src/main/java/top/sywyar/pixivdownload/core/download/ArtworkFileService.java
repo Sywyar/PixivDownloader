@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.download;
 
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
+import top.sywyar.pixivdownload.core.asset.ExternalWorkFiles;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import org.springframework.stereotype.Service;
 import lombok.extern.slf4j.Slf4j;
@@ -10,6 +11,8 @@ import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
 import top.sywyar.pixivdownload.core.db.PixivDatabase;
+import top.sywyar.pixivdownload.core.work.model.WorkType;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -70,15 +73,18 @@ public class ArtworkFileService {
     }
 
     public ThumbnailFile existingThumbnail(Long artworkId, int page) throws IOException {
-        ArtworkRecord artwork = pixivDatabase.getArtwork(artworkId);
-        if (artwork == null || page < 0 || page >= artwork.count()) return null;
-        File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
+        var source = thumbnailSource(artworkId, page);
         if (source == null) return null;
-        if (artworkFileLocator.registered(source.toPath())) return remoteThumbnail(artworkId, page, 512, false, source, false);
-        return storage.withFile(WorkStorageReference.file(source.toPath()), path -> {
-            Path cache = thumbnailCachePath(artworkId, page, 512, false, path.toFile());
-            return isFreshThumbnailCache(cache, Files.getLastModifiedTime(path)) ? new ThumbnailFile(cache, "png") : null;
-        });
+        Path path = source.file().toPath();
+        if (source.external()) return existingLocalThumbnail(artworkId, page, path);
+        var remote = storage.registered(path);
+        if (remote.isPresent()) return remoteThumbnail(artworkId, page, 512, false, remote.get(), false);
+        return storage.withFile(WorkStorageReference.file(path), local -> existingLocalThumbnail(artworkId, page, local));
+    }
+
+    private ThumbnailFile existingLocalThumbnail(long artworkId, int page, Path file) throws IOException {
+        Path cache = thumbnailCachePath(artworkId, page, 512, false, file.toFile());
+        return isFreshThumbnailCache(cache, Files.getLastModifiedTime(file)) ? new ThumbnailFile(cache, "png") : null;
     }
 
     public ThumbnailFile getThumbnailFile(Long artworkId, int page, int maximumEdge) throws IOException {
@@ -90,26 +96,33 @@ public class ArtworkFileService {
         // 有限尺寸档避免任意请求参数产生无限缓存变体；预览沿用桌面的 1600 像素预算。
         int edge = 128;
         while (edge < maximumEdge && edge < 1600) edge = Math.min(1600, edge * 2);
-        ArtworkRecord artwork = pixivDatabase.getArtwork(artworkId);
-        if (artwork == null || artwork.count() <= page || page < 0) {
-            return null;
-        }
-
-        File imageFile = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
-        if (imageFile == null) {
-            return null;
-        }
-        if (artworkFileLocator.registered(imageFile.toPath())) return remoteThumbnail(artworkId, page, edge, cover, imageFile, true);
+        var source = thumbnailSource(artworkId, page);
+        if (source == null) return null;
+        if (source.external()) return generateThumbnail(artworkId, page, edge, cover, source.file());
+        var remote = storage.registered(source.file().toPath());
+        if (remote.isPresent()) return remoteThumbnail(artworkId, page, edge, cover, remote.get(), true);
         int selectedEdge = edge;
-        return storage.withFile(WorkStorageReference.file(imageFile.toPath()),
+        return storage.withFile(WorkStorageReference.file(source.file().toPath()),
                 path -> generateThumbnail(artworkId, page, selectedEdge, cover, path.toFile()));
     }
 
-    private ThumbnailFile remoteThumbnail(long id, int page, int edge, boolean cover, File logical, boolean generate) throws IOException {
-        var reference = WorkStorageReference.file(logical.toPath());
+    private record ThumbnailSource(File file, boolean external) {}
+
+    private ThumbnailSource thumbnailSource(long id, int page) {
+        try (var ignored = WorkFileLock.acquire(WorkType.ARTWORK, id)) {
+            ArtworkRecord artwork = pixivDatabase.getArtwork(id);
+            if (artwork == null || page < 0 || page >= artwork.count()) return null;
+            File source = artworkFileLocator.resolveThumbnailSourceFile(artwork, page);
+            return source == null ? null : new ThumbnailSource(source, artworkFileLocator.isReadOnly(artwork));
+        }
+    }
+
+    private ThumbnailFile remoteThumbnail(long id, int page, int edge, boolean cover, WorkStorageReference reference,
+                                          boolean generate) throws IOException {
         var metadata = storage.stat(reference);
         if (metadata.isEmpty()) return null;
-        Path cache = thumbnailCachePath(id, page, edge, cover, metadata.get().version());
+        String identity = reference.location() + "\n" + reference.key().length() + ":" + reference.key() + metadata.get().version();
+        Path cache = thumbnailCachePath(id, page, edge, cover, identity);
         if (Files.isRegularFile(cache) && Files.size(cache) > 0) return new ThumbnailFile(cache, "png");
         if (!generate) return null;
         return storage.withFile(reference, path -> {
@@ -269,8 +282,12 @@ public class ArtworkFileService {
             if (file == null || !IMAGE_EXTENSIONS.contains(getFileExtension(file.getName()).toLowerCase(Locale.ROOT))) {
                 return false;
             }
-            try (var input = storage.open(WorkStorageReference.file(file.toPath()))) {
-                if (input.read() < 0) return false;
+            try {
+                if (readOnly) {
+                    if (!ExternalWorkFiles.hasReadableContent(file.toPath())) return false;
+                } else try (var input = storage.open(WorkStorageReference.file(file.toPath()))) {
+                    if (input.read() < 0) return false;
+                }
             } catch (IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }

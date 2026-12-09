@@ -124,6 +124,22 @@ class RouteDeclarationCoverageTest {
                 top.sywyar.pixivdownload.config.InstanceCookies.name(response.getRequest(), AuthFilter.INVITE_COOKIE));
         assertThat(schemes.path("guiToken").path("name").asString()).isEqualTo("X-GUI-Token");
         var paths = api.path("paths");
+        assertThat(paths.path("/api/settings/storage/migration-previews").at("/post/responses/409").toString())
+                .contains("STORAGE_REFERENCE_CHANGED");
+        var restorePreview = paths.path("/api/settings/environment/preview").at("/post/responses/200/content/application~1json/schema/$ref").asText();
+        assertThat(restorePreview).startsWith("#/components/schemas/");
+        assertThat(api.at(restorePreview.substring(1)).at("/properties/databaseFailure/description").asText())
+                .contains("transfer.database-pending-files");
+        var migrationStatus = paths.path("/api/settings/storage/migrations/{id}").path("get")
+                .at("/responses/200/content/application~1json/schema");
+        String statusRef = migrationStatus.path("$ref").asText();
+        assertThat(statusRef).startsWith("#/components/schemas/");
+        var statusFields = api.at(statusRef.substring(1)).path("properties");
+        assertThat(statusFields.path("state").toString()).contains("\"PARTIAL\"", "\"SUCCEEDED\"");
+        for (String field : List.of("pendingCleanup", "blockedWorks", "blockedFiles", "cleanupReasons"))
+            assertThat(statusFields.path(field).path("description").asText()).isNotBlank();
+        assertThat(statusFields.at("/blockedWorks/description").asText()).contains("incomplete records");
+        assertThat(statusFields.at("/blockedFiles/description").asText()).contains("identified files");
         assertThat(paths.path("/api/openapi.json").path("get").path("security").toString())
                 .contains("programKey", "adminSessionHeader", "adminSessionCookie").doesNotContain("{}");
         assertThat(paths.path("/api/gui/status").path("get").path("security").toString())

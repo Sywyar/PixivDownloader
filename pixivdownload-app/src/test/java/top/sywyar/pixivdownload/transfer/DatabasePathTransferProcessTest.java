@@ -16,10 +16,14 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("数据库归档的路径映射与画廊恢复")
 @Tag("process")
 class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
-    @Test @DisplayName("跨进程恢复映射真实路径列，符号根冻结且普通文本与源数据库不变")
-    void mapsDatabasePathsAcrossProcesses() throws Exception {
-        verifyDatabasePathRestore(false);
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(Collision.class)
+    @DisplayName("跨进程恢复生成目标平台路径键，拒绝托管与外部路径碰撞")
+    void mapsDatabasePathsAcrossProcesses(Collision collision) throws Exception {
+        verifyDatabasePathRestore(false, collision);
     }
+
+    enum Collision { NONE, TWO_MANAGED, EXTERNAL_AND_MANAGED }
 
     @Test void readsRestoredArtworkThroughTheGallery() throws Exception {
         Path archive = root.resolve("gallery.pdbackup");
@@ -197,10 +201,10 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
     @Test
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
     void restoresSelectedDirectoriesThroughSymlinkParent() throws Exception {
-        verifyDatabasePathRestore(true);
+        verifyDatabasePathRestore(true, Collision.NONE);
     }
 
-    private void verifyDatabasePathRestore(boolean throughLink) throws Exception {
+    private void verifyDatabasePathRestore(boolean throughLink, Collision collision) throws Exception {
         Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
         Path base = target;
         if (throughLink) {
@@ -214,6 +218,9 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
         Path zero = Files.writeString(Files.createDirectory(physicalBase.resolve("mapped-root")).resolve("zero.jpg"), "zero");
         Path seven = Files.writeString(Files.createDirectory(zero.getParent().resolve("mapped-prefix")).resolve("seven.jpg"), "seven");
         Path bare = Files.writeString(seven.resolveSibling("bare.jpg"), "bare");
+        Path caseProbe = Files.createFile(seven.resolveSibling("CaseProbe"));
+        boolean caseAlias = Files.exists(caseProbe.resolveSibling("caseprobe"));
+        Files.delete(caseProbe);
         String oldRoot = source.resolve("works").toString(), oldPrefix = source.resolve("works/other works").toString();
         Files.writeString(source.resolve("config/config.yaml"), "download.root-folder: " + json.writeValueAsString(oldRoot) + "\n",
                 StandardOpenOption.APPEND);
@@ -234,6 +241,17 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
                     insert.executeUpdate();
                 }
             }
+            try (var insert = connection.prepareStatement(
+                    "INSERT INTO work_storage_locations(target_path,location_uri,object_key) VALUES(?, 's3://bucket', ?)")) {
+                String cover = caseAlias || java.io.File.separatorChar == '\\' ? "remotepage.jpg" : "RemotePage.jpg";
+                insert.setString(1, switch (collision) {
+                    case NONE -> "{0}/RemoteCover.jpg";
+                    case TWO_MANAGED -> "{0}/mapped-prefix/" + cover;
+                    case EXTERNAL_AND_MANAGED -> "{0}/mapped-prefix/bare.jpg";
+                });
+                insert.setString(2, "cover"); insert.executeUpdate();
+                insert.setString(1, "{7}/RemotePage.jpg"); insert.setString(2, "page"); insert.executeUpdate();
+            }
             try (var update = connection.prepareStatement("UPDATE tags SET name=?")) {
                 update.setString(1, oldPrefix); update.executeUpdate();
             }
@@ -243,7 +261,17 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
         assertRun(target, "prepare-paths", archive, rootPath.toString(), prefixPath.toString());
         var preview = json.readTree(target.resolve("preview.json").toFile());
         assertThat(preview.path("databasePaths")).hasSize(2);
+        byte[] before = Files.readAllBytes(target.resolve("main.db"));
         assertRun(target, "run", archive);
+        if (collision != Collision.NONE) {
+            var job = json.readTree(target.resolve("data/environment-transfers/pending.json").toFile());
+            assertThat(job.path("failureCode").asString()).isEqualTo("transfer.database-path-collision");
+            assertThat(tag(target.resolve("main.db"))).isEqualTo("old");
+            assertThat(Files.readAllBytes(target.resolve("main.db"))).isEqualTo(before);
+            assertThat(Files.readString(target.resolve("run.log"))).contains("work_storage_locations row 1",
+                    collision == Collision.TWO_MANAGED ? "work_storage_locations row 2" : "ARTWORK 3 page 0");
+            return;
+        }
         assertThat(tag(target.resolve("main.db"))).isEqualTo(oldPrefix);
         try (var connection = DatabaseProviderTestFixtures.openExisting(target.resolve("main.db")); var sql = connection.createStatement()) {
             Path restoredPrefix;
@@ -253,6 +281,18 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
                 assertThat(Files.isSameFile(restoredPrefix, prefixPath)).isTrue();
             }
             var restored = PathPrefixCodec.snapshot(target.toString(), List.of(new PathPrefix(7, restoredPrefix.toString())));
+            try (var rows = sql.executeQuery("SELECT target_path,windows_path_key FROM work_storage_locations ORDER BY object_key")) {
+                assertThat(rows.next()).isTrue();
+                String cover = zero.getParent().resolve("RemoteCover.jpg").toString().replace(java.io.File.separatorChar, '/');
+                assertThat(rows.getString("target_path")).isEqualTo(cover);
+                assertThat(rows.getString("windows_path_key")).isEqualTo(
+                        java.io.File.separatorChar == '\\' ? PathPrefixCodec.windowsKey(cover) : null);
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("target_path")).isEqualTo("{7}/RemotePage.jpg");
+                assertThat(rows.getString("windows_path_key")).isEqualTo(
+                        java.io.File.separatorChar == '\\' ? "{7}/REMOTEPAGE.JPG" : null);
+                assertThat(rows.next()).isFalse();
+            }
             try (var rows = sql.executeQuery("SELECT root_path,file_path FROM external_work_files ORDER BY reference_id")) {
                 assertThat(rows.next()).isTrue(); assertThat(Files.isSameFile(Path.of(rows.getString(1)), rootPath)).isTrue();
                 assertThat(Files.isSameFile(Path.of(rows.getString(2)), zero)).isTrue();
@@ -265,9 +305,44 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
                 assertThat(rows.next()).isFalse();
             }
         }
+        if (throughLink) assertManagedRead(target, zero.getParent().resolve("RemoteCover.jpg"));
         try (var connection = DatabaseProviderTestFixtures.openExisting(source.resolve("main.db")); var sql = connection.createStatement();
                 var row = sql.executeQuery("SELECT root_path FROM external_work_files WHERE reference_id='ref0'")) {
             assertThat(row.next()).isTrue(); assertThat(row.getString(1)).isEqualTo("{0}");
+        }
+    }
+
+    private static void assertManagedRead(Path target, Path path) throws Exception {
+        var data = new org.springframework.jdbc.datasource.SingleConnectionDataSource("jdbc:sqlite:" + target.resolve("main.db"), true);
+        try {
+            var db = DatabaseProviderTestFixtures.main(data);
+            var config = new top.sywyar.pixivdownload.core.appconfig.DownloadConfig();
+            var codec = new PathPrefixCodec(new top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixMapper(db),
+                    config, top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages());
+            codec.init();
+            var locations = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageLocations(db, codec);
+            var storage = new top.sywyar.pixivdownload.core.asset.storage.WorkStorage();
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(storage, "configure", locations,
+                    new org.springframework.mock.env.MockEnvironment());
+            var provider = org.mockito.Mockito.mock(top.sywyar.pixivdownload.core.asset.storage.WorkStorageProvider.class);
+            var ref = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference(java.net.URI.create("s3://bucket"), "cover");
+            byte[] bytes = {1, 2, 3};
+            org.mockito.Mockito.when(provider.stat(ref)).thenReturn(Optional.of(
+                    new top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata(bytes.length, "restored")));
+            org.mockito.Mockito.doAnswer(call -> {
+                call.<top.sywyar.pixivdownload.core.asset.storage.WorkStorageRead>getArgument(2)
+                        .fromStream(new java.io.ByteArrayInputStream(bytes));
+                return null;
+            }).when(provider).read(org.mockito.ArgumentMatchers.eq(ref), org.mockito.ArgumentMatchers.eq("restored"),
+                    org.mockito.ArgumentMatchers.any());
+            storage.register("s3", new top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityOwner(
+                    "bucket", "bucket", 1, 1), provider, () -> true);
+            assertThat(storage.registered(path)).contains(ref);
+            try (var stream = storage.open(top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference.file(path))) {
+                assertThat(stream.readAllBytes()).isEqualTo(bytes);
+            }
+        } finally {
+            data.destroy();
         }
     }
 

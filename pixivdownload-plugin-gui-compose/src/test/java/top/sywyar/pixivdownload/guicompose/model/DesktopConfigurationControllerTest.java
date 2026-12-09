@@ -849,7 +849,7 @@ class DesktopConfigurationControllerTest {
             public Task start(java.util.UUID submitted) {
                 assertEquals(token, submitted);
                 starts.incrementAndGet();
-                return new Task(java.util.UUID.randomUUID(), State.RUNNING, 0, 0, 0, null, "");
+                return new Task(java.util.UUID.randomUUID(), State.RUNNING, 0, 0, 0, null, "", null, null, null, Map.of());
             }
             public Optional<Task> current() { return Optional.empty(); }
             public Task cancel(java.util.UUID id) { throw new AssertionError(); }

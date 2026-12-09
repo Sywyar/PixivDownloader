@@ -344,6 +344,9 @@ public class NovelDownloadController {
      * 下载工作台判重专用的三态查询：未下载 / 已下载 / 已下载但被画廊删除（软删除）。
      * 展示页也可通过 novel 插件的展示 API 读取同一事实；本端点服务下载队列的轻量状态查询。
      */
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @KnownErrorCodes(status = "503", value = {"DATABASE_UNAVAILABLE", "WORK_STORAGE_UNAVAILABLE"})
+    @ApiResponse(responseCode = "503", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @GetMapping("/novel/{novelId}/downloaded")
     public ResponseEntity<NovelDownloadedStateResponse> novelDownloadedState(@PathVariable long novelId) {
         try (var ignored = top.sywyar.pixivdownload.core.work.service.WorkFileLock.acquire(WorkType.NOVEL, novelId)) {

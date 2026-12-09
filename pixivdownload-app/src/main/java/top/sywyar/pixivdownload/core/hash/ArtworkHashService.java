@@ -6,6 +6,8 @@ import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
 
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
 
+import top.sywyar.pixivdownload.common.PlainFilePathGuard;
+import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageReference;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException;
@@ -155,7 +157,11 @@ public class ArtworkHashService {
                 return nativeHashes.isPresent() ? nativeHashes : ImageHasher.hashDecodedImage(mediaDecoder.read(path, 0));
             };
             Optional<ImageHasher.Hashes> hashes;
-            if (local == null) {
+            if (source.external()) {
+                var file = source.file().toPath();
+                PlainFilePathGuard.requirePlainRegularFile(file);
+                hashes = compute.apply(file);
+            } else if (local == null) {
                 hashes = storage.withFile(WorkStorageReference.file(source.file().toPath()), compute);
             } else {
                 var file = local.resolve(source.file().getName());
@@ -166,7 +172,7 @@ public class ArtworkHashService {
             }
             if (hashes.isEmpty()) {
                 log.warn(messages.getForLog("core.hash.log.decode-failed",
-                        id, page, source.file().getAbsolutePath()));
+                        id, page));
                 return new PageHashResult(page, null, null);
             }
             return new PageHashResult(page, source.extension(), hashes.get());
@@ -175,7 +181,7 @@ public class ArtworkHashService {
             throw new java.io.UncheckedIOException(unavailable);
         } catch (Exception e) {
             log.warn(messages.getForLog("core.hash.log.page-failed",
-                    id, page, e.getMessage()), e);
+                    id, page, StorageDiagnostics.reason(e)));
             return new PageHashResult(page, null, null);
         }
     }

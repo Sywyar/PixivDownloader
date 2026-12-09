@@ -513,9 +513,13 @@ public class NovelDownloadService implements NovelDownloader {
             status.fail(messages.get("error.acquisition.credentials-unavailable"));
             log.warn("Novel download paused: id={}, reason=ACQUISITION_CREDENTIALS_UNAVAILABLE", novelId);
             throw unavailable;
+        } catch (WorkStorageUnavailableException unavailable) {
+            status.failStorage(unavailable);
+            log.warn("Novel download storage failed: id={} attempt={} reason={}", novelId, attempt.attemptId(),
+                    unavailable.reason().name());
         } catch (Exception e) {
             log.error("Novel download failed: id={} attempt={} reason={}", novelId, attempt.attemptId(),
-                    e instanceof WorkStorageUnavailableException unavailable ? unavailable.reason().name() : e.getClass().getSimpleName());
+                    e.getClass().getSimpleName());
             if (e instanceof top.sywyar.pixivdownload.core.work.directory.DirectoryTemplateException directory) {
                 status.setErrorCode("directory-template." + directory.reason());
                 status.setErrorMessageKey(status.getErrorCode());

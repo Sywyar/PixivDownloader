@@ -5,18 +5,23 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistry;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
@@ -53,6 +58,10 @@ import java.util.Properties;
 import static org.assertj.core.api.Assertions.assertThat;
 import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAsJar;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
         "pixivdownload.config-dir=target/test-runtime/translation-boot/config",
@@ -543,6 +552,43 @@ class NovelExternalPluginBootContextTest {
                         .content("{\"novelId\":-1,\"targetLanguage\":\"en\",\"translateTitle\":true}"))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("TRANSLATION_INVALID_REQUEST"));
+    }
+
+    @Test
+    @Transactional
+    void novelDownloadedQueriesReturnAndDocumentStorageUnavailable(@TempDir Path dir)
+            throws Exception {
+        var sql = applicationContext.getBean(JdbcTemplate.class);
+        var codec = applicationContext.getBean(PathPrefixCodec.class);
+        long novelId = 90187342L;
+        Path folder = dir.resolve("novel-" + novelId);
+        long prefix = codec.forceCreatePrefixId(folder.toString());
+        sql.update("INSERT INTO novels(novel_id,title,folder,count,extensions,time,file_base_name) VALUES(?,?,?,?,?,?,?)",
+                novelId, "fixture", "{" + prefix + "}/", 1, "txt", novelId, "story");
+        String stored = "{" + prefix + "}/story.txt";
+        sql.update("INSERT INTO work_storage_locations(target_path,location_uri,object_key,windows_path_key) VALUES(?,?,?,?)",
+                stored, "fixture-storage://withdrawn/library", "saved", PathPrefixCodec.windowsKey(stored));
+        var mvc = MockMvcBuilders.webAppContextSetup(applicationContext).build();
+        var single = "/api/novel/" + novelId + "/downloaded";
+        var batch = "/api/gallery/novels/downloaded-batch";
+        mvc.perform(get(single)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("WORK_STORAGE_UNAVAILABLE"));
+        mvc.perform(post(batch).contentType("application/json").content("{\"novelIds\":[" + novelId + "]}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("WORK_STORAGE_UNAVAILABLE"));
+
+        var response = mvc.perform(get("/api/openapi.json").param("lang", "en-US"))
+                .andExpect(status().isOk()).andReturn();
+        var paths = JsonMapper.shared().readTree(response.getResponse().getContentAsByteArray()).path("paths");
+        for (var operation : List.of(paths.path("/api/novel/{novelId}/downloaded").path("get"),
+                paths.path(batch).path("post"))) {
+            var responses = operation.path("responses");
+            assertThat(responses.path("200").path("content").has("application/json")).isTrue();
+            var unavailable = responses.path("503");
+            assertThat(unavailable.path("description").asString()).contains("file completeness");
+            assertThat(unavailable.at("/content/application~1json/schema").toString())
+                    .contains("WORK_STORAGE_UNAVAILABLE", "DATABASE_UNAVAILABLE");
+        }
     }
 
     private static void assertTransactionalProxy(ConfigurableApplicationContext child,

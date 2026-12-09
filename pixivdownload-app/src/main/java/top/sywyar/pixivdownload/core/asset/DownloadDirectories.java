@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.core.asset;
 
 import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.common.PlainFilePathGuard;
+import top.sywyar.pixivdownload.core.asset.storage.WorkStorageLocations;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
 import top.sywyar.pixivdownload.core.db.schema.DatabaseInitializer;
@@ -128,6 +129,7 @@ public final class DownloadDirectories {
         var sources = canonicalFiles(files);
         if (sources.stream().anyMatch(this::insidePendingDirectory) || !Collections.disjoint(pendingDeletions.keySet(), sources)) throw rejected("occupied");
         database.read(session -> {
+            if (WorkStorageLocations.hasPendingLocalSource(session, sources)) throw rejected("occupied");
             session.scan(query(TABLE, Map.of("directory", column(TABLE, "directory")), null), row -> {
                 Path claimed = resolved(row.get("directory"));
                 for (Path file : sources) if (contains(claimed, file))
@@ -276,14 +278,23 @@ public final class DownloadDirectories {
     }
 
     public synchronized DeletionReservation reserveNovelDeletion(long id, Path directory) {
+        return reserveNovelDeletion(id, directory, List.of());
+    }
+
+    public synchronized DeletionReservation reserveNovelDeletion(long id, Path directory, Collection<Path> extraFiles) {
         Path target = canonicalEntry(directory);
         requireDirectoryAvailable(target);
         if (!foreignNovelDirectories(id, target).isEmpty()
                 || database.read(session -> hasReferencedFile(session, file -> file.startsWith(target)))) throw rejected("occupied");
+        var outside = extraFiles.stream().filter(file -> !canonicalEntry(file).startsWith(target)).toList();
+        var extra = reserveDeletion(outside);
         Object token = new Object();
         pendingNovelDirectories.put(target, token);
         return () -> {
-            synchronized (this) { pendingNovelDirectories.remove(target, token); }
+            synchronized (this) {
+                pendingNovelDirectories.remove(target, token);
+                extra.close();
+            }
         };
     }
 

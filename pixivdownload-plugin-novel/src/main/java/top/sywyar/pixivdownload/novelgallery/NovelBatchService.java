@@ -21,6 +21,7 @@ import top.sywyar.pixivdownload.core.work.model.LocalWorkAsset;
 import top.sywyar.pixivdownload.plugin.api.plugin.PluginManagedBean;
 import top.sywyar.pixivdownload.core.work.model.WorkAssetFile;
 import top.sywyar.pixivdownload.core.work.service.WorkAssetService;
+import top.sywyar.pixivdownload.core.work.service.WorkFileLock;
 import top.sywyar.pixivdownload.core.work.model.WorkMetadata;
 import top.sywyar.pixivdownload.core.work.service.WorkMetadataRepository;
 import top.sywyar.pixivdownload.core.work.model.WorkTag;
@@ -141,7 +142,14 @@ public class NovelBatchService {
                     : "novels/" + ArchiveExportRules.authorSegment(meta.authorId(), meta.authorName())
                             + "/" + ArchiveExportRules.workSegment(meta.workId(), meta.title());
             List<Map<String, Object>> fileEntries = new ArrayList<>();
-            LocalWorkAsset asset = deleteAfter ? null : workAssetService.findAsset(WorkType.NOVEL, meta.workId()).orElse(null);
+            LocalWorkAsset asset;
+            List<Path> deletionSources;
+            boolean external;
+            try (var ignored = WorkFileLock.acquire(WorkType.NOVEL, meta.workId())) {
+                external = workAssetService.isReadOnly(WorkType.NOVEL, meta.workId());
+                asset = deleteAfter ? null : workAssetService.findAsset(WorkType.NOVEL, meta.workId()).orElse(null);
+                deletionSources = deleteAfter ? workAssetService.archiveSources(WorkType.NOVEL, meta.workId()) : List.of();
+            }
             if (!key.isEmpty()) {
                 Set<NovelFormat> documentFormats = new LinkedHashSet<>();
                 if (asset != null) for (WorkAssetFile file : asset.files()) {
@@ -163,7 +171,7 @@ public class NovelBatchService {
             Path directory = asset == null ? null : asset.directory();
             List<Path> sources;
             if (deleteAfter) {
-                sources = workAssetService.archiveSources(WorkType.NOVEL, meta.workId());
+                sources = deletionSources;
                 if (meta.folder() != null && meta.fileManagement() != FileManagement.EXTERNAL_REFERENCE)
                     directory = Path.of(meta.folder());
             } else {
@@ -175,7 +183,8 @@ public class NovelBatchService {
                 Path absolute = file.toAbsolutePath().normalize();
                 Path relative = directory != null && absolute.startsWith(directory) ? directory.relativize(absolute) : file.getFileName();
                 String entryName = entryNames.reserve(baseDir + "/" + ArchiveExportRules.safeRelativePath(relative.toString()));
-                entries.add(ArchiveExportEntry.file(file, entryName, meta.workId()));
+                entries.add(external ? ArchiveExportEntry.externalFile(file, entryName, meta.workId())
+                        : ArchiveExportEntry.file(file, entryName, meta.workId()));
                 fileEntries.add(fileManifest(entryName, file));
                 fileCount++;
             }

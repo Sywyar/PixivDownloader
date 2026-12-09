@@ -15,7 +15,9 @@ import java.nio.file.*;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import java.util.function.Consumer;
@@ -36,11 +38,25 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
+import top.sywyar.pixivdownload.core.asset.DownloadDirectories;
+import top.sywyar.pixivdownload.core.asset.ExternalWorkFiles;
+import top.sywyar.pixivdownload.core.asset.FileOperationTestSupport;
+import top.sywyar.pixivdownload.core.asset.StagedFileDeletion;
+import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
+import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaStoreImpl;
+import top.sywyar.pixivdownload.core.db.PixivDatabase;
+import top.sywyar.pixivdownload.core.db.PixivMapper;
+import top.sywyar.pixivdownload.core.download.ArtworkFileService;
+import top.sywyar.pixivdownload.core.download.LocalWorkAssetService;
+import top.sywyar.pixivdownload.core.metadata.novel.NovelMetadataRepository;
+import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityOwner;
+import top.sywyar.pixivdownload.storagefilesystem.FileSystemStorage;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkMediaDecoder;
 import top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.beans.BeanUtils;
 import top.sywyar.pixivdownload.plugin.lifecycle.PluginCapabilityContributionRegistrar;
 import top.sywyar.pixivdownload.plugin.lifecycle.capability.WorkStorageCapabilityAdapter;
 import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityInvocationRegistry;
@@ -61,7 +77,7 @@ import static org.assertj.core.api.Assertions.*;
 
 @ResourceLock("runtime-paths")
 class S3WorkStorageTest {
-    private static final String LEGACY_OBJECT_PREFIX = "pixivdownloader/objects/";
+    private static final String STAGED_OBJECT_PREFIX = S3Paths.STAGING;
 
     private static void runStartupTasks(S3MultipartUploads uploads, S3Storage.Clients clients) {
         var tasks = Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTaskRegistrar.class);
@@ -73,6 +89,64 @@ class S3WorkStorageTest {
         try (uploads) {
             uploads.start(tasks, clients, null);
             actions.forEach(Runnable::run);
+        }
+    }
+
+    @Test
+    void garbageRecoveryMovesRepeatedFailuresBehindLaterObjects(@TempDir Path dir) throws Exception {
+        var plugin = new S3StoragePlugin();
+        var target = new S3Target("oss", "cn-hangzhou", "fixture-bucket");
+        var location = target.location();
+        var client = Mockito.mock(S3Client.class);
+        var attempts = new LinkedHashMap<String, Integer>();
+        String early = S3Paths.STAGING + "early-ok";
+        String late = S3Paths.STAGING + "late-ok";
+        Mockito.when(client.deleteObject(ArgumentMatchers.<Consumer<software.amazon.awssdk.services.s3.model.DeleteObjectRequest.Builder>>any()))
+                .thenAnswer(call -> {
+                    var builder = software.amazon.awssdk.services.s3.model.DeleteObjectRequest.builder();
+                    call.<Consumer<software.amazon.awssdk.services.s3.model.DeleteObjectRequest.Builder>>getArgument(0).accept(builder);
+                    String key = builder.build().key();
+                    attempts.merge(key, 1, Integer::sum);
+                    if (!key.equals(early) && !key.equals(late)) {
+                        throw software.amazon.awssdk.services.s3.model.S3Exception.builder().statusCode(403)
+                                .message("private provider response").build();
+                    }
+                    return software.amazon.awssdk.services.s3.model.DeleteObjectResponse.builder().build();
+                });
+        try (var pool = DatabaseProviderTestFixtures.openPool(dir.resolve("library.db"), 2)) {
+            var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
+            plugin.schema().forEach(schema -> registry.register(plugin.id(), schema));
+            var main = DatabaseProviderTestFixtures.main(pool, registry);
+            var messages = TestI18nBeans.appMessages();
+            DatabaseProviderTestFixtures.initializer(new JdbcTemplate(pool), registry.contributions(),
+                    registry.mergedSchema(), messages, event -> {}).initialize();
+            try (var ownerDb = main.forOwner(plugin.id(), List.of())) {
+                ownerDb.transaction(session -> {
+                    for (int i = 0; i < 40; i++)
+                        S3Index.enqueue(session, location, S3Paths.STAGING + "denied-" + i, 10L + i);
+                    S3Index.enqueue(session, location, early, 11L);
+                    S3Index.enqueue(session, location, late, 100L);
+                    return null;
+                });
+                var storageMessages = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(),
+                        new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog()), "i18n.web.storage-s3");
+                try (var engine = new S3Storage(() -> target, ignored -> client, ownerDb, storageMessages,
+                        Mockito.mock(S3MultipartUploads.class), Mockito.mock(S3StagingJournal.class), dir.resolve("cache"), 30)) {
+                    engine.recoverPublication();
+                    assertThat(attempts).containsEntry(early, 1).doesNotContainKey(late).hasSize(32);
+                    engine.recoverPublication(); // Wrap the bucket cursor.
+                    engine.recoverPublication();
+                    assertThat(attempts).containsEntry(late, 1).hasSize(42);
+                    assertThat(attempts.values()).allMatch(count -> count == 1);
+                    long retryAt = System.currentTimeMillis() + Duration.ofMinutes(1).toMillis();
+                    List<String> retryable = ownerDb.read(session -> S3Index.due(session, location, retryAt));
+                    assertThat(retryable).hasSize(32).allMatch(blob -> blob.startsWith(S3Paths.STAGING + "denied-"));
+                    int publishable = ownerDb.transaction(session -> S3Index.publishable(session, retryable.getFirst()));
+                    assertThat(publishable).isZero();
+                    assertThat(new JdbcTemplate(pool).queryForObject("SELECT COUNT(*) FROM s3_work_object_cleanup", Long.class))
+                            .isEqualTo(40L);
+                }
+            }
         }
     }
 
@@ -89,8 +163,8 @@ class S3WorkStorageTest {
             db.initialize(plugin.privateSchema());
             var beforeCrash = new S3MultipartUploads(db, oldClock);
             var afterRestart = new S3MultipartUploads(db, newClock);
-            String orphan = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
-            String ambiguous = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
+            String orphan = STAGED_OBJECT_PREFIX + UUID.randomUUID();
+            String ambiguous = STAGED_OBJECT_PREFIX + UUID.randomUUID();
             beforeCrash.begin(location, client, "fixture-bucket", orphan, () -> "stored-id");
             assertThatThrownBy(() -> beforeCrash.begin(location, client, "fixture-bucket", ambiguous,
                     () -> { throw new IllegalStateException("Lost create response"); })).isInstanceOf(IllegalStateException.class);
@@ -324,9 +398,11 @@ class S3WorkStorageTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
         var deniedMethod = new AtomicReference<String>();
         var objectGets = new java.util.concurrent.atomic.AtomicInteger();
+        var copyRequests = new java.util.concurrent.atomic.AtomicInteger();
         server.createContext("/", exchange -> {
             if ("GET".equals(exchange.getRequestMethod())) objectGets.incrementAndGet();
             boolean copy = exchange.getRequestHeaders().getFirst("x-amz-copy-source") != null;
+            if (copy) copyRequests.incrementAndGet();
             boolean deniedPart = "PART_AND_ABORT".equals(deniedMethod.get()) && exchange.getRequestURI().getRawQuery() != null
                     && exchange.getRequestURI().getRawQuery().contains("uploadId=")
                     && java.util.Set.of("PUT", "DELETE").contains(exchange.getRequestMethod());
@@ -379,7 +455,8 @@ class S3WorkStorageTest {
                         : S3StorageConfiguration.client(target,
                         new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true),
                         "fixture", "fixture", Proxy.NO_PROXY);
-                var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart, dir.resolve("read-cache"), 30);
+                var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart,
+                        new S3StagingJournal(privateDb, clock), dir.resolve("read-cache"), 30);
                 child.registerBean(WorkStorageProvider.class, () -> engine);
                 child.refresh();
                 var original = open(locations, child);
@@ -442,22 +519,6 @@ class S3WorkStorageTest {
                 assertThat(logs.getAll()).doesNotContain("sensitive request target", "sensitive network detail");
                 deniedMethod.set(null);
 
-                // A pre-path installation has an index entry and a UUID object, with no named-path row.
-                String legacy = LEGACY_OBJECT_PREFIX + UUID.randomUUID();
-                var referenceId = locations.find(relative).orElseThrow();
-                String id = S3Index.id(referenceId.location(), referenceId.key());
-                objects.put("/first-bucket/" + legacy, objects.remove(relativeObject));
-                owners.remove(relativeObject);
-                sql.update("DELETE FROM s3_work_paths WHERE work_id=?", id);
-                sql.update("UPDATE s3_work_objects SET generation=? WHERE object_id=?", legacy, id);
-                try (var stream = original.storage().open(WorkStorageReference.file(relative))) {
-                    assertThat(stream.readAllBytes()).isEqualTo(Files.readAllBytes(staged));
-                }
-                ScopedValue.where(WorkStoragePath.CONFIGURED_ROOT, root).call(() -> {
-                    publisher.publishFiles(Map.of(relative, staged), () -> {});
-                    return null;
-                });
-                assertThat(objects).containsKey(relativeObject).doesNotContainKey("/first-bucket/" + legacy);
                 deniedMethod.set("COPY");
                 Files.writeString(staged, "replacement");
                 var smallProgress = new java.util.ArrayList<WorkUploadProgress>();
@@ -483,11 +544,25 @@ class S3WorkStorageTest {
                 assertThat(objects.get(relativeObject)).isEqualTo("first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 String deferredSample = logs.getAll().lines().filter(line -> line.contains("S3_PATH_DEFERRED")
                         && line.contains("phase=PUBLICATION")).findFirst().orElseThrow().split("sample=")[1].split(" ")[0];
+                assertThat(sql.queryForObject("SELECT retry_at FROM s3_work_paths WHERE path_id=?", Long.class,
+                        S3Index.id(selected.get().location(), relativeObject.substring("/first-bucket/".length())))).isGreaterThan(System.currentTimeMillis());
+                int copiesBeforeRead = copyRequests.get();
+                for (int i = 0; i < 5; i++) {
+                    assertThat(original.storage().stat(WorkStorageReference.file(relative)).orElseThrow().version())
+                            .startsWith(S3Paths.STAGING);
+                }
+                assertThat(copyRequests.get()).isEqualTo(copiesBeforeRead);
                 deniedMethod.set(null);
                 try (var stream = original.storage().open(WorkStorageReference.file(relative))) {
                     assertThat(stream.readAllBytes()).isEqualTo(Files.readAllBytes(staged));
                 }
+                assertThat(copyRequests.get()).isEqualTo(copiesBeforeRead);
+                sql.update("UPDATE s3_work_paths SET retry_at=0 WHERE pending<>''");
+                try (var stream = original.storage().open(WorkStorageReference.file(relative))) {
+                    assertThat(stream.readAllBytes()).isEqualTo(Files.readAllBytes(staged));
+                }
                 assertThat(objects.get(relativeObject)).isEqualTo(Files.readAllBytes(staged));
+                assertThat(copyRequests.get()).isEqualTo(copiesBeforeRead + 1);
                 assertThat(logs.getAll().lines().filter(line -> line.contains("S3_PATH_COMPLETED"))).anyMatch(line ->
                         line.contains("phase=RECOVERY") && line.contains("sample=" + deferredSample));
                 var tx = new org.springframework.transaction.support.TransactionTemplate(
@@ -500,7 +575,7 @@ class S3WorkStorageTest {
                     status.setRollbackOnly();
                 });
                 org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
-                    while (objects.keySet().stream().anyMatch(key -> key.contains("/" + LEGACY_OBJECT_PREFIX))) Thread.sleep(10);
+                    while (objects.keySet().stream().anyMatch(key -> key.contains("/" + STAGED_OBJECT_PREFIX))) Thread.sleep(10);
                 });
                 assertThat(objects.get(relativeObject)).isEqualTo("replacement".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 selected.set(second);
@@ -653,6 +728,28 @@ class S3WorkStorageTest {
                     assertThat(cached.transferTo(java.io.OutputStream.nullOutputStream())).isEqualTo((long) large.length);
                 }
                 assertThat(objectGets.get() - beforeVerification).as("verification, file processor, range and gallery read").isOne();
+                var namedRef = locations.find(first).orElseThrow();
+                var namedVersion = verificationStorage.stat(savedReference).orElseThrow();
+                var cachedResource = verificationStorage.resource(savedReference).orElseThrow();
+                var ownedMetadata = owners.get(firstObject);
+                owners.put(firstObject, Map.of("x-amz-meta-pixivdownload-owner", "another-owner"));
+                try {
+                    assertThat(verificationStorage.resource(savedReference)).isEmpty();
+                    int reads = objectGets.get();
+                    assertThatThrownBy(() -> cachedResource.withFile(file -> fail("Foreign object used a cached file")))
+                            .isInstanceOf(IOException.class).hasMessage("STORAGE_OWNERSHIP_CONFLICT");
+                    assertThat(objectGets.get()).isEqualTo(reads);
+                    byte[] range = {99};
+                    try (var uncached = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart,
+                            new S3StagingJournal(privateDb, clock), dir.resolve("no-cache"), 0)) {
+                        assertThatThrownBy(() -> WorkStorageRead.readFully(uncached, namedRef, namedVersion.version(), 1, range, 0, 1))
+                                .isInstanceOf(IOException.class).hasMessage("STORAGE_OWNERSHIP_CONFLICT");
+                    }
+                    assertThat(objectGets.get()).isEqualTo(reads + 1);
+                    assertThat(range).containsExactly(99);
+                } finally {
+                    owners.put(firstObject, ownedMetadata);
+                }
                 var oldVersions = saved.checkRemoteVersions(verificationStorage);
                 int beforePromotion = objectGets.get();
                 assertThat(saved.publishedFiles(Set.of(0), Set.of(), oldVersions, verificationStorage)).containsKey(0);
@@ -707,7 +804,8 @@ class S3WorkStorageTest {
                 assertThat(objects).doesNotContainKey("/first-bucket/" + WorkStoragePath.of(archivedFile, dir));
 
                 var noCredentials = new S3Storage(selected::get, S3StorageConfiguration.clients(new MockEnvironment(),
-                        new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart, dir.resolve("missing-credentials-cache"), 30);
+                        new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart,
+                        new S3StagingJournal(privateDb, clock), dir.resolve("missing-credentials-cache"), 30);
                 var reference = locations.find(next).orElseThrow();
                 var transfer = new WorkStorageTransfer(storage);
                 var migrated = WorkStorage.newReference(selected.get().location(), next);
@@ -783,12 +881,392 @@ class S3WorkStorageTest {
         }
     }
 
-    private record Loaded(WorkStorage storage, PluginCapabilityContributionRegistrar registrar, ExternalCapabilityPublication token) {
-        void close() { registrar.withdraw(token).orElseThrow(); }
+    private record Loaded(WorkStorage storage, PluginCapabilityContributionRegistrar registrar, ExternalCapabilityPublication token) implements AutoCloseable {
+        @Override public void close() {
+            var drain = registrar.withdraw(token).orElseThrow();
+            registrar.retireDrained(drain);
+            registrar.acknowledgeRetired(drain);
+        }
+    }
+
+    @Test
+    void migrationRejectsChangedS3SourceBeforeSwitchAndKeepsReplacementDuringCleanupRetry(@TempDir Path dir) throws Exception {
+        var plugin = new S3StoragePlugin();
+        var target = new S3Target("aws", "us-east-1", "migration-fixture");
+        var objects = new ConcurrentHashMap<String, byte[]>();
+        var owners = new ConcurrentHashMap<String, Map<String, String>>();
+        var replaceOnDelete = new java.util.concurrent.atomic.AtomicBoolean();
+        var rejectCopies = new java.util.concurrent.atomic.AtomicBoolean();
+        var copyFailures = new java.util.concurrent.atomic.AtomicInteger();
+        var loseCopyResponse = new java.util.concurrent.atomic.AtomicBoolean();
+        var deniedDelete = new AtomicReference<String>();
+        var deniedGet = new AtomicReference<String>();
+        var deniedGets = new java.util.concurrent.atomic.AtomicInteger();
+        var migrationSource = new AtomicReference<String>();
+        var migrationDeletes = new java.util.concurrent.atomic.AtomicInteger();
+        var missingAwsKey = new java.util.concurrent.atomic.AtomicBoolean();
+        var selected = new AtomicReference<>(target);
+        byte[] trusted = "trusted original".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] replacement = "replacement".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String key = exchange.getRequestURI().getPath();
+            String copy = exchange.getRequestHeaders().getFirst("x-amz-copy-source");
+            if ("GET".equals(exchange.getRequestMethod()) && key.equals(deniedGet.get())) {
+                deniedGets.incrementAndGet();
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            if (copy != null && rejectCopies.get() && !key.endsWith("/unrelated.jpg") && !key.endsWith("/transactional.jpg")) {
+                copyFailures.incrementAndGet();
+                if (loseCopyResponse.getAndSet(false)) {
+                    objects.put(key, objects.get(copy.startsWith("/") ? copy : "/" + copy).clone());
+                    var metadata = new HashMap<String, String>();
+                    exchange.getRequestHeaders().forEach((name, values) -> {
+                        String header = name.toLowerCase(Locale.ROOT);
+                        if (header.startsWith("x-amz-meta-")) metadata.put(header, values.getFirst());
+                    });
+                    owners.put(key, metadata);
+                }
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            if (exchange.getRequestMethod().equals("DELETE") && key.equals(migrationSource.get()))
+                migrationDeletes.incrementAndGet();
+            if (exchange.getRequestMethod().equals("DELETE") && key.equals(deniedDelete.get())) {
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            if (exchange.getRequestMethod().equals("DELETE") && replaceOnDelete.get() && objects.containsKey(key))
+                objects.put(key, replacement);
+            serve(exchange, objects, owners);
+        });
+        server.start();
+        var previousData = System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, dir.resolve("data").toString());
+        try (var pool = DatabaseProviderTestFixtures.openPool(dir.resolve("library.db"), 2);
+             var child = new AnnotationConfigApplicationContext()) {
+            var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
+            plugin.schema().forEach(schema -> registry.register(plugin.id(), schema));
+            var main = DatabaseProviderTestFixtures.main(pool, registry);
+            var sql = new JdbcTemplate(pool);
+            var messages = TestI18nBeans.appMessages();
+            var initializer = DatabaseProviderTestFixtures.initializer(sql, registry.contributions(), registry.mergedSchema(),
+                    messages, event -> {});
+            initializer.initialize();
+            var download = new DownloadConfig();
+            download.setRootFolder(dir + "/{artwork_id}");
+            var codec = new PathPrefixCodec(new PathPrefixMapper(main), download, messages);
+            codec.init();
+            var locations = new WorkStorageLocations(main, codec);
+            var db = new PixivDatabase(new PixivMapper(main), messages, codec, initializer);
+            db.init();
+            var storage = new WorkStorage();
+            storage.register("file", new ExternalCapabilityOwner("storage-filesystem", "storage-filesystem", 1, 1),
+                    new FileSystemStorage(new StagedFileDeletion(messages, FileOperationTestSupport.journal(pool))), () -> true);
+            var endpoint = new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true);
+            var localized = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(),
+                    new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog()), "i18n.web.storage-s3");
+            var awaitedCollect = new AtomicReference<CompletableFuture<Thread>>();
+            S3Storage.Clients clients = found -> {
+                if (found.equals(target) && Thread.currentThread().isVirtual()) {
+                    var waiter = awaitedCollect.getAndSet(null);
+                    if (waiter != null) waiter.complete(Thread.currentThread());
+                }
+                if (found.service().equals("aws") && missingAwsKey.get())
+                    return S3StorageConfiguration.clients(new MockEnvironment(), new top.sywyar.pixivdownload.config.ProxyConfig()).open(found);
+                return S3StorageConfiguration.client(found, endpoint, "fixture", "fixture", Proxy.NO_PROXY);
+            };
+            var staging = Mockito.mock(S3StagingJournal.class);
+            WorkStorageMigration migration;
+            Path interruptedPage = dir.resolve("46/46_p0.jpg");
+            String interruptedId;
+            try (var owner = main.forOwner(plugin.id(), List.of());
+                 var s3 = new S3Storage(selected::get, clients, owner, localized,
+                         Mockito.mock(S3MultipartUploads.class), staging, dir.resolve("cache"), 0)) {
+                child.registerBean(WorkStorageProvider.class, () -> s3);
+                child.refresh();
+                try (var loaded = open(storage, locations, child)) {
+                    Path page = dir.resolve("42/42_p0.jpg");
+                    var ops = new WorkStorageTransactions(storage, messages);
+                    Path stage = Files.write(dir.resolve("source"), trusted);
+                    ops.publishFiles(Map.of(page, stage), () -> {
+                        sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
+                                codec.encode(page.getParent().toString()));
+                        sql.update("INSERT INTO artwork_file_names VALUES(42,0,'42_p0')");
+                    });
+                    var source = locations.find(page).orElseThrow();
+                    String key = "/" + target.bucket() + "/" + WorkStoragePath.of(page, dir);
+                    assertThat(objects.get(key)).isEqualTo(trusted);
+                    var ownership = owners.get(key);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
+                    var external = new ExternalWorkFiles(main, codec, initializer);
+                    var directories = new DownloadDirectories(main, codec, initializer);
+                    var locator = new ArtworkFileLocator(db, download, messages, ops,
+                            new ArtworkMediaStoreImpl(main, initializer), external, directories);
+                    var assets = new LocalWorkAssetService(new ArtworkFileService(db, locator, null, storage), locator, db,
+                            new NovelMetadataRepository(main, codec), download, messages, ops, external, directories, storage);
+                    var inventoryType = Class.forName("top.sywyar.pixivdownload.core.asset.storage.WorkStorageInventory");
+                    var inventory = BeanUtils.instantiateClass(BeanUtils.getResolvableConstructor(inventoryType), main, db, codec, download);
+                    var cleanup = BeanUtils.instantiateClass(BeanUtils.getResolvableConstructor(WorkStorageCleanup.class), main, locations);
+                    migration = BeanUtils.instantiateClass(BeanUtils.getResolvableConstructor(WorkStorageMigration.class),
+                            storage, inventory, assets, locator, directories, new WorkStorageTransfer(storage), cleanup);
+
+                    objects.put(key, replacement);
+                    assertThat(migration.preview().files()).isOne();
+                    assertThatThrownBy(() -> migration.migrate("file:/")).hasMessage("STORAGE_REFERENCE_CHANGED");
+                    assertThat(locations.find(page)).contains(source);
+                    assertThat(migration.preview().pendingCleanup()).isZero();
+                    assertThat(page).doesNotExist();
+                    assertThat(objects.get(key)).isEqualTo(replacement);
+
+                    objects.put(key, trusted);
+                    owners.put(key, Map.of("x-amz-meta-pixivdownload-owner", "external"));
+                    assertThatThrownBy(() -> migration.migrate("file:/")).isInstanceOf(NoSuchFileException.class);
+                    assertThat(locations.find(page)).contains(source);
+                    assertThat(migration.preview().pendingCleanup()).isZero();
+
+                    owners.put(key, ownership);
+                    replaceOnDelete.set(true);
+                    var switched = migration.migrate("file:/");
+                    assertThat(switched.works()).isOne();
+                    assertThat(switched.files()).isOne();
+                    assertThat(switched.cleanupReasons()).containsExactlyEntriesOf(Map.of("STORAGE_DELETE_PRECONDITION_FAILED", 1L));
+                    assertThat(locations.find(page)).isEmpty();
+                    assertThat(page).hasBinaryContent(trusted);
+                    assertThat(migration.preview().pendingCleanup()).isOne();
+                    replaceOnDelete.set(false);
+                    assertThat(migration.migrate("file:/").cleanupReasons())
+                            .containsExactlyEntriesOf(Map.of("STORAGE_DELETE_PRECONDITION_FAILED", 1L));
+                    assertThat(objects.get(key)).isEqualTo(replacement);
+
+                    objects.put(key, trusted);
+                    migration.migrate("file:/");
+                    assertThat(migration.preview().pendingCleanup()).isZero();
+                    assertThat(objects).doesNotContainKey(key);
+
+                    var remoteDefault = new MockEnvironment().withProperty("download.storage-location", S3Target.SELECTOR.toString());
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, remoteDefault);
+                    Path a = dir.resolve("43/43_p0.jpg");
+                    Path b = dir.resolve("44/44_p0.jpg");
+                    Path c = dir.resolve("45/45_p0.jpg");
+                    ops.publishFiles(Map.of(a, stage), () -> addArtwork(sql, codec, a, 43));
+                    String namedA = "/" + target.bucket() + "/" + WorkStoragePath.of(a, dir);
+                    assertThat(objects.get(namedA)).isEqualTo(trusted);
+
+                    rejectCopies.set(true);
+                    Files.write(stage, replacement);
+                    ops.publishFiles(Map.of(a, stage), () -> {});
+                    var aRef = locations.find(a).orElseThrow();
+                    String aId = S3Index.id(aRef.location(), aRef.key());
+                    String stageA = "/" + target.bucket() + "/" + owner.read(s -> S3Index.find(s, aId)).generation();
+                    assertThat(objects.get(stageA)).isEqualTo(replacement);
+                    assertThat(objects.get(namedA)).isEqualTo(trusted);
+
+                    var oss = new S3Target("oss", "cn-hangzhou", "migration-oss-fixture");
+                    selected.set(oss);
+                    ops.publishFiles(Map.of(b, stage), () -> addArtwork(sql, codec, b, 44));
+                    var bRef = locations.find(b).orElseThrow();
+                    String bId = S3Index.id(bRef.location(), bRef.key());
+                    String stageB = "/" + oss.bucket() + "/" + owner.read(s -> S3Index.find(s, bId)).generation();
+                    assertThat(objects.get(stageB)).isEqualTo(replacement);
+                    migrationSource.set(stageA);
+                    deniedDelete.set(stageA);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
+
+                    var firstRun = migration.migrate("file:/");
+                    assertThat(firstRun).isEqualTo(new WorkStorageMigration.Result(2, 2, 1, 0, 0, Map.of("ACCESS_DENIED", 1L)));
+                    assertThat(a).hasBinaryContent(replacement);
+                    assertThat(b).hasBinaryContent(replacement);
+                    assertThat(locations.find(a)).isEmpty();
+                    assertThat(locations.find(b)).isEmpty();
+                    assertThat(objects).containsKeys(stageA, namedA).doesNotContainKey(stageB);
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", bId))).isNull();
+                    var pendingA = owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", aId));
+                    assertThat(pendingA.deleting() && pendingA.hostRetry()).isTrue();
+                    assertThat(migrationDeletes.get()).isOne();
+                    assertThat(migration.preview().pendingCleanup()).isOne();
+                    assertThat(storage.<String>withFile(WorkStorageReference.file(a), Files::readString)).isEqualTo("replacement");
+                    assertThatThrownBy(() -> ops.publishFiles(Map.of(a, stage), () -> fail("pending source was overwritten")))
+                            .hasMessage("STORAGE_CLEANUP_PENDING");
+                    assertThat(ops.deleteAtomically(List.of(a), () -> fail("pending source was deleted"))).isFalse();
+                    assertThat(a).hasBinaryContent(replacement);
+
+                    deniedDelete.set(null);
+                    s3.recoverPublication();
+                    assertThat(s3.stat(aRef)).isEmpty();
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.dueForWork(s, aId, Long.MAX_VALUE))).isNull();
+                    var samePath = new WorkStorageChanges(Map.of("contender.jpg", stage), Set.of(), Set.of(), Map.of(),
+                            Map.of("contender.jpg", pendingA.key()));
+                    assertThatThrownBy(() -> WorkStorageCommit.publish(s3, target.location(), samePath, () -> fail("path replaced")))
+                            .isInstanceOf(FileAlreadyExistsException.class);
+                    assertThat(objects).containsKeys(stageA, namedA);
+                    assertThat(migrationDeletes.get()).isOne();
+
+                    Files.delete(a);
+                    assertThat(migration.migrate("file:/").cleanupReasons()).containsExactlyEntriesOf(Map.of("FILE_MISSING", 1L));
+                    Files.write(a, trusted);
+                    assertThat(migration.migrate("file:/").cleanupReasons())
+                            .containsExactlyEntriesOf(Map.of("STORAGE_CHECKSUM_MISMATCH", 1L));
+                    assertThat(migration.preview().pendingCleanup()).isOne();
+                    assertThat(objects.get(stageA)).isEqualTo(replacement);
+                    assertThat(migrationDeletes.get()).isOne();
+                    Files.write(a, replacement);
+
+                    long now = System.currentTimeMillis();
+                    assertThat(deniedDelete.get()).isNull();
+                    assertThat(sql.queryForObject("SELECT retry_at FROM s3_work_paths WHERE work_id=?", Long.class, aId))
+                            .isLessThanOrEqualTo(now);
+                    List<S3Paths> due = owner.read(s -> S3Paths.due(s, target.location(), now));
+                    assertThat(due).doesNotContain(pendingA);
+
+                    var sameBucket = new WorkStorageChanges(Map.of("unrelated.jpg", stage), Set.of(), Set.of(), Map.of());
+                    WorkStorageCommit.publish(s3, target.location(), sameBucket, () -> {});
+                    assertThat(objects.get("/" + target.bucket() + "/unrelated.jpg")).isEqualTo(replacement);
+                    assertThat(migrationDeletes.get()).isOne();
+                    var transactional = new WorkStorageChanges(Map.of("transactional.jpg", stage), Set.of(), Set.of(), Map.of());
+                    var tx = new org.springframework.transaction.support.TransactionTemplate(
+                            new org.springframework.jdbc.datasource.DataSourceTransactionManager(pool));
+                    var collector = new CompletableFuture<Thread>();
+                    awaitedCollect.set(collector);
+                    tx.executeWithoutResult(status -> {
+                        try { WorkStorageCommit.publish(s3, target.location(), transactional, () -> {}); }
+                        catch (IOException failure) { throw new UncheckedIOException(failure); }
+                    });
+                    // A finished copy can be visible before the same collector processes the backlog.
+                    assertThat(collector.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10))).isTrue();
+                    String transactionalKey = "/" + target.bucket() + "/transactional.jpg";
+                    assertThat(objects.get(transactionalKey)).isEqualTo(replacement);
+                    assertThat(sql.queryForObject("SELECT pending FROM s3_work_paths WHERE work_id=?", String.class,
+                            S3Index.id(target.location(), "transactional.jpg"))).isEmpty();
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", aId))).isEqualTo(pendingA);
+                    assertThat(objects).containsKeys(stageA, namedA);
+                    assertThat(migrationDeletes.get()).isOne();
+
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, remoteDefault);
+                    loseCopyResponse.set(true);
+                    ops.publishFiles(Map.of(c, stage), () -> addArtwork(sql, codec, c, 45));
+                    var cRef = locations.find(c).orElseThrow();
+                    String cId = S3Index.id(cRef.location(), cRef.key());
+                    String stageC = "/" + oss.bucket() + "/" + owner.read(s -> S3Index.find(s, cId)).generation();
+                    String namedC = "/" + oss.bucket() + "/" + WorkStoragePath.of(c, dir);
+                    assertThat(objects).containsKeys(stageC, namedC);
+                    missingAwsKey.set(true);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
+                    assertThat(migration.migrate("file:/"))
+                            .isEqualTo(new WorkStorageMigration.Result(1, 1, 1, 0, 0, Map.of("MISSING_CREDENTIALS", 1L)));
+                    assertThat(migration.migrate("file:/"))
+                            .isEqualTo(new WorkStorageMigration.Result(0, 0, 1, 0, 0, Map.of("MISSING_CREDENTIALS", 1L)));
+                    assertThat(c).hasBinaryContent(replacement);
+                    assertThat(locations.find(c)).isEmpty();
+                    assertThat(objects).doesNotContainKeys(stageC, namedC);
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", cId))).isNull();
+                    assertThat(objects).containsKeys(stageA, namedA);
+
+                    deniedDelete.set(null);
+                    missingAwsKey.set(false);
+                    assertThat(migration.migrate("file:/")).isEqualTo(new WorkStorageMigration.Result(0, 0, 0, 0, 0, Map.of()));
+                    assertThat(migration.preview().pendingCleanup()).isZero();
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", aId))).isNull();
+                    assertThat(owner.<S3Index.Entry>read(s -> S3Index.find(s, aId))).isNull();
+                    assertThat(objects).doesNotContainKeys(stageA, namedA);
+                    assertThat(migrationDeletes.get()).isEqualTo(2);
+                    assertThat(a).hasBinaryContent(replacement);
+                    assertThat(rejectCopies).isTrue();
+                    assertThat(copyFailures.get()).isGreaterThanOrEqualTo(3);
+
+                    selected.set(target);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, remoteDefault);
+                    ops.publishFiles(Map.of(interruptedPage, stage), () -> addArtwork(sql, codec, interruptedPage, 46));
+                    var ref = locations.find(interruptedPage).orElseThrow();
+                    interruptedId = S3Index.id(ref.location(), ref.key());
+                    String generation = owner.read(s -> S3Index.find(s, interruptedId)).generation();
+                    migrationSource.set("/" + target.bucket() + "/" + generation);
+                    migrationDeletes.set(0);
+                    var interrupted = new InternalError("interrupted before first DELETE");
+                    Mockito.doThrow(interrupted).when(staging).forget(generation);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
+                    assertThatThrownBy(() -> migration.migrate("file:/")).isSameAs(interrupted);
+                    assertThat(interruptedPage).hasBinaryContent(replacement);
+                    assertThat(locations.find(interruptedPage)).isEmpty();
+                    assertThat(migration.preview().pendingCleanup()).isOne();
+                    var intent = owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", interruptedId));
+                    assertThat(intent.deleting() && intent.hostRetry()).isTrue();
+                    assertThat(owner.<Boolean>transaction(s -> intent.claimDue(s, Long.MAX_VALUE - 1, Long.MAX_VALUE))).isFalse();
+                    assertThat(migrationDeletes.get()).isZero();
+                }
+            }
+            try (var owner = main.forOwner(plugin.id(), List.of());
+                 var restarted = new S3Storage(selected::get, clients, owner, localized, Mockito.mock(S3MultipartUploads.class),
+                         Mockito.mock(S3StagingJournal.class), dir.resolve("restarted-cache"), 30);
+                 var restartedContext = new AnnotationConfigApplicationContext()) {
+                restartedContext.registerBean(WorkStorageProvider.class, () -> restarted);
+                restartedContext.refresh();
+                try (var loaded = open(storage, locations, restartedContext)) {
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment());
+                    restarted.recoverPublication();
+                    assertThat(objects.get(migrationSource.get())).isEqualTo(replacement);
+                    assertThat(migrationDeletes.get()).isZero();
+                    assertThat(migration.preview().pendingCleanup()).isOne();
+
+                    assertThat(migration.migrate("file:/")).isEqualTo(new WorkStorageMigration.Result(0, 0, 0, 0, 0, Map.of()));
+                    assertThat(interruptedPage).hasBinaryContent(replacement);
+                    assertThat(objects).doesNotContainKey(migrationSource.get());
+                    assertThat(migrationDeletes.get()).isOne();
+                    assertThat(owner.<S3Paths>read(s -> S3Paths.find(s, "work_id", interruptedId))).isNull();
+                    assertThat(migration.preview().pendingCleanup()).isZero();
+
+                    // Interrupt after committing the remote reference but before the host retires the local source.
+                    rejectCopies.set(false);
+                    ReflectionTestUtils.invokeMethod(storage, "configure", locations,
+                            new MockEnvironment().withProperty("download.storage-location", S3Target.SELECTOR.toString()));
+                    String destination = target.location().toASCIIString();
+                    Path local = dir.resolve("42/42_p0.jpg");
+                    assertThatThrownBy(() -> migration.migrate(destination, () -> false,
+                            (works, files) -> { throw new java.util.concurrent.CancellationException(); }))
+                            .isInstanceOf(java.util.concurrent.CancellationException.class);
+                    var destinationRef = locations.find(local).orElseThrow();
+                    var current = owner.read(s -> S3Index.find(s, S3Index.id(destinationRef.location(), destinationRef.key())));
+                    try (var input = storage.open(destinationRef)) {
+                        assertThat(input.readAllBytes()).isEqualTo(trusted);
+                    }
+                    deniedGet.set("/" + target.bucket() + "/" + current.generation());
+                    assertThat(storage.stat(destinationRef)).isPresent();
+                    try (var input = storage.open(destinationRef)) {
+                        assertThat(input.readAllBytes()).isEqualTo(trusted);
+                    }
+                    assertThat(deniedGets).hasValue(0);
+                    var blocked = migration.migrate(destination);
+                    assertThat(blocked.cleanupReasons()).containsExactlyEntriesOf(Map.of("ACCESS_DENIED", 1L));
+                    assertThat(blocked.pendingCleanup()).isOne();
+                    assertThat(deniedGets.get()).isPositive();
+                    assertThat(locations.find(local)).contains(destinationRef);
+                    assertThat(local).hasBinaryContent(trusted);
+                    deniedGet.set(null);
+                    assertThat(migration.migrate(destination).pendingCleanup()).isZero();
+                    assertThat(local).doesNotExist();
+                }
+            }
+        } finally {
+            server.stop(0);
+            if (previousData == null) System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
+            else System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, previousData);
+        }
+    }
+
+    private static void addArtwork(JdbcTemplate sql, PathPrefixCodec codec, Path page, long id) {
+        sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(?,'work',?,1,'jpg',?)",
+                id, codec.encode(page.getParent().toString()), 100 + id);
+        sql.update("INSERT INTO artwork_file_names VALUES(?,0,?)", id, id + "_p0");
     }
 
     private static Loaded open(WorkStorageLocations locations, AnnotationConfigApplicationContext child) {
-        var storage = WorkStorageTestFixture.local();
+        return open(WorkStorageTestFixture.local(), locations, child);
+    }
+
+    private static Loaded open(WorkStorage storage, WorkStorageLocations locations, AnnotationConfigApplicationContext child) {
         ReflectionTestUtils.invokeMethod(storage, "configure", locations, new MockEnvironment()
                 .withProperty("download.storage-location", "s3://storage-s3"));
         var calls = new ExternalCapabilityInvocationRegistry();

@@ -92,11 +92,29 @@ class WorkStorageInventoryTest {
             var affected = new java.util.ArrayList<Path>();
             for (int i = 0; i < 130; i++) affected.add(root.resolve("unused-" + i));
             locations.requireNoPending(affected);
-            affected.add(b);
+            Path protectedPath = java.io.File.separatorChar == '\\' ? b.resolveSibling("B.JPG") : b;
+            affected.add(protectedPath);
             assertThatThrownBy(() -> locations.requireNoPending(affected)).hasMessage("STORAGE_CLEANUP_PENDING");
+            for (String indexColumn : List.of("original_path_key", "logical_path_key")) {
+                assertThat(sql.queryForList("EXPLAIN QUERY PLAN SELECT " + indexColumn
+                        + " FROM work_storage_cleanup WHERE " + indexColumn + " IN (?,?) LIMIT 1",
+                        "absent-first", "absent-last")).singleElement().satisfies(plan ->
+                                assertThat((String) plan.get("detail")).contains("SEARCH", "idx_work_cleanup_"));
+            }
             var storage = new WorkStorage();
+            var localFiles = new top.sywyar.pixivdownload.storagefilesystem.FileSystemStorage(new top.sywyar.pixivdownload.core.asset.StagedFileDeletion(
+                    messages, top.sywyar.pixivdownload.core.asset.FileOperationTestSupport.journal(ds)));
+            storage.register(localFiles.scheme(), new top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityOwner(
+                    "storage-filesystem", "storage-filesystem", 1, 1), localFiles, () -> true);
             storage.configure(locations, new org.springframework.mock.env.MockEnvironment());
             var writes = new WorkStorageTransactions(storage, messages);
+            assertThat(writes.deleteAtomically(List.of(protectedPath), () -> fail("pending source"))).isFalse();
+            Path unrelated = root.resolve("unrelated.txt");
+            var staged = java.nio.file.Files.writeString(root.resolve("staged.txt"), "independent");
+            writes.publishFiles(Map.of(unrelated, staged), () -> {});
+            assertThat(unrelated).hasContent("independent");
+            assertThat(writes.deleteAtomically(List.of(unrelated), () -> {})).isTrue();
+            assertThat(unrelated).doesNotExist();
             assertThatThrownBy(() -> ScopedValue.where(WorkStoragePath.EXISTING_OUTPUT, b).call(() -> {
                 writes.publishFiles(Map.of(root.resolve("new-page"), root.resolve("stage")), () -> fail("pending source"));
                 return null;

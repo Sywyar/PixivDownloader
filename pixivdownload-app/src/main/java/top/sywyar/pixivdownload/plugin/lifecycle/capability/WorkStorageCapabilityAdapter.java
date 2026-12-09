@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.plugin.lifecycle.capability;
 
+import top.sywyar.pixivdownload.core.asset.StorageDiagnostics;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageChanges;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageCommit;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageMetadata;
@@ -53,6 +54,12 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
             }
         }
 
+        @Override public boolean isMigrationSourceCurrent(WorkStorageReference reference, WorkStorageMetadata expected,
+                                                           String sha256) throws IOException {
+            try { return proxy.isMigrationSourceCurrent(reference, expected, sha256); }
+            catch (ExternalCapabilityUnavailableException withdrawn) { throw new WorkStorageUnavailableException(scheme, withdrawn); }
+        }
+
         @Override public void removeVerified(WorkStorageReference reference, String sha256) throws IOException {
             try { proxy.removeVerified(reference, sha256); }
             catch (ExternalCapabilityUnavailableException withdrawn) { throw new WorkStorageUnavailableException(scheme, withdrawn); }
@@ -75,8 +82,12 @@ public final class WorkStorageCapabilityAdapter implements ExternalRuntimeCapabi
         WorkStorageProvider engine = engines.iterator().next();
         String scheme = invocations.captureMetadata(preparation, WorkStorageProvider.class, "storage scheme", engine::scheme);
         return new Prepared(preparation.owner(), scheme, invocations.prepareProxy(preparation, WorkStorageProvider.class, engine,
-                failure -> failure instanceof WorkStorageUnavailableException unavailable
-                        ? new WorkStorageUnavailableException(scheme, unavailable.reason(), null, unavailable.isTransientNetworkFailure()) : null));
+                failure -> {
+                    if (failure instanceof WorkStorageUnavailableException unavailable)
+                        return new WorkStorageUnavailableException(scheme, unavailable.reason(), null, unavailable.isTransientNetworkFailure());
+                    return failure instanceof IOException io
+                            ? StorageDiagnostics.copyControlledFailure(io) : null;
+                }));
     }
     @Override public void publish(PreparedContribution contribution) {
         var prepared = (Prepared) contribution;

@@ -25,6 +25,8 @@ import java.util.List;
 @Repository
 public class FileOperationJournal {
     private static final String TABLE = "file_operation_entries";
+    private static final List<String> TRANSFER_JOURNALS = List.of(TABLE,
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageCleanup.TABLE);
     private final MainDatabase database;
     private final TransactionTemplate prepareTransaction;
     private final TransactionTemplate commitTransaction;
@@ -47,24 +49,31 @@ public class FileOperationJournal {
 
     public record Entry(int index, Path target, String oldHash, String newHash) {}
 
-    /** 文件恢复意图依赖原安装的暂存副本，不能随数据库转移到另一安装。 */
+    /** 文件事务和迁移源清理意图依赖原安装的文件归属，不进入环境归档。 */
     public static boolean hasPendingFileOperations(top.sywyar.pixivdownload.plugin.api.database.migration.MigrationVerification snapshot) {
-        var table = snapshot.tables().get(TABLE);
-        return table != null && table.rows() != 0;
+        return TRANSFER_JOURNALS.stream().map(snapshot.tables()::get)
+                .anyMatch(table -> table != null && table.rows() != 0);
     }
 
     public static boolean hasPendingFileOperations(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget target,
             top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema schema) throws java.sql.SQLException {
         try (var connection = target.openConnection(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget.OpenMode.READ_ONLY)) {
-            if (!target.readSchema(connection).containsKey(TABLE)) return false;
+            var existing = target.readSchema(connection);
             try (var session = target.storageSession(connection, schema)) {
-                return hasPendingEntries(session);
+                for (String table : TRANSFER_JOURNALS) {
+                    if (existing.containsKey(table) && hasPendingEntries(session, table)) return true;
+                }
+                return false;
             }
         }
     }
 
     public static boolean hasPendingEntries(DatabaseSession session) throws java.sql.SQLException {
-        return !session.query(new Query(TABLE, Map.of("entry_id", column(TABLE, "entry_id")), null,
+        return hasPendingEntries(session, TABLE);
+    }
+
+    private static boolean hasPendingEntries(DatabaseSession session, String table) throws java.sql.SQLException {
+        return !session.query(new Query(table, Map.of("entry_id", column(table, "entry_id")), null,
                 List.of(), List.of(), 1, 0)).isEmpty();
     }
 

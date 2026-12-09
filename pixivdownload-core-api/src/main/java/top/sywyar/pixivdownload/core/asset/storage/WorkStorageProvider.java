@@ -36,6 +36,8 @@ public interface WorkStorageProvider {
     /**
      * Open the specified version for one synchronous read. Supply a local file for file-only consumers,
      * or an input stream positioned at the requested offset. The engine closes its stream on return.
+     * When {@link WorkStorageRead#requiresStorageRead()} is true, obtain the selected version from the
+     * storage medium on this call, including empty objects. If it cannot be read, throw an IOException.
      * @param ref 已登记的作品文件引用
      * @param version 必须匹配的对象版本
      * @param request 仅在当前调用有效的读取请求
@@ -53,8 +55,23 @@ public interface WorkStorageProvider {
     void publish(URI location, WorkStorageChanges changes, WorkStorageCommit commit) throws IOException;
 
     /**
+     * Revalidate the published source immediately before committing a migration.
+     * Providers with their own ownership or digest records also check those records against the current object.
+     * @param ref original physical reference
+     * @param expected source version and length selected before copying
+     * @param sha256 SHA-256 of the copied bytes
+     * @return whether the copied source is still current
+     * @throws IOException if storage access fails
+     */
+    default boolean isMigrationSourceCurrent(WorkStorageReference ref, WorkStorageMetadata expected, String sha256) throws IOException {
+        return stat(ref).filter(expected::equals).isPresent();
+    }
+
+    /**
      * 宿主核验并登记目标副本后，清理迁移源。对象已经删除时重试也应成功。
-     * 使用延迟删除或独立索引的提供方须在返回前释放该对象的归属，且实际删除时仍须防止误删校验后改写的内容。
+     * 提供方可释放归属并持久保留删除意图。实际删除只能发生在宿主调用本方法期间，且须防止删除校验后改写的对象。
+     * 只有 {@link #publish} 能在当次调用内完成实际删除的提供方才可使用默认实现。若发布会延迟删除，提供方必须覆盖本方法。
+     * 清理失败时须抛出受控的 {@link IOException}，由宿主重新核验目标后重试。
      * @param ref 源对象原始物理引用，不受当前默认位置影响
      * @param sha256 已保存在目标位置的内容摘要
      * @throws IOException 源已变化，或未能完成清理

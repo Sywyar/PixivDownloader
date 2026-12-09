@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.plugin.api.gui;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -54,7 +55,7 @@ public interface DesktopWorkStorageMigration {
     }
 
     /** 当前执行阶段。 */
-    enum State { RUNNING, CANCELLING, CANCELLED, SUCCEEDED, FAILED }
+    enum State { RUNNING, CANCELLING, CANCELLED, SUCCEEDED, PARTIAL, FAILED }
 
     /** @param label 已按读取方语言解析的步骤名称
      * @param detail 提供方给出的格式或页码
@@ -76,9 +77,19 @@ public interface DesktopWorkStorageMigration {
      * @param files 已切换的文件数
      * @param totalWorks 确认时待迁移的工作组数
      * @param step 当前实测步骤，空表示暂无测量
-     * @param error 失败时的稳定错误码，其余阶段为空字符串 */
+     * @param error 失败时的稳定错误码，其余阶段为空字符串
+     * @param pendingCleanup 任务结束时仍需清理的旧副本记录数，未取得计数时为空
+     * @param blockedWorks 因待清理或登记不完整而尚未切换的作品组数，未完成扫描时为空
+     * @param blockedFiles 上述作品组中已识别且尚未切换的文件数，未完成扫描时为空
+     * @param cleanupReasons 本次未能清理的记录按安全原因码计数 */
     record Task(UUID id, State state, long works, long files, long totalWorks,
-                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Step step, String error) {
+                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Step step, String error,
+                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Long pendingCleanup,
+                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Long blockedWorks,
+                @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable Long blockedFiles, Map<String, Long> cleanupReasons) {
+        /** 冻结诊断计数，供状态查询与桌面界面共用。 */
+        public Task { cleanupReasons = Map.copyOf(cleanupReasons); }
+
         /** @return 正在运行或等待安全取消 */
         public boolean active() { return state == State.RUNNING || state == State.CANCELLING; }
     }

@@ -167,7 +167,7 @@ class CoreApiOwnershipGuardTest {
                     types("top.sywyar.pixivdownload.core.work.importing", "WorkFileImporter", "WorkFileImportHandler", "WorkFileImportRequest", "LocalWorkFileImportRequest"),
                     types("top.sywyar.pixivdownload.core.asset.storage", "WorkStorageReference", "WorkStorageMetadata",
                             "WorkStorageUnavailableException", "WorkStorageChanges", "WorkStorageProvider", "WorkStorageAccess", "WorkStorageCommit", "WorkStorageRead", "WorkFileOperations",
-                            "WorkStoragePath", "WorkUploadProgress", "SeriesCoverFiles"),
+                            "WorkStoragePath", "WorkStorageCleanupReason", "WorkUploadProgress", "SeriesCoverFiles"),
                     types("top.sywyar.pixivdownload.core.asset", "ArtworkMediaManifest", "ArtworkMediaStore", "BoundedImageDecoder", "ImageThumbnailScaler", "FileTransactionService"),
                     types("top.sywyar.pixivdownload.core.artwork.download",
                             "ArtworkAuthorLookup", "ArtworkDownloadCompletion", "ArtworkDownloadHistory",

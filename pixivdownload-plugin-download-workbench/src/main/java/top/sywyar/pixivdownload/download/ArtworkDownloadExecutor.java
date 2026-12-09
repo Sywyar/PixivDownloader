@@ -343,7 +343,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             status.setDownloadPath(downloadPath.toString());
             PartialArtwork resume = stageReplacement ? null : partial;
             Path existingOutput = resume == null ? null : resume.existingOutput(storage).orElse(null);
-            if (unresolvedFirstDownload) rebuild.initialSources(downloadPath, fileTransactions, imageFormats);
             MediaSink sink = stageReplacement ? rebuild.wholeArtwork() : imageOutputService.downloadedMedia(artworkId, resume != null);
             boolean mayComplete = resume != null && (selected.isEmpty() || resume.media().size()
                     + selected.stream().filter(i -> !resume.media().containsKey(i)).count() == imageUrls.size());
@@ -410,7 +409,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                             BooleanSupplier cancelled = () -> !database.available() || status.isCancelled() || DownloadCancellation.requested();
                             MediaSink pageSink;
                             if (unresolvedFirstDownload) pageSink = rebuild.initialPage(downloadPath, fileNamePlan.baseName(i));
-                            else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard, artworkId, resume.observeRepair(i, storage), downloadPath, sink, cancelled);
+                            else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard,
+                                    artworkId, resume.observeRepair(i, storage), downloadPath, sink, cancelled);
                             else pageSink = sink;
                             Path fileStem = resume == null ? outputDirectory.resolve(fileNamePlan.baseName(i))
                                     : rebuild.pageStem(i, fileNamePlan.baseName(i));
@@ -518,7 +518,6 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
             status.verification().finish();
             if (covered < imageUrls.size() && !animation) {
                 indexDownloaded(status, artworkId, attempt, rebuild);
-                rebuild.completed();
                 applyCollectionActions(status, artworkId, other, cookie);
                 finishSelection(status, attempt, requestedCount, covered, userUuid);
                 succeeded = completedAttempt = true;
@@ -557,7 +556,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 ensureNotCancelled(status);
                 indexDownloaded(status, artworkId, attempt, rebuild);
             } finally {
-                rebuild.completed();
+                rebuild.completedArtwork();
                 downloadLifecycle.publish(new DownloadEvent(attempt, DownloadEvent.Phase.COMPLETED));
             }
 

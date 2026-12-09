@@ -33,6 +33,7 @@ public final class WorkStorageRead {
     private Thread thread = Thread.currentThread();
     private final long offset;
     private final long length;
+    private final boolean requiresStorageRead;
     private Reader reader;
     private FileAction<?> processor;
     private boolean active = true;
@@ -41,8 +42,13 @@ public final class WorkStorageRead {
     private RuntimeException processorFailure;
 
     private WorkStorageRead(long offset, long length, Reader reader, FileAction<?> processor) {
+        this(offset, length, reader, processor, false);
+    }
+
+    private WorkStorageRead(long offset, long length, Reader reader, FileAction<?> processor, boolean requiresStorageRead) {
         this.offset = offset;
         this.length = length;
+        this.requiresStorageRead = requiresStorageRead;
         this.reader = reader;
         this.processor = processor;
     }
@@ -53,6 +59,8 @@ public final class WorkStorageRead {
     public long length() { return length; }
     /** {@return whether a local read-only file must be supplied for a decoder or external tool} */
     public boolean requiresFile() { return processor != null; }
+    /** {@return whether the provider must read this version from the storage medium, bypassing read caches} */
+    public boolean requiresStorageRead() { return requiresStorageRead; }
 
     private void claim() throws IOException {
         if (thread != Thread.currentThread() || !active) throw new IOException("Expired work storage read");
@@ -153,6 +161,21 @@ public final class WorkStorageRead {
                                 long length, OutputStream output) throws IOException {
         if (offset < 0 || length < 0) throw new IllegalArgumentException("Invalid read range");
         new WorkStorageRead(offset, length, input -> copy(input, length, output), null).run(engine, ref, version);
+    }
+
+    /**
+     * Copy a complete version directly from the storage medium for verification.
+     * @param engine storage provider
+     * @param ref selected physical object
+     * @param metadata selected length and version
+     * @param output caller-owned destination
+     * @throws IOException if the medium cannot supply the selected version
+     */
+    public static void transferFromStorage(WorkStorageProvider engine, WorkStorageReference ref,
+                                           WorkStorageMetadata metadata, OutputStream output) throws IOException {
+        long length = metadata.length();
+        new WorkStorageRead(0, length, input -> copy(input, length, output), null, true)
+                .run(engine, ref, metadata.version());
     }
 
     private static void copy(InputStream input, long length, OutputStream output) throws IOException {

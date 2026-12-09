@@ -63,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -682,6 +683,50 @@ class PixivScheduledNovelWorkExecutorTest {
                 .thenThrow(new PixivAjaxException(PixivAjaxFailure.TRANSPORT, 0));
         assertFailureCategory(fixture.context(), ScheduledFailure.Category.RETRYABLE_NETWORK);
         assertThat(OutboundProxyOverride.isActive()).isFalse();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "MISSING_CREDENTIALS,ACCESS_UNAVAILABLE",
+            "ACCESS_DENIED,ACCESS_UNAVAILABLE",
+            "NETWORK,RETRYABLE_NETWORK"
+    })
+    void forwardsStorageFailureFromTheScheduledAttempt(
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason reason,
+            ScheduledFailure.Category category) {
+        var fixture = context(definition(false, false), ScheduledNetworkRoute.direct(), null);
+        when(pixivAjaxProxyClient.get(any(URI.class), isNull())).thenReturn(minimalNovelResponse());
+        when(novelDownloader.downloadBlocking(any(), isNull())).thenReturn(false);
+        var status = mock(top.sywyar.pixivdownload.novel.download.NovelDownloadStatus.class);
+        String code = reason.messageKey();
+        when(status.getStorageFailure()).thenReturn(new ScheduledFailure(category, code, 0));
+        when(novelDownloader.getScheduleStatus(eq(123L), anyString())).thenReturn(status);
+
+        var failure = catchThrowableOfType(() -> executor().execute(work("123"), fixture.context()),
+                ScheduledExecutionException.class);
+        assertThat(failure.toFailure()).isEqualTo(new ScheduledFailure(category, code, 0));
+        verifyNoInteractions(workMetaCaptureService);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "PROVIDER_UNAVAILABLE,false,ACCESS_UNAVAILABLE",
+            "NETWORK,true,RETRYABLE_NETWORK"
+    })
+    void activeNovelStoragePreflightPreservesSafeFailure(
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException.Reason reason,
+            boolean transientFailure, ScheduledFailure.Category category) {
+        var fixture = context(definition(false, false), ScheduledNetworkRoute.direct(), null);
+        when(workQueryService.hasActiveWork(WorkType.NOVEL, 123L)).thenReturn(true);
+        var storage = new top.sywyar.pixivdownload.core.asset.storage.WorkStorageUnavailableException(
+                "s3", reason, new java.io.IOException("private bucket and credentials"), transientFailure);
+        when(workAssets.hasCompleteFiles(WorkType.NOVEL, 123L)).thenThrow(new java.io.UncheckedIOException(storage));
+
+        var failure = catchThrowableOfType(() -> executor().execute(work("123"), fixture.context()),
+                ScheduledExecutionException.class);
+        assertThat(failure.toFailure()).isEqualTo(new ScheduledFailure(category, reason.messageKey(), 0));
+        assertThat(failure).hasNoCause();
+        verifyNoInteractions(pixivAjaxProxyClient, novelDownloader, workMetaCaptureService);
     }
 
     @Test
