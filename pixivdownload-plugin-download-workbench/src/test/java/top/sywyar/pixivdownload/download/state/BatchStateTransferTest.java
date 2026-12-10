@@ -29,13 +29,14 @@ class BatchStateTransferTest {
                 "old-process-id", "not-state", "stale", "private");
         var document = json.readTree(exported);
         assertThat(json.readTree(document.path("pixiv_batch_settings").stringValue()).path("autoStartOnEnqueue").booleanValue()).isFalse();
-        assertThat(document.has("pixiv_batch_queue")).isFalse();
+        assertThat(document.path("pixiv_batch_queue").size()).isEqualTo(2);
+        assertThat(document.path("pixiv_batch_queue").get(0).path("status").asString()).isEqualTo("downloading");
         assertThat(document.path("pixiv_batch_user_data_source").stringValue()).isEqualTo("external");
         assertThat(document.path("pixiv_batch_user_input:pixiv").stringValue()).isEqualTo("42");
         assertThat(document.path("pixiv_batch_user_input:external").stringValue()).isEmpty();
-        byte[] restored = copy(new String(exported, StandardCharsets.UTF_8), "{\"pixiv_cookie\":\"target-secret\",\"local\":7,\"pixiv_batch_queue\":\"obsolete\"}", true);
+        byte[] restored = copy(new String(exported, StandardCharsets.UTF_8), "{\"pixiv_cookie\":\"target-secret\",\"local\":7,\"pixiv_batch_queue\":[]}", true);
         assertThat(json.readTree(restored).path("pixiv_cookie").stringValue()).isEqualTo("target-secret");
-        assertThat(json.readTree(restored).has("pixiv_batch_queue")).isFalse();
+        assertThat(json.readTree(restored).path("pixiv_batch_queue")).isEqualTo(document.path("pixiv_batch_queue"));
         assertThat(json.readTree(restored).path("local").intValue()).isEqualTo(7);
         assertThat(copy(new String(exported, StandardCharsets.UTF_8), null, false)).isEqualTo(exported);
     }

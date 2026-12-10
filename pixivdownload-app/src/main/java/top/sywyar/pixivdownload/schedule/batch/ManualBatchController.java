@@ -48,13 +48,13 @@ public final class ManualBatchController {
     public ManualBatchController(ManualBatchService service, ToolApiRequests requests, AppMessages messages) {
         this.service = service; this.requests = requests; this.messages = messages;
     }
-    @io.swagger.v3.oas.annotations.Operation(summary = "Add to the current submission batch; optionally submit immediately when idle or downloading")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Append to a candidate or submit a sealed packet. Automatic explicit lists share a display group while the owner is busy and settings match.")
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = Create.class)))
     @Parameter(name = AcquisitionCredentialResolver.HEADER_NAME, in = ParameterIn.HEADER, schema = @Schema(type = "string"))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
-    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {CapacityError.class, ApiErrorResponse.Basic.class})))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.capacity-exceeded", "batch.stopping"})
     @PostMapping(value = "/queue/enqueue", consumes = "application/json")
@@ -153,7 +153,7 @@ public final class ManualBatchController {
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = ToolApiRequests.INVALID_TOOL_REQUEST))))
     @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(allOf = ApiErrorResponse.Basic.class),
             schemaProperties = @SchemaProperty(name = "code", schema = @Schema(type = "string", allowableValues = "batch.not-found"))))
-    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {CapacityError.class, ApiErrorResponse.Basic.class})))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping", "batch.work-in-candidate"})
@@ -190,14 +190,22 @@ public final class ManualBatchController {
         return ResponseEntity.noContent().build();
     }
 
+    public record SettingsUpdate(@com.fasterxml.jackson.annotation.JsonProperty(required = true)
+                                 @Schema(minimum = "1", maximum = "16") int concurrency,
+                                 @com.fasterxml.jackson.annotation.JsonProperty(required = true)
+                                 @Schema(minimum = "0", maximum = "3600000") long intervalMs,
+                                 @Schema(minimum = "1", maximum = "" + PacketStore.MAX_PACKETS) Integer capacity,
+                                 Boolean autoReclaim) {}
+
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
-            mediaType = "application/json", schema = @Schema(implementation = PacketStore.Settings.class)))
+            mediaType = "application/json", schema = @Schema(implementation = SettingsUpdate.class)))
     @ApiResponse(responseCode = "204", content = @Content)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @PutMapping(value = "/queue/settings", consumes = "application/json")
     public ResponseEntity<Void> settings(HttpServletRequest request) throws IOException {
-        service.settings(ToolApiRequests.read(request, PacketStore.Settings.class, 16 * 1024));
+        var input = ToolApiRequests.read(request, SettingsUpdate.class, 16 * 1024);
+        service.updateSettings(input.concurrency(), input.intervalMs(), input.capacity(), input.autoReclaim());
         return ResponseEntity.noContent().build();
     }
 
@@ -238,9 +246,7 @@ public final class ManualBatchController {
             @RequestParam(defaultValue = "false") boolean exportOrder,
             HttpServletRequest request) {
         authorize(id, request);
-        var filter = category == null ? null : java.util.Arrays.stream(ManualBatchService.WorkCategory.values())
-                .filter(value -> value.name().toLowerCase(Locale.ROOT).equals(category)).findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("category"));
+        var filter = category(category);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.items(id, offset, limit, finishedLast, filter, exportOrder));
     }
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
@@ -335,6 +341,113 @@ public final class ManualBatchController {
                 .map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
     }
 
+    private static ManualBatchService.WorkCategory category(String category) {
+        return category == null ? null : java.util.Arrays.stream(ManualBatchService.WorkCategory.values())
+                .filter(value -> value.name().toLowerCase(Locale.ROOT).equals(category)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("category"));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @Parameter(name = "offset", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "0", minimum = "0"))
+    @Parameter(name = "limit", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "100", minimum = "1", maximum = "200"))
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @GetMapping("/groups")
+    public ResponseEntity<PacketGroups.Page> groups(@RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit, @RequestParam(defaultValue = "false") boolean finishedLast,
+            HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.groups(offset, limit, finishedLast,
+                ProgramAccess.identity(request).orElse(null)));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @Parameter(name = "offset", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "0", minimum = "0"))
+    @Parameter(name = "limit", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "100", minimum = "1", maximum = "200"))
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @GetMapping("/groups/{id}/packets")
+    public ResponseEntity<PacketGroups.Members> groupPackets(@PathVariable UUID id, @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit, HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.groupPackets(id, offset, limit,
+                ProgramAccess.identity(request).orElse(null)));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @Parameter(name = "offset", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "0", minimum = "0"))
+    @Parameter(name = "limit", in = ParameterIn.QUERY, schema = @Schema(defaultValue = "100", minimum = "1", maximum = "200"))
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @GetMapping("/groups/{id}/items")
+    public ResponseEntity<PacketGroups.Works> groupItems(@PathVariable UUID id, @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit, @RequestParam(defaultValue = "false") boolean finishedLast,
+            @RequestParam(required = false) String category, @RequestParam(defaultValue = "false") boolean exportOrder,
+            HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.groupItems(id, offset, limit,
+                finishedLast, category(category), exportOrder, ProgramAccess.identity(request).orElse(null)));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @PostMapping("/groups/{id}/pause")
+    public PacketGroups.Applied groupPause(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupAction(id, PacketGroups.Action.PAUSE, ProgramAccess.identity(request).orElse(null));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = {"batch.work-already-queued", "batch.credentials-required", "batch.not-idle"})
+    @PostMapping("/groups/{id}/resume")
+    public PacketGroups.Applied groupResume(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupAction(id, PacketGroups.Action.RESUME, ProgramAccess.identity(request).orElse(null));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @PostMapping("/groups/{id}/cancel")
+    public PacketGroups.Applied groupCancel(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupAction(id, PacketGroups.Action.CANCEL, ProgramAccess.identity(request).orElse(null));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = {"batch.work-already-queued", "batch.credentials-required", "batch.not-idle"})
+    @PostMapping("/groups/{id}/retry")
+    public PacketGroups.Applied groupRetry(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupAction(id, PacketGroups.Action.RETRY, ProgramAccess.identity(request).orElse(null));
+    }
+
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "409", value = "batch.clear-active")
+    @DeleteMapping("/groups/{id}")
+    public PacketGroups.Applied groupDelete(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupAction(id, PacketGroups.Action.DELETE, ProgramAccess.identity(request).orElse(null));
+    }
+
+    @Parameter(name = AcquisitionCredentialResolver.HEADER_NAME, in = ParameterIn.HEADER,
+            schema = @Schema(type = "string", maxLength = AcquisitionCredentialResolver.MAX_LENGTH))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "404", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "404", value = "batch.not-found")
+    @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.not-idle"})
+    @AcquisitionCredentialBinding.ExplicitOnly
+    @PutMapping("/groups/{id}/credentials")
+    public PacketGroups.Applied groupCredentials(@PathVariable UUID id, HttpServletRequest request) {
+        return service.groupCredentials(id, AcquisitionCredentialResolver.resolve(request.getHeader(AcquisitionCredentialResolver.HEADER_NAME)),
+                ProgramAccess.identity(request).orElse(null));
+    }
+
     private void authorize(UUID id, HttpServletRequest request) {
         service.authorize(id, ProgramAccess.identity(request).orElse(null));
     }
@@ -342,10 +455,12 @@ public final class ManualBatchController {
     @ExceptionHandler({IllegalArgumentException.class, tools.jackson.core.JacksonException.class})
     public ResponseEntity<ApiErrorResponse> invalid(Exception failure, Locale locale, HttpServletRequest request) {
         String path = request.getRequestURI();
-        if (failure instanceof tools.jackson.core.JacksonException binding && path.endsWith("/batches") && !binding.getPath().isEmpty()) {
+        if (failure instanceof tools.jackson.core.JacksonException binding && !binding.getPath().isEmpty()) {
             String field = binding.getPath().getFirst().getPropertyName();
-            if (field != null && java.util.Set.of("sourceType", "name", "activationToken", "proxy", "definition").contains(field))
-                failure = new InputFieldException("/" + field, "type");
+            var known = path.endsWith("/queue/settings") ? java.util.Set.of("capacity", "autoReclaim", "intervalMs", "concurrency")
+                    : path.endsWith("/batches") ? java.util.Set.of("sourceType", "name", "activationToken", "proxy", "definition")
+                    : java.util.Set.of();
+            if (field != null && known.contains(field)) failure = new InputFieldException("/" + field, "type");
         }
         if (failure instanceof InputFieldException invalid)
             return ResponseEntity.badRequest().body(new RequestFieldError(ToolApiRequests.INVALID_TOOL_REQUEST,
@@ -357,6 +472,15 @@ public final class ManualBatchController {
         return ResponseEntity.status(failure.code() == ScheduleManagementException.Code.CONFLICT ? 409 : 400)
                 .body(ApiErrorResponse.of(failure.messageCode(), messages.getOrDefault(locale, failure.messageCode(),
                         failure.defaultMessage(), failure.messageArgs())));
+    }
+
+    public record CapacityError(String code, String error, int capacity, boolean autoReclaim) implements ApiErrorResponse {}
+
+    @ExceptionHandler(ManualBatchService.CapacityExceeded.class)
+    public ResponseEntity<CapacityError> capacity(ManualBatchService.CapacityExceeded failure, Locale locale) {
+        String code = failure.getMessage();
+        return ResponseEntity.status(409).body(new CapacityError(code, messages.get(locale, code),
+                failure.settings.capacity(), failure.settings.autoReclaim()));
     }
 
     @ExceptionHandler({IllegalStateException.class, NoSuchElementException.class})

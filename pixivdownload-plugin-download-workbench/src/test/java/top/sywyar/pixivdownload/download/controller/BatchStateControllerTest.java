@@ -74,7 +74,7 @@ class BatchStateControllerTest {
     @Test
     void migratesOnlyTheObsoleteQueueAndRejectsItOnSubsequentSaves() throws Exception {
         Path file = directory.resolve("batch_state.json");
-        Files.writeString(file, "{\"pixiv_batch_queue\":\"old\",\"pixiv_mode\":\"user\"}", StandardCharsets.UTF_8);
+        Files.writeString(file, "{\"pixiv_batch_queue\":[{\"id\":123}],\"pixiv_mode\":\"user\"}", StandardCharsets.UTF_8);
         var controller = controller(file);
         controller.loadState();
         assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"user\"}");
@@ -82,6 +82,58 @@ class BatchStateControllerTest {
         controller.loadState();
         assertThat(state(controller)).isEqualTo("{\"pixiv_mode\":\"series\"}");
         assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(state(controller));
+    }
+
+    @Test
+    void archivedQueueMergesWithExistingEntriesAndUsesSnapshotForRemoval() throws Exception {
+        var file = directory.resolve("batch_state.json");
+        var legacy = directory.resolve("legacy-queue.json");
+        Files.writeString(legacy, "[{\"kind\":\"illust\",\"id\":\"4\",\"status\":\"paused\"}]");
+        var source = """
+                {"pixiv_batch_queue":{"queue":[{"kind":"illust","id":"4","status":"failed"},
+                 {"kind":"novel","id":4,"status":"idle","taskId":"old","imageProgress":2,"title":"saved"},
+                 {"kind":"novel","id":7,"taskObserved":true}]}}
+                """;
+        try (var out = Files.newOutputStream(file)) {
+            new top.sywyar.pixivdownload.download.state.BatchStateTransfer().copy("batch_state.json",
+                    new java.io.ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)), null, out, false);
+        }
+        var controller = controller(file);
+        controller.loadState();
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        String route = "/api/batch/legacy-queue";
+        var response = mvc.perform(get(route).param("limit", "1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2)).andExpect(jsonPath("$.items[0].status").value("paused")).andReturn();
+        var fp = JSON.readTree(response.getResponse().getContentAsByteArray()).path("fingerprint").asString();
+        assertThat(fp).isEqualTo(java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(legacy))));
+        controller.loadState();
+        mvc.perform(get(route).param("offset", "1")).andExpect(jsonPath("$.fingerprint").value(fp))
+                .andExpect(jsonPath("$.items[0].title").value("saved")).andExpect(jsonPath("$.items[0].taskId").doesNotExist())
+                .andExpect(jsonPath("$.items[0].imageProgress").doesNotExist());
+        mvc.perform(get(route).param("limit", "201")).andExpect(status().isBadRequest());
+        String remove = "{\"fingerprint\":\"" + fp + "\",\"keys\":[{\"kind\":\"novel\",\"id\":\"4\"}]}";
+        var removed = mvc.perform(post(route + "/remove").contentType(MediaType.APPLICATION_JSON).content(remove))
+                .andExpect(jsonPath("$.total").value(1)).andReturn();
+        mvc.perform(post(route + "/remove").contentType(MediaType.APPLICATION_JSON).content(remove)).andExpect(status().isConflict());
+        var fresh = JSON.readTree(removed.getResponse().getContentAsByteArray()).path("fingerprint").asString();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(route).param("fingerprint", fp))
+                .andExpect(status().isConflict());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(route).param("fingerprint", fresh))
+                .andExpect(jsonPath("$.total").value(0));
+        assertThat(legacy).doesNotExist();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"{\"pixiv_batch_queue\":\"invalid\"}", "[]", "{", ""})
+    void invalidLegacyInputSurvivesStartupAndPreferenceWrites(String original) throws Exception {
+        var file = directory.resolve("batch_state.json");
+        Files.writeString(file, original);
+        var controller = controller(file);
+        controller.loadState();
+        assertThat(controller.legacyQueue(0, 100).getStatusCode().value()).isEqualTo(500);
+        assertThat(controller.saveState(request("{}")).getStatusCode().value()).isEqualTo(500);
+        assertThat(Files.readString(file)).isEqualTo(original);
     }
 
     @Test
@@ -183,6 +235,7 @@ class BatchStateControllerTest {
                 "pixiv_credential_selection", "[\"preferred\",\"backup\"]")), StandardCharsets.UTF_8);
         BatchStateFiles files = mock(BatchStateFiles.class);
         when(files.stateFile()).thenReturn(file);
+        when(files.legacyQueueFile()).thenReturn(file.resolveSibling("legacy-queue.json"));
         var ids = new java.util.ArrayList<String>();
         new BatchStateController(files, mock(MessageResolver.class), ids::add).loadState();
         assertThat(ids).containsExactly("preferred");
@@ -191,7 +244,10 @@ class BatchStateControllerTest {
     private BatchStateController controller(Path file) {
         BatchStateFiles files = mock(BatchStateFiles.class);
         when(files.stateFile()).thenReturn(file);
+        when(files.legacyQueueFile()).thenReturn(file.resolveSibling("legacy-queue.json"));
         MessageResolver messages = mock(MessageResolver.class);
+        when(messages.get("batch.legacy-unreadable")).thenReturn("Cannot read legacy queue");
+        when(messages.get("batch.legacy-changed")).thenReturn("Snapshot changed");
         when(messages.get("error.request.param.invalid")).thenReturn("Invalid request parameters");
         return new BatchStateController(files, messages, null);
     }

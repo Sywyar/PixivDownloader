@@ -17,12 +17,16 @@ final class PacketProgress {
     private long revision;
     private int clients;
     private boolean closed;
-    record Delta(UUID packetId, ScheduledWorkKey work, String status) {}
+    record Delta(UUID packetId, ScheduledWorkKey work, String status, @top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable UUID group) {}
     private record Change(long revision, UUID owner, Delta delta) {}
 
     synchronized void changed(UUID packet, UUID owner, ScheduledWorkKey key, String status) {
+        changed(packet, owner, key, status, null);
+    }
+
+    synchronized void changed(UUID packet, UUID owner, ScheduledWorkKey key, String status, UUID group) {
         if (history.size() == HISTORY) history.removeFirst();
-        history.addLast(new Change(++revision, owner, new Delta(packet, key, status)));
+        history.addLast(new Change(++revision, owner, new Delta(packet, key, status, group)));
         notifyAll();
     }
 

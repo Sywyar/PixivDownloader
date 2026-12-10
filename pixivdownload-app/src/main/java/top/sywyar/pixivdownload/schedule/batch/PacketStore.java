@@ -27,7 +27,8 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 public class PacketStore {
     /** Smallest run identity reserved by the host for manual Packets. */
     public static final long MANUAL_RUN_ID_FLOOR = 1L << 60;
-    static final int MAX_PACKETS = 256;
+    public static final int DEFAULT_CAPACITY = 256;
+    static final int MAX_PACKETS = 4096;
     private static final String RECEIPTS = "download_packet_receipts";
     private static final String SELECTION = "download_packet_selection";
     private static final String QUEUE = "download_queue_settings";
@@ -49,11 +50,14 @@ public class PacketStore {
             @com.fasterxml.jackson.annotation.JsonProperty(required = true)
             @io.swagger.v3.oas.annotations.media.Schema(minimum = "1", maximum = "16") int concurrency,
             @com.fasterxml.jackson.annotation.JsonProperty(required = true)
-            @io.swagger.v3.oas.annotations.media.Schema(minimum = "0", maximum = "3600000") long intervalMs) {
+            @io.swagger.v3.oas.annotations.media.Schema(minimum = "0", maximum = "3600000") long intervalMs,
+            @io.swagger.v3.oas.annotations.media.Schema(minimum = "1", maximum = "" + MAX_PACKETS) int capacity,
+            boolean autoReclaim) {
+        public Settings(int concurrency, long intervalMs) { this(concurrency, intervalMs, DEFAULT_CAPACITY, false); }
         public Settings {
-            if (concurrency < 1 || concurrency > 16 || intervalMs < 0 || intervalMs > 3_600_000L) {
-                throw new IllegalArgumentException("batch.settings-invalid");
-            }
+            if (capacity < 1 || capacity > MAX_PACKETS) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/capacity", "out_of_range");
+            if (concurrency < 1 || concurrency > 16) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/concurrency", "out_of_range");
+            if (intervalMs < 0 || intervalMs > 3_600_000L) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/intervalMs", "out_of_range");
         }
     }
 
@@ -65,7 +69,7 @@ public class PacketStore {
                   String policyOwner, String policyId, String fixedAccount, boolean retryOnly, boolean selectedOnly, boolean queuedAfterDrain,
                   PacketSelection.Layout layout, String selectionGroup, int selectionCount, boolean privateCredential, long candidateRevision, UUID submissionGroup,
                   Long lastRunIdentity, ScheduledFailure.Category failureCategory, List<ScheduledWorkKey> selectedForDiscovery,
-                  boolean limitUndiscoveredClaims) {
+                  boolean limitUndiscoveredClaims, boolean autoSubmitted, Long finishedTime, boolean autoGroupClosed) {
         Header {
             selectedForDiscovery = selectedForDiscovery == null ? List.of() : List.copyOf(selectedForDiscovery);
         }
@@ -76,7 +80,7 @@ public class PacketStore {
                     temporary, discoveryComplete, fixedAccount == null ? null : policyOwner, fixedAccount == null ? null : policyId,
                     fixedAccount, retryOnly, selectedOnly, queuedAfterDrain, layout, selectionGroup, selectionCount, temporary,
                     state == ManualBatchService.State.CANDIDATE ? candidateRevision + 1 : candidateRevision,
-                    submissionGroup, lastRunIdentity, unblock ? null : failureCategory, selectedForDiscovery, limitUndiscoveredClaims);
+                    submissionGroup, lastRunIdentity, unblock ? null : failureCategory, selectedForDiscovery, limitUndiscoveredClaims, autoSubmitted, finishedTime, autoGroupClosed);
         }
 
         Header afterItemControl(boolean complete) {
@@ -86,7 +90,7 @@ public class PacketStore {
                     !complete && memoryCredential, discoveryComplete || complete, policyOwner, policyId, fixedAccount,
                     retryOnly, selectedOnly, queuedAfterDrain, layout,
                     selectionGroup, selectionCount, privateCredential, candidateRevision, submissionGroup, lastRunIdentity,
-                    null, selectedForDiscovery, limitUndiscoveredClaims);
+                    null, selectedForDiscovery, limitUndiscoveredClaims, autoSubmitted, complete ? System.currentTimeMillis() : null, autoGroupClosed);
         }
     }
     record Entry(long position, Header header) {}
@@ -96,14 +100,16 @@ public class PacketStore {
         return database.transaction(s -> {
             s.insert(QUEUE, Map.of("id", 1L, "concurrency", 3L, "interval_ms", 0L, "next_run", 0L),
                     DatabaseSession.Conflict.ignore("id"));
-            var row = s.query(query(QUEUE, eq(QUEUE, "id", 1L), null, 1, 0, "concurrency", "interval_ms")).getFirst();
-            return new Settings(((Long)row.get("concurrency")).intValue(), (Long) row.get("interval_ms"));
+            var row = s.query(query(QUEUE, eq(QUEUE, "id", 1L), null, 1, 0, "concurrency", "interval_ms", "capacity", "auto_reclaim")).getFirst();
+            return new Settings(((Long)row.get("concurrency")).intValue(), (Long) row.get("interval_ms"),
+                    ((Number) row.get("capacity")).intValue(), (Long) row.get("auto_reclaim") != 0);
         });
     }
 
     void settings(Settings settings) {
         database.transaction(s -> s.update(QUEUE, Map.of("concurrency", value((long)settings.concurrency()),
-                "interval_ms", value(settings.intervalMs())), eq(QUEUE, "id", 1L)));
+                "interval_ms", value(settings.intervalMs()), "capacity", value((long) settings.capacity()),
+                "auto_reclaim", value(settings.autoReclaim() ? 1L : 0L)), eq(QUEUE, "id", 1L)));
     }
 
     long nextRunId() {
@@ -178,31 +184,44 @@ public class PacketStore {
 
     record Membership(UUID packet, ScheduledWorkKey key, String signature, String status) {}
 
-    List<Membership> membership(java.util.Collection<ScheduledWorkKey> keys) {
-        if (keys.isEmpty()) return List.of();
-        var result = new java.util.ArrayList<Membership>();
+    /** 每次只物化一小批包的匹配行；保护检查命中后可以立即结束。 */
+    boolean membership(java.util.Collection<ScheduledWorkKey> keys, List<UUID> packets,
+                       java.util.function.Predicate<Membership> visitor) {
+        if (keys.isEmpty() || packets.isEmpty()) return false;
         var groups = keys.stream().collect(java.util.stream.Collectors.groupingBy(ScheduledWorkKey::workType));
-        database.read(s -> {
+        return database.read(s -> {
             for (var group : groups.entrySet()) {
                 for (var table : List.of(SELECTION, ITEMS)) {
-                    var ids = new java.util.ArrayList<Expression>();
+                    var ids = new ArrayList<Expression>();
                     ids.add(column(table, "work_id"));
                     group.getValue().forEach(key -> ids.add(value(key.id())));
-                    var match = call(AND, eq(table, "work_type", group.getKey()), call(IN, ids.toArray(Expression[]::new)));
+                    var work = call(AND, eq(table, "work_type", group.getKey()), call(IN, ids.toArray(Expression[]::new)));
                     boolean selected = table.equals(SELECTION);
-                    String field = selected ? "signature" : "status";
-                    for (var row : s.query(query(table, match, null, MAX_PACKETS * group.getValue().size(), 0,
-                            selected ? new String[]{"packet_id", "work_id", "signature", "initial_status"}
-                                    : new String[]{"packet_id", "work_id", field}))) {
-                        result.add(new Membership(UUID.fromString((String)row.get("packet_id")),
-                                new ScheduledWorkKey(group.getKey(), (String) row.get("work_id")),
-                                selected ? (String)row.get(field) : null, (String)row.get(selected ? "initial_status" : field)));
+                    String[] fields = selected ? new String[]{"packet_id", "work_id", "signature", "initial_status"}
+                            : new String[]{"packet_id", "work_id", "status"};
+                    // 限制单次查询的临时行数及数据库参数数。键和包 ID 的组合在每张表内唯一。
+                    for (int start = 0; start < packets.size(); start += 64) {
+                        var scope = new ArrayList<Expression>();
+                        scope.add(column(table, "packet_id"));
+                        var slice = packets.subList(start, Math.min(start + 64, packets.size()));
+                        slice.forEach(packet -> scope.add(value(packet.toString())));
+                        var match = call(AND, work, call(IN, scope.toArray(Expression[]::new)));
+                        for (var row : s.query(query(table, match, null, Math.min(MAX_PACKETS, slice.size()) * group.getValue().size(), 0, fields))) {
+                            if (visitor.test(new Membership(UUID.fromString((String) row.get("packet_id")),
+                                    new ScheduledWorkKey(group.getKey(), (String) row.get("work_id")),
+                                    selected ? (String) row.get("signature") : null,
+                                    (String) row.get(selected ? "initial_status" : "status")))) return true;
+                        }
                     }
                 }
             }
-            return null;
+            return false;
         });
-        return result;
+    }
+
+    String selectionSignature(UUID packet, ScheduledWorkKey key) {
+        return database.read(s -> s.query(query(SELECTION, selectionKey(packet, key), null, 1, 0, "signature")))
+                .stream().map(row -> (String) row.get("signature")).findFirst().orElse("");
     }
 
     Map<ScheduledWorkKey, String> initialStatuses(UUID packet) {
@@ -364,6 +383,14 @@ public class PacketStore {
         deleteAll(List.of(id));
     }
 
+    void closeGroups(List<UUID> deleted, List<Header> closed) {
+        database.transaction(session -> {
+            deletePackets(deleted).run(session);
+            for (var header : closed) updateState(header).run(session);
+            return null;
+        });
+    }
+
     void deleteAll(List<UUID> ids) {
         database.transaction(deletePackets(ids));
     }
@@ -390,6 +417,15 @@ public class PacketStore {
                 "status", value(item.status()));
         database.transaction(s -> s.insert(ITEMS, values, new DatabaseSession.Conflict(DatabaseSession.Mode.UPDATE,
                 List.of("packet_id","work_type","work_id"), changes)));
+    }
+
+    Map<ScheduledWorkKey, Long> successTimes(UUID packet, int offset, int limit) {
+        var where = call(AND, eq(ITEMS, "packet_id", packet.toString()), call(NOT, call(IS_NULL, column(ITEMS, "success_time"))));
+        var times = new LinkedHashMap<ScheduledWorkKey, Long>();
+        database.read(s -> s.query(query(ITEMS, where, "ordinal", limit, offset, "work_type", "work_id", "success_time")))
+                .forEach(row -> times.put(new ScheduledWorkKey((String) row.get("work_type"), (String) row.get("work_id")),
+                        (Long) row.get("success_time")));
+        return times;
     }
 
     record Success(UUID packet, String signature) {}
@@ -446,7 +482,7 @@ public class PacketStore {
 
     record Replay(Header header, List<ReplayWork> works, boolean clearSelection, ScheduledWorkKey resumeBeforeDiscovery) {}
 
-    void queueReplays(Runnable write) {
+    void inTransaction(Runnable write) {
         database.transaction(session -> {
             write.run();
             return null;
@@ -541,10 +577,25 @@ public class PacketStore {
         return call(IN, statuses.toArray(Expression[]::new));
     }
 
+    int slotCount(UUID packet) {
+        return database.read(s -> slotCount(s, packet));
+    }
+
+    private static int slotCount(DatabaseSession session, UUID packet) throws java.sql.SQLException {
+        return Math.toIntExact((Long) session.query(new Query(slots(packet), List.of(),
+                Map.of("total", call(COUNT)), null, List.of(), null, List.of(), false, 1, 0)).getFirst().get("total"));
+    }
+
     ManualBatchService.Items orderedItems(UUID id, int offset, int limit, boolean finishedLast,
                                           ManualBatchService.WorkCategory category, boolean discoveryComplete, Integer visibleCount) {
+        return orderedItems(id, offset, limit, finishedLast, category, discoveryComplete, visibleCount, visibleCount == null);
+    }
+
+    ManualBatchService.Items orderedItems(UUID id, int offset, int limit, boolean finishedLast,
+                                          ManualBatchService.WorkCategory category, boolean discoveryComplete,
+                                          Integer visibleCount, boolean export) {
         var status = column(SLOTS, "status");
-        var where = visibleCount == null ? null : call(NOT_EQUAL, status, value("removed"));
+        var where = export ? null : call(NOT_EQUAL, status, value("removed"));
         if (where != null && discoveryComplete) where = call(AND, where,
                 call(OR, call(NOT, call(IS_NULL, column(SLOTS, "ledger_status"))),
                         call(EQUAL, status, value(ScheduleRunQueue.STATUS_CANCELLED))));
@@ -553,8 +604,7 @@ public class PacketStore {
                 ? List.of(new Query.Order(finished(status), false, false), SLOT_ORDER.get(0), SLOT_ORDER.get(1)) : SLOT_ORDER;
         var page = slotPage(id, where, order, offset, limit);
         return database.read(session -> {
-            int total = visibleCount == null ? Math.toIntExact((Long) session.query(new Query(slots(id), List.of(),
-                    Map.of("total", call(COUNT)), null, List.of(), null, List.of(), false, 1, 0)).getFirst().get("total"))
+            int total = visibleCount == null ? slotCount(session, id)
                     : visibleCount;
             var discovered = new ArrayList<ScheduleRunQueue.Item>();
             var undiscovered = new ArrayList<ManualBatchService.UndiscoveredWork>();

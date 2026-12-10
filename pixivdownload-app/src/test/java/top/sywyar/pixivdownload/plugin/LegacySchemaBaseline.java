@@ -576,6 +576,8 @@ final class LegacySchemaBaseline {
                 List.of(column("id", "INTEGER", true, null, 1),
                         column("concurrency", "INTEGER", true, null, 0),
                         column("interval_ms", "INTEGER", true, null, 0),
+                        column("capacity", "INTEGER", true, "256", 0),
+                        column("auto_reclaim", "INTEGER", true, "0", 0),
                         column("next_run", "INTEGER", true, null, 0)), List.of()));
         tables.put("download_packets", new TableSpec("download_packets",
                 List.of(column("position", "INTEGER", false, null, 1),
