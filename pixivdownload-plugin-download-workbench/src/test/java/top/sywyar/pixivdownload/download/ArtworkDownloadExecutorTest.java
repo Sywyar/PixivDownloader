@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.download.state.BatchPacing;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
 
 import ch.qos.logback.classic.Logger;
@@ -131,11 +133,13 @@ class ArtworkDownloadExecutorTest {
     @Mock private top.sywyar.pixivdownload.plugin.api.storage.RuntimePathProvider paths;
     @Mock private top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage;
     @org.mockito.Spy private TestMediaTransactions fileTransactions = new TestMediaTransactions();
+    private BatchPacing pacing;
     private ArtworkDownloadExecutor artworkDownloadExecutor;
     private final InteractiveDownloadExecutionLane downloadTaskExecutor = Runnable::run;
 
     @BeforeEach
     void setUp() throws Exception {
+        pacing = new BatchPacing(tempDir.resolve("pacing.json"));
         LocaleContextHolder.setLocale(Locale.US);
         lenient().when(ugoiraService.outputFormats(any())).thenReturn(List.of("webp"));
         lenient().when(paths.dataDirectory()).thenReturn(tempDir.resolve("runtime"));
@@ -163,7 +167,7 @@ class ArtworkDownloadExecutorTest {
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance,
                 workMetadataCapture, MESSAGES, downloadLifecycle, databaseAvailable::get, paths, fileTransactions,
-                storage);
+                storage, pacing);
     }
 
     private ArtworkDownloadCompletion capturedDownloadCompletion() {
@@ -223,6 +227,26 @@ class ArtworkDownloadExecutorTest {
             return "jpg";
         }).when(pixivImageDownloader).downloadImage(
                 eq(URI.create(sourceUrl)), any(URI.class), any(Path.class), nullable(String.class), any());
+    }
+
+    @Test
+    void manualPacketUsesTheNewImageIntervalBeforeTheNextDownload() throws Exception {
+        when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
+        var starts = new java.util.ArrayList<Long>();
+        when(pixivImageDownloader.downloadImage(any(), any(), any(), nullable(String.class), any())).thenAnswer(call -> {
+            starts.add(System.nanoTime());
+            if (starts.size() == 2) pacing.update(JsonMapper.shared().readTree("{\"imageDelayMs\":90}"));
+            Path stem = call.getArgument(2);
+            Files.write(stem.resolveSibling(stem.getFileName() + ".jpg"), new byte[]{42});
+            return "jpg";
+        });
+        var other = new DownloadRequest.Other();
+        other.setDelayMs(60000);
+        var urls = List.of("https://i.pximg.net/first.jpg", "https://i.pximg.net/second.jpg", "https://i.pximg.net/third.jpg");
+        ManualPacketExecution.call(() -> artworkDownloadExecutor.downloadImagesBlocking(
+                77L, "title", urls, "https://www.pixiv.net/artworks/77", other, null, "owner"));
+        assertThat(starts).hasSize(3);
+        assertThat(starts.get(2) - starts.get(1)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(89));
     }
 
     @Test

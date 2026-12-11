@@ -197,8 +197,6 @@ class PluginDatabaseIntegrationTest {
                 TestI18nBeans.appMessages(), event -> {});
         initializer.initialize();
         createSessions();
-        assertThat(jdbc.queryForObject("SELECT capacity FROM download_queue_settings WHERE id=1", Long.class)).isEqualTo(512L);
-        assertThat(jdbc.queryForObject("SELECT auto_reclaim FROM download_queue_settings WHERE id=1", Long.class)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT interval_ms FROM download_queue_settings WHERE id=1", Long.class))
                 .isEqualTo(800L);
         assertThat(jdbc.queryForObject("SELECT p.definition_json FROM download_packets p JOIN download_packet_items i"

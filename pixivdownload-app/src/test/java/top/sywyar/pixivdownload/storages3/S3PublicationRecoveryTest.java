@@ -518,7 +518,7 @@ class S3PublicationRecoveryTest {
             }
             return client;
         }, owner, messages, new S3MultipartUploads(privateDb, journalClock),
-                journal, directory.resolve("cache"), 30);
+                journal, directory.resolve("cache"), 30, () -> false);
     }
 
     private WorkStorageChanges changes() throws IOException {

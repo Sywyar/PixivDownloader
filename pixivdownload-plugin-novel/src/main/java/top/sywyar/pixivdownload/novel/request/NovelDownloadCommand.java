@@ -54,7 +54,6 @@ public class NovelDownloadCommand {
         @Pattern(regexp = "(?i)txt|html|epub")
         private String format;
 
-        private boolean verifyAfterUpload = true;
 
         private boolean autoTranslate;
 
@@ -76,7 +75,6 @@ public class NovelDownloadCommand {
             target.setUsername(username);
             target.setFileNameTemplate(fileNameTemplate);
             target.setPathOverflowAction(pathOverflowAction);
-            target.setVerifyAfterUpload(verifyAfterUpload);
             target.setBookmark(bookmark);
             target.setCollectionId(collectionId);
             target.setFormat(format);

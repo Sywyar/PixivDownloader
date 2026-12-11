@@ -77,7 +77,9 @@ Use `POST /api/download/batches` to submit a Packet to the backend queue. To dow
 
 Use `GET /api/download/batches/groups` to page by display row. Automatic explicit-list packets can share a row. Use its group ID with `GET /api/download/batches/groups/{id}/packets` or `GET /api/download/batches/groups/{id}/items`. Each work carries its own `packetId` for single-work actions. Match it to the member in the page’s `packets` list for its current run. The page also identifies active work outside the visible range. Set `exportOrder=true` for stable export positions. Group pause, resume, cancel, retry and delete use the same permissions as the corresponding packet actions. Check `applied` and `skipped` in the response.
 
-Queue settings include `capacity` and `autoReclaim`. Read `maxCapacity` from the queue response. A program key receives `null` for the global count `capacityUsed`. Omit either optional setting from `PUT /api/download/batches/queue/settings` to retain its value. Reclamation defaults to off. When enabled, admission can remove successful packets from the same submitter after checking whether another packet still needs their success records.
+Set `concurrency` and `intervalMs` together with `PUT /api/download/batches/queue/settings`. For manual packets, read `GET /api/batch/pacing` and send changed fields to `PUT /api/batch/pacing`. Both `imageDelayMs` and `pageDelayMs` accept nonnegative integers in milliseconds. Set `pageDelayMs` to `null` to use the source default. Scheduled tasks use their own pacing.
+
+The host settings control packet capacity (default 256, maximum 4096) and automatic reclamation (off by default). A program key receives `null` for the global count `capacityUsed`. When enabled, admission can remove successful packets from the same submitter after checking whether another packet still needs their success records.
 
 For Pixiv artwork batches, the executor grant is `download-workbench:batches.execute`. To replace missing credentials across a group, use `PUT /api/download/batches/groups/{id}/credentials` with `core:batches.credentials` and the selected credential headers.
 

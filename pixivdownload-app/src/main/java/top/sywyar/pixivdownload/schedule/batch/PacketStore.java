@@ -27,8 +27,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 public class PacketStore {
     /** Smallest run identity reserved by the host for manual Packets. */
     public static final long MANUAL_RUN_ID_FLOOR = 1L << 60;
-    public static final int DEFAULT_CAPACITY = 256;
-    static final int MAX_PACKETS = 4096;
+    public static final int MAX_PACKETS = 4096;
     private static final String RECEIPTS = "download_packet_receipts";
     private static final String SELECTION = "download_packet_selection";
     private static final String QUEUE = "download_queue_settings";
@@ -50,12 +49,8 @@ public class PacketStore {
             @com.fasterxml.jackson.annotation.JsonProperty(required = true)
             @io.swagger.v3.oas.annotations.media.Schema(minimum = "1", maximum = "16") int concurrency,
             @com.fasterxml.jackson.annotation.JsonProperty(required = true)
-            @io.swagger.v3.oas.annotations.media.Schema(minimum = "0", maximum = "3600000") long intervalMs,
-            @io.swagger.v3.oas.annotations.media.Schema(minimum = "1", maximum = "" + MAX_PACKETS) int capacity,
-            boolean autoReclaim) {
-        public Settings(int concurrency, long intervalMs) { this(concurrency, intervalMs, DEFAULT_CAPACITY, false); }
+            @io.swagger.v3.oas.annotations.media.Schema(minimum = "0", maximum = "3600000") long intervalMs) {
         public Settings {
-            if (capacity < 1 || capacity > MAX_PACKETS) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/capacity", "out_of_range");
             if (concurrency < 1 || concurrency > 16) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/concurrency", "out_of_range");
             if (intervalMs < 0 || intervalMs > 3_600_000L) throw new top.sywyar.pixivdownload.plugin.api.contract.InputFieldException("/intervalMs", "out_of_range");
         }
@@ -100,16 +95,14 @@ public class PacketStore {
         return database.transaction(s -> {
             s.insert(QUEUE, Map.of("id", 1L, "concurrency", 3L, "interval_ms", 0L, "next_run", 0L),
                     DatabaseSession.Conflict.ignore("id"));
-            var row = s.query(query(QUEUE, eq(QUEUE, "id", 1L), null, 1, 0, "concurrency", "interval_ms", "capacity", "auto_reclaim")).getFirst();
-            return new Settings(((Long)row.get("concurrency")).intValue(), (Long) row.get("interval_ms"),
-                    ((Number) row.get("capacity")).intValue(), (Long) row.get("auto_reclaim") != 0);
+            var row = s.query(query(QUEUE, eq(QUEUE, "id", 1L), null, 1, 0, "concurrency", "interval_ms")).getFirst();
+            return new Settings(((Long)row.get("concurrency")).intValue(), (Long) row.get("interval_ms"));
         });
     }
 
     void settings(Settings settings) {
         database.transaction(s -> s.update(QUEUE, Map.of("concurrency", value((long)settings.concurrency()),
-                "interval_ms", value(settings.intervalMs()), "capacity", value((long) settings.capacity()),
-                "auto_reclaim", value(settings.autoReclaim() ? 1L : 0L)), eq(QUEUE, "id", 1L)));
+                "interval_ms", value(settings.intervalMs())), eq(QUEUE, "id", 1L)));
     }
 
     long nextRunId() {

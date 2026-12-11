@@ -223,7 +223,7 @@ class PixivFetchServiceDiscoveryTest {
             mockResponse("""
                     {"error":false,"body":{"total":2,"works":[{"id":"11"},{"id":"22"},{"id":"11"}]}}
                     """);
-            List<String> ids = service().discoverMyIllustBookmarkIds("show", COOKIE);
+            List<String> ids = service().discoverMyIllustBookmarkIds("show", COOKIE, start -> {});
             assertThat(ids).containsExactly("11", "22");
         }
 
@@ -273,7 +273,7 @@ class PixivFetchServiceDiscoveryTest {
         @Test
         @DisplayName("缺少 / 非法 PHPSESSID 时直接抛 PixivFetchException（不触网）")
         void missingPhpsessidThrows() {
-            assertThatThrownBy(() -> service().discoverMyIllustBookmarkIds("show", "foo=bar"))
+            assertThatThrownBy(() -> service().discoverMyIllustBookmarkIds("show", "foo=bar", start -> {}))
                     .isInstanceOf(PixivFetchService.PixivFetchException.class);
             assertThatThrownBy(() -> service().discoverFollowLatestIllustIds(null))
                     .isInstanceOf(PixivFetchService.PixivFetchException.class);

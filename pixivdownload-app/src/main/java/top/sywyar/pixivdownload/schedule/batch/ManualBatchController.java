@@ -193,9 +193,7 @@ public final class ManualBatchController {
     public record SettingsUpdate(@com.fasterxml.jackson.annotation.JsonProperty(required = true)
                                  @Schema(minimum = "1", maximum = "16") int concurrency,
                                  @com.fasterxml.jackson.annotation.JsonProperty(required = true)
-                                 @Schema(minimum = "0", maximum = "3600000") long intervalMs,
-                                 @Schema(minimum = "1", maximum = "" + PacketStore.MAX_PACKETS) Integer capacity,
-                                 Boolean autoReclaim) {}
+                                 @Schema(minimum = "0", maximum = "3600000") long intervalMs) {}
 
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = SettingsUpdate.class)))
@@ -205,7 +203,7 @@ public final class ManualBatchController {
     @PutMapping(value = "/queue/settings", consumes = "application/json")
     public ResponseEntity<Void> settings(HttpServletRequest request) throws IOException {
         var input = ToolApiRequests.read(request, SettingsUpdate.class, 16 * 1024);
-        service.updateSettings(input.concurrency(), input.intervalMs(), input.capacity(), input.autoReclaim());
+        service.settings(new PacketStore.Settings(input.concurrency(), input.intervalMs()));
         return ResponseEntity.noContent().build();
     }
 
@@ -457,7 +455,7 @@ public final class ManualBatchController {
         String path = request.getRequestURI();
         if (failure instanceof tools.jackson.core.JacksonException binding && !binding.getPath().isEmpty()) {
             String field = binding.getPath().getFirst().getPropertyName();
-            var known = path.endsWith("/queue/settings") ? java.util.Set.of("capacity", "autoReclaim", "intervalMs", "concurrency")
+            var known = path.endsWith("/queue/settings") ? java.util.Set.of("intervalMs", "concurrency")
                     : path.endsWith("/batches") ? java.util.Set.of("sourceType", "name", "activationToken", "proxy", "definition")
                     : java.util.Set.of();
             if (field != null && known.contains(field)) failure = new InputFieldException("/" + field, "type");

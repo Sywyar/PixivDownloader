@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.schedule.source.executor;
 
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
+import top.sywyar.pixivdownload.download.state.BatchPacing;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -60,26 +62,16 @@ public final class PixivScheduledSourceSupport {
     private final PixivScheduledLocalWorkLookup localWorkLookup;
     private final IntSupplier overuseWorkBatchSize;
     private final long searchPageDelayMillis;
+    private final BatchPacing pacing;
 
     public PixivScheduledSourceSupport(
             ObjectMapper objectMapper,
             PixivFetchService fetchService,
             PixivSchedulePersistenceCodec persistenceCodec,
             PixivScheduledLocalWorkLookup localWorkLookup,
-            IntSupplier overuseWorkBatchSize) {
+            IntSupplier overuseWorkBatchSize, BatchPacing pacing) {
         this(objectMapper, fetchService, persistenceCodec, localWorkLookup,
-                overuseWorkBatchSize, SEARCH_INCREMENTAL_PAGE_DELAY_MS);
-    }
-
-    PixivScheduledSourceSupport(
-            ObjectMapper objectMapper,
-            PixivFetchService fetchService,
-            PixivSchedulePersistenceCodec persistenceCodec,
-            PixivScheduledLocalWorkLookup localWorkLookup,
-            int overuseWorkBatchSize,
-            long searchPageDelayMillis) {
-        this(objectMapper, fetchService, persistenceCodec, localWorkLookup,
-                () -> overuseWorkBatchSize, searchPageDelayMillis);
+                overuseWorkBatchSize, SEARCH_INCREMENTAL_PAGE_DELAY_MS, pacing);
     }
 
     PixivScheduledSourceSupport(
@@ -88,7 +80,7 @@ public final class PixivScheduledSourceSupport {
             PixivSchedulePersistenceCodec persistenceCodec,
             PixivScheduledLocalWorkLookup localWorkLookup,
             IntSupplier overuseWorkBatchSize,
-            long searchPageDelayMillis) {
+            long searchPageDelayMillis, BatchPacing pacing) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.fetchService = Objects.requireNonNull(fetchService, "fetchService");
         this.persistenceCodec = Objects.requireNonNull(persistenceCodec, "persistenceCodec");
@@ -99,6 +91,7 @@ public final class PixivScheduledSourceSupport {
         if (searchPageDelayMillis < 0) {
             throw new IllegalArgumentException("search page delay must not be negative");
         }
+        this.pacing = pacing;
         this.searchPageDelayMillis = searchPageDelayMillis;
     }
 
@@ -111,17 +104,15 @@ public final class PixivScheduledSourceSupport {
                 draft.presentation().title(),
                 draft.sourceType(),
                 draft.definitionJson());
-        parseDefinition(definition, draft.sourceType());
-        if (top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()) {
+        if (ManualPacketExecution.active()) {
             var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(definition.definitionJson());
-            if (root.path("download") instanceof tools.jackson.databind.node.ObjectNode download
-                    && (download.has("concurrent") || download.has("intervalMs"))) {
-                download.remove("concurrent");
-                download.remove("intervalMs");
-                return new ScheduledTaskDefinition(definition.taskId(), definition.sourceType(), definition.definitionSchema(),
+            if (root.path("download") instanceof tools.jackson.databind.node.ObjectNode download) {
+                download.remove(java.util.List.of("concurrent", "intervalMs", "imageDelayMs", "pageDelayMs"));
+                definition = new ScheduledTaskDefinition(definition.taskId(), definition.sourceType(), definition.definitionSchema(),
                         definition.definitionVersion(), root.toString(), definition.presentation());
             }
         }
+        parseDefinition(definition, draft.sourceType());
         return definition;
     }
 
@@ -193,7 +184,7 @@ public final class PixivScheduledSourceSupport {
                     ? fetchService.discoverUserNovelIds(text(definition.source(), "userId"), cookie)
                     : fetchService.discoverUserArtworkIds(text(definition.source(), "userId"), cookie);
             return watermarkScan(context, definition, workType(definition), watermark,
-                    page -> page == 1 ? ids : List.of(), 0);
+                    page -> ids, () -> false, 0);
         });
     }
 
@@ -206,7 +197,7 @@ public final class PixivScheduledSourceSupport {
                     text(definition.source(), "userId"), cookie);
             return watermarkScan(context, definition,
                     PixivSchedulePersistenceCodec.WORK_TYPE_ILLUST, watermark,
-                    page -> page == 1 ? ids : List.of(), 0);
+                    page -> ids, () -> false, 0);
         });
     }
 
@@ -230,10 +221,11 @@ public final class PixivScheduledSourceSupport {
                     word, order, mode, searchMode, Math.addExact(firstPage, page - 1), cookie);
             long defaultInterval = discoveryMode == SearchMode.FULL ? SEARCH_FIXED_PAGE_DELAY_MS : searchPageDelayMillis;
             Integer configuredInterval = definition.snapshot().download().pageDelayMs();
-            long interval = configuredInterval == null ? defaultInterval : configuredInterval;
+            long interval = configuredInterval == null || ManualPacketExecution.active()
+                    ? defaultInterval : configuredInterval;
             return switch (discoveryMode) {
                 case WATERMARK -> watermarkScan(context, definition, workType, watermark,
-                        page -> pages.load(page).ids(), interval);
+                        page -> pages.load(page).ids(), () -> true, interval);
                 case DOWNLOADED_BOUNDARY -> downloadedBoundaryScan(context, definition, workType,
                         page -> pages.load(page).ids(), interval);
                 case FULL -> fixedPageSearch(context, definition, workType, maxPages, pages, interval);
@@ -245,10 +237,11 @@ public final class PixivScheduledSourceSupport {
             throws ScheduledExecutionException {
         ParsedDefinition definition = parseSingleKind(task(context), SERIES, false);
         return discoverScoped(context, cookie -> {
+            PixivFetchService.PageTurn pageTurn = start -> awaitNextPage(context, start, 0);
             String seriesId = text(definition.source(), "seriesId");
             List<String> ids = definition.snapshot().novel()
-                    ? fetchService.discoverNovelSeriesIds(seriesId, cookie)
-                    : fetchService.discoverSeriesArtworkIds(seriesId, cookie);
+                    ? fetchService.discoverNovelSeriesIds(seriesId, cookie, pageTurn)
+                    : fetchService.discoverSeriesArtworkIds(seriesId, cookie, pageTurn);
             fullScan(context, definition, workType(definition), ids, 0);
             return ScheduledDiscoveryResult.withoutCheckpoint();
         });
@@ -258,10 +251,11 @@ public final class PixivScheduledSourceSupport {
             throws ScheduledExecutionException {
         ParsedDefinition definition = parseSingleKind(task(context), MY_BOOKMARKS, false);
         return discoverScoped(context, cookie -> {
+            PixivFetchService.PageTurn pageTurn = start -> awaitNextPage(context, start, 0);
             String rest = definition.source().path("rest").asString(SOURCE_REST);
             List<String> ids = definition.snapshot().novel()
-                    ? fetchService.discoverMyNovelBookmarkIds(rest, cookie)
-                    : fetchService.discoverMyIllustBookmarkIds(rest, cookie);
+                    ? fetchService.discoverMyNovelBookmarkIds(rest, cookie, pageTurn)
+                    : fetchService.discoverMyIllustBookmarkIds(rest, cookie, pageTurn);
             fullScan(context, definition, workType(definition), ids, definition.snapshot().fetchLimit());
             return ScheduledDiscoveryResult.withoutCheckpoint();
         });
@@ -279,15 +273,11 @@ public final class PixivScheduledSourceSupport {
                     PixivSchedulePersistenceCodec.WORK_TYPE_ILLUST,
                     watermark,
                     page -> {
-                        if (reachedLastPage[0]) {
-                            return List.of();
-                        }
                         PixivFetchService.FollowLatestPage result =
                                 fetchService.fetchFollowLatestPage(page, cookie);
                         reachedLastPage[0] = result.lastPage();
                         return result.ids();
-                    },
-                    0);
+                    }, () -> !reachedLastPage[0], 0);
         });
     }
 
@@ -351,7 +341,7 @@ public final class PixivScheduledSourceSupport {
             ParsedDefinition definition,
             String workType,
             long watermark,
-            PageLoader pages,
+            PageLoader pages, java.util.function.BooleanSupplier morePages,
             long pageDelayMillis) throws Exception {
         int queueLimit = watermark == 0L && definition.snapshot().fetchLimit() > 0
                 ? definition.snapshot().fetchLimit()
@@ -389,7 +379,7 @@ public final class PixivScheduledSourceSupport {
                     return checkpoint(newestSeen);
                 }
             }
-            if (wholePageAlreadyCompleted) {
+            if (wholePageAlreadyCompleted || !morePages.getAsBoolean()) {
                 break;
             }
             awaitNextPage(context, pageStarted, pageDelayMillis);
@@ -461,7 +451,7 @@ public final class PixivScheduledSourceSupport {
             if (page >= maxPages || seen.size() == previousSize
                     || result.total() > 0 && seen.size() >= result.total()) break;
             context.workSink().drain();
-            if (!top.sywyar.pixivdownload.core.download.ManualPacketExecution.active()
+            if (!ManualPacketExecution.active()
                     && submittedOnPage.stream().anyMatch(context::isPending)) {
                 log.info("Stopping search discovery for task {} after page {} with pending work",
                         context.task().taskId(), page);
@@ -568,8 +558,12 @@ public final class PixivScheduledSourceSupport {
                 : ScheduledDiscoveryResult.withoutCheckpoint();
     }
 
-    private static void awaitNextPage(ScheduledSourceContext context, long pageStarted, long intervalMillis)
+    private void awaitNextPage(ScheduledSourceContext context, long pageStarted, long intervalMillis)
             throws ScheduledExecutionException {
+        if (ManualPacketExecution.active()) {
+            Integer configured = pacing.current().pageDelayMs();
+            if (configured != null) intervalMillis = configured;
+        }
         long interval = TimeUnit.MILLISECONDS.toNanos(intervalMillis);
         long remaining;
         while ((remaining = interval - (System.nanoTime() - pageStarted)) > 0) {

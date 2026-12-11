@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.SyncTaskExecutor;
@@ -53,6 +55,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("独立手动批次的真实引擎与生命周期")
 class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
+    private final DownloadConfig downloadConfig = new DownloadConfig();
     private javax.sql.DataSource queueTestSource;
     javax.sql.DataSource dataSource() {
         if (queueTestSource != null) return queueTestSource;
@@ -123,7 +126,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = new ManualBatchService(registry, mock(ScheduledTaskStore.class), new ScheduleRunState(),
                 mock(TransactionTemplate.class), new ScheduleConfig(), new ScheduleWorkPersistenceCodec(json),
                 new ScheduleNetworkRouteResolver(mock(OutboundProxySettings.class)), workers,
-                new ScheduleWorkConcurrencyLimiter(), store, library, keys, json, () -> true);
+                new ScheduleWorkConcurrencyLimiter(), store, library, keys, json, () -> true, downloadConfig);
         service.start();
         service.queuePaused(false);
         return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication, library, jdbc);
@@ -210,22 +213,26 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var candidate = new ManualBatchService.EnqueuePolicy(false, false, null);
         try {
             var initial = service.queue(0, 1, null);
-            assertThat(initial.settings().capacity()).isEqualTo(256);
-            assertThat(initial.settings().autoReclaim()).isFalse();
-            service.updateSettings(1, 0, 512, true);
-            service.updateSettings(1, 0, null, null);
-            assertThatThrownBy(() -> service.updateSettings(1, 0, initial.maxCapacity() + 1, false))
-                    .isInstanceOf(InputFieldException.class);
+            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(256);
+            assertThat(downloadConfig.isPacketAutoReclaim()).isFalse();
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(512, true));
+            service.settings(new PacketStore.Settings(1, 0));
+            assertThatThrownBy(() -> downloadConfig.setPacketCapacity(initial.maxCapacity() + 1))
+                    .isInstanceOf(IllegalArgumentException.class);
             var mvc = http(fixture);
             String settings = "/api/download/batches/queue/settings";
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
                             .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0}"))
                     .andExpect(status().isNoContent());
-            assertThat(service.queue(0, 1, null).settings().autoReclaim()).isTrue();
-            assertThat(service.queue(0, 1, null).settings().capacity()).isEqualTo(512);
+            assertThat(downloadConfig.isPacketAutoReclaim()).isTrue();
+            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(512);
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
                             .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0,\"capacity\":0}"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/capacity"));
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
+                            .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0,\"autoReclaim\":true}"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/autoReclaim"));
+            assertThat(JsonMapper.shared().valueToTree(initial.settings()).propertyNames()).containsExactlyInAnyOrder("concurrency", "intervalMs");
             for (int i = 0; i < count; i++)
                 service.enqueue(request(fixture.token(), "item-" + i), "fixture-secret", null, auto);
             var groups = service.groups(0, 1, false, null);
@@ -252,14 +259,15 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var changed = new ManualBatchService.Request("changed", SOURCE, fixture.token(),
                     "{\"works\":[{\"id\":\"filtered\"}],\"filters\":{\"one\":true}}", null);
             assertThat(service.enqueue(changed, null, null, auto).packet().submissionGroup()).isNotEqualTo(group.id());
-            service.updateSettings(1, 0, 1, false);
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(1, false));
+            service.settings(new PacketStore.Settings(1, 0));
             assertThatThrownBy(() -> service.enqueue(request(fixture.token(), "overflow"), "fixture-secret", null, auto))
                     .hasMessage("batch.capacity-exceeded");
             release.countDown();
             service.stop();
             service.start();
             assertThat(service.queue(0, 1, null).capacityUsed()).isEqualTo(count + 4);
-            assertThat(service.queue(0, 1, null).settings().capacity()).isOne();
+            assertThat(downloadConfig.getPacketCapacity()).isOne();
         } finally { release.countDown(); service.stop(); }
     }
 
@@ -282,7 +290,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var second = service.create(request(fixture.token(), "shared"), "fixture-secret");
             var membership = service.membership(List.of(work("shared").key()), null);
             fixture.jdbc().update("UPDATE download_packet_items SET success_time=? WHERE packet_id=?", second.createdTime(), first.id().toString());
-            service.updateSettings(1, 0, 2, true);
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(2, true));
+            service.settings(new PacketStore.Settings(1, 0));
             assertThatThrownBy(() -> service.create(request(fixture.token(), "new"), "fixture-secret")).hasMessage("batch.capacity-exceeded");
             assertThat(service.membership(List.of(work("shared").key()), null)).isEqualTo(membership);
             service.stop(second.id(), false);
@@ -316,7 +325,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var http = http(fixture);
         String root = "/api/download/batches/groups/";
         try {
-            service.updateSettings(1, 0, null, null);
+            service.settings(new PacketStore.Settings(1, 0));
             var first = service.enqueue(request(fixture.token(), "a"), "fixture-secret", null, auto).packet();
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             var second = service.enqueue(request(fixture.token(), "b","c"), "fixture-secret", null, auto).packet();
@@ -387,7 +396,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             awaitCompleted(service, second.id());
             var entireSource = service.create(request(fixture.token()), "fixture-secret", owner);
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
-            service.updateSettings(3, 0, 4, true);
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(4, true));
+            service.settings(new PacketStore.Settings(3, 0));
             service.create(request(fixture.token(), "third"), "fixture-secret", owner);
             assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
             assertThat(service.get(second.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
@@ -414,7 +424,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
         when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            service.updateSettings(1, 0, null, null);
+            service.settings(new PacketStore.Settings(1, 0));
             // 整源包一直占用执行位；显式包在重启前后都能保留为 QUEUED。
             service.create(request(fixture.token()), "group-secret");
             var first = service.enqueue(request(fixture.token(), "one"), "group-secret", null, policy).packet();
@@ -601,7 +611,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 """, task -> Thread.startVirtualThread(task));
         var service = fixture.service();
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(3, 0));
+            service.settings(new PacketStore.Settings(3, 0));
             var submission = new ManualBatchService.EnqueuePolicy(false, false, null);
             var draft = service.enqueue(request(fixture.token(), "500", "400", "300", "200", "100"), "fixture-secret",
                     null, submission).packet();
@@ -1087,7 +1097,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         try {
             service.queuePaused(true);
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(2, 0));
+            service.settings(new PacketStore.Settings(2, 0));
             var ids = new java.util.ArrayList<java.util.UUID>();
             for (var title : List.of("alpha", "bravo", "charlie")) {
                 ids.add(service.create(new ManualBatchService.Request(title, SOURCE, fixture.token(),
@@ -2100,7 +2110,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         Runnable captured = null;
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             var id = service.create(request(fixture.token()), "fixture-secret").id();
             captured = queued.poll(10, TimeUnit.SECONDS);
             assertThat(captured).isNotNull();
@@ -2963,7 +2973,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         try {
             service.queuePaused(true);
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             var credential = durableCredential(fixture);
             var first = service.create(request(fixture.token()), credential).id();
             var second = service.create(request(fixture.token()), credential).id();
@@ -3340,7 +3350,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         }));
         var service = fixture.service();
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 60_000));
+            service.settings(new PacketStore.Settings(1, 60_000));
             var id = service.create(request(fixture.token()), "fixture-secret").id();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (service.items(id, 0, 2).total() < 2 && System.nanoTime() < deadline) Thread.sleep(5);
@@ -3355,7 +3365,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                             .isInstanceOf(RuntimeException.class));
             assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.PAUSED);
             assertThat(service.items(id, 0, 2).items().getLast().status()).isEqualTo("held");
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             service.item(id, key, ManualBatchService.ItemAction.RESUME, null);
             awaitCompleted(service, id);
             assertThat(calls).hasValue(2);

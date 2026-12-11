@@ -53,7 +53,7 @@ INSERT INTO notification_messages(id,category,severity,title,body,created_time,r
 INSERT INTO notification_messages(id,category,severity,title,body,created_time,deleted_time) VALUES('deleted-fixture','announcement','INFO','已删除公告','摘要',1700000000123,1700000000124);
 INSERT INTO notification_announcement_translations VALUES('announcement-fixture','zh-CN','公告','摘要','https://example.invalid/fixture','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','<p>正文 🌸</p>');
 INSERT INTO notification_remote_index_state VALUES(1,123,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1700000000123,1701000000123,'fixture-etag',NULL);
-INSERT INTO download_queue_settings(id,concurrency,interval_ms,next_run,capacity,auto_reclaim) VALUES(1,2,800,1,512,1);
+INSERT INTO download_queue_settings(id,concurrency,interval_ms,next_run) VALUES(1,2,800,1);
 INSERT INTO download_packets(packet_id,presentation_json,definition_json,state_json) VALUES('70707070-0000-4000-8000-000000000001','{"title":"迁移样例","attributes":{}}','{"ids":["12370"]}','{"id":"70707070-0000-4000-8000-000000000001","name":"迁移样例","sourceType":"example-download.ids","grants":[],"created":1700000000123,"run":1,"owner":"example-download","packageId":"example-download","schema":"example-download.schedule.definition","version":1,"state":"COMPLETED","libraryIds":[],"discoveryComplete":true}');
 INSERT INTO download_packet_selection(packet_id,work_type,work_id,signature) VALUES('70707070-0000-4000-8000-000000000001','example-download','12370','fixture-work-signature');
 INSERT INTO download_packet_receipts(principal,request_id,packet_id,added,request_hash) VALUES('','70707070-0000-4000-8000-000000000002','70707070-0000-4000-8000-000000000001',1,'fixture-request-signature');

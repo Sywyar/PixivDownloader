@@ -311,7 +311,7 @@ final class LegacyDdlBaseline {
                     + "PRIMARY KEY (novel_id, lang))",
             // ── ScheduledTaskMapper ────────────────────────────────────────────
             "CREATE TABLE download_queue_settings (id INTEGER NOT NULL PRIMARY KEY, concurrency INTEGER NOT NULL,"
-                    + "interval_ms INTEGER NOT NULL, capacity INTEGER NOT NULL DEFAULT 256, auto_reclaim INTEGER NOT NULL DEFAULT 0, next_run INTEGER NOT NULL)",
+                    + "interval_ms INTEGER NOT NULL, next_run INTEGER NOT NULL)",
             "CREATE TABLE download_packets (position INTEGER PRIMARY KEY AUTOINCREMENT, packet_id TEXT NOT NULL,"
                     + "presentation_json TEXT NOT NULL, definition_json TEXT NOT NULL, state_json TEXT NOT NULL)",
             "CREATE UNIQUE INDEX idx_download_packets_id ON download_packets(packet_id)",

@@ -2,7 +2,6 @@ package top.sywyar.pixivdownload.core.artwork.download;
 
 import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
 
-import top.sywyar.pixivdownload.core.asset.storage.WorkUploadProgress;
 
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
 
@@ -424,10 +423,8 @@ public record PartialArtwork(long artworkId, String folder, int totalPages, Stri
                         if (version == null || storage.stat(ref).filter(version::equals).isEmpty()) { valid = false; break; }
                         continue;
                     }
-                    if (remote && freshPages.contains(page) && WorkUploadProgress.CURRENT.isBound()) {
-                        var tracker = WorkUploadProgress.CURRENT.get();
-                        if (!tracker.verifyAfterUpload() || tracker.verifiedUpload(ref, stamps[i].substring(stamps[i].indexOf(':') + 1))) continue;
-                    }
+                    // The provider owns read-back verification for freshly published remote pages.
+                    if (remote && freshPages.contains(page)) continue;
                     long length = Long.parseLong(stamps[i].substring(0, stamps[i].indexOf(':')));
                     var readBudget = pageBudget == null ? null : pageBudget.child(1, count);
                     String observed = readBudget == null ? observeFile(file, storage, length, pageDetail)

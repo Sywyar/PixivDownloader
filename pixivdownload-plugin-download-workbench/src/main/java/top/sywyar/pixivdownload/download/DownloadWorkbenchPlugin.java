@@ -121,6 +121,7 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
                 WebRouteContribution.admin("/api/batch/legacy-queue"),
                 WebRouteContribution.admin("/api/batch/legacy-queue/remove"),
                 WebRouteContribution.admin("/api/batch/state").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.POST, new ProgramPermission("state.write", "permission.state.write"))),
+                WebRouteContribution.admin("/api/batch/pacing").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.PUT, new ProgramPermission("state.write", "permission.state.write"))),
         WebRouteContribution.admin("/pixiv-batch.html"),
         WebRouteContribution.admin("/pixiv-batch/**"),
         WebRouteContribution.admin("/pixiv-batch-alt.html"),

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.config;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -77,7 +78,27 @@ class RuntimeConfigReloadServiceTest {
 
     private String previousConfigDir;
     private boolean configDirOverridden;
+    private final DownloadConfig downloadConfig = new DownloadConfig();
     private final ScheduleConfig scheduleConfig = new ScheduleConfig();
+
+    @Test
+    void packetRetentionChangesTogetherAfterDesktopSettingsSave() throws IOException {
+        Path configDir = useTempConfigDir();
+        Files.createDirectories(configDir);
+        var editor = new ConfigFileEditor(configDir.resolve(RuntimeFiles.CONFIG_YAML));
+        var service = newService(provider(null), new StandardEnvironment());
+        var saved = Map.of("download.packet-capacity", "3", "download.packet-auto-reclaim", "true");
+        editor.writeAll(saved);
+        assertThat(service.reloadHotConfig(List.copyOf(saved.keySet())).appliedKeys()).containsAll(saved.keySet());
+        var retention = downloadConfig.getPacketRetention();
+        assertThat(retention.capacity()).isEqualTo(3);
+        assertThat(retention.autoReclaim()).isTrue();
+        for (String invalid : List.of("0", "4097", "invalid")) {
+            editor.writeAll(Map.of("download.packet-capacity", invalid));
+            org.assertj.core.api.Assertions.assertThatThrownBy(service::reloadHotConfig).isInstanceOf(RuntimeException.class);
+            assertThat(downloadConfig.getPacketRetention()).isEqualTo(retention);
+        }
+    }
 
     @Test
     @DisplayName("保存后原宿主调度配置即时生效，停用阻止调度且周期仍需重启")
@@ -520,7 +541,7 @@ class RuntimeConfigReloadServiceTest {
                 new UpdateConfig(),
                 new NarrationTtsConfig(),
                 new NotificationConfig(),
-                scheduleConfig,
+                downloadConfig, scheduleConfig,
                 lifecycleService,
                 environment,
                 credentials);

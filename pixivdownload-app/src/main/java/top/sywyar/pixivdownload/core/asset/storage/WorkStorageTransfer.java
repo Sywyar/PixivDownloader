@@ -87,7 +87,7 @@ public final class WorkStorageTransfer {
             paths.put(key, storage.locations().storagePath(path));
         }
         var changes = new WorkStorageChanges(writes, Set.of(), writes.keySet(), Map.of(), paths);
-        var verified = new WorkUploadProgress.Tracker(ignored -> {}, true);
+        var verified = new WorkUploadProgress.Tracker(ignored -> {});
         try {
             ScopedValue.where(WorkUploadProgress.CURRENT, verified).call(() -> {
                 WorkStorageCommit.publish(destination, location, changes, () -> {

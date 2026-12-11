@@ -16,6 +16,23 @@ import static org.mockito.Mockito.when;
 class DesktopCoreConfigCatalogTest {
 
     @Test
+    void bothDesktopProvidersReceiveHotReloadablePacketSettings() {
+        var fields = DesktopCoreConfigCatalog.fields(mock(DesktopUiHost.class));
+        assertThat(fields).filteredOn(field -> field.key().equals("download.packet-capacity")).singleElement().satisfies(field -> {
+            assertThat(field.groupId()).isEqualTo(GuiConfigGroups.DOWNLOAD);
+            assertThat(field.type()).isEqualTo(GuiConfigFieldType.INT);
+            assertThat(field.minValue()).isOne();
+            assertThat(field.maxValue()).isEqualTo(top.sywyar.pixivdownload.schedule.batch.PacketStore.MAX_PACKETS);
+            assertThat(field.effect()).isEqualTo(GuiConfigEffect.HOT_RELOAD);
+        });
+        assertThat(fields).filteredOn(field -> field.key().equals("download.packet-auto-reclaim")).singleElement().satisfies(field -> {
+            assertThat(field.type()).isEqualTo(GuiConfigFieldType.BOOL);
+            assertThat(field.defaultValue()).isEqualTo("false");
+            assertThat(field.effect()).isEqualTo(GuiConfigEffect.HOT_RELOAD);
+        });
+    }
+
+    @Test
     @DisplayName("存储方案独立分组，作品目录及各模式的模板仍归下载")
     void keepsDownloadDirectoriesInTheirOriginalGroup() {
         var fields = DesktopCoreConfigCatalog.fields(mock(DesktopUiHost.class));

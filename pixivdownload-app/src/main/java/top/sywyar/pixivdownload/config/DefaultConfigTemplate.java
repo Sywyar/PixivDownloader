@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.config;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.plugin.catalog.PluginCatalogProperties;
 import top.sywyar.pixivdownload.ffmpeg.FfmpegProperties;
 
@@ -56,6 +57,9 @@ public final class DefaultConfigTemplate {
                     "config.template.download.mode-templates.comment");
         }
         appendSetting(config, messages, "local-import.presets: '[]'", "config.template.local-import.presets.comment");
+        appendSetting(config, messages, "download.packet-capacity: " + DownloadConfig.DEFAULT_PACKET_RETENTION.capacity(),
+                "gui.config.field.download.packet-capacity.help");
+        appendSetting(config, messages, "download.packet-auto-reclaim: " + DownloadConfig.DEFAULT_PACKET_RETENTION.autoReclaim(), "gui.config.field.download.packet-auto-reclaim.help");
         appendSetting(config, messages, "download.max-concurrent: 10", "config.template.download.max-concurrent.comment");
         appendSetting(config, messages, "ffmpeg.executable-path: \"\"", "config.template.ffmpeg.executable-path.comment");
         appendSetting(config, messages, "ffmpeg.max-concurrent: " + FfmpegProperties.DEFAULT_MAX_CONCURRENT,

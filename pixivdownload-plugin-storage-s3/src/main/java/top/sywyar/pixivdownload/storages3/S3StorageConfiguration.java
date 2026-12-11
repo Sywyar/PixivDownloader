@@ -39,7 +39,8 @@ public class S3StorageConfiguration {
                 ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(), locales, "i18n.web.storage-s3"),
                 new S3MultipartUploads(privateDatabase, clock), new S3StagingJournal(privateDatabase, clock),
                 paths.dataDirectory().resolve("read-cache"),
-                        env.getProperty("storage-s3.cache-ttl-minutes", Integer.class, S3ReadCache.DEFAULT_TTL_MINUTES));
+                env.getProperty("storage-s3.cache-ttl-minutes", Integer.class, S3ReadCache.DEFAULT_TTL_MINUTES),
+                () -> env.getProperty("storage-s3.verify-after-upload", Boolean.class, true));
         storage.startRecovery(tasks);
         return storage;
     }

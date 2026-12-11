@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.schedule;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.task.ThreadPoolTaskExecutorBuilder;
@@ -44,9 +45,10 @@ public class ScheduleHostConfiguration {
             ScheduleWorkConcurrencyLimiter concurrency, top.sywyar.pixivdownload.schedule.batch.PacketStore packets,
             top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary library,
             top.sywyar.pixivdownload.setup.ProgramKeyService programs, ObjectMapper json,
-            top.sywyar.pixivdownload.core.database.DatabaseAvailability database) {
+            top.sywyar.pixivdownload.core.database.DatabaseAvailability database,
+            DownloadConfig downloadConfig) {
         return new top.sywyar.pixivdownload.schedule.batch.ManualBatchService(capabilities, store, runState,
-                new TransactionTemplate(transactionManager), config, codec, routes, workers, concurrency, packets, library, programs, json, database);
+                new TransactionTemplate(transactionManager), config, codec, routes, workers, concurrency, packets, library, programs, json, database, downloadConfig);
     }
 
     @Bean

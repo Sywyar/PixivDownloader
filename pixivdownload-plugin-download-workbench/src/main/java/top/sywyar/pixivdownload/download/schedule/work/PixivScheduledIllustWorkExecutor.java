@@ -267,7 +267,6 @@ public final class PixivScheduledIllustWorkExecutor implements ScheduledWorkExec
         other.setSeriesOrder(meta.seriesOrder());
         other.setIllustType(meta.illustType());
         other.setFileNameTemplate(download.fileNameTemplate());
-        other.setVerifyAfterUpload(download.verifyAfterUpload());
         other.setImageFormats(download.imageFormats());
         other.setUgoiraFormats(download.ugoiraFormats());
         other.setMediaQuality(download.mediaQuality());

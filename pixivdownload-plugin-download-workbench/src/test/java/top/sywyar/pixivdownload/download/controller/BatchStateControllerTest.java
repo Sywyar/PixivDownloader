@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import top.sywyar.pixivdownload.download.state.BatchPacing;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -45,6 +46,34 @@ class BatchStateControllerTest {
     @AfterEach
     void cleanDirectoryAfterResourcesClose() throws Exception {
         TestDirectoryCleanup.delete(directory);
+    }
+
+    @Test
+    void pacingReadsDefaultsAppliesPartialUpdatesAndSurvivesRestart() throws Exception {
+        var file = directory.resolve("pacing.json");
+        var pacing = new BatchPacing(file);
+        var messages = mock(MessageResolver.class);
+        when(messages.get("error.request.param.invalid")).thenReturn("Invalid request parameters");
+        var mvc = MockMvcBuilders.standaloneSetup(new BatchPacingController(pacing, messages)).build();
+        String route = "/api/batch/pacing";
+        mvc.perform(get(route)).andExpect(status().isOk()).andExpect(jsonPath("$.imageDelayMs").value(0))
+                .andExpect(jsonPath("$.pageDelayMs").hasJsonPath());
+        assertThat(file).doesNotExist();
+        var put = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route).contentType("application/json");
+        mvc.perform(put.content("{\"imageDelayMs\":2147483647,\"pageDelayMs\":100}")).andExpect(status().isNoContent());
+        mvc.perform(put.content("{\"imageDelayMs\":4}")).andExpect(status().isNoContent());
+        assertThat(pacing.current().pageDelayMs()).isEqualTo(100);
+        mvc.perform(put.content("{\"pageDelayMs\":null}")).andExpect(status().isNoContent());
+        mvc.perform(put.content("{}")).andExpect(status().isBadRequest());
+        for (String bad : java.util.List.of("-1", "2147483648", "1.5", "\"2\"", "true", "null")) {
+            mvc.perform(put.content("{\"imageDelayMs\":" + bad + "}")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.field").value("/imageDelayMs"));
+        }
+        mvc.perform(put.content("{\"pageDelayMs\":-1}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.field").value("/pageDelayMs"));
+        mvc.perform(put.content("{\"another\":1}")).andExpect(status().isBadRequest());
+        var restarted = new BatchPacing(file);
+        assertThat(restarted.current()).isEqualTo(new BatchPacing.Values(4, null));
     }
 
     @Test

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.schedule.batch;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.common.InvalidPage;
 
 import top.sywyar.pixivdownload.setup.ProgramAccess;
@@ -44,6 +45,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     private final ScheduleRunState scheduledRuns;
     private final TransactionTemplate transactions;
     private final ScheduleConfig config;
+    private final DownloadConfig downloadConfig;
     private final ScheduleWorkPersistenceCodec codec;
     private final ScheduleNetworkRouteResolver routes;
     private final TaskExecutor workers;
@@ -68,7 +70,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                               ScheduleRunState scheduledRuns, TransactionTemplate transactions, ScheduleConfig config,
                               ScheduleWorkPersistenceCodec codec, ScheduleNetworkRouteResolver routes, TaskExecutor workers,
                               ScheduleWorkConcurrencyLimiter concurrency, PacketStore store, AcquisitionCredentialLibrary library, ProgramKeyService programKeys,
-                              ObjectMapper json, DatabaseAvailability database) {
+                              ObjectMapper json, DatabaseAvailability database, DownloadConfig downloadConfig) {
+        this.downloadConfig = downloadConfig;
         this.capabilities = capabilities; this.schedules = schedules; this.scheduledRuns = scheduledRuns;
         this.transactions = transactions; this.config = config; this.codec = codec; this.routes = routes;
         this.admission = new PacketAdmission(concurrency, this::discoverWork, this::executeWork);
@@ -282,12 +285,6 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             if (batch.state == State.SUSPENDED || batch.state == State.RETRY_LATER) blockedPackets++;
         }
         return new Attention(failedWorks, failedPackets, pausedWorks, pausedPackets, blockedPackets);
-    }
-
-    public synchronized void updateSettings(int concurrency, long intervalMs, Integer capacity, Boolean autoReclaim) {
-        load();
-        settings(new PacketStore.Settings(concurrency, intervalMs, capacity == null ? settings.capacity() : capacity,
-                autoReclaim == null ? settings.autoReclaim() : autoReclaim));
     }
 
     public synchronized void settings(PacketStore.Settings changed) {
@@ -511,7 +508,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         synchronized (this) {
             if (!running) throw new IllegalStateException("batch.stopping");
             load();
-            if (creating >= settings.capacity()) throw new CapacityExceeded(settings);
+            var retention = downloadConfig.getPacketRetention();
+            if (creating >= retention.capacity()) throw new CapacityExceeded(retention);
             creating++;
         }
         Batch batch = null;
@@ -609,7 +607,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     definition = selection.definition();
                     validateCombined(batch, definition);
                 }
-                var reclaimed = reclaimForAdmission(batch.programId, replaced.size());
+                var retention = downloadConfig.getPacketRetention();
+                var reclaimed = reclaimForAdmission(batch.programId, replaced.size(), retention);
                 if (!reclaimed.isEmpty()) {
                     replaced = new HashSet<>(replaced);
                     replaced.addAll(reclaimed);
@@ -632,7 +631,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                 if (replaced.size() > reclaimed.size()) LOG.info("Replaced candidate packets count={}", replaced.size() - reclaimed.size());
                 packets.put(batch.id, batch);
                 rememberAutoGroup(batch);
-                if (!reclaimed.isEmpty()) LOG.info("Reclaimed completed packets count={} capacity={}", reclaimed.size(), settings.capacity());
+                if (!reclaimed.isEmpty()) LOG.info("Reclaimed completed packets count={} capacity={}", reclaimed.size(), retention.capacity());
                 LOG.info("Manual packet admitted packetId={} submissionGroup={} state={} explicitWorks={}", batch.id, batch.submissionGroup, batch.state, batch.selectionCount);
                 batch.changed(null, batch.state.name());
                 batch.releaseDefinition();
@@ -672,14 +671,14 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     static final class CapacityExceeded extends IllegalStateException {
-        final PacketStore.Settings settings;
-        CapacityExceeded(PacketStore.Settings settings) {
+        final DownloadConfig.PacketRetention settings;
+        CapacityExceeded(DownloadConfig.PacketRetention settings) {
             super("batch.capacity-exceeded");
             this.settings = settings;
         }
     }
 
-    private Set<UUID> reclaimForAdmission(UUID owner, int replacing) {
+    private Set<UUID> reclaimForAdmission(UUID owner, int replacing, DownloadConfig.PacketRetention settings) {
         int needed = packets.size() - replacing - settings.capacity() + 1;
         if (needed <= 0) return Set.of();
         if (!settings.autoReclaim()) throw new CapacityExceeded(settings);

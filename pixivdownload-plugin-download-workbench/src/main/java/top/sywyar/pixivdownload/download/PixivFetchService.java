@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.plugin.api.schedule.execution.ScheduledExecutionException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,11 @@ public class PixivFetchService {
 
     private final PixivAjaxClient pixivAjaxClient;
     private final ObjectMapper objectMapper;
+
+    @FunctionalInterface
+    public interface PageTurn {
+        void await(long previousPageStarted) throws ScheduledExecutionException;
+    }
 
     // ---- 底层代理拉取 -------------------------------------------------------
 
@@ -252,10 +258,13 @@ public class PixivFetchService {
      * <p>逐页拉取 {@code /ajax/series/{id}?p=N}，从 {@code body.page.series[].workId} 收集成员
      * （这是系列成员的权威列表，带 order），直到某页无成员为止。
      */
-    public List<String> discoverSeriesArtworkIds(String seriesId, String cookie) throws IOException {
+    public List<String> discoverSeriesArtworkIds(String seriesId, String cookie, PageTurn pageTurn) throws IOException, ScheduledExecutionException {
         record Member(String id, int order) {}
         List<Member> members = new ArrayList<>();
+        long pageStarted = 0;
         for (int p = 1; p <= 200; p++) {
+            if (p > 1) pageTurn.await(pageStarted);
+            pageStarted = System.nanoTime();
             URI uri = UriComponentsBuilder
                     .fromUriString("https://www.pixiv.net/ajax/series/{seriesId}")
                     .queryParam("p", p)
@@ -293,16 +302,16 @@ public class PixivFetchService {
     }
 
     /** 发现账号收藏的全部插画/漫画 ID（{@code rest=show|hide}），按收藏顺序去重返回。 */
-    public List<String> discoverMyIllustBookmarkIds(String rest, String cookie) throws IOException {
-        return discoverMyBookmarkIds("illusts", rest, cookie);
+    public List<String> discoverMyIllustBookmarkIds(String rest, String cookie, PageTurn pageTurn) throws IOException, ScheduledExecutionException {
+        return discoverMyBookmarkIds("illusts", rest, cookie, pageTurn);
     }
 
     /** 发现账号收藏的全部小说 ID（{@code rest=show|hide}），按收藏顺序去重返回。 */
-    public List<String> discoverMyNovelBookmarkIds(String rest, String cookie) throws IOException {
-        return discoverMyBookmarkIds("novels", rest, cookie);
+    public List<String> discoverMyNovelBookmarkIds(String rest, String cookie, PageTurn pageTurn) throws IOException, ScheduledExecutionException {
+        return discoverMyBookmarkIds("novels", rest, cookie, pageTurn);
     }
 
-    private List<String> discoverMyBookmarkIds(String kind, String rest, String cookie) throws IOException {
+    private List<String> discoverMyBookmarkIds(String kind, String rest, String cookie, PageTurn pageTurn) throws IOException, ScheduledExecutionException {
         String uid = resolveOwnUid(cookie);
         if (uid == null) {
             throw new PixivFetchException("missing or invalid PHPSESSID for bookmarks discovery");
@@ -310,7 +319,10 @@ public class PixivFetchService {
         String safeRest = "hide".equals(rest) ? "hide" : "show";
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         int offset = 0;
+        long pageStarted = 0;
         for (int guard = 0; guard < 1000; guard++) {
+            if (guard > 0) pageTurn.await(pageStarted);
+            pageStarted = System.nanoTime();
             URI uri = UriComponentsBuilder
                     .fromUriString("https://www.pixiv.net/ajax/user/{uid}/{kind}/bookmarks")
                     .queryParam("tag", "")
@@ -456,10 +468,13 @@ public class PixivFetchService {
      * <p>逐页拉取 {@code /ajax/novel/series_content/{id}}（30/页），从 {@code seriesContents[].id} 收集成员，
      * 直到某页不足一页为止。
      */
-    public List<String> discoverNovelSeriesIds(String seriesId, String cookie) throws IOException {
+    public List<String> discoverNovelSeriesIds(String seriesId, String cookie, PageTurn pageTurn) throws IOException, ScheduledExecutionException {
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         int limit = 30;
+        long pageStarted = 0;
         for (int p = 1; p <= 200; p++) {
+            if (p > 1) pageTurn.await(pageStarted);
+            pageStarted = System.nanoTime();
             URI uri = UriComponentsBuilder
                     .fromUriString("https://www.pixiv.net/ajax/novel/series_content/{id}")
                     .queryParam("limit", limit)
