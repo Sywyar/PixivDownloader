@@ -321,14 +321,15 @@ function buildSettingsDrawerBody() {
     pageDelay.step = '1';
     const maxPages = isAdmin && state.mode === 'search' && searchState.submode === 'batch'
         ? searchState.endPage : null;
-    pageDelay.placeholder = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
-    pageDelay.value = s.pageDelayMs ?? '';
+    pageDelay.defaultValue = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
+    pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
     pageDelay.addEventListener('change', () => {
         if (!pageDelay.reportValidity()) {
-            pageDelay.value = s.pageDelayMs ?? '';
+            pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
             return;
         }
         s.pageDelayMs = pageDelay.value === '' ? null : pageDelay.valueAsNumber;
+        pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
         saveSettings();
         savePacing({pageDelayMs: s.pageDelayMs});
     });

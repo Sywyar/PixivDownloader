@@ -362,18 +362,17 @@ test('历史检查子项随开关展开且收起时保留已选参数', () => {
     assert.equal(h.writes.at(-1).verifyHistoryFiles, true);
 });
 
-test('翻页间隔在抽屉内提示当前模式默认值，保留空值与显式零', () => {
+test('翻页间隔直接填入模式默认值，保留显式零且打开设置不写回', () => {
     const h = harness();
     const defaults = h.context.PixivBatch.pixivScheduleDefaults.search;
     const input = () => h.context.buildSettingsDrawerBody().querySelector('#s-page-delay');
-    assert.equal(input().placeholder, String(defaults.fixedPageDelayMs));
+    assert.equal(input().value, String(defaults.fixedPageDelayMs));
     vm.runInContext("state.mode = 'search'; searchState.submode = 'batch'; searchState.endPage = -1", h.context);
-    assert.equal(input().placeholder, String(defaults.incrementalPageDelayMs));
-    assert.equal(input().value, '');
+    assert.equal(input().value, String(defaults.incrementalPageDelayMs));
     vm.runInContext('state.settings.pageDelayMs = 0', h.context);
     assert.equal(String(input().value), '0');
     vm.runInContext("state.settings.pageDelayMs = null; searchState.submode = 'search'", h.context);
-    assert.equal(input().placeholder, String(defaults.fixedPageDelayMs));
+    assert.equal(input().value, String(defaults.fixedPageDelayMs));
     assert.equal(h.writes.length, 0);
 });
 

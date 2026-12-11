@@ -351,7 +351,7 @@
         }
     }
 
-    function applyDownload(value, controls = true) {
+    function applyDownload(value, controls = true, maxPages) {
         const download = withDefaults(value, defaults.download);
         Object.assign(state.settings, window.PixivMediaSettings.snapshot(download));
         Object.assign(state.settings, {
@@ -381,7 +381,10 @@
         });
         state.settings.pathOverflowAction = download.pathOverflowAction;
         const delay = document.getElementById('s-page-delay');
-        if (delay) delay.value = state.settings.pageDelayMs ?? '';
+        if (delay) {
+            delay.defaultValue = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
+            delay.value = state.settings.pageDelayMs ?? delay.defaultValue;
+        }
         const pathAction = document.getElementById('s-path-overflow-action');
         if (pathAction) pathAction.value = download.pathOverflowAction;
         if (typeof download.fileNameTemplate === 'string') {
@@ -516,7 +519,7 @@
             seriesState.seriesId = seriesId ? Number(seriesId) : null;
             if (seriesId) loadSeriesPreview();
         }
-        applyDownload(params.download || {});
+        applyDownload(params.download || {}, true, source.maxPages);
         setSearchFiltersUI(restored.filters);
         syncSettings();
         applyNovelSettingsVisibility();

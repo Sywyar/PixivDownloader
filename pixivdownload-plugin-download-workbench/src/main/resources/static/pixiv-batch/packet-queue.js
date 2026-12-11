@@ -443,7 +443,7 @@ window.PixivBatch.packets = (() => {
     }
     function showValue(id, value) {
         const input = document.getElementById(id);
-        if (input && input !== document.activeElement) input.value = value;
+        if (input && input !== document.activeElement) input.value = value ?? input.defaultValue;
     }
     function applySettings(settings) {
         serverSettings = settings;
@@ -475,7 +475,7 @@ window.PixivBatch.packets = (() => {
         state.settings.imageDelay = pacing.imageDelayMs / (unit === 's' ? 1000 : 1);
         state.settings.pageDelayMs = pacing.pageDelayMs ?? null;
         showValue('s-image-delay', state.settings.imageDelay);
-        showValue('s-page-delay', state.settings.pageDelayMs ?? '');
+        showValue('s-page-delay', state.settings.pageDelayMs);
         window.PixivDownloadProfiles?.refresh();
     }
     async function loadPacing() {
