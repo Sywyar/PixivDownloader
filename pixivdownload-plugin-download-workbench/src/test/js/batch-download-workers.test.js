@@ -18,7 +18,7 @@ for (const statuses of [['downloaded'],['skipped-filter','downloaded'],['failed'
         assert.equal(await f.api.command('queue/pause'),true);
         assert.equal(await f.api.command('queue/start'),true);
         assert.deepEqual(f.writes().map(r=>r.url),[endpoint+'/queue/pause',endpoint+'/queue/start']);
-        assert.ok(f.requests.every(r=>r.url.startsWith(endpoint)));
+        assert.ok(f.requests.every(r=>r.url.startsWith(endpoint)||r.url==='/api/batch/pacing'));
         f.api.close();
     });
 }

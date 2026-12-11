@@ -22,6 +22,8 @@ function mountAltDownloadProfiles(root, applied) {
             if (!draft && window.PixivBatch.packets.settingsChanged(state.settings.concurrent, getIntervalMs())) {
                 await window.PixivBatch.packets.settings(state.settings.concurrent, getIntervalMs());
             }
+            // 方案中的图片间隔与翻页间隔同样对整个队列生效，只提交有变化的字段。
+            if (!draft) await window.PixivBatch.packets.pacing({imageDelayMs: getImageDelayMs(), pageDelayMs: state.settings.pageDelayMs ?? null});
             await applyFiltersToCurrentMode();
             syncFilterButtonBadge();
             if (!draft) await flushServerState();

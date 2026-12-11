@@ -13,7 +13,7 @@ test('shows novel history and errors returned by the backend for the selected Pa
     assert.deepEqual(Array.from(f.c.state.queue, row => row.status), ['completed','skipped','failed','paused','cancelled']);
     assert.equal(f.c.state.queue[2].failureCode, 'pixiv.novel.fetch-failed');
     assert.equal(f.c.state.queue[2].novelId, '3');
-    assert.ok(f.writes.every(r => r.url.startsWith('/api/download/batches')));
+    assert.ok(f.writes.every(r => r.url.startsWith('/api/download/batches') || r.url === '/api/batch/pacing'));
 });
 test('preserves the server failure on novel retry', async t => {
     const f = await packetPage();

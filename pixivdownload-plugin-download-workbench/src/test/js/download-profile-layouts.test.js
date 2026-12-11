@@ -9,9 +9,11 @@ const root = path.join(__dirname, '../../main/resources/static');
 function harness() {
     const saved = new Map();
     let filters = {tagsExact: ['manual']}, adapter;
-    const live = {interval: 1, intervalUnit: 's', concurrent: 1, imageFormats: 'jpg', collectionId: 9};
+    const live = {interval: 1, intervalUnit: 's', concurrent: 1, imageDelay: 0, imageDelayUnit: 'ms', pageDelayMs: null,
+        imageFormats: 'jpg', collectionId: 9};
     const context = vm.createContext({
-        window: {PixivBatch: {packets: {settingsChanged: () => true, settings: (count, intervalMs) => saved.set('pacing', [count, intervalMs])}, queueTypes: {contributionsOf: () => contributions}}, PixivBatchAlt: {settings: {}}},
+        window: {PixivBatch: {packets: {settingsChanged: () => true, settings: (count, intervalMs) => saved.set('pacing', [count, intervalMs]),
+            pacing: values => saved.set('queue-pacing', values)}, queueTypes: {contributionsOf: () => contributions}}, PixivBatchAlt: {settings: {}}},
         document: {getElementById: () => ({replaceChildren() {}}), querySelectorAll: () => []},
         state: {settings: live, isRunning: true}, scheduleState: {editing: null}, isAdmin: true,
         extraFilters: filters, structuredClone, console,
@@ -51,7 +53,8 @@ test('切换立即更新下载参数读取值并独立持久化，直接修改�
     const h = harness();
     assert.equal(await h.mount().confirm('overwrite'), false);
     assert.equal(await h.mount().confirm('delete-confirm'), false);
-    const profile = {settings: {interval: 4, concurrent: 3, imageFormats: 'png'}, filters: {tagsExact: ['profile']}};
+    const profile = {settings: {interval: 4, concurrent: 3, imageDelay: 250, pageDelayMs: 1500, imageFormats: 'png'},
+        filters: {tagsExact: ['profile']}};
     await h.mount().apply(profile);
     assert.equal(h.live.imageFormats, 'png');
     assert.equal(h.live.concurrent, 3);
@@ -60,6 +63,10 @@ test('切换立即更新下载参数读取值并独立持久化，直接修改�
     const restored = JSON.parse(h.saved.get('pixiv_batch_settings'));
     assert.equal(restored.imageFormats, 'png');
     assert.equal(restored.collectionId, undefined);
+    assert.equal(restored.imageDelay, undefined, '图片间隔由后端保存，本地只留单位');
+    assert.equal(restored.pageDelayMs, undefined);
+    assert.equal(restored.imageDelayUnit, 'ms');
+    assert.deepEqual({...h.saved.get('queue-pacing')}, {imageDelayMs: 250, pageDelayMs: 1500}, '方案中的图片和翻页间隔写回队列');
     h.live.concurrent = 7;
     h.context.saveSettings();
     assert.equal(profile.settings.concurrent, 3);
@@ -78,6 +85,7 @@ test('计划草稿切换及直接编辑不改手动设置、保存值或正在�
     adapter.select('saved-profile');
     assert.equal(draft.settings.imageFormats, 'webp');
     assert.equal(draft.profileId, 'saved-profile');
+    assert.equal(h.saved.has('queue-pacing'), false, '计划草稿不改队列节奏');
     assert.equal(h.live.imageFormats, 'jpg');
     assert.equal(h.live.concurrent, 1);
     assert.equal(h.context.getIntervalMs(), 1000);

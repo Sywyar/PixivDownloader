@@ -18,6 +18,7 @@ const defaultReply = req => {
     if (pathname.endsWith('/acquisition/credentials')) return {body: {entries: [{id: 'primary'}], defaultId: 'primary'}};
     if (pathname.endsWith('/queue/enqueue')) return {body: {packet: entry(), added: JSON.parse(req.data).definition.source.works?.length || 1}};
     if (pathname.endsWith('/queue/membership')) return {body: {matches:[]}};
+    if (pathname === '/api/batch/pacing') return req.method === 'PUT' ? {status: 204} : {body: {imageDelayMs: 0, pageDelayMs: null}};
     // 合并显示：没有自动提交组时，每个下载包在分组列表中自成一行。
     if (pathname.endsWith('/batches/groups')) return {body: {rows: [{id: packetId, autoGroup: false, packetCount: 1, packet: entry()}],
         total: 1, paused: true, settings: {concurrency: 2, intervalMs: 1500}}};

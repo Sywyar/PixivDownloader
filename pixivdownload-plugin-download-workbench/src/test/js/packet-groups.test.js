@@ -125,14 +125,30 @@ test('组从一个下载包增长为多个时保持所选项，关闭合并显�
     assert.equal(views.at(-1).packetPage.merged, false);
 });
 
-test('队列设置只在显式给出时提交容量与自动回收', async () => {
+test('图片间隔和翻页间隔读写下载插件的队列节奏，只提交有变化的字段', async () => {
     const f = fixture();
-    f.queue.settings = {concurrency: 2, intervalMs: 100, capacity: 300, autoReclaim: false};
+    f.queue.pacing = {imageDelayMs: 1500, pageDelayMs: null};
+    f.state.settings.imageDelayUnit = 's';
     f.queue.packets.push(header('a'));
     await f.mount();
-    assert.deepEqual({...f.api.queueState().settings}, {concurrency: 2, intervalMs: 100, capacity: 300, autoReclaim: false});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.settings.imageDelay, 1.5, '打开页面时按显示单位读入后端的值');
+    assert.equal(f.state.settings.pageDelayMs, null);
     await f.api.settings(3, 0);
-    assert.deepEqual(f.writes().at(-1).payload, {concurrency: 3, intervalMs: 0});
-    await f.api.settings(3, 0, {autoReclaim: true});
-    assert.deepEqual(f.writes().at(-1).payload, {concurrency: 3, intervalMs: 0, autoReclaim: true});
+    assert.deepEqual(f.writes().at(-1).payload, {concurrency: 3, intervalMs: 0}, '队列设置只含并发数和作品间隔');
+    const before = f.writes().length;
+    await f.api.pacing({imageDelayMs: 1500, pageDelayMs: null});
+    assert.equal(f.writes().length, before, '与后端相同时不提交');
+    await f.api.pacing({imageDelayMs: 1500, pageDelayMs: 8000});
+    const write = f.writes().at(-1);
+    assert.deepEqual([write.url, write.method, {...write.payload}], ['/api/batch/pacing', 'PUT', {pageDelayMs: 8000}],
+        '只提交变化的字段，不覆盖其它页面改过的另一项');
+    assert.equal(f.state.settings.pageDelayMs, 8000);
+    await f.api.pacing({pageDelayMs: null});
+    assert.deepEqual({...f.writes().at(-1).payload}, {pageDelayMs: null}, 'null 表示恢复按来源自动');
+    f.respond((req, handle) => req.method === 'PUT' && req.url === '/api/batch/pacing'
+        ? Response.json({error: 'pacing rejected'}, {status: 400}) : handle(req));
+    await f.api.pacing({imageDelayMs: 99});
+    assert.equal(f.state.settings.imageDelay, 1.5, '写入失败后重新读取后端的值');
+    assert.ok(f.messages.some(entry => entry.message === 'pacing rejected'));
 });

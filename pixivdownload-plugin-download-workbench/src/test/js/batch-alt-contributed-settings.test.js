@@ -179,7 +179,7 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     click(sections[1]);
     const interval = drawer.querySelector('.ab-settings').querySelectorAll('input').find(input => input.type === 'number');
     const pacing = [];
-    context.PixivBatch.packets = {settingsChanged: () => false, settings: (...args) => pacing.push(args)};
+    context.PixivBatch.packets = {settingsChanged: () => false, settings: (...args) => pacing.push(args), pacing: async () => {}};
     interval.value = '7';
     interval.dispatchEvent({type: 'change'});
     assert.equal(h.writes.at(-1).interval, undefined);

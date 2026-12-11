@@ -18,7 +18,8 @@ function work(id, status = 'pending', workType = 'illust') {
 
 function fixture() {
     const requests = [], renders = [], messages = [], streams = [], timers = new Map(), media = new Map();
-    const queue = {paused: true, settings: {concurrency: 2, intervalMs: 100}, packets: [], items: new Map()};
+    const queue = {paused: true, settings: {concurrency: 2, intervalMs: 100}, pacing: {imageDelayMs: 0, pageDelayMs: null},
+        packets: [], items: new Map()};
     const owners = new Map(), events = new MiniEventTarget();
     const root = new MiniElement('main');
     class Element extends MiniElement {
@@ -73,6 +74,12 @@ function fixture() {
     };
     const handle = async req => {
         const url = new URL(req.url, 'http://localhost');
+        // 图片间隔与翻页间隔由下载插件保存，PUT 为部分更新。
+        if (url.pathname === '/api/batch/pacing') {
+            if (req.method !== 'PUT') return queue.pacing;
+            Object.assign(queue.pacing, req.payload);
+            return null;
+        }
         const parts = url.pathname.slice(endpoint.length).split('/').filter(Boolean);
         const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 20);
         if (req.method === 'GET' && parts[0] === 'groups' && parts.length === 1) {

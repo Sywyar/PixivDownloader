@@ -2,7 +2,7 @@
 
 window.PixivBatch = window.PixivBatch || {};
 window.PixivBatch.packets = (() => {
-    const endpoint = '/api/download/batches';
+    const endpoint = '/api/download/batches', pacingPath = '/api/batch/pacing';
     const packetLimit = 20, itemLimit = 50;
     const refreshDelayMs = 80;
     const mediaListeners = new Map();
@@ -11,6 +11,7 @@ window.PixivBatch.packets = (() => {
     let lifetime, pageReads, events, timer;
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
+    let serverPacing = null, lastPacingWrite = Promise.resolve();
     let packets = [], packetsMerged = false, queueRevision = 0, itemRevision = 0;
     // 合并显示时，所选组本页作品引用到的成员包视图（运行身份、run、来源与状态按成员各自匹配）。
     let members = new Map();
@@ -32,11 +33,14 @@ window.PixivBatch.packets = (() => {
     function current(owner) {
         if (owner !== lifetime || owner.signal.aborted) throw Object.assign(new Error('Page closed'), {name: 'AbortError'});
     }
-    async function request(path, method = 'GET', body, credentials, signal) {
+    function request(path, method = 'GET', body, credentials, signal) {
+        return call(endpoint + path, method, body, credentials, signal);
+    }
+    async function call(path, method = 'GET', body, credentials, signal) {
         const owner = session();
         const headers = {Accept: 'application/json', ...credentials};
         if (body !== undefined) headers['Content-Type'] = 'application/json';
-        const response = await fetch(BASE + endpoint + path, {method, headers, credentials: 'same-origin',
+        const response = await fetch(BASE + path, {method, headers, credentials: 'same-origin',
             signal: signal || owner.signal, body: body === undefined ? undefined : JSON.stringify(body)});
         current(owner);
         signal?.throwIfAborted();
@@ -297,8 +301,7 @@ window.PixivBatch.packets = (() => {
         if (candidates) candidates.update({...queue, packets});
         queueInfo = {pauseReason: queue.pauseReason || null, attention: queue.attention || null,
             downloading: !!queue.downloading, waiting: Number(queue.waiting) || 0, activeWorks: Number(queue.activeWorks) || 0,
-            candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0),
-            capacityUsed: queue.capacityUsed ?? null, maxCapacity: queue.maxCapacity ?? null};
+            candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0)};
         loaded = true;
         state.isPaused = queue.paused;
         state.isRunning = candidates ? !!queue.downloading : !queue.paused;
@@ -435,35 +438,68 @@ window.PixivBatch.packets = (() => {
         renderQueue(row, true);
         updateStats();
     }
+    function editingSchedule() {
+        return typeof scheduleSettingsDraft !== 'undefined' && scheduleSettingsDraft || typeof scheduleState !== 'undefined' && scheduleState.editing;
+    }
+    function showValue(id, value) {
+        const input = document.getElementById(id);
+        if (input && input !== document.activeElement) input.value = value;
+    }
     function applySettings(settings) {
         serverSettings = settings;
-        if (typeof scheduleSettingsDraft !== 'undefined' && scheduleSettingsDraft || typeof scheduleState !== 'undefined' && scheduleState.editing) return;
+        if (editingSchedule()) return;
         const unit = state.settings.intervalUnit === 'ms' ? 'ms' : 's';
         state.settings.concurrent = settings.concurrency;
         state.settings.interval = settings.intervalMs / (unit === 's' ? 1000 : 1);
-        for (const [id, value] of [['s-concurrent', settings.concurrency], ['s-interval', state.settings.interval],
-            ['s-packet-capacity', settings.capacity]]) {
-            const input = document.getElementById(id);
-            if (input && value != null && input !== document.activeElement) input.value = value;
-        }
-        const capacity = document.getElementById('s-packet-capacity');
-        if (capacity && queueInfo.maxCapacity) capacity.max = String(queueInfo.maxCapacity);
-        const reclaim = document.getElementById('s-auto-reclaim');
-        if (reclaim && typeof settings.autoReclaim === 'boolean') reclaim.checked = settings.autoReclaim;
+        showValue('s-concurrent', settings.concurrency);
+        showValue('s-interval', state.settings.interval);
     }
-    // 容量与自动回收只在调用方显式给出时提交；后端对缺省字段保持原值。
-    async function settings(concurrency, intervalMs, queueOptions = {}) {
+    async function settings(concurrency, intervalMs) {
         try {
             const owner = session();
             const write = lastSettingsWrite.then(() => {
                 current(owner);
-                return request('/queue/settings', 'PUT', {concurrency, intervalMs, ...queueOptions});
+                return request('/queue/settings', 'PUT', {concurrency, intervalMs});
             });
             lastSettingsWrite = write.catch(() => {});
             await write;
             changed(true, false);
         }
         catch (error) { report(error); changed(true, false); }
+    }
+    // 图片间隔与翻页间隔由下载插件保存，对整个队列生效；编辑计划任务时，设置抽屉改的是任务自己的值。
+    function applyPacing(pacing) {
+        serverPacing = pacing;
+        if (editingSchedule()) return;
+        const unit = state.settings.imageDelayUnit === 's' ? 's' : 'ms';
+        state.settings.imageDelay = pacing.imageDelayMs / (unit === 's' ? 1000 : 1);
+        state.settings.pageDelayMs = pacing.pageDelayMs ?? null;
+        showValue('s-image-delay', state.settings.imageDelay);
+        showValue('s-page-delay', state.settings.pageDelayMs ?? '');
+        window.PixivDownloadProfiles?.refresh();
+    }
+    async function loadPacing() {
+        try { applyPacing(await call(pacingPath)); }
+        catch (error) { report(error); }
+    }
+    // 部分更新：只提交与后端不同的字段，不会用旧值覆盖其它页面刚改过的另一项；pageDelayMs 为 null 表示按来源自动。
+    async function pacing(values) {
+        const changes = Object.fromEntries(Object.entries(values)
+            .filter(([key, value]) => !serverPacing || (serverPacing[key] ?? null) !== value));
+        if (!Object.keys(changes).length) return;
+        try {
+            const owner = session();
+            const write = lastPacingWrite.then(() => {
+                current(owner);
+                return call(pacingPath, 'PUT', changes);
+            });
+            lastPacingWrite = write.catch(() => {});
+            await write;
+            applyPacing({...serverPacing, ...changes});
+        } catch (error) {
+            report(error);
+            if (error?.name !== 'AbortError') await loadPacing();
+        }
     }
     async function command(action, row) {
         const id = row?.packetId || selected;
@@ -578,6 +614,7 @@ window.PixivBatch.packets = (() => {
         source.addEventListener('reset', reload);
         source.addEventListener('change', event => { if (source === events) delta(event); });
         changed(true, true);
+        loadPacing();
     }
     function close() {
         hidden = true;
@@ -712,9 +749,9 @@ window.PixivBatch.packets = (() => {
     function settingsChanged(concurrency, intervalMs) {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
-    return {open, close, request, allWorks, workMessage, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
-        selectedPacket, rowPacket, belongs, offPageCurrent, setView, select, page, filter, setOrderHold, releaseOrder, regroup,
-        queueState: () => ({settings: serverSettings, maxCapacity: queueInfo.maxCapacity})};
+    return {open, close, request, allWorks, workMessage, command, settings, settingsChanged, pacing, enqueue, whole,
+        clear, renderPanel, selectedPacket, rowPacket, belongs, offPageCurrent, setView, select, page, filter, setOrderHold,
+        releaseOrder, regroup};
 })();
 
 function addItemsToQueue(ids, metadata, source, username, authorId, authorName, onAccepted) {

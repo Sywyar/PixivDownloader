@@ -103,7 +103,6 @@ class UserscriptPacketQueue {
         if (this.packetBase !== base) this.targetChanged();
         const signal = this._queueController.signal;
         const cfg = {...(this.globalSettings || this)};
-        const imageDelayMs = this.getImageDelayMs();
         const filter = UserscriptDownloadOptions.read(cfg.r18Only);
         const optionsKind = kind === 'novel' || source.works?.some(w => w.kind === 'novel') ? 'novel' : 'illust';
         let options;
@@ -123,7 +122,7 @@ class UserscriptPacketQueue {
             tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
             pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
             wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
-        const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyAfterUpload: options.verifyAfterUpload !== false, verifyFiles: !!cfg.verifyHistoryFiles,
+        const download = {skipHistory: !!cfg.skipHistory, verifyFiles: !!cfg.verifyHistoryFiles,
             redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
             novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
             novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
@@ -358,6 +357,7 @@ class UserscriptPacketQueue {
             if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: queue.settings.concurrency});
             if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
             if (interval && document.activeElement !== interval) interval.value = amount;
+            this.loadPacing(base);
             const selected = this.packetId || queue.packets[0]?.id;
             let rows = [], packet = null, offPageActive = null, total = 0;
             if (selected) {
@@ -572,6 +572,40 @@ class UserscriptPacketQueue {
                 await this.request(base, '/api/download/batches/queue/settings', 'PUT', {concurrency, intervalMs}, {}, signal);
                 await this.refresh();
             } catch (error) { this.error(error); }
+        };
+        this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
+        return this.pacingWrite;
+    }
+    // 图片间隔由下载插件保存、对整个队列生效：每个服务器只在首次刷新时读取，之后以本页写入的值为准。
+    // 读取失败时不重试，避免每次轮询都报同一个错误；切换服务器或重新打开页面后再读。
+    async loadPacing(base) {
+        if (this.pacingBase === base) return;
+        this.pacingBase = base;
+        try { this.applyImageDelay((await this.request(base, '/api/batch/pacing')).imageDelayMs); }
+        catch (error) { this.error(error); }
+    }
+    applyImageDelay(imageDelayMs) {
+        if (!Number.isInteger(imageDelayMs)) return;
+        this.serverImageDelayMs = imageDelayMs;
+        const {imageDelay, imageDelayUnitBtn} = this.ui.elements;
+        const unit = this.globalSettings?.imageDelayUnit || imageDelayUnitBtn?.textContent || 'ms';
+        const amount = unit === 's' ? imageDelayMs / 1000 : imageDelayMs;
+        if (this.globalSettings) this.globalSettings.imageDelay = amount;
+        if (imageDelay && document.activeElement !== imageDelay) imageDelay.value = amount;
+    }
+    // 只提交图片间隔：翻页间隔由工作台维护，这里不覆盖。切换单位不改变毫秒值，不重复提交。
+    async saveImageDelay(imageDelayMs) {
+        if (imageDelayMs === this.serverImageDelayMs) return this.pacingWrite;
+        const base = this.packetBase, signal = this._queueController.signal;
+        const update = async () => {
+            try {
+                await this.request(base, '/api/batch/pacing', 'PUT', {imageDelayMs}, {}, signal);
+                this.serverImageDelayMs = imageDelayMs;
+            } catch (error) {
+                // 写入失败时恢复显示后端的值，不让未保存的数值看起来已经生效。
+                this.error(error);
+                this.applyImageDelay(this.serverImageDelayMs);
+            }
         };
         this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
         return this.pacingWrite;

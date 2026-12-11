@@ -62,6 +62,7 @@ async function packetPage(page = 'pixiv-batch-alt.html') {
 async function observe(f, items, onWrite = () => Response.json({}), {header, readApi} = {}) {
     const packet = {id: 'packet-7', run: 3, sourceType: 'explicit-list', state: 'SUSPENDED', completed: 0, skipped: 0, failed: 0, ...header};
     f.respond(request => {
+        if (request.url === '/api/batch/pacing') return Response.json({imageDelayMs: 0, pageDelayMs: null});
         if (readApi && !request.url.startsWith('/api/download/batches')) return readApi(request);
         if (request.method !== 'GET') return onWrite(request);
         if (request.url.includes('/items?')) return Response.json({items, total: items.length});

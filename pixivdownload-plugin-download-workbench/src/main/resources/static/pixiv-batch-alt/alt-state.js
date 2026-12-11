@@ -38,7 +38,6 @@ let state = {
         autoStartWhileDownloading: false,
         mergeAutoPackets: true,
         verifyHistoryFiles: false,
-        verifyAfterUpload: true,
         redownloadDeleted: false,
         bookmark: false,
         collectionId: null,

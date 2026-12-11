@@ -165,7 +165,6 @@
         REDOWNLOAD_DELETED_KEY: 'pixiv_single_import_redownload_deleted',
         R18_ONLY_KEY: 'pixiv_single_import_r18_only',
         INTERVAL_UNIT_KEY: 'pixiv_single_import_interval_unit',
-        IMAGE_DELAY_KEY: 'pixiv_single_import_image_delay',
         IMAGE_DELAY_UNIT_KEY: 'pixiv_single_import_image_delay_unit',
         BOOKMARK_KEY: 'pixiv_single_import_bookmark',
         NOVEL_FORMAT_KEY: 'pixiv_single_import_novel_format'
@@ -179,7 +178,6 @@
         [CONFIG.VERIFY_HISTORY_FILES_KEY, OLD_IMPORT_PREFIX + '_verify_history_files'],
         [CONFIG.R18_ONLY_KEY, OLD_IMPORT_PREFIX + '_r18_only'],
         [CONFIG.INTERVAL_UNIT_KEY, OLD_IMPORT_PREFIX + '_interval_unit'],
-        [CONFIG.IMAGE_DELAY_KEY, OLD_IMPORT_PREFIX + '_image_delay'],
         [CONFIG.IMAGE_DELAY_UNIT_KEY, OLD_IMPORT_PREFIX + '_image_delay_unit'],
         [CONFIG.BOOKMARK_KEY, OLD_IMPORT_PREFIX + '_bookmark']
     ];
@@ -1202,7 +1200,6 @@
             'download.options.tagsFuzzy': 'Partial tags (comma-separated, all required)',
             'download.options.bookmark': 'Pixiv bookmarks', 'download.options.page': 'Image pages',
             'download.options.words': 'Novel words', 'download.options.min': 'Minimum', 'download.options.max': 'Maximum',
-            'download.options.verifyAfterUpload': 'Verify SHA-256 after upload',
             'download.options.fileNameTemplate': 'Filename template',
             'download.options.template-hint': 'Blank uses the server default. Example: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'Local collection', 'download.options.none': 'Do not add to a collection',
@@ -1312,7 +1309,6 @@
             'download.options.tagsFuzzy': '模糊标签（逗号分隔，全部匹配）',
             'download.options.bookmark': 'Pixiv 收藏数', 'download.options.page': '图片页数',
             'download.options.words': '小说字数', 'download.options.min': '最小值', 'download.options.max': '最大值',
-            'download.options.verifyAfterUpload': '上传完成后检查 SHA-256',
             'download.options.fileNameTemplate': '文件名模板',
             'download.options.template-hint': '留空使用服务端默认值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本地收藏夹', 'download.options.none': '不加入收藏夹',
@@ -1422,7 +1418,6 @@
             'download.options.tagsFuzzy': '模糊標籤（逗號分隔，全部符合）',
             'download.options.bookmark': 'Pixiv 收藏數', 'download.options.page': '圖片頁數',
             'download.options.words': '小說字數', 'download.options.min': '最小值', 'download.options.max': '最大值',
-            'download.options.verifyAfterUpload': '上傳後檢查 SHA-256',
             'download.options.fileNameTemplate': '檔名範本',
             'download.options.template-hint': '留空使用伺服器預設值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本機收藏夾', 'download.options.none': '不加入收藏夾',
@@ -1532,7 +1527,6 @@
             'download.options.tagsFuzzy': '部分一致タグ（カンマ区切り、すべて必須）',
             'download.options.bookmark': 'Pixiv ブックマーク数', 'download.options.page': '画像ページ数',
             'download.options.words': '小説の文字数', 'download.options.min': '最小値', 'download.options.max': '最大値',
-            'download.options.verifyAfterUpload': 'アップロード後にSHA-256を検証する',
             'download.options.fileNameTemplate': 'ファイル名テンプレート',
             'download.options.template-hint': '空欄の場合はサーバーの既定値を使用します。例：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'ローカルコレクション', 'download.options.none': 'コレクションに追加しない',
@@ -1642,7 +1636,6 @@
             'download.options.tagsFuzzy': '부분 태그 (쉼표로 구분, 모두 일치)',
             'download.options.bookmark': 'Pixiv 북마크 수', 'download.options.page': '이미지 페이지 수',
             'download.options.words': '소설 글자 수', 'download.options.min': '최솟값', 'download.options.max': '최댓값',
-            'download.options.verifyAfterUpload': '업로드 후 SHA-256 확인',
             'download.options.fileNameTemplate': '파일 이름 템플릿',
             'download.options.template-hint': '비워 두면 서버 기본값을 사용합니다. 예: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '로컬 컬렉션', 'download.options.none': '컬렉션에 추가하지 않음',
@@ -1691,7 +1684,6 @@
                 tagsExact: String(saved.tagsExact || ''),
                 tagsFuzzy: String(saved.tagsFuzzy || ''),
                 fileNameTemplate: String(saved.fileNameTemplate || ''),
-                verifyAfterUpload: saved.verifyAfterUpload !== false,
                 autoTranslate: saved.autoTranslate === true,
                 autoTranslateLanguage: String(saved.autoTranslateLanguage || ''),
                 autoTranslateSegmentSize: number(saved.autoTranslateSegmentSize) ?? 0,
@@ -1779,7 +1771,7 @@
                     throw new Error(text('collection-changed'));
                 }
             }
-            const result = {verifyAfterUpload: settings.verifyAfterUpload, fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
+            const result = {fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
             if (kind === 'novel') {
                 if (settings.autoTranslate) {
                     const auth = await request('/api/auth/check');
@@ -1906,7 +1898,6 @@
                 input.placeholder = text(bound.toLowerCase());
             }
         }
-        field('verifyAfterUpload', 'checkbox');
         field('fileNameTemplate', 'text');
         const collection = field('collection', 'select', ['none']);
         collection.options[0].value = '';
@@ -2087,7 +2078,6 @@
             if (this.packetBase !== base) this.targetChanged();
             const signal = this._queueController.signal;
             const cfg = {...(this.globalSettings || this)};
-            const imageDelayMs = this.getImageDelayMs();
             const filter = UserscriptDownloadOptions.read(cfg.r18Only);
             const optionsKind = kind === 'novel' || source.works?.some(w => w.kind === 'novel') ? 'novel' : 'illust';
             let options;
@@ -2107,7 +2097,7 @@
                 tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
                 pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
                 wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
-            const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyAfterUpload: options.verifyAfterUpload !== false, verifyFiles: !!cfg.verifyHistoryFiles,
+            const download = {skipHistory: !!cfg.skipHistory, verifyFiles: !!cfg.verifyHistoryFiles,
                 redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
                 novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
                 novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
@@ -2342,6 +2332,7 @@
                 if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: queue.settings.concurrency});
                 if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
                 if (interval && document.activeElement !== interval) interval.value = amount;
+                this.loadPacing(base);
                 const selected = this.packetId || queue.packets[0]?.id;
                 let rows = [], packet = null, offPageActive = null, total = 0;
                 if (selected) {
@@ -2556,6 +2547,40 @@
                     await this.request(base, '/api/download/batches/queue/settings', 'PUT', {concurrency, intervalMs}, {}, signal);
                     await this.refresh();
                 } catch (error) { this.error(error); }
+            };
+            this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
+            return this.pacingWrite;
+        }
+        // 图片间隔由下载插件保存、对整个队列生效：每个服务器只在首次刷新时读取，之后以本页写入的值为准。
+        // 读取失败时不重试，避免每次轮询都报同一个错误；切换服务器或重新打开页面后再读。
+        async loadPacing(base) {
+            if (this.pacingBase === base) return;
+            this.pacingBase = base;
+            try { this.applyImageDelay((await this.request(base, '/api/batch/pacing')).imageDelayMs); }
+            catch (error) { this.error(error); }
+        }
+        applyImageDelay(imageDelayMs) {
+            if (!Number.isInteger(imageDelayMs)) return;
+            this.serverImageDelayMs = imageDelayMs;
+            const {imageDelay, imageDelayUnitBtn} = this.ui.elements;
+            const unit = this.globalSettings?.imageDelayUnit || imageDelayUnitBtn?.textContent || 'ms';
+            const amount = unit === 's' ? imageDelayMs / 1000 : imageDelayMs;
+            if (this.globalSettings) this.globalSettings.imageDelay = amount;
+            if (imageDelay && document.activeElement !== imageDelay) imageDelay.value = amount;
+        }
+        // 只提交图片间隔：翻页间隔由工作台维护，这里不覆盖。切换单位不改变毫秒值，不重复提交。
+        async saveImageDelay(imageDelayMs) {
+            if (imageDelayMs === this.serverImageDelayMs) return this.pacingWrite;
+            const base = this.packetBase, signal = this._queueController.signal;
+            const update = async () => {
+                try {
+                    await this.request(base, '/api/batch/pacing', 'PUT', {imageDelayMs}, {}, signal);
+                    this.serverImageDelayMs = imageDelayMs;
+                } catch (error) {
+                    // 写入失败时恢复显示后端的值，不让未保存的数值看起来已经生效。
+                    this.error(error);
+                    this.applyImageDelay(this.serverImageDelayMs);
+                }
             };
             this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
             return this.pacingWrite;
@@ -3203,11 +3228,9 @@
             for (const name of ['interval', 'imageDelay', 'concurrent']) {
                 const input = this.elements[name];
                 if (name !== 'concurrent') input.step = 'any';
-                const key = 'pixiv_single_import_' + name;
-                if (name === 'imageDelay') input.value = GM_getValue(key, input.value);
                 input.addEventListener('change', () => {
                     if (!input.reportValidity()) return;
-                    if (name === 'imageDelay') GM_setValue(key, input.value);
+                    if (name === 'imageDelay') this.manager.saveImageDelay(this.manager.getImageDelayMs());
                     else this.manager.savePacing(Number(this.elements.concurrent.value), this.manager.getIntervalMs());
                 });
             }

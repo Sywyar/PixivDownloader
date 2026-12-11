@@ -18,7 +18,8 @@ function saveSettings() {
     window.PixivDownloadProfiles?.refresh();
     if (scheduleState.editing) return;
     // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
-    const {collectionId, concurrent, interval, ...persisted} = state.settings;
+    // 并发数和三种间隔由后端保存、对整个队列生效，这里只保留单位这一显示偏好。
+    const {collectionId, concurrent, interval, imageDelay, pageDelayMs, ...persisted} = state.settings;
     storeSet('pixiv_batch_settings', JSON.stringify(persisted));
 }
 
@@ -30,6 +31,8 @@ function loadSettings() {
             delete parsed.collectionId;
             delete parsed.concurrent;
             delete parsed.interval;
+            delete parsed.imageDelay;
+            delete parsed.pageDelayMs;
             Object.assign(state.settings, parsed);
         }
     } catch {
@@ -256,39 +259,6 @@ function numberWithUnit(value, unit, onValue, onUnit) {
     return wrap;
 }
 
-// 下载包设置：合并显示是本工作台的显示偏好；容量与自动回收是后端队列设置，修改后立即提交。
-function buildPacketQueueSettings(section, s) {
-    section.appendChild(settingsRow(() => bt('settings.merge-auto-packets'), switchControl(s.mergeAutoPackets !== false, value => {
-        s.mergeAutoPackets = value;
-        saveSettings();
-        window.PixivBatch.packets.regroup();
-    })));
-    // 队列设置首次读取完成前为空；读取后由下载包客户端按控件 id 回填。
-    const queueState = () => window.PixivBatch.packets?.queueState?.() || {};
-    const server = queueState().settings;
-    const capacity = el('input', 'ab-input ab-input--num');
-    capacity.id = 's-packet-capacity';
-    capacity.type = 'number';
-    capacity.required = true;
-    capacity.min = '1';
-    capacity.step = '1';
-    if (queueState().maxCapacity) capacity.max = String(queueState().maxCapacity);
-    capacity.value = server?.capacity ?? '';
-    capacity.addEventListener('change', () => {
-        if (!capacity.reportValidity()) {
-            capacity.value = queueState().settings?.capacity ?? '';
-            return;
-        }
-        window.PixivBatch.packets.settings(s.concurrent, getIntervalMs(), {capacity: capacity.valueAsNumber});
-    });
-    section.appendChild(settingsRow(() => bt('settings.packet-capacity'), capacity));
-    const reclaim = switchControl(server?.autoReclaim === true, value => {
-        window.PixivBatch.packets.settings(s.concurrent, getIntervalMs(), {autoReclaim: value});
-    });
-    reclaim.querySelector('input').id = 's-auto-reclaim';
-    section.appendChild(settingsRow(() => bt('settings.auto-reclaim'), reclaim, () => bt('settings.auto-reclaim.help')));
-}
-
 function buildSettingsDrawerBody() {
     const s = scheduleState.editing?.settings || state.settings;
     const body = el('div', 'ab-settings');
@@ -323,6 +293,12 @@ function buildSettingsDrawerBody() {
         });
         activeControl.querySelector('input').id = 's-auto-start-while-downloading';
         pace.appendChild(settingsRow(() => bt('settings.auto-start-active'), activeControl));
+        // 合并显示只是本页面的显示偏好，不影响后端执行。
+        pace.appendChild(settingsRow(() => bt('settings.merge-auto-packets'), switchControl(s.mergeAutoPackets !== false, value => {
+            s.mergeAutoPackets = value;
+            saveSettings();
+            window.PixivBatch.packets.regroup();
+        })));
     }
     pace.appendChild(settingsRow(
         bt('settings.work-interval', '作品间隔'),
@@ -330,12 +306,13 @@ function buildSettingsDrawerBody() {
             v => { s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); },
             (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); })
     ));
-    pace.appendChild(settingsRow(
-        bt('settings.image-interval', '图片间隔'),
-        numberWithUnit(s.imageDelay, s.imageDelayUnit,
-            v => { s.imageDelay = v; saveSettings(); },
-            (unit, v) => { s.imageDelayUnit = unit; s.imageDelay = v; saveSettings(); })
-    ));
+    // 图片间隔与翻页间隔：编辑计划任务时写入任务定义，否则写回后端，对整个队列生效。
+    const savePacing = values => { if (!scheduleState.editing) window.PixivBatch.packets.pacing(values); };
+    const imageDelay = numberWithUnit(s.imageDelay, s.imageDelayUnit,
+        v => { s.imageDelay = v; saveSettings(); savePacing({imageDelayMs: getImageDelayMs()}); },
+        (unit, v) => { s.imageDelayUnit = unit; s.imageDelay = v; saveSettings(); savePacing({imageDelayMs: getImageDelayMs()}); });
+    imageDelay.querySelector('input').id = 's-image-delay';
+    pace.appendChild(settingsRow(bt('settings.image-interval', '图片间隔'), imageDelay));
     const pageDelay = el('input', 'ab-input ab-input--num');
     pageDelay.id = 's-page-delay';
     pageDelay.type = 'number';
@@ -353,6 +330,7 @@ function buildSettingsDrawerBody() {
         }
         s.pageDelayMs = pageDelay.value === '' ? null : pageDelay.valueAsNumber;
         saveSettings();
+        savePacing({pageDelayMs: s.pageDelayMs});
     });
     pace.appendChild(settingsRow(() => bt('batch:label.settings.page-delay'), pageDelay,
         () => bt('batch:label.settings.page-delay.hint')));
@@ -366,12 +344,6 @@ function buildSettingsDrawerBody() {
         if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs());
     });
     pace.appendChild(settingsRow(bt('settings.concurrent', '最大并发数'), concurrentInput));
-
-    pace.appendChild(settingsRow(bt('settings.verify-upload'), switchControl(s.verifyAfterUpload !== false, value => {
-        s.verifyAfterUpload = value;
-        saveSettings();
-    }), () => bt('settings.verify-upload.help')));
-    if (isAdmin && !scheduleState.editing) buildPacketQueueSettings(group('settings.group.packets'), s);
     const history = group('settings.group.history');
     const historyOptions = el('div', 'ab-settings-dependent');
     historyOptions.hidden = !s.skipHistory;

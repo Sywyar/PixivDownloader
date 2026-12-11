@@ -39,6 +39,7 @@ let serverState = {};
 const packetClients = new Set();
 let packet, works = [], cursor = 0, cooling = 0, paused = true, epoch = 0;
 let settings = {concurrency: 1, intervalMs: 2000};
+let pacing = {imageDelayMs: 0, pageDelayMs: null};
 function packetChange(item) {
     const data = {packetId: packet.id, work: item?.key, status: item?.status};
     for (const client of packetClients) client.write('event: change\ndata: ' + JSON.stringify(data) + '\n\n');
@@ -203,6 +204,7 @@ async function api(req, res, url) {
     if (p === '/__reset' && req.method === 'POST') {
         epoch++; packet = undefined; works = []; cursor = 0; cooling = 0; paused = true;
         settings = {concurrency: 1, intervalMs: 2000};
+        pacing = {imageDelayMs: 0, pageDelayMs: null};
         serverState = {}; statuses.clear(); tasks.clear(); taskRevision++;
         Object.assign(counters, {stateSaves: 0, stateBytes: 0, maxStateBytes: 0, sseEvents: 0, downloads: 0,
             completed: 0, statusPolls: 0, unknown: {}});
@@ -294,6 +296,13 @@ async function api(req, res, url) {
             if (packet) { pump(); packetChange(); }
             return send(res, 200, {paused});
         }
+    }
+    // 图片间隔与翻页间隔由下载插件保存，PUT 为部分更新。
+    if (p === '/api/batch/pacing') {
+        if (req.method !== 'PUT') return send(res, 200, pacing);
+        pacing = {...pacing, ...JSON.parse(await readBody(req))};
+        res.writeHead(204);
+        return res.end();
     }
     if (p === '/api/batch/state') {
         if (req.method === 'POST') {

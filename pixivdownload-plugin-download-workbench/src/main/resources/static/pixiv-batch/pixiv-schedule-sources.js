@@ -213,8 +213,8 @@
         }
         const download = {...existing.download, ...window.PixivBatch.snapshotPixivDownload()};
         if (context.manualPacket) {
-            delete download.concurrent;
-            delete download.intervalMs;
+            // 手动下载包的并发数和三种间隔由队列设置决定，不随包保存。
+            ['concurrent', 'intervalMs', 'imageDelayMs', 'pageDelayMs'].forEach(key => delete download[key]);
             if (sourceType === SOURCE.SEARCH) {
                 selected.source.mode = ['r18', 'r18g', 'r18plus'].includes(filters.content) ? 'r18' : filters.content;
             }
@@ -365,7 +365,6 @@
             imageDelay: download.imageDelayMs,
             pageDelayMs: download.pageDelayMs ?? null,
             imageDelayUnit: 'ms',
-            verifyAfterUpload: download.verifyAfterUpload !== false,
             verifyHistoryFiles: !!download.verifyFiles,
             skipHistory: download.skipHistory,
             redownloadDeleted: !!download.redownloadDeleted,

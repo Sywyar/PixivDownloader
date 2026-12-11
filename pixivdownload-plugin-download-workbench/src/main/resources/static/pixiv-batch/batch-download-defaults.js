@@ -41,7 +41,6 @@ window.PixivBatch.defaultSearchPageDelay = maxPages => {
             intervalMs: getIntervalMs(),
             imageDelayMs: getImageDelayMs(),
             pageDelayMs: state.settings.pageDelayMs ?? undefined,
-            verifyAfterUpload: state.settings.verifyAfterUpload !== false,
             verifyFiles: !!state.settings.verifyHistoryFiles,
             skipHistory: !!state.settings.skipHistory,
             redownloadDeleted: !!state.settings.redownloadDeleted,
@@ -58,9 +57,9 @@ window.PixivBatch.defaultSearchPageDelay = maxPages => {
     window.PixivBatch.snapshotPixivFilters = snapshotFilters;
     window.PixivBatch.snapshotPixivDownload = snapshotDownload;
     window.PixivBatch.pixivExplicitDefinition = items => {
+        // 手动下载包的并发数和三种间隔由队列设置决定，不随包保存。
         const download = snapshotDownload();
-        delete download.concurrent;
-        delete download.intervalMs;
+        ['concurrent', 'intervalMs', 'imageDelayMs', 'pageDelayMs'].forEach(key => delete download[key]);
         const works = items.map(item => {
             const kind = item.kind || 'illust';
             const id = String(kind === 'novel' ? item.novelId || String(item.id).replace(/^n/, '') : item.id);

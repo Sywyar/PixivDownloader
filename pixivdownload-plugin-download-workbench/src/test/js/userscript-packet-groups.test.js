@@ -71,6 +71,40 @@ for (const file of batchFiles) {
         r.events.get('pagehide')({});
     });
 
+    test(file + ' reads and writes the queue-wide image delay through the download plugin', async () => {
+        const pacingWrites = [], downloads = [];
+        const r = packetHarness(file, req => {
+            const url = new URL(req.url);
+            if (url.pathname === '/api/batch/pacing') {
+                if (req.method !== 'PUT') return {body: {imageDelayMs: 1500, pageDelayMs: null}};
+                if (r.values.get('reject-pacing')) return {status: 400, body: {error: 'pacing rejected'}};
+                pacingWrites.push(JSON.parse(req.data));
+                return {status: 204};
+            }
+            if (url.pathname.endsWith('/queue/enqueue')) downloads.push(JSON.parse(req.data).definition.download);
+            return undefined;
+        });
+        r.mount();
+        await r.manager.refresh();
+        await r.manager.refresh();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(r.requests.filter(req => new URL(req.url).pathname === '/api/batch/pacing').length, 1, '同一服务器只读取一次');
+        assert.equal(Number(r.ui.elements.imageDelay.value), 1500);
+        assert.equal(r.manager.getImageDelayMs(), 1500);
+        await r.manager.saveImageDelay(1500);
+        assert.deepEqual(pacingWrites, [], '与后端相同时不提交');
+        await r.manager.saveImageDelay(2000);
+        assert.deepEqual(pacingWrites, [{imageDelayMs: 2000}], '只提交图片间隔，不覆盖翻页间隔');
+        r.values.set('reject-pacing', true);
+        await r.manager.saveImageDelay(3000);
+        assert.equal(r.manager.getImageDelayMs(), 2000, '写入失败后恢复后端的值');
+        assert.equal(await r.manager.explicit([{kind: 'illust', id: '5'}]), 1);
+        assert.equal(downloads.length, 1);
+        assert.equal('imageDelayMs' in downloads[0], false, '图片间隔对整个队列生效，不随包保存');
+        assert.equal('verifyAfterUpload' in downloads[0], false, '上传后校验归存储设置');
+        r.events.get('pagehide')({});
+    });
+
     test(file + ' keeps the old GM queue when discarding is cancelled', async () => {
         const r = packetHarness(file);
         const key = legacyKey(r, file);
