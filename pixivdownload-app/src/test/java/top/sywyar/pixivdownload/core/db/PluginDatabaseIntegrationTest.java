@@ -487,7 +487,7 @@ class PluginDatabaseIntegrationTest {
                 + " file_name_max_length=40 WHERE novel_id=10");
         insert(database, 10, 1_700_000_000_110L, 2L, "更新后的正文");
         assertThat(jdbc.queryForObject("SELECT file_name_max_length FROM novels WHERE novel_id=10", Integer.class)).isEqualTo(180);
-        assertThat(jdbc.queryForObject("SELECT metadata_json FROM novels WHERE novel_id=10", String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT metadata_json FROM novels WHERE novel_id=10", String.class)).isEqualTo("{}");
         assertThat(jdbc.queryForObject("SELECT file_base_name FROM novels WHERE novel_id=10", String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM novel_narration_scripts", Long.class)).isZero();
         insert(database, 14, 1_700_000_000_112L, null, "时间冲突替换");
