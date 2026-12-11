@@ -346,7 +346,8 @@ test('历史检查子项随开关展开且收起时保留已选参数', () => {
     const h = harness();
     const body = h.context.buildSettingsDrawerBody();
     h.document.body.appendChild(body);
-    const section = body.querySelectorAll('.ab-settings-section')[1];
+    // 按内容定位历史分组，不依赖分组顺序。
+    const section = Array.from(body.querySelectorAll('.ab-settings-section')).find(node => node.querySelector('.ab-settings-dependent'));
     const dependent = section.querySelector('.ab-settings-dependent');
     const toggle = section.querySelector('input');
     toggle.checked = true;

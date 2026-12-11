@@ -18,6 +18,9 @@ const defaultReply = req => {
     if (pathname.endsWith('/acquisition/credentials')) return {body: {entries: [{id: 'primary'}], defaultId: 'primary'}};
     if (pathname.endsWith('/queue/enqueue')) return {body: {packet: entry(), added: JSON.parse(req.data).definition.source.works?.length || 1}};
     if (pathname.endsWith('/queue/membership')) return {body: {matches:[]}};
+    // 合并显示：没有自动提交组时，每个下载包在分组列表中自成一行。
+    if (pathname.endsWith('/batches/groups')) return {body: {rows: [{id: packetId, autoGroup: false, packetCount: 1, packet: entry()}],
+        total: 1, paused: true, settings: {concurrency: 2, intervalMs: 1500}}};
     if (pathname.endsWith('/batches')) return req.method === 'POST' ? {status: 202, body: entry()}
         : {body: {packets: [entry()], total: 1, paused: true, settings: {concurrency: 2, intervalMs: 1500}}};
     if (pathname.endsWith('/items')) return {body: {items: [], total: 0}};
@@ -26,6 +29,16 @@ const defaultReply = req => {
 };
 
 function packetHarness(file = batchFiles[0], handler = () => undefined) {
+    // 用例只模拟逐包列表时，分组列表按“没有自动提交组、每个下载包自成一行”换算，与后端行为一致。
+    const groupsFromList = req => {
+        const url = new URL(req.url);
+        if (req.method !== 'GET' || !url.pathname.endsWith('/batches/groups')) return undefined;
+        url.pathname = url.pathname.slice(0, -'/groups'.length);
+        const listed = handler({...req, url: url.toString()});
+        if (!listed?.body?.packets) return undefined;
+        const {packets, ...queue} = listed.body;
+        return {...listed, body: {...queue, rows: packets.map(packet => ({id: packet.id, autoGroup: false, packetCount: 1, packet}))}};
+    };
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     const requests = [], timers = new Map(), events = new Map(), values = new Map();
     const document = {createElement(tag) {
@@ -47,12 +60,13 @@ function packetHarness(file = batchFiles[0], handler = () => undefined) {
         PixivUserscriptI18n: {getLang: () => 'en-US', register() {}, t: key => key}, t: key => key,
         USERSCRIPT_DOWNLOAD_OPTIONS_KEY: 'options', CONFIG: {DEFAULT_INTERVAL: 0, DEFAULT_CONCURRENT: 1},
         GM_getValue: (key, fallback) => values.get(key) ?? fallback, GM_setValue: (key, value) => values.set(key, value),
+        GM_deleteValue: key => values.delete(key), GM_listValues: () => Array.from(values.keys()),
         window: {addEventListener: (name, fn) => events.set(name, fn)},
         setTimeout(fn, delay) { timers.set(++nextTimer, {fn, delay}); return nextTimer; },
         clearTimeout: id => timers.delete(id),
         GM_xmlhttpRequest(req) {
             requests.push(req);
-            Promise.resolve().then(() => handler(req)).then(result => {
+            Promise.resolve().then(() => handler(req) ?? groupsFromList(req)).then(result => {
                 const reply = result ?? defaultReply(req);
                 const responseText = reply.text ?? (reply.body == null ? '' : JSON.stringify(reply.body));
                 req.onload({status: reply.status ?? 200, responseText});

@@ -114,7 +114,8 @@ function pageHarness(...files) {
     }
     const context = vm.createContext({document, console, AbortController,
         QUICK_FETCH_MODE: 'quick-fetch', SINGLE_IMPORT_MODE: 'single-import',
-        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null, setView() {}, page() {}}},
+        PixivBatch: {packets: {renderPanel() {}, selectedPacket: () => null, setView() {}, page() {}},
+            legacyQueue: {build: () => document.createElement('div'), refresh() {}}},
         state: {mode: 'single-import', settings: {}}, chromeState: {}, isAdmin: false,
         appMode: 'solo', addEventListener() {},
         PixivUserscriptDetection: {probe() {}}

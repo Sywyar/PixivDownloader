@@ -70,6 +70,7 @@ function packetDayText(timeMs) {
 }
 
 function packetSubmissionText(packet) {
+    if (packet.group) return bt('packets.group-count', '{count} 个下载包', {count: packet.packetCount});
     return packet.submissionGroup && packet.submissionGroup !== packet.id
         ? bt('packets.submission-group', '提交批次 {id}', {id: packet.submissionGroup.slice(0, 8)}) : '';
 }
@@ -340,10 +341,12 @@ function buildPacketWorkspace(stats, list) {
             packetMenuItem('file-text', 'queue.export-all', '导出全部', handleExport),
             packetMenuItem('file-text', 'queue.export-undownloaded', '导出未下载', handleExportFailed),
             Object.assign(packetMenuItem('box', 'queue.pack-done', '打包已完成', triggerAdminPack), {id: 'abBtnPack'}),
-            Object.assign(packetMenuItem('trash', 'packet.delete', '删除下载包', button => runPacketAction(button, 'delete', {
-                key: 'packet.confirm-delete', fallback: '删除下载包「{name}」？只移除队列记录，已下载的文件保留。',
-                label: 'packet.delete', labelFallback: '删除下载包'
-            }), true), {id: 'abPacketDelete'})
+            Object.assign(packetMenuItem('trash', 'packet.delete', '删除下载包', button => runPacketAction(button, 'delete',
+                // 合并显示的组会删除全部成员，确认时写明包数。
+                packet => ({...packet.group
+                    ? {key: 'packet.confirm-delete-group', fallback: '删除「{name}」中的 {count} 个下载包？只移除队列记录，已下载的文件保留。'}
+                    : {key: 'packet.confirm-delete', fallback: '删除下载包「{name}」？只移除队列记录，已下载的文件保留。'},
+                label: 'packet.delete', labelFallback: '删除下载包'})), true), {id: 'abPacketDelete'})
         ])
     );
     head.append(heading, actions);
@@ -465,7 +468,10 @@ function renderPacketList(model) {
         if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
     });
     prior.forEach(node => node.remove());
-    setText(document.getElementById('abPacketCount'), bt('packets.count', '共 {count} 个', {count: model.packetPage.total}));
+    // 合并显示时一行可能是整组下载包，计数按列表行称“项”，避免与行内的“N 个下载包”矛盾。
+    const count = {count: model.packetPage.total};
+    setText(document.getElementById('abPacketCount'), model.packetPage.merged
+        ? bt('packets.entry-count', '共 {count} 项', count) : bt('packets.count', '共 {count} 个', count));
     setPacketPager(document.getElementById('abPacketPager'), model.packetPage);
     syncAttention(model.queue?.attention);
 }
@@ -477,7 +483,7 @@ function packetLineModel(packet) {
     if (packetActive(packet)) {
         const packets = window.PixivBatch.packets;
         const front = packets.offPageCurrent?.() || state.queue.find(row =>
-            row.packetId === packet.id && row.status === 'downloading');
+            packets.belongs(row) && row.status === 'downloading');
         const more = Math.max(0, (packet.active || 0) - (front ? 1 : 0));
         return {icon: PACKET_STATE_ICONS[packet.state], tone: 'run',
             text: [stateText, front ? queueItemDisplayTitle(front) + (more > 0 ? ' +' + more : '') : ''].filter(Boolean).join(' · ')};
@@ -518,7 +524,7 @@ function renderPacketDetail(model) {
     if (bar.getAttribute('aria-valuenow') !== String(percent)) bar.setAttribute('aria-valuenow', String(percent));
     syncPacketLine();
 
-    const rowsShowPacket = !state.queue.length || state.queue[0].packetId === packet.id;
+    const rowsShowPacket = !state.queue.length || state.queue[0].selectionId === packet.id;
     const list = document.getElementById('abQueueList');
     if (rowsShowPacket) list.removeAttribute('aria-busy');
     else list.setAttribute('aria-busy', 'true');
@@ -541,7 +547,8 @@ function packetActionPlan(packet) {
         pause: ['QUEUED', 'RUNNING'].includes(packet.state),
         cancel: ['QUEUED', 'RUNNING', 'PAUSING'].includes(packet.state) || open,
         bind: bind || packet.state === 'CANDIDATE' && packet.code === 'batch.credentials-required',
-        bindMenu: open && !bind,
+        // 整组只为缺少凭据而挂起的成员绑定凭据，其它状态没有可绑定的成员，不在菜单里提供。
+        bindMenu: open && !bind && !packet.group,
         resume,
         retry,
         retryPrimary: retry && (packet.state === 'FAILED' || !resume),
@@ -596,12 +603,14 @@ function syncPacketActions() {
     }
 }
 
-async function runPacketAction(button, action, confirm) {
+async function runPacketAction(button, action, confirmation) {
     const packets = window.PixivBatch.packets;
     const packet = packets.selectedPacket();
     if (!packet || packetActionBusy) return;
-    if (confirm && !await abConfirm(confirm.key, confirm.fallback, {name: packet.name},
-        {danger: true, confirmLabel: bt(confirm.label, confirm.labelFallback)})) return;
+    // 确认内容可随所选下载包变化（例如整组删除要写明包数）。
+    const ask = typeof confirmation === 'function' ? confirmation(packet) : confirmation;
+    if (ask && !await abConfirm(ask.key, ask.fallback, {name: packet.name, count: packet.packetCount},
+        {danger: true, confirmLabel: bt(ask.label, ask.labelFallback)})) return;
     if (packets.selectedPacket()?.id !== packet.id || packetActionBusy) return;
     packetActionBusy = true;
     syncPacketActions();

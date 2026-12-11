@@ -105,13 +105,15 @@ function packetSession(t) {
     h.load('../pixiv-batch/packet-queue.js');
     t.after(() => h.context.PixivBatch.packets.close());
     const posts = [], errors = [], headers = [];
+    h.context.PixivBatch.candidates = {submissionId: () => 'submission', update() {}, invalidate() {}, close() {}};
     Object.assign(h.context, {structuredClone, pixivHeader: () => ({}),
         setDockStatus: message => errors.push(message), queueDownloadMode: source => source,
         fetch: async (url, request) => {
-            if (!url.endsWith('/api/download/batches') || request.method !== 'POST') throw new Error('Unexpected request ' + url);
+            if (!url.split('?')[0].endsWith('/api/download/batches/queue/enqueue') || request.method !== 'POST')
+                throw new Error('Unexpected request ' + url);
             headers.push({...request.headers});
             posts.push(JSON.parse(request.body));
-            return {ok: true, status: 201, headers: {get: () => null}, text: async () => JSON.stringify({id: 'submitted-packet'})};
+            return {ok: true, status: 201, headers: {get: () => null}, text: async () => JSON.stringify({packet: {id: 'submitted-packet'}, added: 1})};
         }
     });
     return {...h, posts, errors, headers};

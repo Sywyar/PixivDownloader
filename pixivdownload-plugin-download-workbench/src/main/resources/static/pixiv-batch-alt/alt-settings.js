@@ -256,6 +256,39 @@ function numberWithUnit(value, unit, onValue, onUnit) {
     return wrap;
 }
 
+// 下载包设置：合并显示是本工作台的显示偏好；容量与自动回收是后端队列设置，修改后立即提交。
+function buildPacketQueueSettings(section, s) {
+    section.appendChild(settingsRow(() => bt('settings.merge-auto-packets'), switchControl(s.mergeAutoPackets !== false, value => {
+        s.mergeAutoPackets = value;
+        saveSettings();
+        window.PixivBatch.packets.regroup();
+    })));
+    // 队列设置首次读取完成前为空；读取后由下载包客户端按控件 id 回填。
+    const queueState = () => window.PixivBatch.packets?.queueState?.() || {};
+    const server = queueState().settings;
+    const capacity = el('input', 'ab-input ab-input--num');
+    capacity.id = 's-packet-capacity';
+    capacity.type = 'number';
+    capacity.required = true;
+    capacity.min = '1';
+    capacity.step = '1';
+    if (queueState().maxCapacity) capacity.max = String(queueState().maxCapacity);
+    capacity.value = server?.capacity ?? '';
+    capacity.addEventListener('change', () => {
+        if (!capacity.reportValidity()) {
+            capacity.value = queueState().settings?.capacity ?? '';
+            return;
+        }
+        window.PixivBatch.packets.settings(s.concurrent, getIntervalMs(), {capacity: capacity.valueAsNumber});
+    });
+    section.appendChild(settingsRow(() => bt('settings.packet-capacity'), capacity));
+    const reclaim = switchControl(server?.autoReclaim === true, value => {
+        window.PixivBatch.packets.settings(s.concurrent, getIntervalMs(), {autoReclaim: value});
+    });
+    reclaim.querySelector('input').id = 's-auto-reclaim';
+    section.appendChild(settingsRow(() => bt('settings.auto-reclaim'), reclaim, () => bt('settings.auto-reclaim.help')));
+}
+
 function buildSettingsDrawerBody() {
     const s = scheduleState.editing?.settings || state.settings;
     const body = el('div', 'ab-settings');
@@ -338,6 +371,7 @@ function buildSettingsDrawerBody() {
         s.verifyAfterUpload = value;
         saveSettings();
     }), () => bt('settings.verify-upload.help')));
+    if (isAdmin && !scheduleState.editing) buildPacketQueueSettings(group('settings.group.packets'), s);
     const history = group('settings.group.history');
     const historyOptions = el('div', 'ab-settings-dependent');
     historyOptions.hidden = !s.skipHistory;

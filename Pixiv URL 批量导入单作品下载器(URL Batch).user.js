@@ -1174,6 +1174,12 @@
             'packet.clear': "Clear the unsubmitted candidates?",
             'packet.auto-idle': "Automatically submit when idle",
             'packet.auto-busy': "Automatically submit additions while downloads are running",
+            'packet.group-count': "{count} packets",
+            'packet.legacy-found': "Old queue: {count} works",
+            'packet.legacy-import': "Import old queue",
+            'packet.legacy-discard': "Discard old queue",
+            'packet.legacy-confirm-discard': "Discard {count} works from the old queue? Downloaded files are not affected.",
+            'packet.legacy-imported': "Added {count} works from the old queue to the candidate batch",
             'packet.state.candidate': "Candidate batch",
             'packet.state.queued': "Queued",
             'packet.state.running': "Running",
@@ -1278,6 +1284,12 @@
             'packet.clear': "清空尚未提交的候选包？",
             'packet.auto-idle': "空闲时加入作品自动提交",
             'packet.auto-busy': "入队时已有下载任务则自动提交",
+            'packet.group-count': "{count} 个下载包",
+            'packet.legacy-found': "旧版队列 {count} 个作品",
+            'packet.legacy-import': "导入旧版队列",
+            'packet.legacy-discard': "丢弃旧版队列",
+            'packet.legacy-confirm-discard': "丢弃旧版队列中的 {count} 个作品？已下载的文件不受影响。",
+            'packet.legacy-imported': "已从旧版队列加入 {count} 个作品到候选包",
             'packet.state.candidate': "候选包",
             'packet.state.queued': "排队中",
             'packet.state.running': "下载中",
@@ -1382,6 +1394,12 @@
             'packet.clear': "清空尚未提交的候選包？",
             'packet.auto-idle': "閒置時加入作品自動提交",
             'packet.auto-busy': "下載進行時自動提交新加入的作品",
+            'packet.group-count': "{count} 個下載包",
+            'packet.legacy-found': "舊版佇列 {count} 個作品",
+            'packet.legacy-import': "匯入舊版佇列",
+            'packet.legacy-discard': "捨棄舊版佇列",
+            'packet.legacy-confirm-discard': "捨棄舊版佇列中的 {count} 個作品？已下載的檔案不受影響。",
+            'packet.legacy-imported': "已從舊版佇列加入 {count} 個作品到候選包",
             'packet.state.candidate': "候選包",
             'packet.state.queued': "排隊中",
             'packet.state.running': "下載中",
@@ -1486,6 +1504,12 @@
             'packet.clear': "未送信の候補をクリアしますか？",
             'packet.auto-idle': "待機中は追加した作品を自動送信",
             'packet.auto-busy': "ダウンロード中は追加した作品を自動的に送信",
+            'packet.group-count': "{count} 個のパケット",
+            'packet.legacy-found': "旧キュー {count} 件",
+            'packet.legacy-import': "旧キューを取り込む",
+            'packet.legacy-discard': "旧キューを破棄",
+            'packet.legacy-confirm-discard': "旧キューの {count} 件を破棄しますか？ダウンロード済みのファイルには影響しません。",
+            'packet.legacy-imported': "旧キューから {count} 件を候補パケットに追加しました",
             'packet.state.candidate': "候補パケット",
             'packet.state.queued': "待機中",
             'packet.state.running': "実行中",
@@ -1590,6 +1614,12 @@
             'packet.clear': "아직 제출하지 않은 후보를 비울까요?",
             'packet.auto-idle': "대기 중에 추가한 작품 자동 제출",
             'packet.auto-busy': "다운로드 중에 추가한 작품 자동 제출",
+            'packet.group-count': "패킷 {count}개",
+            'packet.legacy-found': "이전 대기열 작품 {count}개",
+            'packet.legacy-import': "이전 대기열 가져오기",
+            'packet.legacy-discard': "이전 대기열 버리기",
+            'packet.legacy-confirm-discard': "이전 대기열의 작품 {count}개를 버릴까요? 이미 다운로드한 파일에는 영향이 없습니다.",
+            'packet.legacy-imported': "이전 대기열에서 작품 {count}개를 후보 패킷에 추가했습니다",
             'packet.state.candidate': "후보 패킷",
             'packet.state.queued': "대기 중",
             'packet.state.running': "실행 중",
@@ -2051,7 +2081,8 @@
             if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
             this.ui.setStatus(failure.message, 'error');
         }
-        async submit(sourceType, kind, source, startImmediately = false) {
+        // manual 只加入候选包，不按自动提交设置启动；submissionId 固定时重复提交返回同一回执。
+        async submit(sourceType, kind, source, startImmediately = false, {manual = false, submissionId} = {}) {
             const base = serverBase;
             if (this.packetBase !== base) this.targetChanged();
             const signal = this._queueController.signal;
@@ -2084,9 +2115,9 @@
                 novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
                 novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
                 novelTranslateMergeFormat: options.autoTranslateMergeFormat};
-            const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
-                whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
-            query.set('submissionId', crypto.randomUUID());
+            const query = new URLSearchParams({whenIdle: !manual && (startImmediately || GM_getValue('packetStartIdle', false)),
+                whileDownloading: !manual && (startImmediately || GM_getValue('packetStartBusy', false))});
+            query.set('submissionId', submissionId || crypto.randomUUID());
             const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
                 sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
                 library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
@@ -2098,6 +2129,69 @@
             await this.refresh();
             if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
             return receipt;
+        }
+        // 旧版脚本把队列保存在 GM 存储中，由各脚本的 legacyQueueKeys() 给出全部键（User Batch 按画师分键），合并为一次导入或丢弃。
+        // 按键列表缓存解析结果，轮询不重复读取；逐键解析，只保留待导入的作品。
+        legacyQueue() {
+            const keys = this.legacyQueueKeys?.() || [];
+            const id = keys.join('\n');
+            if (this.legacyCache?.id === id) return this.legacyCache.value;
+            const found = [], works = [];
+            let total = 0;
+            for (const key of keys) {
+                let saved = null;
+                try { saved = JSON.parse(GM_getValue(key, null) || 'null'); } catch { saved = null; }
+                const queue = Array.isArray(saved?.queue) ? saved.queue : [];
+                if (!queue.length) continue;
+                found.push(key);
+                total += queue.length;
+                for (const item of queue) {
+                    if (item?.id == null || ['completed', 'skipped'].includes(item.status)) continue;
+                    const id = String(item.id), novel = item.kind === 'novel' || /^n\d+$/.test(id);
+                    const work = {kind: novel ? 'novel' : 'illust', id: novel ? id.slice(1) : id};
+                    if (/^\d+$/.test(work.id)) works.push(work);
+                }
+            }
+            const value = found.length ? {keys: found, total, works} : null;
+            this.legacyCache = {id, value};
+            return value;
+        }
+        // 由键和分片序号确定提交 ID；导入中途失败后重试，后端按回执去重。四个种子的 FNV-1a 只作幂等键。
+        legacySubmissionId(text) {
+            const hex = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35].map(seed => {
+                let hash = seed >>> 0;
+                for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+                return hash.toString(16).padStart(8, '0');
+            }).join('');
+            return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+        }
+        async importLegacy() {
+            const legacy = this.legacyQueue();
+            if (!legacy || this.legacyBusy) return false;
+            this.legacyBusy = true;
+            try {
+                let added = 0;
+                for (let offset = 0, chunk = 0; offset < legacy.works.length; offset += 1000, chunk++) {
+                    const receipt = await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import',
+                        works: legacy.works.slice(offset, offset + 1000)}, false,
+                        {manual: true, submissionId: this.legacySubmissionId(legacy.keys.join('\n') + ':' + legacy.total + ':' + chunk)});
+                    added += receipt.added;
+                }
+                legacy.keys.forEach(key => GM_deleteValue(key));
+                this.legacyCache = null;
+                this.ui.setStatus(t('packet.legacy-imported', null, {count: added}));
+                await this.refresh();
+                return true;
+            } catch (error) { this.error(error); return false; }
+            finally { this.legacyBusy = false; }
+        }
+        async discardLegacy() {
+            const legacy = this.legacyQueue();
+            if (!legacy || this.legacyBusy || !confirm(t('packet.legacy-confirm-discard', null, {count: legacy.total}))) return false;
+            legacy.keys.forEach(key => GM_deleteValue(key));
+            this.legacyCache = null;
+            await this.refresh();
+            return true;
         }
         async addItemsToQueue(ids, kind = 'illust') {
             return this.explicit(ids.map(id => ({kind, id: String(id).replace(/^n/, '')})));
@@ -2133,31 +2227,45 @@
                 collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
                 filterSkipped: item.status === 'skipped-filter',
                 removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
-                kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
+                kind, key: item.key, packetId: packet?.id, runIdentity: packet?.runIdentity,
+                title: item.presentation?.title || id, status, lastMessage: item.message || ''};
+        }
+        // 合并显示：自动提交组列为一行，组号即首个成员包 ID；只有一个成员时按普通下载包处理。
+        groupEntry(row) {
+            if (row.packet && (!row.autoGroup || row.packetCount <= 1)) return row.packet;
+            const codes = Array.isArray(row.codes) ? row.codes : [];
+            return {...row, group: true, packet: undefined,
+                code: codes.includes('batch.credentials-required') ? 'batch.credentials-required' : codes[0] || null};
+        }
+        itemsPath(entry) {
+            return '/api/download/batches/' + (entry?.group ? 'groups/' : '') + entry.id + '/items';
         }
         async allWorks() {
             const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
             if (!id) return [];
+            const entry = this.selectedEntry?.id === id ? this.selectedEntry : {id};
             const rows = [];
             try {
                 for (let offset = 0; ; offset += 200) {
-                    const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
+                    const page = await this.request(base, this.itemsPath(entry) + '?offset=' + offset + '&limit=200&exportOrder=true',
                         'GET', undefined, {}, signal);
                     if (id !== this.packetId) return null;
-                    rows.push(...this.pageItems(page).map(item => this.project(item)));
+                    const owners = new Map((page.packets || []).map(member => [member.id, member]));
+                    rows.push(...this.pageItems(page).map(item => this.project(item, entry.group ? owners.get(item.packetId) : undefined)));
                     if (offset + 200 >= page.total) return rows;
                 }
             } catch (error) { this.error(error); return null; }
         }
-        async readProgress(rows, runIdentity, base, revision) {
-            if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
-            const active = rows.filter(row => row.status === 'downloading' && row.url);
+        // 每件作品按所属下载包的运行身份查询进度（合并显示时组内成员各不相同）。
+        async readProgress(rows, base, revision) {
+            const active = rows.filter(row => row.status === 'downloading' && row.url
+                && typeof row.runIdentity === 'string' && /^[1-9][0-9]{0,18}$/.test(row.runIdentity));
             // Poll the running works shown on this page or in the current-work panel.
             for (const row of active) {
                 if (revision !== this.revision) return;
                 const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
                 try {
-                    const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
+                    const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + row.runIdentity);
                     if (revision !== this.revision || !status?.success) continue;
                     row.stepProgress = status.stepProgress;
                     row.overallPercent = status.overallPercent;
@@ -2217,8 +2325,9 @@
             clearTimeout(this.timer);
             try {
                 const offset = this.packetOffset || 0;
-                const queue = await this.request(base, '/api/download/batches?limit=20&offset=' + offset);
+                const queue = await this.request(base, '/api/download/batches/groups?limit=20&offset=' + offset);
                 if (revision !== this.revision) return;
+                queue.packets = queue.rows.map(row => this.groupEntry(row));
                 const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
                 this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
                 if (this.packetOffset !== offset) return this.refresh();
@@ -2236,21 +2345,26 @@
                 const selected = this.packetId || queue.packets[0]?.id;
                 let rows = [], packet = null, offPageActive = null, total = 0;
                 if (selected) {
+                    // 不在本页的自动提交组没有单独的头信息接口，回到本页首项。
                     const listed = queue.packets.find(packet => packet.id === selected);
+                    if (!listed && this.selectedEntry?.group) { this.packetId = null; return this.refresh(); }
+                    const entry = listed || {id: selected};
                     const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
-                        this.request(base, '/api/download/batches/' + selected + '/items?limit=50&offset=' + this.pageOffset)]);
+                        this.request(base, this.itemsPath(entry) + '?limit=50&offset=' + this.pageOffset)]);
                     if (revision !== this.revision) return;
                     this.packetId = selected;
-                    packet = header;
+                    this.selectedEntry = packet = header;
                     total = page.total;
                     if (this.pageOffset > 0 && this.pageOffset >= total) {
                         this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                         return this.refresh();
                     }
-                    rows = this.pageItems(page).map(item => this.project(item, packet));
-                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
+                    const owners = new Map((page.packets || []).map(member => [member.id, member]));
+                    const owner = item => packet.group ? owners.get(item.packetId) : packet;
+                    rows = this.pageItems(page).map(item => this.project(item, owner(item)));
+                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, owner(page.offPageActiveWork));
                 }
-                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
+                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, base, revision);
                 if (revision !== this.revision) return;
                 await this.readTranslations(rows, base, revision);
                 if (revision !== this.revision) return;
@@ -2342,8 +2456,25 @@
                     label.append(box, caption);
                     controls.append(label);
                 }
+                // 只有存在旧版队列时才显示导入与丢弃，打开页面不写入。
+                const legacyImport = document.createElement('button');
+                legacyImport.type = 'button';
+                legacyImport.addEventListener('click', () => this.importLegacy());
+                const legacyDiscard = document.createElement('button');
+                legacyDiscard.type = 'button';
+                legacyDiscard.addEventListener('click', () => this.discardLegacy());
+                controls.append(legacyImport, legacyDiscard);
+                this.legacyControls = {legacyImport, legacyDiscard};
                 anchor.after(controls);
                 this.pageControls = controls;
+            }
+            const legacy = this.legacyQueue();
+            const {legacyImport, legacyDiscard} = this.legacyControls;
+            legacyImport.hidden = legacyDiscard.hidden = !legacy;
+            if (legacy) {
+                legacyImport.textContent = t('packet.legacy-import');
+                legacyImport.title = t('packet.legacy-found', null, {count: legacy.total});
+                legacyDiscard.textContent = t('packet.legacy-discard');
             }
             const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
             const packets = queue.packets.slice();
@@ -2354,7 +2485,8 @@
                 existing.delete(entry.id);
                 option.value = entry.id;
                 const state = t('packet.state.' + entry.state.toLowerCase(), entry.state);
-                const label = entry.name + ' · ' + state;
+                const label = [entry.name, state, entry.group ? t('packet.group-count', null, {count: entry.packetCount}) : '']
+                    .filter(Boolean).join(' · ');
                 if (option.textContent !== label) option.textContent = label;
                 if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null);
             });
@@ -2383,7 +2515,9 @@
                 const route = '/api/download/batches/';
                 const packetId = this.packetId;
                 if (!action.startsWith('queue/') && !packetId) return false;
-                const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
+                const group = !item && this.selectedEntry?.id === packetId && this.selectedEntry.group;
+                const path = action.startsWith('queue/') ? action : item ? (item.packetId || packetId) + '/items/' + action
+                    : (group ? 'groups/' : '') + packetId + '/' + action;
                 const signal = this._queueController.signal;
                 let body = item?.key;
                 if (action === 'queue/submit') {
@@ -2613,6 +2747,10 @@
     /* ========== API 封装 ========== */
     /* ========== 下载管理器 ========== */
     class DownloadManager extends UserscriptPacketQueue {
+        // 旧版脚本保存未完成队列的 GM 存储键，由共享队列客户端提示导入或丢弃。
+        legacyQueueKeys() {
+            return [CONFIG.STORAGE_KEY];
+        }
         constructor(ui) {
             super(ui);
             this.skipHistory = GM_getValue(CONFIG.SKIP_HISTORY_KEY, false);

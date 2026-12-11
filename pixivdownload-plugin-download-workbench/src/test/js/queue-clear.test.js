@@ -4,32 +4,13 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {fixture, header, work, endpoint} = require('./packet-client-fixture');
 
-for (const accepted of [false, true]) test('reimport removes previous packets only after acceptance: ' + accepted, async () => {
-    const f = fixture();
-    f.queue.packets.push(header('previous', {state: 'COMPLETED'}));
-    f.owners.set('demo', {packetSource: 'demo.ids', packetDefinition: rows => ({ids: rows.map(row => row.id)})});
-    await f.mount();
-    f.respond((req, read) => req.method === 'POST' && !accepted
-        ? Response.json({error: 'source unavailable'}, {status: 409}) : read(req));
-    const errors = [];
-    assert.equal(await f.api.enqueue([{kind: 'demo', id: '42'}], {
-        replace: true, onError: error => errors.push(error.message)
-    }), accepted ? 1 : 0);
-    assert.deepEqual(f.writes().map(req => [req.method, req.url]), accepted
-        ? [['POST', endpoint], ['DELETE', endpoint + '/previous']] : [['POST', endpoint]]);
-    assert.deepEqual(errors, accepted ? [] : ['source unavailable']);
-    f.api.close();
-});
-
 for (const accepted of [false, true]) test('reimport replaces the observed candidates in one enqueue request: ' + accepted, async () => {
     const f = fixture();
     const packet = header('candidate', {state: 'CANDIDATE'});
     f.queue.packets.push(header('submitted', {state: 'COMPLETED'}));
     f.owners.set('demo', {packetSource: 'demo.ids', packetDefinition: () => ({ids: ['42']})});
     await f.mount();
-    f.c.URLSearchParams = URLSearchParams;
     f.c.setDockStatus = (message, tone) => f.messages.push({message, tone});
-    f.window.PixivBatch.candidates = {submissionId: () => 'submission', invalidate() {}, close() {}};
     const snapshot = 'a'.repeat(64);
     f.respond((req, read) => {
         if (req.url.includes('?offset=0&limit=1')) return {candidateSnapshot: snapshot};
@@ -43,7 +24,7 @@ for (const accepted of [false, true]) test('reimport replaces the observed candi
     assert.deepEqual(f.writes().map(req => [req.method, req.url.split('?')[0]]), [['POST', endpoint + '/queue/enqueue']]);
     const params = new URL(f.writes()[0].url, 'http://localhost').searchParams;
     assert.equal(params.get('replaceCandidateSnapshot'), snapshot);
-    assert.equal(params.get('submissionId'), 'submission');
+    assert.equal(params.get('submissionId'), 'submission-1');
     assert.deepEqual(receipts, accepted ? ['candidate'] : []);
     assert.deepEqual(errors, accepted ? [] : ['changed']);
     f.api.close();

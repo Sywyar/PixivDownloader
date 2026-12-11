@@ -22,6 +22,8 @@ test('压测候选包经快照提交，分页和 SSE 计数使用同一份作品
     const list = async query => (await fetch(api + query)).json();
     assert.equal((await list('')).total, 0);
     assert.deepEqual((await list('?finishedLast=true')).packets, [packet]);
+    assert.equal((await list('/groups')).total, 0);
+    assert.deepEqual((await list('/groups?finishedLast=true')).rows, [{id: packet.id, autoGroup: false, packetCount: 1, packet}]);
     assert.deepEqual((await list('/' + packet.id + '/items')).candidateWorks, keys);
     assert.deepEqual((await list('/' + packet.id + '/items?offset=1&limit=1')).candidateWorks, [keys[1]]);
     assert.deepEqual((await (await post(api + '/queue/membership', {keys: [keys[0]]})).json()).matches,

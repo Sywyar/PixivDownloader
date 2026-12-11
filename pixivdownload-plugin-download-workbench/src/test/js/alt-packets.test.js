@@ -42,7 +42,10 @@ function harness({admin = true} = {}) {
         command: async action => { calls.push(['command', action]); return true; },
         clear: async () => { calls.push(['clear']); return true; },
         filter: category => calls.push(['filter', category]),
-        offPageCurrent: () => null
+        offPageCurrent: () => null,
+        // 与真实客户端一致：作品行按读取时的所选项归属，单个下载包时所属包即所选包。
+        rowPacket: row => selected && row?.selectionId === selected.id ? selected : null,
+        belongs: row => !!selected && row?.selectionId === selected.id
     };
     const context = vm.createContext({console, document, Intl, Date, AbortController,
         state: {queue: [], stats: {}, isPaused: false, isRunning: true}, dockState: {}, isAdmin: admin,
@@ -138,6 +141,10 @@ test('每种下载包状态只给出后端会接受的操作，最可能的下�
     assert.equal(h.get('abPacketBindMenu').hidden, true, '主按钮已是绑定凭据时菜单不重复');
     h.view([packet('a', {state: 'PAUSED'})], 'a');
     assert.equal(h.get('abPacketBindMenu').hidden, false);
+    h.view([packet('a', {state: 'FAILED', failed: 2, group: true, packetCount: 3})], 'a');
+    assert.equal(h.get('abPacketBindMenu').hidden, true, '整组只为缺少凭据的成员绑定凭据');
+    h.view([packet('a', {state: 'SUSPENDED', code: 'batch.credentials-required', group: true, packetCount: 3})], 'a');
+    assert.equal(h.get('abPacketBind').hidden, false, '组内有成员缺少凭据时显示绑定主按钮');
 });
 test('混合失败包保存路径决定后可继续，失败重试仍单独可用', async () => {
     const h = harness();
@@ -183,12 +190,12 @@ test('状态行一行说明下载包在做什么或为什么停下，原因只�
     // 执行中显示队首作品，其余进行中的作品以 +N 表示；同一节点原地更新。
     h.context.state.isPaused = false;
     const text = h.get('abPacketLine').children[1];
-    h.context.state.queue = [{id: '7', kind: 'illust', packetId: 'a', status: 'downloading', title: 'Front'}];
+    h.context.state.queue = [{id: '7', kind: 'illust', packetId: 'a', selectionId: 'a', status: 'downloading', title: 'Front'}];
     h.view([packet('a', {state: 'RUNNING', active: 3, pending: 7})], 'a');
     assert.deepEqual(h.line().slice(0, 3), ['run', 'download', 'packet.state.running · Front +2']);
     assert.equal(h.get('abPacketLine').children[1], text);
     assert.equal(text.title, 'packet.state.running · Front +2', '截断时可以悬停看全文');
-    const remote = {id: '9', kind: 'illust', packetId: 'a', status: 'downloading', title: 'Other page'};
+    const remote = {id: '9', kind: 'illust', packetId: 'a', selectionId: 'a', status: 'downloading', title: 'Other page'};
     h.context.PixivBatch.packets.offPageCurrent = () => remote;
     h.context.syncPacketLine();
     assert.equal(h.line()[2], 'packet.state.running · Other page +2', '队首在别的页时仍显示');
@@ -237,11 +244,11 @@ test('作品行在切换下载包或空闲状态变化时才整页重算，旧�
     assert.equal(h.renders() - start, 1);
     h.view([packet('a', {state: 'PAUSED', completed: 3})], 'a');
     assert.equal(h.renders() - start, 2);
-    h.context.state.queue = [{packetId: 'a'}];
+    h.context.state.queue = [{packetId: 'a', selectionId: 'a'}];
     h.view([packet('a', {state: 'PAUSED'}), packet('b')], 'b');
     assert.equal(h.renders() - start, 3);
     assert.equal(h.get('abQueueList').getAttribute('aria-busy'), 'true');
-    h.context.state.queue = [{packetId: 'b'}];
+    h.context.state.queue = [{packetId: 'b', selectionId: 'b'}];
     h.view([packet('a', {state: 'PAUSED'}), packet('b')], 'b');
     assert.equal(h.get('abQueueList').getAttribute('aria-busy'), null);
 });
@@ -520,6 +527,21 @@ test('危险操作先确认并带下载包名称，取消确认不提交，执�
     assert.deepEqual(h.calls.filter(call => call[0] === 'command').at(-1), ['command', 'delete']);
     assert.deepEqual(h.toasts, ['packet.deleted {"name":"Packet a"}']);
 });
+test('删除合并显示的组时确认内容写明会删除的下载包数量', async () => {
+    const h = harness();
+    h.view([packet('g', {state: 'FAILED', failed: 1, group: true, packetCount: 3})], 'g');
+    h.context.confirmResult = false;
+    h.get('abPacketDelete').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.confirms[0].key, 'packet.confirm-delete-group');
+    assert.equal(h.confirms[0].vars.count, 3);
+    assert.equal(h.confirms[0].options.danger, true);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+    assert.equal(h.get('abPacketCount').textContent, 'packets.count {"count":1}');
+    h.view([packet('g', {state: 'FAILED', failed: 1, group: true, packetCount: 3})], 'g',
+        {packetPage: {offset: 0, limit: 20, total: 1, merged: true}});
+    assert.equal(h.get('abPacketCount').textContent, 'packets.entry-count {"count":1}', '合并显示时按列表行计数');
+});
 
 test('取消先确认且说明不能继续；队列暂停时继续和重试会同时开始队列', async () => {
     const h = harness();
@@ -658,7 +680,8 @@ test('登记视图后客户端按所选下载包与页码读取作品并通知�
     await f.mount();
     assert.equal(f.root.querySelector('select'), null, '登记视图后不再挂载通用表单面板');
     assert.equal(views.at(-1).selected.id, 'a');
-    assert.ok(f.requests.some(req => req.url === endpoint + '?offset=0&limit=20&finishedLast=true'));
+    // 合并显示默认开启，列表读取分组接口；没有自动提交组时每个下载包各自成行。
+    assert.ok(f.requests.some(req => req.url === endpoint + '/groups?offset=0&limit=20&finishedLast=true'));
     assert.deepEqual({...views.at(-1).itemPage}, {offset: 0, limit: 50, total: 60});
     f.api.page('item', 1);
     assert.ok([...f.timers.values()].some(task => task.delay === 0));

@@ -337,7 +337,7 @@ async function main() {
             workKey: {workType: 'illust', id: 'w1'}};
         const { api, sandbox, record } = loadVue({state: {queue: [failed], stats: {}}});
         let packet = {id: 'p1', state: 'RUNNING'};
-        sandbox.window.PixivBatch.packets = {selectedPacket: () => packet};
+        sandbox.window.PixivBatch.packets = {selectedPacket: () => packet, rowPacket: () => packet};
         await api.ensure();
         api.syncList(); api.flush();
         const actionsOf = () => renderNodes(api.__test.listComponent())

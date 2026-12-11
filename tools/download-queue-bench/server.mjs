@@ -245,11 +245,14 @@ async function api(req, res, url) {
             pump();
             return send(res, 201, enqueue ? {packet, added: works.length} : packet);
         }
-        if (!route) {
+        if (!route || route === '/groups') {
             const offset = Number(url.searchParams.get('offset') || 0);
             const list = packet && (!candidate || display) ? [packet] : [];
-            return send(res, 200, {offset: Math.min(offset, list.length), total: list.length, packets: list.slice(offset),
-                candidates: candidate ? [packet] : [], downloading: !!packet?.active, paused, settings});
+            const page = {offset: Math.min(offset, list.length), total: list.length,
+                candidates: candidate ? [packet] : [], downloading: !!packet?.active, paused, settings};
+            // 压测只有一个手动下载包，分组列表里它自成一行。
+            return send(res, 200, route ? {...page, rows: list.slice(offset).map(item => ({id: item.id, autoGroup: false, packetCount: 1, packet: item}))}
+                : {...page, packets: list.slice(offset)});
         }
         if (route === '/queue/membership' && req.method === 'POST') {
             const {keys} = JSON.parse(await readBody(req));

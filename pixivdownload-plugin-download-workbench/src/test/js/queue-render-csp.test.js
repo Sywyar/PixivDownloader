@@ -121,7 +121,8 @@ async function fixture(size = 300, production = false) {
 
 test('路径决定重新待确认时，工作台显示确认保存路径操作', async () => {
     const f = await fixture(1, true);
-    f.sandbox.PixivBatch.packets = {selectedPacket: () => ({id: 'packet', state: 'FAILED'})};
+    const selected = {id: 'packet', state: 'FAILED'};
+    f.sandbox.PixivBatch.packets = {selectedPacket: () => selected, rowPacket: () => selected};
     f.sandbox.packetActive = () => false;
     const row = {packetId: 'packet', rawStatus: 'paused'};
     assert.ok(f.sandbox.queueRowActions(row).some(action => action.action === 'resume'));
@@ -325,7 +326,7 @@ test(('侧栏')+'下载队列在禁止动态编译时挂载，进度仅重新计
     const acts=[];
     f.sandbox.queueRowAct=(action,row)=>acts.push([action,row.id]);
     let packet={id:'p',state:'RUNNING'};
-    f.sandbox.PixivBatch.packets={selectedPacket:()=>packet};
+    f.sandbox.PixivBatch.packets={selectedPacket:()=>packet,rowPacket:()=>packet};
     Object.assign(f.state.queue[0],{packetId:'p',rawStatus:'running'});
     Object.assign(f.state.queue[1],{packetId:'p',rawStatus:'failed',status:'failed'});
     f.sync();await f.flush();

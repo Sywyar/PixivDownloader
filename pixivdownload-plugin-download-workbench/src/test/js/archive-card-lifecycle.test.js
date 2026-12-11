@@ -77,6 +77,7 @@ function runtime(loadCore = false) {
     }
     // 下载包工作区由 alt-packets.js 构建，归档卡用例只关心下载坞重建后的归档区。
     context.buildQueueBar = context.buildPacketWorkspace = () => node();
+    context.PixivBatch.legacyQueue = {build: () => node(), refresh() {}};
     return {context, requests, timers, run, get,
         show: (...args) => context.showArchiveCard(...args),
         link: () => descendants([get('abArchiveBox')]).find(item => item.tag === 'a')?.href,

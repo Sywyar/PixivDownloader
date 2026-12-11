@@ -36,6 +36,7 @@ let state = {
         pageDelayMs: null,
         autoStartOnEnqueue: false,
         autoStartWhileDownloading: false,
+        mergeAutoPackets: true,
         verifyHistoryFiles: false,
         verifyAfterUpload: true,
         redownloadDeleted: false,

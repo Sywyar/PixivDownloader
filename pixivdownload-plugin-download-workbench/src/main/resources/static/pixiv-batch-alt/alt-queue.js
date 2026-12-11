@@ -149,7 +149,8 @@ function renderDock() {
     archiveBox.hidden = true;
     const list = el('div', 'ab-queue-list');
     list.id = 'abQueueList';
-    body.append(buildQueueBar(), archiveBox, buildPacketWorkspace(stats, list));
+    body.append(buildQueueBar(), window.PixivBatch.legacyQueue.build(), archiveBox, buildPacketWorkspace(stats, list));
+    window.PixivBatch.legacyQueue.refresh();
     renderArchiveCard();
 
     renderDockStatus();
@@ -215,8 +216,9 @@ function queueRowActions(q) {
     const cancel = action('cancel', 'stop', 'queue.cancel', '取消下载');
     const resume = action('resume', 'play', 'button.resume', '继续');
     const remove = action('delete', 'trash', 'queue.remove', '移除');
-    const packet = window.PixivBatch.packets.selectedPacket();
-    const idle = !!packet && packet.id === q.packetId && !packetActive(packet);
+    // 合并显示时按作品所属的成员包判断，单个下载包即所选包。
+    const packet = window.PixivBatch.packets.rowPacket(q);
+    const idle = !!packet && !packetActive(packet);
     if (packet?.state === 'CANDIDATE') return [remove];
     if (packet?.state === 'CANCELLED') return idle ? [remove] : [];
     const actions = {

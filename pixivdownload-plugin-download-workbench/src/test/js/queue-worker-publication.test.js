@@ -28,9 +28,11 @@ test('retries a failed submission as a fresh request without marking a preview d
     assert.equal(await f.batch.packets.enqueue([item]), 0);
     assert.deepEqual(f.messages, ['source publication changed']);
     assert.deepEqual(f.c.state.queue, []);
-    f.respond(() => Response.json({id: 'new'}));
+    f.respond(() => Response.json({packet: {id: 'new'}, added: 1}));
     assert.equal(await f.batch.packets.enqueue([item]), 1);
     assert.equal(f.writes.length, 2);
-    assert.equal(f.writes.every(r => r.url === '/api/download/batches'), true);
+    assert.equal(f.writes.every(r => r.url.split('?')[0] === '/api/download/batches/queue/enqueue'), true);
+    const submissions = f.writes.map(r => new URL(r.url, 'http://localhost').searchParams.get('submissionId'));
+    assert.notEqual(submissions[0], submissions[1]);
     assert.equal(item.status, undefined);
 });

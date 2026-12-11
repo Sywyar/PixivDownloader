@@ -142,8 +142,10 @@ test(('新版') + '后端队列终态按当前语言重绘并保留原始机器�
         updateButtonsState() {}, syncAllResultsQueueState() {},
         setDockStatus: message => assert.fail(message), queueStatusText: status => c.bt('queue.status.' + status),
         fetch: async url => {
+            const queue = {total: 1, paused: true, settings: {concurrency: 1, intervalMs: 0}};
             const response = url.includes('/P/items?') ? {total: items.length, items}
-                : {total: 1, paused: true, packets: [packet], settings: {concurrency: 1, intervalMs: 0}};
+                : url.includes('/groups?') ? {...queue, rows: [{id: 'P', autoGroup: false, packetCount: 1, packet}]}
+                : {...queue, packets: [packet]};
             return {ok: true, headers: {get: () => null}, text: async () => JSON.stringify(response)};
         }});
     let descriptor;

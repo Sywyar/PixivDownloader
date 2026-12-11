@@ -44,7 +44,11 @@ async function packetPage(page = 'pixiv-batch-alt.html') {
     for (const type of ['illust','novel']) assert.ok(h.qt.get(type), 'Missing ' + type + ' publication');
     const manifestFetch = c.fetch;
     batch.scheduleSources = {activationToken: () => 'explicit-token'};
-    let respond = () => Response.json({id: 'packet-id'});
+    // 工作台页面总会加载候选包模块；这里只保留下载包客户端用到的接口。
+    let submissions = 0;
+    batch.candidates = {submissionId: () => 'submission-' + ++submissions, update() {}, invalidate() {}, close() {}};
+    let respond = request => Response.json({packet: {id: 'packet-id', state: 'CANDIDATE'},
+        added: request.data?.definition?.source?.works?.length ?? 1});
     c.fetch = async (url, options) => {
         if (url.includes('/api/download/extensions')) return manifestFetch(url, options);
         const request = {url, ...options, data: options?.body ? JSON.parse(options.body) : null};
@@ -61,7 +65,10 @@ async function observe(f, items, onWrite = () => Response.json({}), {header, rea
         if (readApi && !request.url.startsWith('/api/download/batches')) return readApi(request);
         if (request.method !== 'GET') return onWrite(request);
         if (request.url.includes('/items?')) return Response.json({items, total: items.length});
-        return Response.json({packets: [packet], total: 1, paused: true, settings: {concurrency: 2, intervalMs: 0}});
+        const queue = {total: 1, paused: true, settings: {concurrency: 2, intervalMs: 0}};
+        // 合并显示默认开启：单个下载包在分组列表中自成一行。
+        if (request.url.includes('/groups?')) return Response.json({...queue, rows: [{id: packet.id, autoGroup: false, packetCount: 1, packet}]});
+        return Response.json({...queue, packets: [packet]});
     });
     f.batch.packets.open();
     for (let i = 0; i < 100 && !f.c.state.queue.length; i++) await new Promise(done => setTimeout(done, 10));

@@ -11,7 +11,9 @@ window.PixivBatch.packets = (() => {
     let lifetime, pageReads, events, timer;
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let serverSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
-    let packets = [], queueRevision = 0, itemRevision = 0;
+    let packets = [], packetsMerged = false, queueRevision = 0, itemRevision = 0;
+    // 合并显示时，所选组本页作品引用到的成员包视图（运行身份、run、来源与状态按成员各自匹配）。
+    let members = new Map();
     let refreshQueue = false, refreshItems = false, urgentRefresh = false, reading, refreshFailed = false;
     let offPageActive = null;
     // 作品列表的计数类别筛选（与视图七项计数同名），以及队列响应里的全局汇总。
@@ -98,6 +100,20 @@ window.PixivBatch.packets = (() => {
         }, urgentRefresh ? 0 : refreshDelayMs);
     }
     function selectedPacket() { return packets.find(p => p.id === selected); }
+    function merging() { return state.settings?.mergeAutoPackets !== false; }
+    // 自动提交组的行用组号作身份；组号就是首个成员包的 ID，组从一个包增长为多个时所选项不变。
+    function groupEntry(row) {
+        if (row.packet && (!row.autoGroup || row.packetCount <= 1)) return row.packet;
+        const codes = Array.isArray(row.codes) ? row.codes : [];
+        return {...row, group: true, code: codes.includes('batch.credentials-required') ? 'batch.credentials-required' : codes[0] || null,
+            run: null, runIdentity: null, submissionGroup: null, packet: undefined};
+    }
+    // 作品行所属的下载包：组内为对应成员，单个下载包即所选包。
+    function rowPacket(row, packet = selectedPacket()) {
+        if (!row || !packet || row.selectionId !== packet.id) return null;
+        return packet.group ? members.get(row.packetId) || null : packet;
+    }
+    function belongs(row) { return !!rowPacket(row); }
     function status(raw) {
         if (raw === 'downloaded') return 'completed';
         if (raw.startsWith('skipped')) return 'skipped';
@@ -105,13 +121,14 @@ window.PixivBatch.packets = (() => {
         if (['running', 'active', 'pausing', 'cancelling'].includes(raw)) return 'downloading';
         return raw;
     }
-    function project(item, packet = selectedPacket(), previous) {
+    // packet 是作品所属的下载包（组内为成员包），selection 是用户选中的列表行（单个下载包或自动提交组）。
+    function project(item, packet = selectedPacket(), previous, selection = selectedPacket()) {
         const key = item.key;
         const entry = window.PixivBatch.queueTypes.scheduledQueueItem(key.workType,
             {...item, resultAttributes: item.result?.attributes ?? item.resultAttributes, workId: key.id}, {sourceType: packet?.sourceType, previous});
         return {...entry, id: entry.kind === 'novel' ? 'n' + key.id
             : entry.kind === 'illust' ? String(key.id) : entry.kind + ':' + key.id,
-            title: entry.rawTitle || key.id, packetId: packet?.id, workKey: key,
+            title: entry.rawTitle || key.id, packetId: packet?.id, selectionId: selection?.id, workKey: key,
             status: status(item.status), rawStatus: item.status, runIdentity: packet?.runIdentity,
             liveStatusAvailable: item.result?.liveStatusAvailable === true, failureCode: item.message, statusMessageKey: messageKey(item.status, item.message), lastMessage: ''};
     }
@@ -130,19 +147,24 @@ window.PixivBatch.packets = (() => {
             'skipped-filter': 'schedule.queue.status.skipped-filter',
             pausing: 'packet.state.pausing', cancelling: 'packet.state.cancelling'}[raw] || null;
     }
+    const RUNNING_STATES = ['RUNNING', 'PAUSING', 'CANCELLING'];
+    // 作品仍属于当前所选，且所属下载包正在执行同一次运行。
+    function runningRow(row) {
+        const owner = rowPacket(row);
+        return !!owner && RUNNING_STATES.includes(owner.state) && row.runIdentity === owner.runIdentity;
+    }
     function offPageCurrent() {
         const packet = selectedPacket();
-        if (!lifetime || !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet?.state)) return null;
-        return offPageActive?.status === 'downloading' && offPageActive.packetId === packet.id
-            && offPageActive.runIdentity === packet.runIdentity ? offPageActive : null;
+        if (!lifetime || !RUNNING_STATES.includes(packet?.state)) return null;
+        return offPageActive?.status === 'downloading' && runningRow(offPageActive) ? offPageActive : null;
     }
     function syncMedia() {
         const packet = selectedPacket();
-        const active = ['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet?.state) && lifetime ? state.queue.filter(row =>
-            row.status === 'downloading' && row.runIdentity === packet.runIdentity && row.packetId === packet.id) : [];
+        const active = RUNNING_STATES.includes(packet?.state) && lifetime
+            ? state.queue.filter(row => row.status === 'downloading' && runningRow(row)) : [];
         const front = offPageCurrent();
         if (front) active.push(front);
-        const results = lifetime && packet ? state.queue.filter(row => row.packetId === packet.id && row.status === 'completed'
+        const results = lifetime && packet ? state.queue.filter(row => belongs(row) && row.status === 'completed'
             && row.liveStatusAvailable && finishedResults.get(row) !== row.packetStamp
             && typeof window.PixivBatch.queueTypes.get(row.workKey.workType)?.packetResultProgress === 'function') : [];
         for (const [row, entry] of mediaListeners) {
@@ -157,9 +179,10 @@ window.PixivBatch.packets = (() => {
             if (!type) continue;
             if (type.scheduledSse && !mediaListeners.has(row)) {
                 const workId = String(row.workKey.id);
+                const sourceType = rowPacket(row)?.sourceType || packet.sourceType;
                 const listener = data => {
                     if (mediaListeners.get(row)?.listener !== listener || window.PixivBatch.queueTypes.get(row.workKey.workType) !== type
-                            || packet.id !== selected || data.scheduleRunIdentity !== packet.runIdentity
+                            || packet.id !== selected || data.scheduleRunIdentity !== row.runIdentity
                             || data.workType !== row.workKey.workType || row.status !== 'downloading') return;
                     Object.assign(row, {totalImages: data.totalImages, downloadedCount: data.downloadedCount,
                         stepProgress: data.stepProgress, overallPercent: data.overallPercent,
@@ -169,7 +192,7 @@ window.PixivBatch.packets = (() => {
                             && Object.entries(data.presentationAttributes).some(([key, value]) => row.presentationAttributes?.[key] !== value))) {
                         const presentation = window.PixivBatch.queueTypes.scheduledQueueItem(row.kind,
                             {workId, title: data.title, presentationAttributes: data.presentationAttributes},
-                            {sourceType: packet.sourceType, previous: row});
+                            {sourceType, previous: row});
                         Object.assign(row, {title: presentation.rawTitle || data.title || row.title,
                             rawTitle: presentation.rawTitle || data.title || row.rawTitle,
                             presentationAttributes: presentation.presentationAttributes, typeData: presentation.typeData,
@@ -218,7 +241,7 @@ window.PixivBatch.packets = (() => {
                         if (result?.liveStatus) { row.liveStatus = result.liveStatus; renderQueue(row); }
                         continue;
                     }
-                    const patch = await type.packetWorkProgress(row.workKey.id, packet.runIdentity, signal);
+                    const patch = await type.packetWorkProgress(row.workKey.id, row.runIdentity, signal);
                     if (generation !== mediaGeneration || !patch || row.status !== 'downloading'
                             || window.PixivBatch.queueTypes.get(row.workKey.workType) !== type) continue;
                     Object.assign(row, {stepProgress: patch.stepProgress, overallPercent: patch.overallPercent,
@@ -252,19 +275,30 @@ window.PixivBatch.packets = (() => {
     }
     async function list(signal) {
         const revision = ++queueRevision;
-        const queue = await request('?offset=' + packetOffset + '&limit=' + packetLimit + '&finishedLast=true', 'GET', undefined, undefined, signal);
+        const grouped = merging();
+        const queue = await request((grouped ? '/groups' : '') + '?offset=' + packetOffset + '&limit=' + packetLimit + '&finishedLast=true',
+            'GET', undefined, undefined, signal);
         if (revision !== queueRevision) return;
         packetTotal = queue.total;
         if (packetOffset > 0 && packetOffset >= packetTotal) {
             packetOffset = Math.floor(Math.max(0, packetTotal - 1) / packetLimit) * packetLimit;
             return list(signal);
         }
+        const wasGroup = !!selectedPacket()?.group;
+        packets = grouped ? queue.rows.map(groupEntry) : queue.packets;
+        packetsMerged = grouped;
+        // 所选行在单个下载包与自动提交组之间转换（同一 ID）时，作品改从对应接口读取。
+        if (selectedPacket() && !!selectedPacket().group !== wasGroup) {
+            members = new Map();
+            itemRevision++;
+            changed(false, true);
+        }
         const candidates = window.PixivBatch.candidates;
-        if (candidates) candidates.update(queue);
-        packets = queue.packets;
+        if (candidates) candidates.update({...queue, packets});
         queueInfo = {pauseReason: queue.pauseReason || null, attention: queue.attention || null,
             downloading: !!queue.downloading, waiting: Number(queue.waiting) || 0, activeWorks: Number(queue.activeWorks) || 0,
-            candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0)};
+            candidateWorks: (queue.candidates || []).reduce((sum, packet) => sum + (Number(packet.total) || 0), 0),
+            capacityUsed: queue.capacityUsed ?? null, maxCapacity: queue.maxCapacity ?? null};
         loaded = true;
         state.isPaused = queue.paused;
         state.isRunning = candidates ? !!queue.downloading : !queue.paused;
@@ -287,7 +321,8 @@ window.PixivBatch.packets = (() => {
         let page = {items: [], total: 0};
         if (id) {
             const filter = itemCategory ? '&category=' + encodeURIComponent(itemCategory) : '';
-            try { page = await request('/' + id + '/items?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true' + filter, 'GET', undefined, undefined, signal); }
+            const path = (selectedPacket()?.group ? '/groups/' : '/') + id + '/items';
+            try { page = await request(path + '?offset=' + itemOffset + '&limit=' + itemLimit + '&finishedLast=true' + filter, 'GET', undefined, undefined, signal); }
             catch (error) {
                 if (id !== selected || revision !== itemRevision) return;
                 if (error.code !== 'batch.not-found') throw error;
@@ -302,22 +337,24 @@ window.PixivBatch.packets = (() => {
             return works(signal);
         }
         const packet = selectedPacket();
+        if (packet?.group) members = new Map((page.packets || []).map(member => [member.id, member]));
         const identity = key => JSON.stringify([key.workType, key.id]);
         const previous = new Map(state.queue.map(row => [identity(row.workKey), row]));
         const previousFront = offPageActive;
         if (previousFront) previous.set(identity(previousFront.workKey), previousFront);
         const dirty = [];
         function readRow(item) {
+            const owner = packet?.group ? members.get(item.packetId) : packet;
             const old = previous.get(identity(item.key));
             const stamp = JSON.stringify(item);
-            if (old && old.packetId === id && old.runIdentity === packet?.runIdentity) {
+            if (old && old.selectionId === id && old.packetId === owner?.id && old.runIdentity === owner?.runIdentity) {
                 if (old.packetStamp !== stamp || old.rawStatus !== item.status) {
-                    Object.assign(old, project(item, packet, old), {packetStamp: stamp});
+                    Object.assign(old, project(item, owner, old, packet), {packetStamp: stamp});
                     dirty.push(old);
                 }
                 return old;
             }
-            return {...project(item, packet), packetStamp: stamp};
+            return {...project(item, owner, undefined, packet), packetStamp: stamp};
         }
         const next = pageItems(page, true).map(readRow);
         offPageActive = page.offPageActiveWork ? readRow(page.offPageActiveWork) : null;
@@ -362,20 +399,23 @@ window.PixivBatch.packets = (() => {
         const rows = [];
         try {
             for (let offset = 0; ; offset += 200) {
-                const page = await request('/' + packet.id + '/items?offset=' + offset + '&limit=200&exportOrder=true');
+                const page = await request((packet.group ? '/groups/' : '/') + packet.id + '/items?offset=' + offset + '&limit=200&exportOrder=true');
                 if (selected !== packet.id) return null;
-                rows.push(...pageItems(page).map(item => project(item, packet)));
+                const owners = new Map((page.packets || []).map(member => [member.id, member]));
+                rows.push(...pageItems(page).map(item => project(item, packet.group ? owners.get(item.packetId) : packet, undefined, packet)));
                 if (offset + 200 >= page.total) return rows;
             }
         } catch (error) { report(error); return null; }
     }
     function delta(event) {
-        const {packetId, work, status: raw} = JSON.parse(event.data);
+        const {packetId, work, status: raw, group} = JSON.parse(event.data);
         window.PixivBatch.candidates?.invalidate(work);
         if (work && raw === 'downloaded' && typeof notifyFirstDownloadCompleted === 'function') notifyFirstDownloadCompleted();
-        if (!work) { changed(true, packetId === selected); return; }
-        if (packetId !== selected) { changed(true, false); return; }
-        const matches = item => item.workKey.workType === work.workType && item.workKey.id === work.id;
+        const mine = packetId === selected || !!selectedPacket()?.group && (group === selected || members.has(packetId));
+        if (!work) { changed(true, mine); return; }
+        if (!mine) { changed(true, false); return; }
+        // 同一组的不同成员可能包含同一作品（如重试后重新加入），按所属下载包精确匹配。
+        const matches = item => item.workKey.workType === work.workType && item.workKey.id === work.id && item.packetId === packetId;
         const row = offPageActive && matches(offPageActive) ? offPageActive : state.queue.find(matches);
         if (!row || raw === 'removed') { itemRevision++; changed(true, true); return; }
         const wasFinished = finished(row.rawStatus);
@@ -401,17 +441,23 @@ window.PixivBatch.packets = (() => {
         const unit = state.settings.intervalUnit === 'ms' ? 'ms' : 's';
         state.settings.concurrent = settings.concurrency;
         state.settings.interval = settings.intervalMs / (unit === 's' ? 1000 : 1);
-        for (const [id, value] of [['s-concurrent', settings.concurrency], ['s-interval', state.settings.interval]]) {
+        for (const [id, value] of [['s-concurrent', settings.concurrency], ['s-interval', state.settings.interval],
+            ['s-packet-capacity', settings.capacity]]) {
             const input = document.getElementById(id);
-            if (input && input !== document.activeElement) input.value = value;
+            if (input && value != null && input !== document.activeElement) input.value = value;
         }
+        const capacity = document.getElementById('s-packet-capacity');
+        if (capacity && queueInfo.maxCapacity) capacity.max = String(queueInfo.maxCapacity);
+        const reclaim = document.getElementById('s-auto-reclaim');
+        if (reclaim && typeof settings.autoReclaim === 'boolean') reclaim.checked = settings.autoReclaim;
     }
-    async function settings(concurrency, intervalMs) {
+    // 容量与自动回收只在调用方显式给出时提交；后端对缺省字段保持原值。
+    async function settings(concurrency, intervalMs, queueOptions = {}) {
         try {
             const owner = session();
             const write = lastSettingsWrite.then(() => {
                 current(owner);
-                return request('/queue/settings', 'PUT', {concurrency, intervalMs});
+                return request('/queue/settings', 'PUT', {concurrency, intervalMs, ...queueOptions});
             });
             lastSettingsWrite = write.catch(() => {});
             await write;
@@ -421,15 +467,17 @@ window.PixivBatch.packets = (() => {
     }
     async function command(action, row) {
         const id = row?.packetId || selected;
-        if (row && (selected !== id || !state.queue.includes(row))) return false;
+        if (row && (!belongs(row) || !state.queue.includes(row))) return false;
         if (!id && !action.startsWith('queue/')) return false;
+        // 合并显示时，所选自动提交组的整组操作走组接口；作品行操作仍发给所属下载包。
+        const group = !row && !action.startsWith('queue/') && selectedPacket()?.group ? '/groups/' + id : null;
         try {
             if (action === 'resolve' && row) {
-                const run = selectedPacket()?.run, signal = lifetime?.signal;
-                if (!signal || row.packetId !== selected || !state.queue.includes(row)) return false;
+                const run = rowPacket(row)?.run, signal = lifetime?.signal;
+                if (!signal || !belongs(row) || !state.queue.includes(row)) return false;
                 const choice = await chooseQueuePathAction(row.workKey.id, signal);
-                if (!choice || signal.aborted || lifetime?.signal !== signal || selected !== id
-                        || selectedPacket()?.run !== run || !state.queue.includes(row)) return false;
+                if (!choice || signal.aborted || lifetime?.signal !== signal
+                        || rowPacket(row)?.run !== run || !state.queue.includes(row)) return false;
                 await request('/' + id + '/resolve', 'POST', {expectedRun: run, workType: row.workKey.workType,
                     workId: row.workKey.id, reasonCode: 'DOWNLOAD_PATH_ACTION_REQUIRED',
                     userAction: choice.value, rememberForRun: !!choice.remember});
@@ -442,6 +490,9 @@ window.PixivBatch.packets = (() => {
             } else if (action === 'queue/clear-candidates') {
                 await clearCandidates();
             } else if (action.startsWith('queue/')) await request('/' + action, 'POST');
+            else if (group && action === 'delete') await request(group, 'DELETE');
+            else if (group && action === 'credentials') await request(group + '/credentials', 'PUT', {}, pixivHeader());
+            else if (group) await request(group + '/' + action, 'POST');
             else if (action === 'delete') await request('/' + id, 'DELETE');
             else if (action === 'credentials') await request('/' + id + '/credentials', 'PUT',
                 {expectedRun: selectedPacket().run}, pixivHeader());
@@ -460,6 +511,7 @@ window.PixivBatch.packets = (() => {
         if (id === selected || !packets.some(packet => packet.id === id)) return false;
         selected = id;
         offPageActive = null;
+        members = new Map();
         itemCategory = null;
         forceOrder = true;
         itemRevision++;
@@ -468,6 +520,18 @@ window.PixivBatch.packets = (() => {
         changed(false, true, true);
         renderPanel();
         return true;
+    }
+    // 切换合并显示后按新的列表口径重新读取；所选组号等于首个成员包 ID，关闭合并后仍选中该包。
+    function regroup() {
+        queueRevision++;
+        itemRevision++;
+        packetOffset = 0;
+        itemOffset = 0;
+        members = new Map();
+        offPageActive = null;
+        forceOrder = true;
+        releaseMedia();
+        changed(true, true, true);
     }
     function page(scope, amount) {
         if (scope === 'packet') {
@@ -496,7 +560,7 @@ window.PixivBatch.packets = (() => {
     function renderPanel() {
         view?.({loaded, packets, selected: selectedPacket(), paused: state.isPaused, settings: serverSettings,
             filter: itemCategory, queue: queueInfo,
-            packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal},
+            packetPage: {offset: packetOffset, limit: packetLimit, total: packetTotal, merged: packetsMerged},
             itemPage: {offset: itemOffset, limit: itemLimit, total: itemTotal}});
     }
     function open() {
@@ -537,34 +601,26 @@ window.PixivBatch.packets = (() => {
         const key = result == null ? 'candidate.clear-processed' : result.cleared ? 'candidate.cleared' : 'candidate.none-to-clear';
         setDockStatus({key, args: {count: result?.cleared}}, result?.cleared ? 'success' : 'info');
     }
-    async function submit(snapshot, name, count, credentials, replace = false) {
-        const owner = session();
-        if (window.PixivBatch.candidates) {
-            const {autoStartOnEnqueue, autoStartWhileDownloading} = state.settings;
-            const query = new URLSearchParams({whenIdle: autoStartOnEnqueue === true, whileDownloading: autoStartWhileDownloading === true});
-            if (replace) {
-                const {candidateSnapshot} = await request('?offset=0&limit=1');
-                if (!/^[0-9a-f]{64}$/.test(candidateSnapshot)) throw new Error(bt('packet.missing-receipt'));
-                query.set('replaceCandidateSnapshot', candidateSnapshot);
-            }
-            query.set('submissionId', window.PixivBatch.candidates.submissionId());
-            const receipt = await request('/queue/enqueue?' + query, 'POST', {name: Array.from(String(name)).slice(0, 100).join(''),
-                sourceType: snapshot.sourceType, activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
-            if (!receipt?.packet?.id || !Number.isInteger(receipt.added)) throw new Error(bt('packet.missing-receipt'));
-            window.PixivBatch.candidates.invalidate();
-            changed(true, true, true);
-            return receipt;
+    // manual 只加入候选包、不按自动提交设置启动；submissionId 由调用方固定时，重复提交返回同一回执。
+    async function submit(snapshot, name, credentials, replace = false, {manual = false, submissionId} = {}) {
+        const candidates = window.PixivBatch.candidates;
+        const {autoStartOnEnqueue, autoStartWhileDownloading} = state.settings;
+        const query = new URLSearchParams({whenIdle: !manual && autoStartOnEnqueue === true,
+            whileDownloading: !manual && autoStartWhileDownloading === true});
+        if (replace) {
+            const {candidateSnapshot} = await request('?offset=0&limit=1');
+            if (!/^[0-9a-f]{64}$/.test(candidateSnapshot)) throw new Error(bt('packet.missing-receipt'));
+            query.set('replaceCandidateSnapshot', candidateSnapshot);
         }
-        const previous = replace ? await listPackets() : [];
-        const receipt = await request('', 'POST', {name: Array.from(String(name)).slice(0, 100).join(''), sourceType: snapshot.sourceType,
-            activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
-        if (!receipt || typeof receipt.id !== 'string' || !receipt.id.trim()) throw new Error(bt('packet.missing-receipt'));
-        changed(true, false);
-        if (previous.length) await removePackets(previous, owner);
-        if (state.settings.autoStartOnEnqueue === true && state.isPaused) await command('queue/start');
-        return {packet: receipt, added: count};
+        query.set('submissionId', submissionId || candidates.submissionId());
+        const receipt = await request('/queue/enqueue?' + query, 'POST', {name: Array.from(String(name)).slice(0, 100).join(''),
+            sourceType: snapshot.sourceType, activationToken: snapshot.activationToken, definition: snapshot.params}, credentials);
+        if (!receipt?.packet?.id || !Number.isInteger(receipt.added)) throw new Error(bt('packet.missing-receipt'));
+        candidates.invalidate();
+        changed(true, true, true);
+        return receipt;
     }
-    async function enqueue(items, {replace = false, onError, onAccepted} = {}) {
+    async function enqueue(items, {replace = false, onError, onAccepted, manual = false, submissionId} = {}) {
         if (!items.length) return 0;
         try {
             const owner = session(), credentials = {...pixivHeader()};
@@ -587,7 +643,8 @@ window.PixivBatch.packets = (() => {
             current(owner);
             if (!activationToken || [...owners].some(([type, owner]) => runtime.get(type) !== owner))
                 throw new Error(bt('packet.incompatible'));
-            const receipt = await submit({sourceType, activationToken, params}, items[0].title || sourceType, items.length, credentials, replace);
+            const receipt = await submit({sourceType, activationToken, params}, items[0].title || sourceType, credentials, replace,
+                {manual, submissionId});
             onAccepted?.(receipt.packet);
             return receipt.added;
         } catch (error) {
@@ -604,7 +661,7 @@ window.PixivBatch.packets = (() => {
             context = {...context, editingTask: null, editingSourceType: null, manualPacket: true, pageRange: range};
             const snapshot = await sources.prepareSubmission(sources.captureForMode(state.mode, context), context);
             current(owner);
-            await submit(snapshot, snapshot.quickLabel || snapshot.sourceType, 1, credentials);
+            await submit(snapshot, snapshot.quickLabel || snapshot.sourceType, credentials);
             return true;
         } catch (error) { report(error); return false; }
     }
@@ -656,7 +713,8 @@ window.PixivBatch.packets = (() => {
         return serverSettings && (serverSettings.concurrency !== concurrency || serverSettings.intervalMs !== intervalMs);
     }
     return {open, close, request, allWorks, workMessage, command, settings, settingsChanged, enqueue, whole, clear, renderPanel,
-        selectedPacket, offPageCurrent, setView, select, page, filter, setOrderHold, releaseOrder};
+        selectedPacket, rowPacket, belongs, offPageCurrent, setView, select, page, filter, setOrderHold, releaseOrder, regroup,
+        queueState: () => ({settings: serverSettings, maxCapacity: queueInfo.maxCapacity})};
 })();
 
 function addItemsToQueue(ids, metadata, source, username, authorId, authorName, onAccepted) {
