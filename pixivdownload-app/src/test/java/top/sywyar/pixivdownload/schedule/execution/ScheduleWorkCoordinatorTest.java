@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.test.util.ReflectionTestUtils;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import top.sywyar.pixivdownload.core.schedule.ScheduledPendingWork;
 import top.sywyar.pixivdownload.core.schedule.ScheduledTaskStore;
 import top.sywyar.pixivdownload.plugin.api.schedule.capability.ScheduleCapabilityOwner;
@@ -61,6 +62,30 @@ import static org.mockito.Mockito.when;
 class ScheduleWorkCoordinatorTest {
 
     private static final String ILLUST = "illust";
+
+    @Test
+    @Timeout(10)
+    @DisplayName("同一作品线程只在执行手动包时绑定手动标记")
+    void manualPacketScopeFollowsDispatchAndEndsBeforeScheduledWork() throws Exception {
+        List<Boolean> observed = new ArrayList<>();
+        var executors = Map.of(ILLUST, executor(ILLUST, (work, context) -> {
+            observed.add(ManualPacketExecution.active());
+            return ScheduledWorkResult.completed();
+        }));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var manual = coordinator(store(), executors, pool::execute, 5);
+            ManualPacketExecution.call(() -> {
+                manual.submit(work(ILLUST, "1"));
+                return null;
+            });
+            manual.drain();
+
+            var scheduled = coordinator(store(), executors, pool::execute, 5);
+            scheduled.submit(work(ILLUST, "2"));
+            scheduled.drain();
+        }
+        assertThat(observed).containsExactly(true, false);
+    }
 
     @Test @DisplayName("凭据候选耗尽时耐久保留作品并停止发现，不消耗作品重试次数")
     void credentialExhaustionStopsWithoutSpendingWorkRetry() throws Exception {
