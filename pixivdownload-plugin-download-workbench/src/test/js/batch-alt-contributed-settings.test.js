@@ -148,15 +148,65 @@ test('系列与来源变量在文件名设置中预览实际示例值', () => {
     assert.doesNotMatch(preview, /\{(?:series_id|series_name|series_title|series_order|username)\}/);
 });
 
-test('统一设置保留分区输入，筛选即时生效且与下载参数一起保存和恢复方案', async () => {
+for (const [edits, concurrency, intervalMs] of [
+    [[['concurrent', 7]], 7, 2000],
+    [[['interval', 700]], 4, 700],
+    [[['concurrent', 7], ['interval', 700], ['concurrent', 6]], 6, 700],
+    [[['interval', 700], ['concurrent', 7], ['interval', 0]], 7, 0]
+]) test('方案保存期间手动修改只更新输入字段 ' + JSON.stringify(edits), async () => {
+    const h = harness(), f = require('./packet-client-fixture').fixture();
+    const {context} = h;
+    h.load('pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch/search-filters.js');
+    context.applyFiltersToCurrentMode = async () => {};
+    context.extraFilters = {};
+    context.syncFilterButtonBadge = context.saveSearchFilterPrefs = () => {};
+    const settings = f.state.settings = vm.runInContext('state.settings', context);
+    settings.intervalUnit = 'ms';
+    f.queue.settings.intervalMs = 500;
+    f.queue.pacing = {imageDelayMs: 250, pageDelayMs: 200};
+    context.PixivBatch.packets = f.api;
+    let adapter;
+    context.PixivDownloadProfiles = {...context.PixivDownloadProfiles, mount: (_, value) => { adapter = value; }};
+    await f.mount();
+    const body = context.buildSettingsDrawerBody();
+    h.document.body.appendChild(body);
+    context.mountAltDownloadProfiles(body);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    f.respond(async (req, handle) => {
+        if (req.method === 'PUT' && req.url.endsWith('/queue/settings')) {
+            entered.resolve();
+            await release.promise;
+            f.queue.settings = req.payload;
+        }
+        return handle(req);
+    });
+    const applying = adapter.apply({settings: {concurrent: 4, interval: 2, intervalUnit: 's',
+        imageDelay: 0.5, imageDelayUnit: 's', pageDelayMs: 1000}, filters: {}});
+    await Promise.race([entered.promise, applying]);
+    for (const [name, value] of edits) {
+        const input = h.input('s-' + name);
+        input.value = String(value);
+        input.dispatchEvent({type: 'change'});
+    }
+    release.resolve();
+    await applying;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.queue.settings, {concurrency, intervalMs});
+    assert.deepEqual([settings.concurrent, context.getIntervalMs()], [concurrency, intervalMs]);
+    assert.deepEqual(f.queue.pacing, {imageDelayMs: 500, pageDelayMs: 1000});
+    assert.equal(f.writes().filter(req => req.url.endsWith('/queue/settings')).length, edits.length + 1);
+    f.api.close();
+});
+
+function optionsHarness() {
     const h = harness();
     const {context, document} = h;
     const alt = 'pixivdownload-plugin-download-workbench/src/main/resources/static/pixiv-batch-alt/';
     for (const name of ['../pixiv-batch/search-filters.js', 'alt-filters.js', 'alt-modes.js', 'alt-mode-discovery.js', 'alt-chrome.js']) h.load(alt + name);
     context.abIconEl = () => document.createElement('span');
     context.applyFiltersToCurrentMode = async () => {};
-    let mounts = 0;
-    context.refreshAltSlots = () => { mounts++; };
+    h.mounts = 0;
+    context.refreshAltSlots = () => { h.mounts++; };
     for (const id of ['abDownloadOptions', 'abDrawerRoot']) {
         const node = document.createElement(id === 'abDrawerRoot' ? 'dialog' : 'div');
         node.id = id;
@@ -167,6 +217,117 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     const click = node => node.dispatchEvent({type: 'click'});
     const drawer = document.getElementById('abDrawerRoot');
     vm.runInContext("state.mode = 'search'; searchState.kind = 'illust'; dockState.open = true", context);
+    return Object.assign(h, {click, drawer});
+}
+
+for (const action of ['done', 'escape', 'close', 'edit', 'typing', 'typing-escape', 'auto', 'toggle-back', 'failure']) {
+    test('应用方案完成前保留设置抽屉，入队使用确认后的参数 ' + action, async () => {
+        const h = optionsHarness(), f = require('./packet-client-fixture').fixture();
+        const {context, click, drawer, input} = h;
+        const settings = f.state.settings = vm.runInContext('state.settings', context);
+        Object.assign(settings, {autoStartOnEnqueue: action !== 'auto', skipHistory: false, pathOverflowAction: 'ASK'});
+        context.PixivBatch.packets = f.api;
+        await f.mount();
+        h.catalog().profiles.push({id: 'daily', name: 'Daily', settings: {autoStartOnEnqueue: false,
+            skipHistory: true, pathOverflowAction: 'CANCEL', concurrent: 6, imageDelay: 789, imageDelayUnit: 'ms'},
+            filters: {tagsExact: ['tag123']}});
+        const gate = Promise.withResolvers();
+        const settle = () => new Promise(resolve => setImmediate(resolve));
+        f.respond(async (req, handle) => {
+            if (req.method === 'PUT') {
+                await gate.promise;
+                if (req.url.endsWith('/queue/settings')) {
+                    if (action === 'failure') return Response.json({error: 'rejected'}, {status: 500});
+                    f.queue.settings = req.payload;
+                }
+            }
+            return handle(req);
+        });
+        context.openSettingsDrawer();
+        await settle();
+        const select = drawer.querySelector('.download-profiles').querySelector('select');
+        select.value = 'daily';
+        select.dispatchEvent({type: 'change'});
+        await settle();
+        assert.equal(f.writes().length, 2);
+        const changeAuto = action === 'auto' || action === 'toggle-back';
+        if (changeAuto) {
+            const start = input('s-auto-start');
+            for (const checked of action === 'auto' ? [true] : [false, true]) {
+                start.checked = checked;
+                start.dispatchEvent({type: 'change'});
+            }
+        }
+        if (action === 'edit') {
+            const policy = input('s-path-overflow-action');
+            policy.value = 'TRUNCATE';
+            policy.dispatchEvent({type: 'change'});
+            const tags = input('ab-filter-tagsExact');
+            tags.value = 'edited';
+            tags.dispatchEvent({type: 'change'});
+        }
+        const typing = action.startsWith('typing');
+        if (typing) {
+            const tags = input('ab-filter-tagsExact');
+            tags.focus();
+            tags.blur = () => {
+                tags.dispatchEvent({type: 'change'});
+                tags.dispatchEvent({type: 'blur'});
+                h.document.activeElement = h.document.body;
+            };
+            tags.value = 'edi';
+            tags.dispatchEvent({type: 'input'});
+            gate.resolve();
+            await settle();
+            await f.flush();
+            assert.ok(input('ab-filter-tagsExact') === tags);
+            tags.value = 'edited';
+            tags.dispatchEvent({type: 'input'});
+            if (action === 'typing') tags.blur();
+        }
+        if (action === 'escape' || action === 'typing-escape') drawer.onkeydown?.({key: 'Escape', preventDefault() {}, stopPropagation() {}});
+        else if (action === 'close') drawer._abRequestClose();
+        else click(drawer.querySelector('.ab-drawer-actions').children[0]);
+        if (!typing) {
+            await settle();
+            assert.equal(drawer.open, true);
+            gate.resolve();
+        }
+        await settle();
+        await f.flush();
+        if (action === 'failure') {
+            assert.equal(drawer.open, true);
+            assert.equal(drawer.querySelector('[role="status"]').dataset.tone, 'error');
+            assert.equal(settings.concurrent, 2);
+            assert.equal(settings.autoStartOnEnqueue, true);
+            assert.equal(select.value, '');
+            click(drawer.querySelector('.ab-drawer-actions').children[0]);
+            await settle();
+            assert.equal(drawer.open, false);
+        } else {
+            assert.equal(drawer.open, false);
+            f.owners.set('illust', {packetSource: 'test.ids', packetDefinition: items => ({
+                ids: items.map(item => item.id), skipHistory: settings.skipHistory,
+                tagsExact: vm.runInContext('extraFilters.tagsExact', context)})});
+            assert.equal(await f.api.enqueue([{id: '100'}]), 1);
+            const submitted = f.writes().at(-1);
+            assert.match(submitted.url, changeAuto ? /whenIdle=true/ : /whenIdle=false/);
+            const expected = action === 'edit' || typing ? 'edited' : 'tag123';
+            assert.deepEqual(submitted.payload.definition, {ids: ['100'], skipHistory: true, tagsExact: [expected]});
+            assert.equal(settings.pathOverflowAction, action === 'edit' ? 'TRUNCATE' : 'CANCEL');
+            assert.deepEqual([settings.concurrent, context.getImageDelayMs()], [6, 789]);
+            context.openSettingsDrawer();
+            await settle();
+            assert.equal(drawer.querySelector('.download-profiles').querySelector('select').value, 'daily');
+            assert.equal(input('ab-filter-tagsExact').value, expected);
+        }
+        f.api.close();
+    });
+}
+
+test('统一设置保留分区输入，筛选即时生效且与下载参数一起保存和恢复方案', async () => {
+    const h = optionsHarness();
+    const {context, document, drawer, click} = h;
     context.bindDockToggle();
     click(document.getElementById('abQueueSettingsBtn'));
     assert.equal(drawer.open, true);
@@ -194,7 +355,7 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     click(sections[0]);
     assert.equal(drawer.querySelector('[data-filter-field="tagsExact"]'), tags);
     assert.equal(tags.value, 'cat');
-    assert.equal(mounts, 1, '切换分区不重建贡献控件或其监听器');
+    assert.equal(h.mounts, 1, '切换分区不重建贡献控件或其监听器');
     context.abPrompt = async () => 'Daily';
     context.abConfirm = async () => true;
     await new Promise(resolve => setImmediate(resolve));
@@ -360,6 +521,87 @@ test('历史检查子项随开关展开且收起时保留已选参数', () => {
     toggle.dispatchEvent({type: 'change'});
     assert.equal(dependent.hidden, true);
     assert.equal(h.writes.at(-1).verifyHistoryFiles, true);
+});
+
+test('聚焦不阻止后端回填，正在编辑时保留输入，失焦后恢复最新值', async () => {
+    const h = harness(), f = require('./packet-client-fixture').fixture();
+    const gate = Promise.withResolvers();
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    f.state.settings = vm.runInContext('state.settings', h.context);
+    f.c.document = h.document;
+    h.context.PixivBatch.packets = f.api;
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    const image = h.input('s-image-delay'), page = h.input('s-page-delay');
+    f.respond((req, handle) => req.url === '/api/batch/pacing' ? gate.promise : handle(req));
+    image.focus();
+    await f.mount();
+    gate.resolve({imageDelayMs: 1500, pageDelayMs: 2350});
+    await settle();
+    image.dispatchEvent({type: 'blur'});
+    assert.equal(Number(image.value), 1500);
+    page.focus();
+    page.value = '35';
+    page.dispatchEvent({type: 'input'});
+    f.respond((req, handle) => handle(req));
+    f.queue.pacing = {imageDelayMs: 2000, pageDelayMs: 832};
+    await f.api.pacing();
+    assert.equal(page.value, '35');
+    page.dispatchEvent({type: 'blur'});
+    assert.equal(Number(page.value), 832);
+    image.focus();
+    image.value = '2001';
+    image.dispatchEvent({type: 'input'});
+    f.respond((req, handle) => req.method === 'PUT' ? new Response(null, {status: 400}) : handle(req));
+    image.dispatchEvent({type: 'change'});
+    await settle();
+    image.dispatchEvent({type: 'blur'});
+    assert.equal(Number(image.value), 2000);
+    h.input('s-image-delay-unit').click();
+    assert.equal(Number(image.value), 2);
+    f.api.close();
+});
+
+test('另一页改过间隔后，清空仍提交自动值；显式零、失败回读和单位切换互不影响', async () => {
+    const h = harness();
+    const {fixture} = require('./packet-client-fixture');
+    const first = fixture(), other = fixture();
+    const wait = () => new Promise(resolve => setImmediate(resolve));
+    const defaults = h.context.PixivBatch.pixivScheduleDefaults.search;
+    first.state.settings = vm.runInContext("state.mode = 'search'; searchState.submode = 'batch'; searchState.endPage = -1; state.settings", h.context);
+    first.c.document.getElementById = id => h.input(id);
+    h.context.PixivBatch.packets = first.api;
+    other.queue.pacing = first.queue.pacing = {imageDelayMs: 1250, pageDelayMs: null};
+    await first.mount();
+    await other.mount();
+    await wait();
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    const page = h.input('s-page-delay');
+    page.reportValidity = () => true;
+    Object.defineProperty(page, 'valueAsNumber', {get: () => Number(page.value)});
+    const edit = async value => {
+        page.value = value;
+        page.dispatchEvent({type: 'change'});
+        await wait();
+    };
+    assert.equal(Number(page.value), defaults.incrementalPageDelayMs);
+    await other.api.pacing({imageDelayMs: 672, pageDelayMs: 321});
+    await edit('');
+    assert.deepEqual(first.writes().map(req => req.payload), [{pageDelayMs: null}]);
+    assert.deepEqual(other.queue.pacing, {imageDelayMs: 672, pageDelayMs: null});
+    assert.equal(Number(page.value), defaults.incrementalPageDelayMs);
+    h.input('s-interval-unit').dispatchEvent({type: 'click'});
+    h.input('s-image-delay-unit').dispatchEvent({type: 'click'});
+    await wait();
+    assert.equal(first.writes().length, 1);
+    await edit('0');
+    assert.deepEqual(first.writes().at(-1).payload, {pageDelayMs: 0});
+    assert.equal(first.state.settings.pageDelayMs, 0);
+    await other.api.pacing({pageDelayMs: 900});
+    first.respond((request, handle) => request.method === 'PUT' ? new Response(null, {status: 503}) : handle(request));
+    await edit('');
+    assert.equal(Number(page.value), 900);
+    assert.equal(first.state.settings.pageDelayMs, 900);
+    assert.equal(first.messages.at(-1).tone, 'error');
 });
 
 test('翻页间隔直接填入模式默认值，保留显式零且打开设置不写回', () => {

@@ -64,8 +64,9 @@ function renderImportMode(panel) {
     freshBtn.appendChild(abIconEl('refresh'));
     freshBtn.appendChild(el('span', '', () => bt('import.reimport', '清空候选包后重新导入')));
     freshBtn.addEventListener('click', async () => {
+        const snapshot = window.PixivBatch.packets.candidateSnapshot;
         if (!await abConfirm('candidate.confirm-clear')) return;
-        runImportParse(true);
+        runImportParse(true, snapshot);
     });
     actions.appendChild(importBtn);
     help.appendChild(freshBtn);
@@ -148,7 +149,7 @@ function parseImportText(text) {
     return {items: unique, skippedUnavailable, rejected};
 }
 
-async function runImportParse(clearFirst) {
+async function runImportParse(clearFirst, candidateSnapshot) {
     const textarea = document.getElementById('abImportInput');
     const result = document.getElementById('abImportResult');
     if (!textarea || !result || result.getAttribute('aria-busy') === 'true') return;
@@ -198,6 +199,7 @@ async function runImportParse(clearFirst) {
         let accepted = false;
         const added = await window.PixivBatch.packets.enqueue(items, {
             replace: !!clearFirst,
+            candidateSnapshot,
             onAccepted(packet) {
                 accepted = true;
                 window.PixivBatch.onboarding.recordImport(items, packet);

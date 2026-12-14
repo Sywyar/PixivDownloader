@@ -93,7 +93,7 @@ function aqvRowKey(item) {
     };
     const type = q.workType != null ? q.workType : q.kind;
     const workId = q.workId != null ? q.workId : q.id;
-    return 'q:' + enc(type == null ? '' : String(type).trim()) + '.' + enc(workId);
+    return 'q:' + enc(type == null ? '' : String(type).trim()) + '.' + enc(workId) + (q.packetId ? '.' + enc(q.packetId) : '');
 }
 
 function aqvBuildStore() {

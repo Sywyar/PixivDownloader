@@ -64,14 +64,16 @@ class BatchStateControllerTest {
         mvc.perform(put.content("{\"imageDelayMs\":4}")).andExpect(status().isNoContent());
         assertThat(pacing.current().pageDelayMs()).isEqualTo(100);
         mvc.perform(put.content("{\"pageDelayMs\":null}")).andExpect(status().isNoContent());
-        mvc.perform(put.content("{}")).andExpect(status().isBadRequest());
+        mvc.perform(put.content("{}")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.reason").value("required"));
         for (String bad : java.util.List.of("-1", "2147483648", "1.5", "\"2\"", "true", "null")) {
             mvc.perform(put.content("{\"imageDelayMs\":" + bad + "}")).andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.field").value("/imageDelayMs"));
+                    .andExpect(jsonPath("$.field").value("/imageDelayMs"))
+                    .andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST"))
+                    .andExpect(jsonPath("$.reason").value(bad.equals("-1") || bad.equals("2147483648") ? "out_of_range" : "type"));
         }
         mvc.perform(put.content("{\"pageDelayMs\":-1}")).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.field").value("/pageDelayMs"));
-        mvc.perform(put.content("{\"another\":1}")).andExpect(status().isBadRequest());
+        mvc.perform(put.content("{\"another\":1}")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.reason").value("unknown_field"));
         var restarted = new BatchPacing(file);
         assertThat(restarted.current()).isEqualTo(new BatchPacing.Values(4, null));
     }

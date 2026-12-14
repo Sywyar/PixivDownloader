@@ -7,7 +7,8 @@ test('withdraws a mixed selection if its publication changes during source disco
     const f = await packetPage();
     t.after(f.close);
     let token, ready;
-    f.batch.scheduleSources = {activationToken: () => token, refresh: () => new Promise(resolve => { ready = resolve; })};
+    f.batch.scheduleSources = {descriptor: () => token && {activationToken: token, packetItems: true},
+        refresh: () => new Promise(resolve => { ready = resolve; })};
     const first = f.batch.queueTypes.get('illust');
     const item = {id: '71', kind: 'illust', pages: [3, 1], status: 'idle'};
     const pending = f.batch.packets.enqueue([item, {id: 'n7', kind: 'novel'}]);
@@ -32,6 +33,7 @@ test('retries a failed submission as a fresh request without marking a preview d
     assert.equal(await f.batch.packets.enqueue([item]), 1);
     assert.equal(f.writes.length, 2);
     assert.equal(f.writes.every(r => r.url.split('?')[0] === '/api/download/batches/queue/enqueue'), true);
+    assert.ok(f.writes.every(r => new URL(r.url, 'http://localhost').searchParams.get('expectedItems') === '1'));
     const submissions = f.writes.map(r => new URL(r.url, 'http://localhost').searchParams.get('submissionId'));
     assert.notEqual(submissions[0], submissions[1]);
     assert.equal(item.status, undefined);

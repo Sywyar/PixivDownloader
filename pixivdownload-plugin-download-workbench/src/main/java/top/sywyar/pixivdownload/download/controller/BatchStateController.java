@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -149,7 +152,10 @@ public class BatchStateController {
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @top.sywyar.pixivdownload.core.web.KnownErrorCodes(status = "500", value = "batch.legacy-unreadable")
     @GetMapping("/legacy-queue")
-    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = LegacyQueue.Page.class)))
+    @Parameter(name = "offset", in = ParameterIn.QUERY, schema = @Schema(type = "integer", defaultValue = "0", minimum = "0"))
+    @Parameter(name = "limit", in = ParameterIn.QUERY, schema = @Schema(type = "integer", defaultValue = "100", minimum = "1", maximum = "200"))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = LegacyQueue.Page.class)),
+            headers = @Header(name = "Cache-Control", required = true, schema = @Schema(type = "string", allowableValues = "no-store")))
     public synchronized ResponseEntity<?> legacyQueue(@RequestParam(defaultValue = "0") int offset,
                                                       @RequestParam(defaultValue = "100") int limit) {
         if (offset < 0 || limit < 1 || limit > 200) return legacyError(400, "error.request.param.invalid");
@@ -165,7 +171,9 @@ public class BatchStateController {
     @top.sywyar.pixivdownload.core.web.KnownErrorCodes(status = "500", value = "batch.legacy-unreadable")
     @top.sywyar.pixivdownload.core.web.KnownErrorCodes(status = "409", value = "batch.legacy-changed")
     @PostMapping(value = "/legacy-queue/remove", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = LegacyQueue.Snapshot.class)))
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = LegacyQueue.Removal.class)))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = LegacyQueue.Snapshot.class)))
     public synchronized ResponseEntity<?> removeLegacyQueue(@RequestBody LegacyQueue.Removal request) {
         if (request.keys() == null || request.keys().stream().anyMatch(k -> k == null || k.kind() == null
                 || k.kind().isBlank() || k.id() == null || k.id().isBlank())) return legacyError(400, "error.request.param.invalid");
@@ -179,7 +187,8 @@ public class BatchStateController {
     @top.sywyar.pixivdownload.core.web.KnownErrorCodes(status = "500", value = "batch.legacy-unreadable")
     @top.sywyar.pixivdownload.core.web.KnownErrorCodes(status = "409", value = "batch.legacy-changed")
     @DeleteMapping("/legacy-queue")
-    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = LegacyQueue.Snapshot.class)))
+    @Parameter(name = "fingerprint", in = ParameterIn.QUERY, required = true, schema = @Schema(type = "string", pattern = "^[0-9a-f]{64}$"))
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = LegacyQueue.Snapshot.class)))
     public synchronized ResponseEntity<?> discardLegacyQueue(@RequestParam String fingerprint) {
         return removeLegacy(fingerprint, null);
     }
@@ -194,6 +203,7 @@ public class BatchStateController {
                     before - result.total(), result.total());
             return ResponseEntity.ok(result);
         } catch (LegacyQueue.Changed changed) {
+            log.info("Skipped legacy workbench queue update operation={} reason=snapshot-changed", keys == null ? "discard" : "remove");
             return legacyError(409, "batch.legacy-changed");
         } catch (IOException failure) { return legacyUnavailable(failure); }
     }

@@ -55,16 +55,23 @@ public final class ToolApiRequests {
     }
 
     public static <T> T read(HttpServletRequest request, Class<T> type, int limit) throws IOException {
-        return read(request, type, limit, JSON);
+        return read(request, type, limit, JSON, false);
+    }
+
+    public static <T> T readOptional(HttpServletRequest request, Class<T> type, int limit) throws IOException {
+        return read(request, type, limit, JSON, true);
     }
 
     public static <T> T readStrictStrings(HttpServletRequest request, Class<T> type, int limit) throws IOException {
-        return read(request, type, limit, STRICT_STRINGS);
+        return read(request, type, limit, STRICT_STRINGS, false);
     }
 
-    private static <T> T read(HttpServletRequest request, Class<T> type, int limit, JsonMapper mapper) throws IOException {
+    private static <T> T read(HttpServletRequest request, Class<T> type, int limit, JsonMapper mapper,
+                              boolean optional) throws IOException {
         if (request.getContentLengthLong() > limit) throw new IllegalArgumentException(BoundedBodyRequest.HTTP_BODY_LIMIT);
-        var body = mapper.readValue(new BoundedBodyRequest(request).readBody(limit), type);
+        var bytes = new BoundedBodyRequest(request).readBody(limit);
+        if (optional && bytes.length == 0) return null;
+        var body = mapper.readValue(bytes, type);
         if (body == null) throw new IllegalArgumentException(INVALID_TOOL_REQUEST);
         return body;
     }

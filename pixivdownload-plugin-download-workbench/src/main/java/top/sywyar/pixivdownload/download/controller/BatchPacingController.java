@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download.controller;
 
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -29,6 +30,8 @@ public final class BatchPacingController {
     }
 
     @GetMapping
+    @ApiResponse(responseCode = "200", content = @Content(mediaType = "application/json", schema = @Schema(implementation = BatchPacing.Values.class)),
+            headers = @Header(name = "Cache-Control", required = true, schema = @Schema(type = "string", allowableValues = "no-store")))
     public ResponseEntity<BatchPacing.Values> get() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(pacing.current());
     }

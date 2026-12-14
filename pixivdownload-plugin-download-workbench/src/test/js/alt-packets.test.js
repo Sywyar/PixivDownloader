@@ -40,7 +40,7 @@ function harness({admin = true} = {}) {
         select: id => calls.push(['select', id]),
         page: (scope, amount) => calls.push(['page', scope, amount]),
         command: async action => { calls.push(['command', action]); return true; },
-        clear: async () => { calls.push(['clear']); return true; },
+        clear: async snapshot => { calls.push(['clear', snapshot]); return true; },
         filter: category => calls.push(['filter', category]),
         offPageCurrent: () => null,
         // 与真实客户端一致：作品行按读取时的所选项归属，单个下载包时所属包即所选包。
@@ -97,7 +97,7 @@ test('导出全部与导出未下载沿用列表分组，各组内保留原顺�
     const rows = ['completed', 'failed', 'skipped', 'paused', 'pending', 'completed'].map((status, i) => ({
         status, title: String(i), canonicalUrl: 'https://example.test/' + i
     }));
-    context.PixivBatch.packets.allWorks = async () => rows;
+    context.PixivBatch.packets.allWorks = async mapPage => [rows.slice(0, 3), rows.slice(3)].flatMap(mapPage);
     let lines;
     context.downloadTxt = text => { lines = text.split('\n'); };
     context.setDockStatus = () => {};
@@ -143,9 +143,76 @@ test('每种下载包状态只给出后端会接受的操作，最可能的下�
     assert.equal(h.get('abPacketBindMenu').hidden, false);
     h.view([packet('a', {state: 'FAILED', failed: 2, group: true, packetCount: 3})], 'a');
     assert.equal(h.get('abPacketBindMenu').hidden, true, '整组只为缺少凭据的成员绑定凭据');
-    h.view([packet('a', {state: 'SUSPENDED', code: 'batch.credentials-required', group: true, packetCount: 3})], 'a');
+    h.view([packet('a', {state: 'SUSPENDED', code: 'batch.credentials-required', needsCredentials: true, group: true, packetCount: 3})], 'a');
     assert.equal(h.get('abPacketBind').hidden, false, '组内有成员缺少凭据时显示绑定主按钮');
 });
+test('自动组操作独立使用可重试作品数和当前缺少凭据的成员，保留历史计数', () => {
+    const h = harness();
+    for (const [state, retryableFailed, needsCredentials] of [
+        ['PAUSED', 0, false], ['QUEUED', 0, false], ['FAILED', 1, false], ['SUSPENDED', 1, true], ['SUSPENDED', 0, true], ['RUNNING', 1, true]
+    ]) {
+        h.view([packet('g', {state, code: 'batch.credentials-required', group: true, packetCount: 3, failed: 3,
+            retryableFailed, needsCredentials})], 'g');
+        const retry = h.get('abBtnRetry');
+        assert.equal(retry.hidden, !retryableFailed, state);
+        if (retryableFailed) assert.equal(retry.lastChild.textContent, 'packet.retry-count {"count":1}');
+        assert.equal(h.get('abPacketBind').hidden, !needsCredentials, state);
+    }
+    h.view([packet('g', {group: true, packetCount: 2, failed: 1, retryableFailed: 0})], 'g');
+    assert.equal(h.get('abBtnRetry').hidden, true);
+});
+
+test('整组和全队列操作核实生效回执，空操作刷新而不开始队列', async () => {
+    for (const action of ['retry', 'resume', 'credentials', 'pause', 'cancel', 'delete', 'queue/retry']) {
+        const h = harness(), f = fixture();
+        f.queue.packets.push(header('a', {autoGroup: 'a', failed: 1}), header('b', {autoGroup: 'a'}), header('c', {state: 'QUEUED'}));
+        let result;
+        f.respond((req, handle) => req.method === 'GET' ? handle(req) : result);
+        await f.mount();
+        h.context.state.isPaused = true;
+        h.context.PixivBatch.packets = f.api;
+        const run = () => action === 'queue/retry' ? h.context.runRetryAll(h.get('abAttentionRetry'))
+            : h.context.runPacketAction(null, action);
+        for (result of [{applied: 0, skipped: 2}, null, {applied: '1', skipped: 1}, new Response('{')]) {
+            const before = f.requests.length;
+            await run();
+            await f.flush();
+            const writes = f.requests.slice(before).filter(req => req.method !== 'GET');
+            assert.equal(writes.length, 1, action);
+            if (action === 'queue/retry') assert.equal(writes[0].headers.Prefer, 'return=representation');
+            assert.ok(f.requests.slice(before).some(req => req.method === 'GET' && req.url.startsWith(endpoint + '/groups?')));
+            assert.equal(f.messages.at(-1).message, result?.applied === 0 ? 'packet.none-applied' : 'packet.action-unconfirmed', action);
+            assert.deepEqual(h.toasts, []);
+        }
+        result = {applied: 1, skipped: 1};
+        await run();
+        assert.equal(f.writes().at(-1).url.endsWith('/queue/start'), ['retry', 'resume', 'queue/retry'].includes(action));
+        assert.equal(h.toasts.length, action === 'delete' ? 1 : 0);
+        f.api.close();
+    }
+});
+
+test('自动组按可继续成员显示操作，普通排队和只有凭据缺失的组不显示', async () => {
+    for (const [state, canResume, code, paused] of [
+        ['QUEUED', true, 'fixture.delay', false], ['QUEUED', true, 'fixture.delay', true],
+        ['QUEUED', true, 'batch.credentials-required', false], ['RUNNING', true, 'fixture.delay', false],
+        ['QUEUED', false, null, false], ['SUSPENDED', false, 'batch.credentials-required', false]
+    ]) {
+        const h = harness();
+        h.context.state.isPaused = paused;
+        h.view([packet('g', {state, canResume, code, needsCredentials: code === 'batch.credentials-required', group: true, packetCount: 2})], 'g', {paused});
+        const resume = h.get('abPacketResume');
+        assert.equal(resume.hidden, !canResume, state);
+        if (code === 'batch.credentials-required') assert.equal(h.get('abPacketBind').hidden, false);
+        if (!canResume) continue;
+        if (paused) assert.equal(resume.getAttribute('title'), 'packet.resume-start');
+        resume.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(h.calls.filter(call => call[0] === 'command'),
+            [['command', 'resume'], ...(paused ? [['command', 'queue/start']] : [])]);
+    }
+});
+
 test('混合失败包保存路径决定后可继续，失败重试仍单独可用', async () => {
     const h = harness();
     const failed = packet('a', {state: 'FAILED', total: 2, failed: 1, paused: 1, pending: 0, canResume: false});
@@ -271,6 +338,20 @@ test('分页只在多页时出现，边界按钮禁用并转交对应范围', ()
     assert.deepEqual(h.calls.filter(call => call[0] === 'page'), [['page', 'packet', -1], ['page', 'packet', 1], ['page', 'item', -1]]);
 });
 
+test('合并视图候选包单独计数、翻页和绑定，徽标只计一次候选作品', () => {
+    const h = harness();
+    h.view([packet('draft', {state: 'CANDIDATE', total: 2, code: 'batch.credentials-required'}), packet('submitted', {pending: 3})],
+        'draft', {packetPage: {merged: true, offset: 0, limit: 20, total: 1},
+            candidatePage: {offset: 0, limit: 20, total: 21}, queue: {candidateWorks: 42}});
+    assert.equal(h.get('abPacketPager').hidden, true);
+    assert.equal(h.get('abCandidatePager').hidden, false);
+    assert.match(h.get('abPacketCount').textContent, /21/);
+    assert.equal(h.get('abDockBadge').textContent, '45');
+    assert.equal(h.get('abPacketBind').hidden, false);
+    h.get('abCandidatePager').children[2].click();
+    assert.deepEqual(h.calls.filter(call => call[0] === 'page'), [['page', 'candidate', 1]]);
+});
+
 test('空列表显示引导，加载前只显示读取提示；队列条与角标反映全部已加载下载包', () => {
     const h = harness();
     h.context.renderPacketView({loaded: false, packets: [], selected: null, settings: null,
@@ -346,9 +427,15 @@ test('需要处理汇总全部下载包：失败作品一键重试，队列暂�
     const retry = h.get('abAttentionRetry'), paused = h.get('abAttentionPaused'), blocked = h.get('abAttentionBlocked');
     h.view([packet('a')], 'a');
     assert.deepEqual([retry.hidden, paused.hidden, blocked.hidden], [true, true, true], '没有需要处理的内容时不占文字');
+    const hint = h.get('abAttentionCredentials');
+    h.view([packet('a')], 'a', {queue: {attention: {failedWorks: 0, retryNeedsCredentials: true, blockedPackets: 2}}});
+    assert.equal(retry.hidden, true);
+    assert.equal(hint.hidden, false);
+    assert.equal(hint.textContent, 'attention.bind');
+    assert.equal(hint.getAttribute('title'), 'attention.retry-credentials');
     const attention = {failedWorks: 7, failedPackets: 2, pausedWorks: 4, pausedPackets: 1, blockedPackets: 3};
     h.view([packet('a')], 'a', {queue: {pauseReason: null, attention, candidateWorks: 0}});
-    assert.deepEqual([retry.hidden, paused.hidden, blocked.hidden], [false, false, false]);
+    assert.deepEqual([retry.hidden, paused.hidden, blocked.hidden, hint.hidden], [false, false, false, true]);
     assert.equal(retry.lastChild.textContent, 'attention.retry {"count":7}');
     assert.equal(retry.getAttribute('title'), 'attention.retry.title {"packets":2,"count":7}');
     assert.equal(paused.lastChild.textContent, '1');
@@ -485,13 +572,15 @@ test('清空所有下载包紧跟候选包操作，只在确认后执行一次',
     assert.equal(h.confirms[0].key, 'packet.confirm-clear-all');
     assert.equal(h.confirms[0].options.danger, true);
     assert.deepEqual(h.calls.filter(call => call[0] === 'clear'), []);
+    const packets = h.context.PixivBatch.packets;
+    const confirmed = packets.submittedSnapshot = 'a'.repeat(64);
     h.context.confirmResult = true;
     clear.click();
     clear.click();
+    packets.submittedSnapshot = 'b'.repeat(64);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(h.confirms.length, 2);
-    // 执行中的下载包由客户端先取消、等停止后再删除，见 queue-clear.test.js。
-    assert.deepEqual(h.calls.filter(call => call[0] === 'clear'), [['clear']]);
+    assert.deepEqual(h.calls.filter(call => call[0] === 'clear'), [['clear', confirmed]]);
     assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
     assert.equal(clear.disabled, false);
 });
@@ -527,6 +616,43 @@ test('危险操作先确认并带下载包名称，取消确认不提交，执�
     assert.deepEqual(h.calls.filter(call => call[0] === 'command').at(-1), ['command', 'delete']);
     assert.deepEqual(h.toasts, ['packet.deleted {"name":"Packet a"}']);
 });
+test('取消和删除只确认当时的范围，成员增减、等量替换、选择或显示方式变化均中止', async () => {
+    const single = packet('g');
+    const group = {...single, group: true, packetCount: 2, memberSnapshot: 'before'};
+    for (const id of ['abPacketCancel', 'abPacketDelete']) {
+        for (const [before, after, switchMode] of [[single, group], [group, single],
+            [group, {...group, packetCount: 3}], [group, {...group, memberSnapshot: 'after'}],
+            [single, packet('other')], [group, group, true]]) {
+            const h = harness();
+            h.view([before], before.id);
+            h.get(id).click();
+            if (before.group) {
+                assert.equal(h.confirms[0].vars.count, 2);
+                assert.match(h.confirms[0].key, /-group$/);
+            }
+            if (switchMode) h.context.state.settings = {mergeAutoPackets: false};
+            h.view([after], after.id);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+            assert.deepEqual(h.toasts, ['packet.selection-changed']);
+        }
+    }
+});
+
+test('候选包删除确认期间版本改变或已提交时，中止删除并提示重新核对', async () => {
+    const item = packet('draft', {state: 'CANDIDATE', total: 1, candidateRevision: 1});
+    for (const next of [{...item, candidateRevision: 2}, {...item, state: 'QUEUED'}]) {
+        const h = harness();
+        h.view([item], item.id);
+        h.get('abPacketDelete').click();
+        assert.equal(h.confirms[0].key, 'packet.confirm-delete');
+        h.view([next], next.id);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(h.calls.filter(call => call[0] === 'command'), []);
+        assert.deepEqual(h.toasts, ['packet.selection-changed']);
+    }
+});
+
 test('删除合并显示的组时确认内容写明会删除的下载包数量', async () => {
     const h = harness();
     h.view([packet('g', {state: 'FAILED', failed: 1, group: true, packetCount: 3})], 'g');
@@ -628,14 +754,14 @@ test('刷新详情时包已被清空，重新加载列表并保留实际清空�
     let read, rejectRead;
     const started = new Promise(resolve => { read = resolve; });
     f.respond((req, fallback) => {
-        if (req.url.includes('/old/items')) {
+        if (req.url.includes('/old/items') && !rejectRead) {
             read();
             return new Promise(resolve => { rejectRead = () => resolve(Response.json(
                 {code: 'batch.not-found', error: 'gone'}, {status: 404})); });
         }
-        if (req.method === 'DELETE' && req.url.endsWith('/old')) {
+        if (req.method === 'POST' && req.url.includes('/queue/clear-submitted?')) {
             f.queue.packets.length = 0;
-            return {};
+            return {cleared: 1, stopping: []};
         }
         return fallback(req);
     });
@@ -659,9 +785,9 @@ test('队列响应的等待执行数交给视图，清空后队列仍暂停，�
     await f.mount();
     assert.deepEqual([views.at(-1).paused, views.at(-1).queue.waiting], [true, 2]);
     f.respond((req, fallback) => {
-        if (req.method !== 'DELETE') return fallback(req);
-        f.queue.packets.splice(f.queue.packets.findIndex(packet => req.url.endsWith('/' + packet.id)), 1);
-        return {};
+        if (req.method !== 'POST' || !req.url.includes('/queue/clear-submitted?')) return fallback(req);
+        f.queue.packets.length = 0;
+        return {cleared: 3, stopping: []};
     });
     assert.equal(await f.api.clear(), true);
     await f.flush();

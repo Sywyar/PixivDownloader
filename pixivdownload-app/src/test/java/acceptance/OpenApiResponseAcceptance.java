@@ -180,14 +180,24 @@ public class OpenApiResponseAcceptance {
             new DirectoryHashRecoveryAcceptance(client, request, base, app).verify(app);
             var submitted = "/api/download/batches/queue/clear-submitted";
             var clear = spec.required("paths").required(submitted).required("post");
-            clear.requiredAt("/responses/409");
             var schema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
-            var total = validatedGet(client, request, base, spec, "/api/download/batches").required("total").asInt();
+            var stopping = validator(spec, clear.requiredAt("/responses/202/content/application~1json/schema"));
+            if (!stopping.validate(JSON.readTree("{\"cleared\":0,\"stopping\":[\"" + UUID.randomUUID() + "\"]}")).isEmpty())
+                throw new AssertionError("Missing in-flight packet IDs in HTTP 202");
+            var packetQueue = "/api/download/batches";
+            var total = validatedGet(client, request, base, spec, packetQueue).required("total").asInt();
+            expectError(post(client, request, base, packetQueue + "/queue/submit", Map.of("candidates", List.of(), "requireAll", true)),
+                    409, "batch.action-changed", null);
+            if (post(client, request, base, submitted, Map.of()).statusCode() != 400)
+                throw new AssertionError("Missing submitted snapshot was accepted");
+            String expectedSnapshot = submitted + "?expectedSubmittedSnapshot=";
+            expectError(post(client, request, base, expectedSnapshot + "0".repeat(64), Map.of()), 409, "batch.action-changed", null);
             for (int expected : List.of(total, 0)) {
-                var response = post(client, request, base, submitted, Map.of());
+                String snapshot = validatedGet(client, request, base, spec, packetQueue).required("submittedSnapshot").asString();
+                var response = post(client, request, base, expectedSnapshot + snapshot, Map.of());
                 if (response.statusCode() != 200) throw new AssertionError(submitted + " returned " + response.statusCode());
                 var result = JSON.readTree(response.body());
-                if (result.required("cleared").asInt() != expected || !schema.validate(result).isEmpty())
+                if (result.required("cleared").asInt() != expected || !result.required("stopping").isEmpty() || !schema.validate(result).isEmpty())
                     throw new AssertionError(result);
             }
             System.out.println("OpenAPI response acceptance passed");
@@ -337,26 +347,38 @@ public class OpenApiResponseAcceptance {
         var queue = validatedGet(client, admin, base, spec, route);
         if (queue.required("total").asInt() != before || queue.required("candidates").size() != 1
                 || queue.requiredAt("/candidates/0/total").asInt() != 2) throw new AssertionError(queue);
-        var member = post(client, admin, base, route + "/queue/membership",
-                Map.of("keys", List.of(Map.of("workType", "illust", "id", "123002"), Map.of("workType", "novel", "id", "123002"))));
-        var matches = JSON.readTree(member.body()).required("matches");
-        if (member.statusCode() != 200 || matches.size() != 1 || !packetId.equals(matches.requiredAt("/0/packet").asString()))
-            throw new AssertionError(matches);
+        var keys = Map.of("keys", List.of(Map.of("workType", "illust", "id", "123002"), Map.of("workType", "novel", "id", "123002")));
+        for (String query : List.of("", "?forEnqueue=true")) {
+            var member = post(client, admin, base, route + "/queue/membership" + query, keys);
+            var matches = JSON.readTree(member.body()).required("matches");
+            if (member.statusCode() != 200 || matches.size() != 1 || !packetId.equals(matches.requiredAt("/0/packet").asString()))
+                throw new AssertionError(matches);
+        }
         String clearPath = route + "/queue/clear-candidates";
         var clear = spec.required("paths").required(clearPath).required("post");
         if (clear.required("parameters").valueStream().noneMatch(param -> "Prefer".equals(param.path("name").asString())
                 && "header".equals(param.path("in").asString()))) throw new AssertionError("Missing Prefer header in " + clearPath);
         var clearSchema = validator(spec, clear.requiredAt("/responses/200/content/application~1json/schema"));
         clear.requiredAt("/responses/204");
+        clear.requiredAt("/responses/400");
+        clear.requiredAt("/responses/409");
+        if (clear.required("parameters").valueStream().noneMatch(param -> "expectedCandidateSnapshot".equals(param.path("name").asString())
+                && "query".equals(param.path("in").asString()) && param.path("required").asBoolean()))
+            throw new AssertionError("Missing required candidate snapshot in " + clearPath);
+        String confirmed = clearPath + "?expectedCandidateSnapshot=";
         var counted = admin.copy().header("Prefer", "return=representation");
         for (int expected : List.of(1, 0)) {
-            var response = post(client, counted, base, clearPath, Map.of());
+            var current = validatedGet(client, admin, base, spec, route).required("candidateSnapshot").asString();
+            var response = post(client, counted, base, confirmed + current, Map.of());
             if (response.statusCode() != 200) throw new AssertionError(clearPath + " returned " + response.statusCode());
             var result = JSON.readTree(response.body());
             if (result.required("cleared").asInt() != expected || !clearSchema.validate(result).isEmpty())
                 throw new AssertionError(result);
         }
-        if (post(client, admin, base, clearPath, Map.of()).statusCode() != 204
+        var empty = validatedGet(client, admin, base, spec, route).required("candidateSnapshot").asString();
+        if (post(client, admin, base, clearPath, Map.of()).statusCode() != 400
+                || post(client, admin, base, confirmed + queue.required("candidateSnapshot").asString(), Map.of()).statusCode() != 409
+                || post(client, admin, base, confirmed + empty, Map.of()).statusCode() != 204
                 || !validatedGet(client, admin, base, spec, route).required("candidates").isEmpty())
             throw new AssertionError("Candidate clear failed");
     }

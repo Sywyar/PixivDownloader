@@ -3,8 +3,9 @@
 function mountAltDownloadProfiles(root, applied) {
     const draft = scheduleState.editing;
     const target = () => scheduleState.editing?.settings || state.settings;
+    let application = 0;
     const contributions = () => altQueueTypes()?.contributionsOf('settings') || [];
-    window.PixivDownloadProfiles.mount(root, {
+    const controls = window.PixivDownloadProfiles.mount(root, {
         draft: !!draft,
         context: target,
         capture: () => window.PixivDownloadProfiles.capture(target(), extraFilters, contributions()),
@@ -13,22 +14,66 @@ function mountAltDownloadProfiles(root, applied) {
             if (draft) draft.profileId = id;
             else storeSet('pixiv_download_profile_id', id);
         },
-        apply: async profile => {
-            const values = window.PixivDownloadProfiles.prepare(profile, target(), contributions());
-            Object.assign(target(), values.settings);
+        apply: async (profile, current = () => true) => {
+            const settings = target();
+            const values = window.PixivDownloadProfiles.prepare(profile, settings, contributions());
+            const revision = ++application;
+            // 两类队列设置都在应用方案时入队，等待网络期间不再从其它方案或计划草稿取值。
+            if (!draft) {
+                const packets = window.PixivBatch.packets;
+                const before = {...settings}, filters = extraFilters;
+                const fields = values.settings, next = {...settings, ...fields};
+                const {intervalUnit, imageDelayUnit} = settings;
+                const writes = [], pacing = {};
+                const intervalMs = 'interval' in fields || 'intervalUnit' in fields ? getIntervalMs(next) : undefined;
+                if ('imageDelay' in fields || 'imageDelayUnit' in fields) pacing.imageDelayMs = getImageDelayMs(next);
+                if ('pageDelayMs' in fields) pacing.pageDelayMs = fields.pageDelayMs;
+                if ('concurrent' in fields || intervalMs !== undefined) writes.push(packets.settings(fields.concurrent, intervalMs));
+                if (Object.keys(pacing).length) writes.push(packets.pacing(pacing, {explicit: true}));
+                // 一旦手改过就让该字段沿用界面值，即使用户后来又切回了初值。
+                let editing;
+                const noteInput = event => { editing = event.target; };
+                const preserveEdits = event => {
+                    if (event?.target === editing) editing = null;
+                    for (const key of Object.keys(fields)) if (settings[key] !== before[key]) delete fields[key];
+                    for (const key of Object.keys(values.filters)) {
+                        if (!window.PixivDownloadProfiles.same(filters[key], extraFilters[key])) delete values.filters[key];
+                    }
+                };
+                const body = root.parentNode;
+                body?.addEventListener('input', noteInput);
+                body?.addEventListener('change', preserveEdits);
+                const result = await Promise.all(writes).finally(() => {
+                    body?.removeEventListener('input', noteInput);
+                    body?.removeEventListener('change', preserveEdits);
+                });
+                if (result.includes(false)) {
+                    await Promise.all([packets.settings(), packets.pacing()]);
+                    throw new Error('profiles.apply-failed');
+                }
+                // 重建控件会使未输完的字段提前触发 change，还会打断中文输入。
+                if (editing && editing === document.activeElement)
+                    await new Promise(resolve => editing.addEventListener('blur', resolve, {once: true}));
+                if (revision !== application || settings !== target() || !current()) return;
+                // 两端都保存成功再切换显示单位。数值由队列按写入顺序回填，保留期间的手动编辑。
+                for (const key of ['concurrent', 'interval', 'intervalUnit', 'imageDelay', 'imageDelayUnit', 'pageDelayMs'])
+                    delete fields[key];
+                preserveEdits();
+                values.filters = {...extraFilters, ...values.filters};
+                if (settings.intervalUnit === intervalUnit && getIntervalMs() === intervalMs && intervalUnit !== next.intervalUnit)
+                    Object.assign(fields, {intervalUnit: next.intervalUnit, interval: next.interval});
+                if (settings.imageDelayUnit === imageDelayUnit && getImageDelayMs() === pacing.imageDelayMs && imageDelayUnit !== next.imageDelayUnit)
+                    Object.assign(fields, {imageDelayUnit: next.imageDelayUnit, imageDelay: next.imageDelay});
+            }
+            Object.assign(settings, values.settings);
             extraFilters = values.filters;
             saveSettings();
             saveSearchFilterPrefs(extraFilters);
-            if (!draft && window.PixivBatch.packets.settingsChanged(state.settings.concurrent, getIntervalMs())) {
-                await window.PixivBatch.packets.settings(state.settings.concurrent, getIntervalMs());
-            }
-            // 方案中的图片间隔与翻页间隔同样对整个队列生效，只提交有变化的字段。
-            if (!draft) await window.PixivBatch.packets.pacing({imageDelayMs: getImageDelayMs(), pageDelayMs: state.settings.pageDelayMs ?? null});
+            applied?.();
             await applyFiltersToCurrentMode();
             syncFilterButtonBadge();
             if (!draft) await flushServerState();
         },
-        applied,
         translate: key => bt('batch:' + key),
         prompt: (message, value) => abPrompt('batch:profiles.name', message, null, {value}),
         confirm: key => abConfirm('batch:profiles.' + key),
@@ -38,4 +83,5 @@ function mountAltDownloadProfiles(root, applied) {
     });
     attachSettingsHint(root.querySelector('.download-profiles-heading label'),
         root.querySelector('.download-profiles-help'), root.querySelector('.download-profiles-management p'));
+    return controls;
 }

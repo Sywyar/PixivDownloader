@@ -276,6 +276,8 @@ public class CorePlugin implements PixivFeaturePlugin {
                         new ProgramPermission("batches.read", "program.permission.batches.read"))),
                 WebRouteContribution.admin("/api/download/batches/queue/enqueue").withProgramPermissions(Map.of(HttpMethod.POST,
                         new ProgramPermission("batches.create", "program.permission.batches.create"))),
+                WebRouteContribution.admin("/api/download/batches/queue/receipts/*").withProgramPermissions(Map.of(HttpMethod.GET,
+                        new ProgramPermission("batches.read", "program.permission.batches.read"))),
                 WebRouteContribution.admin("/api/download/batches/queue/membership").withProgramPermissions(Map.of(HttpMethod.POST,
                         new ProgramPermission("batches.read", "program.permission.batches.read"))),
                 WebRouteContribution.admin("/api/download/batches/queue/submit").withProgramPermissions(Map.of(HttpMethod.POST,

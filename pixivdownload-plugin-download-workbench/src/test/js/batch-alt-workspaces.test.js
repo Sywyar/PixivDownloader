@@ -235,8 +235,13 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
         'renderQueue', 'updateStats', 'updateButtonsState', 'ensureDockVue']) {
         h.context[name] = () => calls.push(name);
     }
-    h.context.abConfirm = async () => true;
-    h.context.PixivBatch.packets.command = action => calls.push(action);
+    h.context.PixivBatch.packets.candidateSnapshot = 'a'.repeat(64);
+    h.context.abConfirm = async () => {
+        h.context.PixivBatch.packets.candidateSnapshot = 'b'.repeat(64);
+        return true;
+    };
+    h.context.PixivBatch.packets.command = (action, row, target) =>
+        calls.push(action === 'queue/clear-candidates' ? target?.candidateSnapshot : action);
     h.context.runPacketAction = (button, action) => calls.push('packet:' + action);
     Object.assign(h.context.PixivBatch.packets, {
         renderPanel: () => calls.push('renderPanel'),
@@ -248,7 +253,7 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
     assert.deepEqual(calls, ['renderArchiveCard', 'renderDockStatus', 'renderQueue',
         'updateStats', 'updateButtonsState', 'ensureDockVue', 'renderPanel']);
     for (const id of ['abBtnStart', 'abBtnResume', 'abBtnPause', 'abDockStatus', 'abPackets', 'abPacketList', 'abPacketDetail',
-        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abPacketLine', 'abAttentionRetry', 'abQueueList']) {
+        'abBtnRetry', 'abBtnPack', 'abPacketBar', 'abPacketLine', 'abAttentionRetry', 'abCandidatePager', 'abPacketPager', 'abQueueList']) {
         assert.ok(h.document.getElementById(id), id);
     }
     // 状态行与作品列表位于所选下载包详情内，七项计数作为该下载包进度条的图例，同时是作品筛选。
@@ -259,11 +264,12 @@ test('下载坞按钮调用对应动作，初始化渲染并请求挂载队列�
     body.querySelectorAll('button').forEach(button => button.click());
     // 清空全部先异步确认，确认后才转交。
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, ['queue/submit', 'queue/start', 'queue/pause', 'queue/retry', 'page:packet:-1', 'page:packet:1',
+    assert.deepEqual(calls, ['queue/submit', 'queue/start', 'queue/pause', 'queue/retry',
+        'page:candidate:-1', 'page:candidate:1', 'page:packet:-1', 'page:packet:1',
         'packet:pause', 'packet:resume', 'packet:retry', 'packet:credentials', 'packet:cancel',
         'packet:credentials', 'handleExport', 'handleExportFailed', 'triggerAdminPack', 'packet:delete',
         'filter:completed', 'filter:skipped', 'filter:failed', 'filter:cancelled', 'filter:paused', 'filter:active',
-        'filter:pending', 'page:item:-1', 'page:item:1', 'queue/clear-candidates', 'clear']);
+        'filter:pending', 'page:item:-1', 'page:item:1', 'a'.repeat(64), 'clear']);
     assert.equal(typeof h.context.PixivBatchAlt.queue.queueItemCard, 'function');
 });
 
@@ -273,10 +279,11 @@ test('导入页面保留来源、格式帮助和贡献槽位，清空后导入�
     h.context.altSourcesForMode = () => [{id: 'fixture', label: 'Fixture source'}];
     h.context.openFiltersDrawer = () => {};
     h.context.openSettingsDrawer = () => {};
-    h.context.runImportParse = clear => calls.push(clear);
+    h.context.runImportParse = (clear, snapshot) => calls.push(clear ? snapshot : false);
     let confirmed = false;
     h.context.abConfirm = async key => {
         assert.equal(key, 'candidate.confirm-clear');
+        h.context.PixivBatch.packets.candidateSnapshot = 'b'.repeat(64);
         return confirmed;
     };
     const panel = h.document.getElementById('abModePanel');
@@ -297,8 +304,9 @@ test('导入页面保留来源、格式帮助和贡献槽位，清空后导入�
     await clickFresh();
     assert.deepEqual(calls, [false]);
     confirmed = true;
+    h.context.PixivBatch.packets.candidateSnapshot = 'a'.repeat(64);
     await clickFresh();
-    assert.deepEqual(calls, [false, true]);
+    assert.deepEqual(calls, [false, 'a'.repeat(64)]);
 });
 
 test('导入优先消费类型贡献，运行时缺席时保留区段、显式链接和去重语义', () => {

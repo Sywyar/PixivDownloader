@@ -484,6 +484,61 @@ test('系列浏览关闭后，异步选择的旧失败不显示到当前页面',
     assert.equal(h.toasts.length, 0);
 });
 
+test('范围预览等到确认的翻页间隔，请求替换、关闭、失败重读及计划草稿各自隔离', async () => {
+    for (const mode of ['delay', 'replace', 'close', 'retry', 'invalid', 'zero', 'auto', 'draft', 'single']) {
+        const f = require('./packet-client-fixture').fixture();
+        const search = quickType('image', {buildRangeRequest: ctx => ({endpoint: '/search', ...ctx})});
+        const h = harness({search: {image: search}}, ({spec}) => ({...spec, fetchedPages: 1, total: 6, items: []}));
+        h.c.PixivBatch.packets = f.api;
+        f.state.settings = h.c.run("isAdmin=true; Object.assign(searchState,{source:'fixture',kind:'image',word:'cat',submode:'batch',startPage:1,endPage:3});state.settings");
+        const gate = Promise.withResolvers();
+        const settle = () => new Promise(resolve => setImmediate(resolve));
+        let reads = 0, now = 0;
+        h.c.performance = {now: () => now};
+        h.c.setTimeout = (done, delay) => { now += delay; done(); };
+        f.respond((req, handle) => {
+            if (req.url !== '/api/batch/pacing') return handle(req);
+            return ++reads === 1 ? gate.promise : {imageDelayMs: 0, pageDelayMs: 100};
+        });
+        await f.mount();
+        if (mode === 'draft') {
+            f.c.scheduleState = {editing: {settings: {pageDelayMs: 50}, original: {settings: f.state.settings}}};
+            h.c.run('scheduleState.editing = {settings: {pageDelayMs: 50}}');
+        }
+        if (mode === 'single') h.c.run('searchState.endPage=1');
+        const first = h.c.runSearch(1);
+        await settle();
+        const ranges = () => h.calls.map(({spec}) => [spec.startPage, spec.endPage]);
+        if (mode === 'single') assert.deepEqual(ranges(), [[1, 1]]);
+        else if (mode === 'draft') assert.equal(now, 100);
+        else assert.deepEqual(ranges(), [], mode);
+        let replacement;
+        if (mode === 'replace') {
+            h.c.run("searchState.word='new'");
+            replacement = h.c.runSearch(1);
+        }
+        if (mode === 'close') f.api.close();
+        gate.resolve(mode === 'retry' ? Response.json({error: 'pacing unavailable'}, {status: 503})
+            : {imageDelayMs: 0, pageDelayMs: mode === 'auto' ? null : mode === 'zero' ? 0 : mode === 'invalid' ? -5 : 100});
+        await Promise.all([first, replacement]);
+        await settle();
+        if (mode === 'retry' || mode === 'invalid') {
+            assert.deepEqual(ranges(), []);
+            assert.ok(h.c.run('searchState.error'));
+            await h.c.runSearch(1);
+            assert.equal(reads, 2);
+        } else assert.equal(reads, 1);
+        if (mode === 'close') assert.deepEqual(ranges(), []);
+        else if (mode === 'zero' || mode === 'auto') assert.deepEqual(ranges(), [[1, 3]]);
+        else if (mode !== 'single') {
+            assert.deepEqual(ranges(), [[1, 1], [2, 2], [3, 3]]);
+            assert.equal(now, mode === 'draft' ? 100 : 200);
+            if (mode === 'replace') assert.ok(h.calls.every(({spec}) => spec.word === 'new'));
+        }
+        f.api.close();
+    }
+});
+
 test('即时批量搜索不发送计划任务专属负一结束页', async () => {
     const search = quickType('image', {buildRangeRequest: ctx => ({endpoint: '/search', ...ctx})});
     const h = harness({search: {image: search}}, () => ({items: []}));

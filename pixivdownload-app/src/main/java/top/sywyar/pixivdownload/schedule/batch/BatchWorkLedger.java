@@ -58,11 +58,16 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     void cancelRemaining() { run.cancelRemaining(); }
 
     /** 作品统计口径：每个状态只属于一类，七类之和等于总数。 */
-    record Counts(int total, long completed, long skipped, long failed, long cancelled, long paused, long active,
+    record Counts(int slots, int removed, long completed, long skipped, long failed, long cancelled, long paused, long active,
                   long pending, Map<String, Long> completedByType) {
+        int total() { return slots - removed; }
         boolean remaining() { return paused + active + pending > 0; }
         Counts retriesQueued(int count) {
-            return new Counts(total, completed, skipped, failed - count, cancelled, paused, active, pending + count, completedByType);
+            return new Counts(slots, removed, completed, skipped, failed - count, cancelled, paused, active, pending + count, completedByType);
+        }
+        Counts remainingCancelled() {
+            return new Counts(slots, removed, completed, skipped, failed, cancelled + paused + active + pending,
+                    0, 0, 0, completedByType);
         }
         long count(ManualBatchService.WorkCategory category) {
             return switch (category) {
@@ -79,7 +84,8 @@ final class BatchWorkLedger extends ScheduleRunQueue {
     static Counts storedCounts(Map<String, Long> counts, Map<String, Long> completedByType) {
         java.util.function.ToLongFunction<ManualBatchService.WorkCategory> sum = category ->
                 category.statuses.stream().mapToLong(status -> counts.getOrDefault(status, 0L)).sum();
-        return new Counts(Math.toIntExact(counts.values().stream().mapToLong(Long::longValue).sum() - counts.getOrDefault("removed", 0L)),
+        return new Counts(Math.toIntExact(counts.values().stream().mapToLong(Long::longValue).sum()),
+                Math.toIntExact(counts.getOrDefault("removed", 0L)),
                 sum.applyAsLong(ManualBatchService.WorkCategory.COMPLETED), sum.applyAsLong(ManualBatchService.WorkCategory.SKIPPED),
                 sum.applyAsLong(ManualBatchService.WorkCategory.FAILED), sum.applyAsLong(ManualBatchService.WorkCategory.CANCELLED),
                 sum.applyAsLong(ManualBatchService.WorkCategory.PAUSED), sum.applyAsLong(ManualBatchService.WorkCategory.ACTIVE),
@@ -274,7 +280,7 @@ final class BatchWorkLedger extends ScheduleRunQueue {
         @Override public boolean truncated() { return false; }
 
         synchronized Counts counts() {
-            return new Counts(items.size() - removed, completed, skipped, failed, cancelled, paused, active, waiting, Map.copyOf(completedByType));
+            return new Counts(items.size(), removed, completed, skipped, failed, cancelled, paused, active, waiting, Map.copyOf(completedByType));
         }
 
         synchronized void cancelRemaining() {

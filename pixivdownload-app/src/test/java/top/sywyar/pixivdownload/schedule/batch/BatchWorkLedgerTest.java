@@ -54,7 +54,7 @@ class BatchWorkLedgerTest {
         var run = ledger.begin(1);
         var statuses = List.of(ScheduleRunQueue.STATUS_DOWNLOADED, ScheduleRunQueue.STATUS_SKIPPED_DOWNLOADED,
                 ScheduleRunQueue.STATUS_SKIPPED_FILTER, ScheduleRunQueue.STATUS_FAILED, ScheduleRunQueue.STATUS_CANCELLED,
-                ScheduleRunQueue.STATUS_PAUSED, "held", "running", "cancelling", ScheduleRunQueue.STATUS_PENDING);
+                ScheduleRunQueue.STATUS_PAUSED, "held", "running", "cancelling", ScheduleRunQueue.STATUS_PENDING, "removed");
         var stored = new java.util.HashMap<String, Long>();
         for (String status : statuses) {
             var work = work(status, "{}");
@@ -62,8 +62,10 @@ class BatchWorkLedgerTest {
             if (!status.equals(ScheduleRunQueue.STATUS_PENDING)) run.mark(work.key(), status, null);
             stored.merge(status, 1L, Long::sum);
         }
-        var expected = new BatchWorkLedger.Counts(statuses.size(), 1, 2, 1, 1, 2, 2, 1, java.util.Map.of("fixture", 1L));
+        var expected = new BatchWorkLedger.Counts(statuses.size(), 1, 1, 2, 1, 1, 2, 2, 1, java.util.Map.of("fixture", 1L));
         assertThat(ledger.counts()).isEqualTo(expected);
+        assertThat(expected.total()).isEqualTo(statuses.size() - 1);
+        assertThat(expected.retriesQueued(1).slots()).isEqualTo(statuses.size());
         assertThat(BatchWorkLedger.storedCounts(stored, java.util.Map.of("fixture", 1L))).isEqualTo(expected);
         assertThat(ledger.retryRows(1, new ScheduleWorkPersistenceCodec(json), java.util.Map.of()))
                 .extracting(row -> row.pending().workId()).containsExactly(ScheduleRunQueue.STATUS_FAILED);

@@ -75,6 +75,9 @@ function ok(label, condition) {
             && opaqueScheduled.queueKey === h.qt.queueKey('demo', opaqueWorkId)
             && !opaqueScheduled.queueKey.includes(opaqueWorkId)
             && opaqueScheduled.queueKey !== h.qt.queueKey('other', opaqueWorkId));
+        ok('下载包内按所属包区分同一作品，独立队列保留原去重身份',
+            h.qt.queueKey({...opaqueScheduled, packetId: 'p1'}) !== h.qt.queueKey({...opaqueScheduled, packetId: 'p2'})
+            && h.qt.queueKey(opaqueScheduled) === h.qt.queueKey('demo', opaqueWorkId));
         const neutralFallback = vm.runInContext(`window.PixivBatch.queueTypes.scheduledQueueItem(
             'third-party',
             {

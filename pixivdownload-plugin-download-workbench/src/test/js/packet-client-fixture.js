@@ -19,7 +19,7 @@ function work(id, status = 'pending', workType = 'illust') {
 function fixture() {
     const requests = [], renders = [], messages = [], streams = [], timers = new Map(), media = new Map();
     const queue = {paused: true, settings: {concurrency: 2, intervalMs: 100}, pacing: {imageDelayMs: 0, pageDelayMs: null},
-        packets: [], items: new Map()};
+        packets: [], items: new Map(), submittedSnapshot: 'e'.repeat(64)};
     const owners = new Map(), events = new MiniEventTarget();
     const root = new MiniElement('main');
     class Element extends MiniElement {
@@ -42,13 +42,14 @@ function fixture() {
     // 工作台页面总会加载候选包模块；这里只保留下载包客户端用到的接口。
     const candidates = {submissionId: () => 'submission-' + ++submissions, update() {}, invalidate() {}, close() {}};
     const window = Object.assign(events, {PixivBatch: {queueTypes: runtime, candidates, scheduleSources: {
-        activationToken: () => 'activation-one', refresh: async () => {}
+        descriptor: () => ({activationToken: 'activation-one', packetItems: true}), refresh: async () => {}
     }}});
     window.PixivBatchAlt = {engine: {}, queue: {}};
     // 测试给下载包设置 autoGroup（组号）即归入自动提交组；其余下载包各自成行，与后端分组列表一致。
     const groupRows = () => {
         const rows = [], groups = new Map();
         for (const packet of queue.packets) {
+            if (packet.state === 'CANDIDATE') continue;
             if (!packet.autoGroup) { rows.push({id: packet.id, autoGroup: false, packetCount: 1, packet}); continue; }
             if (!groups.has(packet.autoGroup)) {
                 groups.set(packet.autoGroup, []);
@@ -65,6 +66,7 @@ function fixture() {
                 : ['SUSPENDED', 'FAILED', 'PAUSED'].find(value => states.includes(value))
                 || (states.every(value => value === 'CANCELLED') ? 'CANCELLED' : 'COMPLETED');
             return {id: row.id, autoGroup: true, packetCount: members.length, name: members[0].name,
+                memberSnapshot: require('node:crypto').createHash('sha256').update(JSON.stringify(members.map(p => p.id))).digest('hex'),
                 sourceType: members[0].sourceType, createdTime: members[0].createdTime, state,
                 ...Object.fromEntries(['total', 'completed', 'skipped', 'failed', 'cancelled', 'paused', 'active', 'pending']
                     .map(field => [field, sum(field)])),
@@ -82,29 +84,42 @@ function fixture() {
         }
         const parts = url.pathname.slice(endpoint.length).split('/').filter(Boolean);
         const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 20);
+        const exportInfo = url.searchParams.get('exportOrder') === 'true' ? {revision: 'a'.repeat(64)} : null;
+        const candidates = queue.packets.filter(packet => packet.state === 'CANDIDATE');
         if (req.method === 'GET' && parts[0] === 'groups' && parts.length === 1) {
             const rows = groupRows();
-            return {paused: queue.paused, settings: queue.settings, rows: rows.slice(offset, offset + limit), total: rows.length,
+            return {paused: queue.paused, settings: queue.settings, candidates, candidateSnapshot: queue.candidateSnapshot,
+                submittedSnapshot: queue.submittedSnapshot, rows: rows.slice(offset, offset + limit), total: rows.length,
                 waiting: queue.packets.filter(packet => packet.state === 'QUEUED').length};
+        }
+        if (req.method === 'GET' && parts[0] === 'groups' && parts[2] === 'packets') {
+            const members = queue.packets.filter(packet => packet.autoGroup === parts[1]);
+            return {offset, total: members.length, packets: members.slice(offset, offset + limit)};
         }
         if (req.method === 'GET' && parts[0] === 'groups' && parts[2] === 'items') {
             const members = queue.packets.filter(packet => packet.autoGroup === parts[1]);
             const items = members.flatMap(packet => (queue.items.get(packet.id) || []).map(item => ({...item, packetId: packet.id})));
             const page = items.slice(offset, offset + limit);
-            return {items: page, total: items.length, offPageActiveWork: null,
+            return {offset, exportInfo, items: page, total: items.length, offPageActiveWork: null,
                 packets: members.filter(packet => page.some(item => item.packetId === packet.id))};
         }
-        if (req.method === 'GET' && parts.length === 0) return {paused: queue.paused, settings: queue.settings,
-            packets: queue.packets.slice(offset, offset + limit), total: queue.packets.length,
-            waiting: queue.packets.filter(packet => packet.state === 'QUEUED').length};
+        if (req.method === 'GET' && parts.length === 0) {
+            const listed = url.searchParams.get('finishedLast') === 'true' ? queue.packets
+                : queue.packets.filter(packet => packet.state !== 'CANDIDATE');
+            return {paused: queue.paused, settings: queue.settings, candidates, candidateSnapshot: queue.candidateSnapshot,
+                submittedSnapshot: queue.submittedSnapshot, packets: listed.slice(offset, offset + limit), total: listed.length,
+                waiting: queue.packets.filter(packet => packet.state === 'QUEUED').length};
+        }
         if (req.method === 'GET' && parts[1] === 'items') {
             const items = queue.items.get(parts[0]) || [];
-            return {items: items.slice(offset, offset + limit), total: items.length};
+            return {offset, exportInfo, items: items.slice(offset, offset + limit), total: items.length};
         }
         if (req.method === 'POST' && parts.join('/') === 'queue/enqueue') {
             const ids = req.payload?.definition?.ids;
-            return {packet: header('new-packet', {state: 'CANDIDATE'}), added: Array.isArray(ids) ? ids.length : 1};
+            const itemCount = Array.isArray(ids) ? ids.length : 0;
+            return {packet: header('new-packet', {state: 'CANDIDATE'}), added: itemCount || 1, itemCount};
         }
+        if (req.method !== 'GET' && parts[0] === 'groups') return {applied: 1, skipped: 1};
         if (req.method === 'POST' && parts[1] === 'items') return queue.packets.find(p => p.id === parts[0]);
         if (req.method === 'GET') return queue.packets.find(p => p.id === parts[0]);
         return null;

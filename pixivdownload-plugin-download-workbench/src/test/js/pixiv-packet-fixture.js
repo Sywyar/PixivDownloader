@@ -43,7 +43,7 @@ async function packetPage(page = 'pixiv-batch-alt.html') {
     await h.qt.bootstrap();
     for (const type of ['illust','novel']) assert.ok(h.qt.get(type), 'Missing ' + type + ' publication');
     const manifestFetch = c.fetch;
-    batch.scheduleSources = {activationToken: () => 'explicit-token'};
+    batch.scheduleSources = {descriptor: () => ({activationToken: 'explicit-token', packetItems: true})};
     // 工作台页面总会加载候选包模块；这里只保留下载包客户端用到的接口。
     let submissions = 0;
     batch.candidates = {submissionId: () => 'submission-' + ++submissions, update() {}, invalidate() {}, close() {}};

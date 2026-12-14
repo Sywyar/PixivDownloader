@@ -28,6 +28,7 @@ public class PacketStore {
     /** Smallest run identity reserved by the host for manual Packets. */
     public static final long MANUAL_RUN_ID_FLOOR = 1L << 60;
     public static final int MAX_PACKETS = 4096;
+    static final int MAX_RECEIPTS = BatchWorkLedger.MAX_ITEMS;
     private static final String RECEIPTS = "download_packet_receipts";
     private static final String SELECTION = "download_packet_selection";
     private static final String QUEUE = "download_queue_settings";
@@ -78,6 +79,14 @@ public class PacketStore {
                     submissionGroup, lastRunIdentity, unblock ? null : failureCategory, selectedForDiscovery, limitUndiscoveredClaims, autoSubmitted, finishedTime, autoGroupClosed);
         }
 
+        Header withControl(ManualBatchService.State next, boolean requeue, Long delay, boolean closed) {
+            return new Header(id, name, sourceType, activationToken, proxy, programId, grants, created, run, owner, packageId,
+                    schema, version, next, code, delay, permission, field, reason, libraryIds, memoryCredential, discoveryComplete,
+                    policyOwner, policyId, fixedAccount, retryOnly, selectedOnly, requeue, layout, selectionGroup, selectionCount,
+                    privateCredential, candidateRevision, submissionGroup, lastRunIdentity, failureCategory, selectedForDiscovery,
+                    limitUndiscoveredClaims, autoSubmitted, finishedTime, closed);
+        }
+
         Header afterItemControl(boolean complete) {
             return new Header(id, name, sourceType, activationToken, proxy, programId, grants, created, run, owner, packageId,
                     schema, version, complete ? ManualBatchService.State.COMPLETED : ManualBatchService.State.PAUSED,
@@ -118,15 +127,28 @@ public class PacketStore {
         });
     }
 
-    record Submission(UUID request, String principal, String hash) {}
-    record SavedReceipt(UUID packet, int added) {}
+    record Submission(UUID request, String principal, String hash, int itemCount) {
+        Submission counted(int count) { return new Submission(request, principal, hash, count); }
+    }
+    record SavedReceipt(UUID packet, int added, String requestHash, int itemCount) {}
+    static final class ReceiptLimitExceeded extends IllegalStateException {
+        final UUID packetId;
+        ReceiptLimitExceeded(UUID packetId) {
+            super("batch.receipt-limit");
+            this.packetId = packetId;
+        }
+    }
     SavedReceipt receipt(Submission request) {
         if (request == null) return null;
-        var where = call(AND, eq(RECEIPTS, "request_id", request.request().toString()), eq(RECEIPTS, "principal", request.principal()));
-        return database.read(s -> s.query(query(RECEIPTS, where, null, 1, 0, "packet_id", "added", "request_hash")).stream().map(r -> {
-            if (!request.hash().equals(r.get("request_hash"))) throw new IllegalStateException("batch.action-changed");
-            return new SavedReceipt(UUID.fromString((String)r.get("packet_id")), ((Number)r.get("added")).intValue());
-        }).findFirst().orElse(null));
+        var saved = receipt(request.request(), request.principal());
+        if (saved != null && !request.hash().equals(saved.requestHash())) throw new IllegalStateException("batch.action-changed");
+        return saved;
+    }
+    SavedReceipt receipt(UUID id, String principal) {
+        var where = call(AND, eq(RECEIPTS, "request_id", id.toString()), eq(RECEIPTS, "principal", principal));
+        return database.read(s -> s.query(query(RECEIPTS, where, null, 1, 0, "packet_id", "added", "request_hash", "item_count")).stream()
+                .map(r -> new SavedReceipt(UUID.fromString((String)r.get("packet_id")), ((Number)r.get("added")).intValue(),
+                        (String)r.get("request_hash"), ((Number)r.get("item_count")).intValue())).findFirst().orElse(null));
     }
     void duplicateReceipt(Submission request, UUID packet, java.util.Set<UUID> replaced) {
         if (request != null || !replaced.isEmpty()) saveAdmission(packet, request, 0, null, replaced, session -> null);
@@ -153,11 +175,11 @@ public class PacketStore {
             deletePackets(replaced).run(session);
             if (request != null) {
                 var count = new Query(RECEIPTS, Map.of("n", call(COUNT)), eq(RECEIPTS, "packet_id", id), List.of(), List.of(), 1, 0);
-                if ((Long) session.query(count).getFirst().get("n") >= BatchWorkLedger.MAX_ITEMS) {
-                    throw new IllegalStateException("batch.capacity-exceeded");
-                }
+                if ((Long) session.query(count).getFirst().get("n") >= MAX_RECEIPTS)
+                    throw new ReceiptLimitExceeded(packet);
                 session.insert(RECEIPTS, Map.of("request_id", request.request().toString(), "principal", request.principal(),
-                        "request_hash", request.hash(), "packet_id", id, "added", (long) added), DatabaseSession.Conflict.error());
+                        "request_hash", request.hash(), "packet_id", id, "added", (long) added,
+                        "item_count", (long) request.itemCount()), DatabaseSession.Conflict.error());
             }
             if (selection != null) {
                 var maximum = new Query(SELECTION, Map.of("ordinal", call(MAX, column(SELECTION, "ordinal"))),
@@ -263,11 +285,11 @@ public class PacketStore {
         });
     }
 
-    private static Query undiscovered(UUID packet, Map<String, Expression> columns, List<Expression> group,
+    private static Query undiscovered(UUID packet, boolean includeRemoved, Map<String, Expression> columns, List<Expression> group,
                                       List<Query.Order> order, int limit, int offset) {
         var status = column(SELECTION, "initial_status");
-        var where = call(AND, eq(SELECTION, "packet_id", packet.toString()), call(IS_NULL, column(ITEMS, "work_id")),
-                call(OR, call(IS_NULL, status), call(NOT_EQUAL, status, value("removed"))));
+        var where = call(AND, eq(SELECTION, "packet_id", packet.toString()), call(IS_NULL, column(ITEMS, "work_id")));
+        if (!includeRemoved) where = call(AND, where, call(OR, call(IS_NULL, status), call(NOT_EQUAL, status, value("removed"))));
         return new Query(new Query.Table(SELECTION), List.of(new Query.Join(Query.JoinKind.LEFT, new Query.Table(ITEMS),
                 selectionMatchesItem())), columns, where, group, null, order, false, limit, offset);
     }
@@ -277,13 +299,17 @@ public class PacketStore {
                 .map(field -> call(EQUAL, column(SELECTION, field), column(ITEMS, field))).toArray(Expression[]::new));
     }
 
-    record UndiscoveredCounts(int total, long pending, long held, long cancelled) {
-        static final UndiscoveredCounts EMPTY = new UndiscoveredCounts(0, 0, 0, 0);
+    record UndiscoveredCounts(int slots, int total, long pending, long held, long cancelled) {
+        static final UndiscoveredCounts EMPTY = new UndiscoveredCounts(0, 0, 0, 0, 0);
 
         boolean remaining() { return pending > 0 || held > 0; }
 
+        UndiscoveredCounts remainingCancelled() {
+            return remaining() ? new UndiscoveredCounts(slots, total, 0, 0, cancelled + pending + held) : this;
+        }
+
         UndiscoveredCounts cancelledOnly() {
-            return cancelled == 0 ? EMPTY : new UndiscoveredCounts(Math.toIntExact(cancelled), 0, 0, cancelled);
+            return total == cancelled ? this : new UndiscoveredCounts(slots, Math.toIntExact(cancelled), 0, 0, cancelled);
         }
 
         long count(ManualBatchService.WorkCategory category) {
@@ -298,25 +324,27 @@ public class PacketStore {
 
     UndiscoveredCounts undiscoveredCounts(UUID packet) {
         var status = column(SELECTION, "initial_status");
-        var rows = database.read(s -> s.query(undiscovered(packet, Map.of("status", status, "count", call(COUNT)),
+        var rows = database.read(s -> s.query(undiscovered(packet, true, Map.of("status", status, "count", call(COUNT)),
                 List.of(status), List.of(), 4, 0)));
-        int total = 0;
+        int slots = 0, total = 0;
         long pending = 0, held = 0, cancelled = 0;
         for (var row : rows) {
             int count = Math.toIntExact((Long) row.get("count"));
+            slots += count;
+            if ("removed".equals(row.get("status"))) continue;
             total += count;
             if (row.get("status") == null) pending = count;
             if ("held".equals(row.get("status"))) held = count;
             if ("cancelled".equals(row.get("status"))) cancelled = count;
         }
-        return new UndiscoveredCounts(total, pending, held, cancelled);
+        return new UndiscoveredCounts(slots, total, pending, held, cancelled);
     }
 
     List<ManualBatchService.UndiscoveredWork> undiscoveredWorks(UUID packet, int offset, int limit) {
         var type = column(SELECTION, "work_type");
         var id = column(SELECTION, "work_id");
         var initial = column(SELECTION, "initial_status");
-        var query = undiscovered(packet, Map.of("type", type, "id", id, "status", initial),
+        var query = undiscovered(packet, false, Map.of("type", type, "id", id, "status", initial),
                 List.of(), List.of(new Query.Order(column(SELECTION, "ordinal"), false, false)), limit, offset);
         return database.read(s -> s.query(query).stream().map(row -> new ManualBatchService.UndiscoveredWork(
                 new ScheduledWorkKey((String) row.get("type"), (String) row.get("id")),
@@ -332,19 +360,19 @@ public class PacketStore {
         });
     }
 
-    void saveAll(List<Header> headers) {
+    void saveAll(java.util.Collection<Header> headers) {
+        if (headers.isEmpty()) return;
         database.transaction(s -> {
-            for (var h : headers) updateState(h).run(s);
+            for (var h : headers) {
+                if (updateState(h).run(s) != 1) throw new IllegalStateException("batch.not-found");
+                if (h.state() == ManualBatchService.State.CANCELLED) cancelRemaining(h.id()).run(s);
+            }
             return null;
         });
     }
 
     void save(Header header) {
-        database.transaction(s -> {
-            updateState(header).run(s);
-            if (header.state() == ManualBatchService.State.CANCELLED) cancelRemaining(header.id()).run(s);
-            return null;
-        });
+        saveAll(List.of(header));
     }
 
     private DatabaseSession.Work<Integer> updateState(Header header) {
@@ -410,6 +438,12 @@ public class PacketStore {
                 "status", value(item.status()));
         database.transaction(s -> s.insert(ITEMS, values, new DatabaseSession.Conflict(DatabaseSession.Mode.UPDATE,
                 List.of("packet_id","work_type","work_id"), changes)));
+    }
+
+    boolean hasSuccessSince(UUID packet, long since) {
+        var where = call(AND, eq(ITEMS, "packet_id", packet.toString()),
+                call(GREATER_EQUAL, column(ITEMS, "success_time"), value(since)));
+        return database.read(session -> !session.query(query(ITEMS, where, null, 1, 0, "success_time")).isEmpty());
     }
 
     Map<ScheduledWorkKey, Long> successTimes(UUID packet, int offset, int limit) {
@@ -570,23 +604,14 @@ public class PacketStore {
         return call(IN, statuses.toArray(Expression[]::new));
     }
 
-    int slotCount(UUID packet) {
-        return database.read(s -> slotCount(s, packet));
-    }
-
-    private static int slotCount(DatabaseSession session, UUID packet) throws java.sql.SQLException {
-        return Math.toIntExact((Long) session.query(new Query(slots(packet), List.of(),
-                Map.of("total", call(COUNT)), null, List.of(), null, List.of(), false, 1, 0)).getFirst().get("total"));
-    }
-
     ManualBatchService.Items orderedItems(UUID id, int offset, int limit, boolean finishedLast,
-                                          ManualBatchService.WorkCategory category, boolean discoveryComplete, Integer visibleCount) {
-        return orderedItems(id, offset, limit, finishedLast, category, discoveryComplete, visibleCount, visibleCount == null);
+                                          ManualBatchService.WorkCategory category, boolean discoveryComplete, int total) {
+        return orderedItems(id, offset, limit, finishedLast, category, discoveryComplete, total, false);
     }
 
     ManualBatchService.Items orderedItems(UUID id, int offset, int limit, boolean finishedLast,
                                           ManualBatchService.WorkCategory category, boolean discoveryComplete,
-                                          Integer visibleCount, boolean export) {
+                                          int total, boolean export) {
         var status = column(SLOTS, "status");
         var where = export ? null : call(NOT_EQUAL, status, value("removed"));
         if (where != null && discoveryComplete) where = call(AND, where,
@@ -597,8 +622,6 @@ public class PacketStore {
                 ? List.of(new Query.Order(finished(status), false, false), SLOT_ORDER.get(0), SLOT_ORDER.get(1)) : SLOT_ORDER;
         var page = slotPage(id, where, order, offset, limit);
         return database.read(session -> {
-            int total = visibleCount == null ? slotCount(session, id)
-                    : visibleCount;
             var discovered = new ArrayList<ScheduleRunQueue.Item>();
             var undiscovered = new ArrayList<ManualBatchService.UndiscoveredWork>();
             var workOrder = new ArrayList<ScheduledWorkKey>();
@@ -616,7 +639,7 @@ public class PacketStore {
                 }
             }
             return new ManualBatchService.Items(Math.min(offset, total), total, discovered, List.of(), undiscovered,
-                    discovered.isEmpty() || undiscovered.isEmpty() ? List.of() : workOrder, null);
+                    discovered.isEmpty() || undiscovered.isEmpty() ? List.of() : workOrder, null, null);
         });
     }
 

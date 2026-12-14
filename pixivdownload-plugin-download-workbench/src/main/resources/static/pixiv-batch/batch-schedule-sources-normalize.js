@@ -262,6 +262,124 @@
             : normalizer(value);
     }
 
+    // 只在子 schema 中查找本地锚点。examples、enum 等关键字的值是数据，不能参与解析。
+    function packetAnchors(schema) {
+        const anchors = new Map(), pending = [schema];
+        while (pending.length) {
+            const node = pending.pop();
+            if (!node || typeof node !== 'object' || node !== schema && node.$id) continue;
+            if (typeof node.$anchor === 'string')
+                anchors.set(node.$anchor, anchors.has(node.$anchor) ? null : node);
+            for (const key of ['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas',
+                'prefixItems', 'allOf', 'oneOf', 'anyOf']) {
+                if (node[key] && typeof node[key] === 'object')
+                    for (const child of Object.values(node[key])) pending.push(child);
+            }
+            for (const key of ['items', 'contains', 'not', 'if', 'then', 'else', 'propertyNames',
+                'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'contentSchema']) {
+                if (node[key]) pending.push(node[key]);
+            }
+        }
+        return anchors;
+    }
+
+    function packetItemLimits(schema) {
+        if (!schema || !Object.hasOwn(schema, 'x-packet-items')) return {};
+        const unknown = {packetLimitsKnown: false};
+        const pointer = schema['x-packet-items']?.array;
+        if (typeof pointer !== 'string' || !pointer.startsWith('/') || /~(?![01])/.test(pointer)) return unknown;
+        const parts = path => path.slice(1).split('/').map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'));
+        const own = (node, key) => node && Object.hasOwn(node, key) ? node[key] : undefined;
+        let anchors;
+        function resolve(ref) {
+            if (typeof ref !== 'string' || !ref.startsWith('#')) return null;
+            let fragment;
+            try { fragment = decodeURIComponent(ref.slice(1)); }
+            catch { return null; }
+            if (!fragment) return schema;
+            if (!fragment.startsWith('/')) return (anchors ??= packetAnchors(schema)).get(fragment);
+            if (/~(?![01])/.test(fragment)) return null;
+            return parts(fragment).reduce(own, schema);
+        }
+
+        // 清单路径上的对象一定含下一级属性，末端一定是数组。其余业务字段不能靠猜测选择分支。
+        function branches(field, key, stack) {
+            const type = key === null ? 'array' : 'object';
+            const accepts = node => node !== false && node?.const !== null
+                && (node?.type === undefined || node.type === type || Array.isArray(node.type) && node.type.includes(type));
+            const simple = node => node && Object.keys(node).every(name => ['type', 'required', 'title', 'description'].includes(name))
+                && (node.required === undefined || Array.isArray(node.required));
+            const required = name => key === name || Array.isArray(field.required) && field.required.includes(name);
+            if (field.if !== undefined && (field.then !== undefined || field.else !== undefined)) {
+                const condition = field.if;
+                const matches = accepts(condition);
+                if (matches && (!simple(condition) || key !== null && condition.required?.some(name => !required(name))))
+                    return false;
+                const branch = matches ? field.then : field.else;
+                if (branch !== undefined) stack.push([branch, false]);
+            }
+            if (key !== null) for (const [name, branch] of Object.entries(field.dependentSchemas || {})) {
+                if (required(name)) stack.push([branch, false]);
+                else if (!simple(branch)) return false;
+            }
+            for (const options of [field.anyOf, field.oneOf]) {
+                if (!Array.isArray(options)) continue;
+                const choices = options.filter(accepts);
+                if (choices.length === 1) stack.push([choices[0], false]);
+                else if (!choices.length || !choices.every(simple)) return false;
+            }
+            return true;
+        }
+
+        let fields = [schema], min = 1, max = null;
+        for (const key of [...parts(pointer), null]) {
+            // 同层的引用与 allOf 取交集。区分共享节点与循环引用，深链不占用调用栈。
+            const next = [], active = new Set(), seen = new Set();
+            const stack = fields.map(field => [field, false]);
+            while (stack.length) {
+                const [field, leaving] = stack.pop();
+                if (leaving) {
+                    active.delete(field);
+                    seen.add(field);
+                    continue;
+                }
+                if (field === true || seen.has(field)) continue;
+                if (!field || typeof field !== 'object' || Array.isArray(field) || active.has(field)) return unknown;
+                active.add(field);
+                stack.push([field, true]);
+                if (Object.hasOwn(field, '$ref')) stack.push([resolve(field.$ref), false]);
+                if (Array.isArray(field.allOf)) for (const child of field.allOf) stack.push([child, false]);
+                if ((field.if !== undefined || field.dependentSchemas || field.anyOf || field.oneOf)
+                    && !branches(field, key, stack)) return unknown;
+                if (key === null) {
+                    if (Number.isSafeInteger(field.minItems)) min = Math.max(min, field.minItems);
+                    if (Number.isSafeInteger(field.maxItems) && field.maxItems >= 0)
+                        max = Math.min(max ?? field.maxItems, field.maxItems);
+                    continue;
+                }
+                let matched = Object.hasOwn(field.properties || {}, key);
+                if (matched) next.push(field.properties[key]);
+                for (const [pattern, child] of Object.entries(field.patternProperties || {})) {
+                    try {
+                        if (!new RegExp(pattern, 'u').test(key)) continue;
+                    } catch { return unknown; }
+                    matched = true;
+                    next.push(child);
+                }
+                if (!matched && Object.hasOwn(field, 'additionalProperties')) next.push(field.additionalProperties);
+            }
+            fields = next;
+        }
+        const limits = {packetMinItems: min, packetMaxItems: max};
+        if (min > 1) {
+            const {id, type, workType} = schema['x-packet-items'];
+            const path = value => value === '' ? Object.freeze([]) :
+                typeof value === 'string' && value.startsWith('/') ? Object.freeze(parts(value)) : null;
+            limits.packetLayout = Object.freeze({array: path(pointer), id: path(id), type: path(type), workType, pointer});
+        }
+        return limits;
+    }
+
     function normalizeSource(epoch, raw) {
         if (!raw || typeof raw !== 'object') return null;
         const sourceType = text(raw.sourceType);
@@ -297,8 +415,16 @@
         const legacyAliases = Array.isArray(raw.legacyAliases)
             ? Object.freeze(Array.from(new Set(raw.legacyAliases.map(text).filter(Boolean))))
             : Object.freeze([]);
+        let schema;
+        if (raw.inputSchemaJson != null) {
+            try { schema = JSON.parse(raw.inputSchemaJson); }
+            catch { return null; }
+            if (schema == null) return null;
+        }
         const source = {
             sourceType,
+            packetItems: schema != null && Object.hasOwn(schema, 'x-packet-items'),
+            ...packetItemLimits(schema),
             legacyAliases,
             ownerPluginId,
             packageId,

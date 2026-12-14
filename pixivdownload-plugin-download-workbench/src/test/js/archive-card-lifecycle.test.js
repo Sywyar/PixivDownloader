@@ -60,7 +60,7 @@ function runtime(loadCore = false) {
     });
     context.window = context;
     const run = code => vm.runInContext(code, context);
-    run("let state = {queue: []}; PixivBatch.packets = {allWorks: async () => state.queue, renderPanel() {}};");
+    run("let state = {queue: []}; PixivBatch.packets = {allWorks: async mapPage => mapPage(state.queue), renderPanel() {}};");
     if (!loadCore) run("const BASE = '';");
     const html = fs.readFileSync(path.join(resources, 'pixiv-batch-alt.html'), 'utf8');
     const names = ['batch-archive.js', 'queue-display.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-engine.js', 'batch-admin-archive.js'];

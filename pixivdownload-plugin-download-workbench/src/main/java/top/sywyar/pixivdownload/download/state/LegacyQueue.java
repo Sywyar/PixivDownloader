@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.download.state;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -18,10 +19,12 @@ public final class LegacyQueue {
     private static final List<String> EXECUTION = List.of("taskId", "taskPhase", "taskMissing", "taskObserved",
             "recoveryState", "liveStatus", "cancelWorkKey", "startTime", "endTime", "statusMessageKey",
             "lastMessage", "lastMessageParts", "ugoiraProgress", "imageProgress");
-    public record Key(String kind, String id) {}
-    public record Page(int total, String fingerprint, List<ObjectNode> items) {}
+    public record Key(@Schema(minLength = 1, requiredMode = Schema.RequiredMode.REQUIRED) String kind,
+                      @Schema(minLength = 1, requiredMode = Schema.RequiredMode.REQUIRED) String id) {}
+    public record Page(int total, String fingerprint, @Schema(implementation = Map[].class) List<ObjectNode> items) {}
     public record Snapshot(int total, String fingerprint) {}
-    public record Removal(String fingerprint, List<Key> keys) {}
+    public record Removal(@Schema(pattern = "^[0-9a-f]{64}$", requiredMode = Schema.RequiredMode.REQUIRED) String fingerprint,
+                          @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<Key> keys) {}
     public static final class Changed extends RuntimeException {}
 
     private final LinkedHashMap<Key, ObjectNode> items = new LinkedHashMap<>();

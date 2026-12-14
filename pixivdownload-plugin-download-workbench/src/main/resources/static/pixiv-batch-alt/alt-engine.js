@@ -40,12 +40,11 @@ function showArchiveCard(token, expireSeconds, ready, title) {
 
 
 async function triggerAdminPack() {
-    const rows = await window.PixivBatch.packets.allWorks();
-    if (!rows) return;
-    const ids = rows
+    const ids = await window.PixivBatch.packets.allWorks(rows => rows
         .filter(q => q.status === 'completed' && q.kind === 'illust')
         .map(q => Number(q.id))
-        .filter(Number.isFinite);
+        .filter(Number.isFinite));
+    if (!ids) return;
 
     if (ids.length === 0) {
         setDockStatus({key: 'status.no-completed-to-pack', fallback: '队列中暂无已完成的作品可供打包'}, 'warning');

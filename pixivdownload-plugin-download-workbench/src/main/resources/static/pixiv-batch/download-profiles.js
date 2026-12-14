@@ -58,10 +58,16 @@ window.PixivDownloadProfiles = (() => {
         for (const key of ['interval', 'imageDelay', 'concurrent']) {
             if (Object.hasOwn(values, key) && (!Number.isFinite(values[key])
                 || values[key] < (key === 'concurrent' ? 1 : 0)
-                || key === 'concurrent' && !Number.isInteger(values[key]))) throw new Error('profiles.invalid');
+                || key === 'concurrent' && (!Number.isInteger(values[key]) || values[key] > 16))) throw new Error('profiles.invalid');
         }
         for (const key of ['intervalUnit', 'imageDelayUnit']) {
             if (Object.hasOwn(values, key) && !['s', 'ms'].includes(values[key])) throw new Error('profiles.invalid');
+        }
+        for (const [key, max] of [['interval', 3600000], ['imageDelay', 2147483647]]) {
+            const unit = key + 'Unit';
+            if (!(key in values || unit in values)) continue;
+            const ms = Math.round((values[key] ?? known[key]) * ((values[unit] ?? known[unit]) === 's' ? 1000 : 1));
+            if (!Number.isFinite(ms) || ms < 0 || ms > max) throw new Error('profiles.invalid');
         }
         if (values.pathOverflowAction && !['ASK', 'TRUNCATE', 'DEFAULT_NAME', 'CANCEL'].includes(values.pathOverflowAction))
             throw new Error('profiles.invalid');
@@ -80,6 +86,7 @@ window.PixivDownloadProfiles = (() => {
         const context = adapter.context();
         let catalog = null;
         let busy = false;
+        let applying;
         const current = () => !controller.signal.aborted && root.isConnected && adapter.context() === context;
         const t = key => adapter.translate('profiles.' + key);
         const make = (tag, key) => {
@@ -156,7 +163,7 @@ window.PixivDownloadProfiles = (() => {
             modified.hidden = !applied || same(adapter.capture(), {settings: applied.settings, filters: applied.filters});
         }
         function error(error) {
-            message(['profiles.conflict', 'profiles.invalid', 'profiles.unavailable',
+            message(['profiles.conflict', 'profiles.invalid', 'profiles.unavailable', 'profiles.apply-failed',
                 'profiles.too-large'].includes(error?.message) ? error.message.slice(9) : 'failed', 'error');
         }
         function message(key, tone = '') {
@@ -199,6 +206,7 @@ window.PixivDownloadProfiles = (() => {
             try {
                 await action();
                 if (current()) { busy = false; render(); }
+                return true;
             } catch (failure) {
                 busy = false;
                 if (current()) {
@@ -206,6 +214,7 @@ window.PixivDownloadProfiles = (() => {
                     render();
                     error(failure);
                 }
+                return false;
             } finally {
                 restoreFocus(focused);
             }
@@ -232,13 +241,10 @@ window.PixivDownloadProfiles = (() => {
                 if (!select.value) { adapter.select(''); render(); }
                 return;
             }
-            run(async () => {
-                await adapter.apply(clone(profile));
-                if (current()) {
-                    adapter.select(profile.id);
-                    adapter.applied?.();
-                }
-            });
+            applying = run(async () => {
+                await adapter.apply(clone(profile), current);
+                if (current()) adapter.select(profile.id);
+            }).finally(() => { applying = null; });
         });
         button('new', false, async () => {
             const name = await adapter.prompt(t('name'), '');
@@ -273,7 +279,8 @@ window.PixivDownloadProfiles = (() => {
         reload.addEventListener('click', () => { if (!busy) load(); });
         actions.append(reload);
         root.addEventListener('focusin', refreshStatus);
-        const controls = {refresh: refreshStatus, dispose: () => {controller.abort(); root.removeEventListener('focusin', refreshStatus);}};
+        const controls = {refresh: refreshStatus, beforeClose: () => applying ?? true,
+            dispose: () => { controller.abort(); root.removeEventListener('focusin', refreshStatus); }};
         mounts.set(root, controls);
         render();
         load();

@@ -373,7 +373,7 @@ function openAltDialog(spec, drawer) {
         root.animate([from, {opacity: 1, transform: 'none'}],
             {duration: drawer ? 260 : 180, easing: 'cubic-bezier(.2,.7,.2,1)'});
     }
-    return {panel: box, box, body, close};
+    return {panel: box, box, body, close, requestClose: root._abRequestClose};
 }
 
 function openDrawer(spec) {

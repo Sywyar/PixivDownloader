@@ -203,7 +203,7 @@ class PluginDatabaseIntegrationTest {
                 + " ON i.packet_id=p.packet_id WHERE i.work_id='12370' AND i.status='downloaded'", String.class))
                 .isEqualTo("{\"ids\":[\"12370\"]}");
         assertThat(jdbc.queryForObject("SELECT r.added FROM download_packet_receipts r JOIN download_packet_selection s"
-                + " ON r.packet_id=s.packet_id WHERE r.request_id='70707070-0000-4000-8000-000000000002'"
+                + " ON r.packet_id=s.packet_id WHERE r.request_id='70707070-0000-4000-8000-000000000002' AND r.item_count=3"
                 + " AND s.work_type='example-download' AND s.work_id='12370' AND s.signature='fixture-work-signature'", Long.class))
                 .isOne();
         Object novel = novelDatabase(mapper());

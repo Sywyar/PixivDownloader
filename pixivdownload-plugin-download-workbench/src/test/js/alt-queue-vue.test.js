@@ -262,6 +262,27 @@ async function main() {
         ok('4: flush 后统计取最后一次（pending=9, failed=2）', store.stats.pending === 9 && store.stats.failed === 2);
     }
 
+    {
+        const rows = ['P1', 'P2', 'P3'].map(packetId => ({packetId, kind: 'illust', id: packetId === 'P2' ? '12' : '11'}));
+        const {api} = loadVue({state: {queue: rows, stats: {}}});
+        await api.ensure();
+        const store = api.__test.dockStore();
+        const owners = () => store.rowKeys.map(key => store.rows.get(key).packetId).join(',');
+        ok('合并列表保留重复作品的三个所属包', owners() === 'P1,P2,P3');
+        rows[2].downloadedCount = 4;
+        api.syncList(rows[2]);
+        api.flush();
+        ok('更新第三个包的进度不影响第一个包', store.rows.get(store.rowKeys[2]).downloadedCount === 4
+            && store.rows.get(store.rowKeys[0]).downloadedCount === undefined);
+        rows.reverse();
+        api.syncOrder();
+        api.flush();
+        ok('翻转后重复作品仍归属于原包', owners() === 'P3,P2,P1');
+        rows.length = 0;
+        api.syncOrder();
+        api.flush();
+        ok('清空下载包后释放全部行', store.rows.size === 0);
+    }
     /* ===== 5) 速度 sync 写 store ===== */
     {
         const { api } = loadVue({});
