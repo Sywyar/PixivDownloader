@@ -325,8 +325,11 @@ class ArtworkFileServiceTest {
             }));
             Future<?> cancelled = pool.submit(() -> {
                 try (var files = mockStatic(RuntimeFiles.class)) {
-                    files.when(RuntimeFiles::galleryThumbnailDirectory).thenReturn(cache);
-                    waiting.countDown();
+                    // 等作品文件锁释放后再取消，避免提前中断源文件查询。
+                    files.when(RuntimeFiles::galleryThumbnailDirectory).thenAnswer(call -> {
+                        waiting.countDown();
+                        return cache;
+                    });
                     try {
                         service.getThumbnailFile(50L, 0);
                         throw new AssertionError("Cancelled request generated a thumbnail");
