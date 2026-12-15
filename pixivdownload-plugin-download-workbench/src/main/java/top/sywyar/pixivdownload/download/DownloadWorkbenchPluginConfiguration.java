@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.download.controller.BatchPacingController;
+import top.sywyar.pixivdownload.download.state.BatchPacing;
 import top.sywyar.pixivdownload.i18n.NamespaceMessageResolver;
 
 
@@ -140,7 +142,7 @@ public class DownloadWorkbenchPluginConfiguration {
                 messages,
                 DownloadWorkbenchPlugin.class.getClassLoader(),
                 localeBundlePolicy,
-                "i18n.workbench.messages");
+                "i18n.workbench.messages", "i18n.http.download-workbench-workbench");
     }
 
     @Bean
@@ -222,7 +224,7 @@ public class DownloadWorkbenchPluginConfiguration {
                                                            top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadLifecycle downloadLifecycle,
             top.sywyar.pixivdownload.core.database.DatabaseAvailability database, RuntimePathProvider paths,
             @Qualifier(WorkFileOperations.MANAGED) WorkFileOperations fileTransactions,
-            top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage) {
+            top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess storage, BatchPacing pacing) {
         return new ArtworkDownloadExecutor(downloadSettings, eventPublisher,
                 artworkDownloadHistory, artworkDownloadLookup, artworkDownloadStatistics,
                 pixivImageDownloader, taskScheduler, interactiveDownloadExecutionLane,
@@ -230,7 +232,7 @@ public class DownloadWorkbenchPluginConfiguration {
                 artworkAuthorLookup, downloadPathGuard,
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance, workMetadataCapture,
-                messages, downloadLifecycle, database, paths, fileTransactions, storage);
+                messages, downloadLifecycle, database, paths, fileTransactions, storage, pacing);
     }
 
     @Bean
@@ -301,12 +303,12 @@ public class DownloadWorkbenchPluginConfiguration {
             PixivSchedulePersistenceCodec persistenceCodec,
             PixivScheduledLocalWorkLookup localWorkLookup,
             ArtworkMetadataBackfill backfill,
-            PixivScheduleSettings settings) {
+            PixivScheduleSettings settings, BatchPacing pacing) {
         return new PixivScheduledSourceSupport(
                 objectMapper, pixivFetchService, persistenceCodec,
                 (key, options) -> localWorkLookup.isAlreadyCompleted(key, options)
                         && !(options.verifyFiles() && PixivSchedulePersistenceCodec.WORK_TYPE_ILLUST.equals(key.workType())
-                        && backfill.needsMetadata(Long.parseLong(key.id()))), settings::getInboxCheckEvery);
+                        && backfill.needsMetadata(Long.parseLong(key.id()))), settings::getInboxCheckEvery, pacing);
     }
 
     @Bean
@@ -367,6 +369,16 @@ public class DownloadWorkbenchPluginConfiguration {
     public BatchStateFiles batchStateFiles(RuntimePathProvider runtimePathProvider,
                                            DownloadSettings downloadSettings) {
         return new BatchStateFiles(runtimePathProvider, downloadSettings);
+    }
+
+    @Bean
+    public BatchPacing batchPacing(RuntimePathProvider paths) throws java.io.IOException {
+        return new BatchPacing(paths.stateDirectory().resolve("pacing.json"));
+    }
+
+    @Bean
+    public BatchPacingController batchPacingController(BatchPacing pacing, @Qualifier("downloadWorkbenchMessages") MessageResolver messages) {
+        return new BatchPacingController(pacing, messages);
     }
 
     @Bean

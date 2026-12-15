@@ -262,6 +262,146 @@
             : normalizer(value);
     }
 
+    // 只在子 schema 中查找本地锚点。examples、enum 等关键字的值是数据，不能参与解析。
+    function packetAnchors(schema) {
+        const anchors = new Map(), pending = [schema];
+        while (pending.length) {
+            const node = pending.pop();
+            if (!node || typeof node !== 'object' || node !== schema && node.$id) continue;
+            if (typeof node.$anchor === 'string')
+                anchors.set(node.$anchor, anchors.has(node.$anchor) ? null : node);
+            for (const key of ['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas',
+                'prefixItems', 'allOf', 'oneOf', 'anyOf']) {
+                if (node[key] && typeof node[key] === 'object')
+                    for (const child of Object.values(node[key])) pending.push(child);
+            }
+            for (const key of ['items', 'contains', 'not', 'if', 'then', 'else', 'propertyNames',
+                'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'contentSchema']) {
+                if (node[key]) pending.push(node[key]);
+            }
+        }
+        return anchors;
+    }
+
+    function packetItemLimits(schema) {
+        if (!schema || !Object.hasOwn(schema, 'x-packet-items')) return {};
+        const unknown = {packetLimitsKnown: false};
+        const pointer = schema['x-packet-items']?.array;
+        if (typeof pointer !== 'string' || !pointer.startsWith('/') || /~(?![01])/.test(pointer)) return unknown;
+        const parts = path => path.slice(1).split('/').map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'));
+        const own = (node, key) => node && Object.hasOwn(node, key) ? node[key] : undefined;
+        let anchors;
+        function resolve(ref) {
+            if (typeof ref !== 'string' || !ref.startsWith('#')) return null;
+            let fragment;
+            try { fragment = decodeURIComponent(ref.slice(1)); }
+            catch { return null; }
+            if (!fragment) return schema;
+            if (!fragment.startsWith('/')) return (anchors ??= packetAnchors(schema)).get(fragment);
+            if (/~(?![01])/.test(fragment)) return null;
+            return parts(fragment).reduce(own, schema);
+        }
+
+        // 清单路径上的对象一定含下一级属性，末端一定是数组。无法选定的分支只有件数范围一致时才可采用。
+        function branches(field, key) {
+            const groups = [];
+            const type = key === null ? 'array' : 'object';
+            function accepts(node) {
+                const pending = [node], seen = new Set();
+                while (pending.length) {
+                    const part = pending.pop();
+                    if (part === false || part?.const === null || part?.type !== undefined && part.type !== type
+                        && !(Array.isArray(part.type) && part.type.includes(type))) return false;
+                    if (!part || seen.has(part)) continue;
+                    seen.add(part);
+                    if (Object.hasOwn(part, '$ref')) pending.push(resolve(part.$ref));
+                    if (Array.isArray(part.allOf)) for (const child of part.allOf) pending.push(child);
+                }
+                // 无法解析或循环时交给主栈保留未知范围。
+                return true;
+            }
+            const required = name => key === name || Array.isArray(field.required) && field.required.includes(name);
+            if (field.if !== undefined && (field.then !== undefined || field.else !== undefined)) {
+                const condition = field.if;
+                const yes = field.then ?? true, no = field.else ?? true;
+                const known = condition && Object.keys(condition).every(name => ['type', 'required', 'title', 'description', '$comment'].includes(name))
+                    && (condition.required === undefined || Array.isArray(condition.required)
+                        && (key === null || condition.required.every(required)));
+                groups.push(!accepts(condition) ? [no] : known ? [yes] : [yes, no]);
+            }
+            if (key !== null) for (const [name, branch] of Object.entries(field.dependentSchemas || {}))
+                groups.push(required(name) ? [branch] : [branch, true]);
+            for (const options of [field.anyOf, field.oneOf])
+                if (Array.isArray(options)) groups.push(options.filter(accepts));
+            return groups;
+        }
+
+        // 按节点和指针位置缓存结果。显式栈避免深引用溢出，尚未求值完的回边表示循环。
+        const keys = [...parts(pointer), null], cache = [];
+        const stack = [{field: schema, depth: 0}];
+        while (stack.length) {
+            const frame = stack.at(-1);
+            const {field, depth} = frame;
+            const values = cache[depth] ??= new Map(), key = keys[depth];
+            if (frame.groups) {
+                // 分别跟踪最宽和最窄的限制。外层 allOf 或属性约束可能消除内部分支的差异。
+                let min = key === null && Number.isSafeInteger(field.minItems) ? Math.max(1, field.minItems) : 1;
+                let max = key === null && Number.isSafeInteger(field.maxItems) && field.maxItems >= 0 ? field.maxItems : Infinity;
+                let strictMin = min, strictMax = max;
+                for (const [level, choices] of frame.groups) {
+                    if (!choices.length) return unknown;
+                    let lower = Infinity, upper = 0;
+                    for (const choice of choices) {
+                        const bounds = cache[level].get(choice);
+                        lower = Math.min(lower, bounds.min);
+                        upper = Math.max(upper, bounds.max);
+                        strictMin = Math.max(strictMin, bounds.strictMin);
+                        strictMax = Math.min(strictMax, bounds.strictMax);
+                    }
+                    min = Math.max(min, lower);
+                    max = Math.min(max, upper);
+                }
+                values.set(field, {min, max, strictMin, strictMax});
+                stack.pop();
+                continue;
+            }
+            if (values.has(field)) {
+                if (!values.get(field)) return unknown;
+                stack.pop();
+                continue;
+            }
+            if (field !== true && (!field || typeof field !== 'object' || Array.isArray(field))) return unknown;
+            values.set(field, null);
+            const groups = frame.groups = branches(field, key).map(options => [depth, options]);
+            if (Object.hasOwn(field, '$ref')) groups.push([depth, [resolve(field.$ref)]]);
+            if (Array.isArray(field.allOf)) for (const child of field.allOf) groups.push([depth, [child]]);
+            if (key !== null) {
+                let matched = Object.hasOwn(field.properties || {}, key);
+                if (matched) groups.push([depth + 1, [field.properties[key]]]);
+                for (const [pattern, child] of Object.entries(field.patternProperties || {})) {
+                    try {
+                        if (!new RegExp(pattern, 'u').test(key)) continue;
+                    } catch { return unknown; }
+                    matched = true;
+                    groups.push([depth + 1, [child]]);
+                }
+                if (!matched && Object.hasOwn(field, 'additionalProperties')) groups.push([depth + 1, [field.additionalProperties]]);
+            }
+            for (const [level, choices] of groups)
+                for (const child of choices) stack.push({field: child, depth: level});
+        }
+        const {min, max, strictMin, strictMax} = cache[0].get(schema);
+        if (min !== strictMin || max !== strictMax) return unknown;
+        const limits = {packetMinItems: min, packetMaxItems: max === Infinity ? null : max};
+        if (min > 1) {
+            const {id, type, workType} = schema['x-packet-items'];
+            const path = value => value === '' ? Object.freeze([]) :
+                typeof value === 'string' && value.startsWith('/') ? Object.freeze(parts(value)) : null;
+            limits.packetLayout = Object.freeze({array: path(pointer), id: path(id), type: path(type), workType, pointer});
+        }
+        return limits;
+    }
+
     function normalizeSource(epoch, raw) {
         if (!raw || typeof raw !== 'object') return null;
         const sourceType = text(raw.sourceType);
@@ -297,8 +437,16 @@
         const legacyAliases = Array.isArray(raw.legacyAliases)
             ? Object.freeze(Array.from(new Set(raw.legacyAliases.map(text).filter(Boolean))))
             : Object.freeze([]);
+        let schema;
+        if (raw.inputSchemaJson != null) {
+            try { schema = JSON.parse(raw.inputSchemaJson); }
+            catch { return null; }
+            if (schema == null) return null;
+        }
         const source = {
             sourceType,
+            packetItems: schema != null && Object.hasOwn(schema, 'x-packet-items'),
+            ...packetItemLimits(schema),
             legacyAliases,
             ownerPluginId,
             packageId,

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.appconfig;
 
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
@@ -17,6 +18,25 @@ public class DownloadConfig implements DownloadSettings {
     public static final String DEFAULT_USER_TEMPLATE = "pixiv-download/{username}/{R18}/{artwork_id}";
     private volatile String rootFolder = DEFAULT_TEMPLATE;
     private Map<String, String> modeTemplates = new LinkedHashMap<>(Map.of("user", DEFAULT_USER_TEMPLATE));
+
+    public record PacketRetention(int capacity, boolean autoReclaim) {
+        public PacketRetention {
+            if (capacity < 1 || capacity > PacketStore.MAX_PACKETS)
+                throw new IllegalArgumentException("download.packet-capacity must be between 1 and " + PacketStore.MAX_PACKETS);
+        }
+    }
+
+    public static final PacketRetention DEFAULT_PACKET_RETENTION = new PacketRetention(256, false);
+
+    @lombok.Setter(lombok.AccessLevel.NONE)
+    private volatile PacketRetention packetRetention = DEFAULT_PACKET_RETENTION;
+
+    public void applyPacketRetention(PacketRetention retention) { packetRetention = java.util.Objects.requireNonNull(retention); }
+
+    public int getPacketCapacity() { return packetRetention.capacity(); }
+    public void setPacketCapacity(int value) { packetRetention = new PacketRetention(value, packetRetention.autoReclaim()); }
+    public boolean isPacketAutoReclaim() { return packetRetention.autoReclaim(); }
+    public void setPacketAutoReclaim(boolean enabled) { packetRetention = new PacketRetention(packetRetention.capacity(), enabled); }
 
     public String getRootFolder() {
         return WorkDirectoryTemplate.parse(rootFolder, "download.root-folder").fixedPrefix().toString();

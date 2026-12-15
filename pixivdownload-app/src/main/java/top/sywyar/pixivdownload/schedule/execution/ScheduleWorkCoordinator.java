@@ -343,8 +343,10 @@ final class ScheduleWorkCoordinator implements ScheduledWorkSink {
         typeStatistics.attempted++;
         attemptedWorkCount++;
         try {
+            Callable<Completion> executeWork = () -> executeOne(work, executor, retry, actionSnapshot);
             future = new TrackedWorkFuture(
-                    () -> executeOne(work, executor, retry, actionSnapshot), completions,
+                    ManualPacketExecution.active() ? () -> ManualPacketExecution.call(executeWork::call) : executeWork,
+                    completions,
                     concurrencyPermit::close);
             inFlightWork.put(future, new InFlightWork(work, retry));
             inFlightByType.put(workType, nextTypeCount);

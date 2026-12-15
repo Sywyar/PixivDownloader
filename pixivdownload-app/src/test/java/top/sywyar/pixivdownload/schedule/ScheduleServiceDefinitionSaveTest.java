@@ -744,7 +744,8 @@ class ScheduleServiceDefinitionSaveTest {
                 mock(types[1]),
                 types[2].getConstructor(ObjectMapper.class).newInstance(mapper),
                 mock(types[3]),
-                (java.util.function.IntSupplier) () -> 37);
+                (java.util.function.IntSupplier) () -> 37,
+                mock(types[5]));
         var descriptors = (List<ScheduledSourceDescriptor>) loader.loadClass(
                 base + "schedule.source.descriptor.PixivScheduledSourceDescriptors")
                 .getMethod("createAll").invoke(null);

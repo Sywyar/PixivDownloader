@@ -4,22 +4,24 @@
    设置键、默认值、单位换算及文件名模板；
    「收藏到」数据源 /api/collections 与 refreshBatchCollections 同语义。
    ============================================================ */
-function getIntervalMs() {
-    const {interval, intervalUnit} = state.settings;
+function getIntervalMs({interval, intervalUnit} = state.settings) {
     return intervalUnit === 's' ? Math.round(interval * 1000) : Math.round(interval);
 }
 
-function getImageDelayMs() {
-    const {imageDelay, imageDelayUnit} = state.settings;
+function getImageDelayMs({imageDelay, imageDelayUnit} = state.settings) {
     return imageDelayUnit === 's' ? Math.round(imageDelay * 1000) : Math.round(imageDelay);
+}
+
+function storedDownloadSettings(settings) {
+    // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
+    // 并发数和三种间隔由后端保存、对整个队列生效，这里只保留单位这一显示偏好。
+    const {collectionId, concurrent, interval, imageDelay, pageDelayMs, ...persisted} = settings;
+    return JSON.stringify(persisted);
 }
 
 function saveSettings() {
     window.PixivDownloadProfiles?.refresh();
-    if (scheduleState.editing) return;
-    // 「收藏到」（收藏夹选择）不持久化：每次加载都默认为「不加入收藏夹」，仅在当前会话内生效。
-    const {collectionId, concurrent, interval, ...persisted} = state.settings;
-    storeSet('pixiv_batch_settings', JSON.stringify(persisted));
+    if (!scheduleState.editing) storeSet('pixiv_batch_settings', storedDownloadSettings(state.settings));
 }
 
 function loadSettings() {
@@ -30,6 +32,8 @@ function loadSettings() {
             delete parsed.collectionId;
             delete parsed.concurrent;
             delete parsed.interval;
+            delete parsed.imageDelay;
+            delete parsed.pageDelayMs;
             Object.assign(state.settings, parsed);
         }
     } catch {
@@ -226,30 +230,32 @@ function switchControl(checked, onChange, disabled) {
     return label;
 }
 
-function numberWithUnit(value, unit, onValue, onUnit) {
+function numberWithUnit(settings, key, maxMs, onValue, onUnit) {
     const wrap = el('div', 'ab-number-unit');
     const input = el('input', 'ab-input ab-input--num');
     input.type = 'number';
     input.min = '0';
-    input.step = unit === 's' ? '0.5' : '50';
-    input.value = value;
-    input.addEventListener('change', () => onValue(Math.max(0, parseFloat(input.value) || 0)));
-    const unitBtn = el('button', 'ab-unit-toggle', unit);
+    input.required = true;
+    const unitBtn = el('button', 'ab-unit-toggle');
     unitBtn.type = 'button';
+    function display() {
+        const unit = settings[key + 'Unit'];
+        const scale = unit === 's' ? 1000 : 1;
+        unitBtn.textContent = unit;
+        input.step = String(1 / scale);
+        input.max = String(maxMs / scale);
+        input.value = settings[key];
+    }
+    display();
+    input.addEventListener('change', () => {
+        if (!input.reportValidity()) return display();
+        onValue(input.valueAsNumber);
+    });
     unitBtn.addEventListener('click', () => {
-        const cur = parseFloat(input.value) || 0;
-        let nextUnit;
-        if (unitBtn.textContent === 's') {
-            nextUnit = 'ms';
-            input.value = Math.round(cur * 1000);
-            input.step = '50';
-        } else {
-            nextUnit = 's';
-            input.value = +(cur / 1000).toFixed(3);
-            input.step = '0.5';
-        }
-        unitBtn.textContent = nextUnit;
-        onUnit(nextUnit, parseFloat(input.value) || 0);
+        const value = settings[key];
+        if (unitBtn.textContent === 's') onUnit('ms', Math.round(value * 1000));
+        else onUnit('s', value / 1000);
+        display();
     });
     wrap.appendChild(input);
     wrap.appendChild(unitBtn);
@@ -290,19 +296,29 @@ function buildSettingsDrawerBody() {
         });
         activeControl.querySelector('input').id = 's-auto-start-while-downloading';
         pace.appendChild(settingsRow(() => bt('settings.auto-start-active'), activeControl));
+        // 合并显示只是本页面的显示偏好，不影响后端执行。
+        pace.appendChild(settingsRow(() => bt('settings.merge-auto-packets'), switchControl(s.mergeAutoPackets !== false, value => {
+            s.mergeAutoPackets = value;
+            saveSettings();
+            window.PixivBatch.packets.regroup();
+        })));
     }
-    pace.appendChild(settingsRow(
-        bt('settings.work-interval', '作品间隔'),
-        numberWithUnit(s.interval, s.intervalUnit,
-            v => { s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); },
-            (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs()); })
-    ));
-    pace.appendChild(settingsRow(
-        bt('settings.image-interval', '图片间隔'),
-        numberWithUnit(s.imageDelay, s.imageDelayUnit,
-            v => { s.imageDelay = v; saveSettings(); },
-            (unit, v) => { s.imageDelayUnit = unit; s.imageDelay = v; saveSettings(); })
-    ));
+    const interval = numberWithUnit(s, 'interval', scheduleState.editing ? 2 ** 63 - 1024 : 3600000, v => {
+        s.interval = v;
+        saveSettings();
+        if (!scheduleState.editing) window.PixivBatch.packets.settings(undefined, getIntervalMs(s));
+    }, (unit, v) => { s.intervalUnit = unit; s.interval = v; saveSettings(); });
+    interval.querySelector('input').id = 's-interval';
+    interval.querySelector('button').id = 's-interval-unit';
+    pace.appendChild(settingsRow(bt('settings.work-interval', '作品间隔'), interval));
+    // 图片间隔与翻页间隔：编辑计划任务时写入任务定义，否则写回后端，对整个队列生效。
+    const savePacing = values => { if (!scheduleState.editing) window.PixivBatch.packets.pacing(values, {explicit: true}); };
+    const imageDelay = numberWithUnit(s, 'imageDelay', 2147483647,
+        v => { s.imageDelay = v; saveSettings(); savePacing({imageDelayMs: getImageDelayMs()}); },
+        (unit, v) => { s.imageDelayUnit = unit; s.imageDelay = v; saveSettings(); });
+    imageDelay.querySelector('input').id = 's-image-delay';
+    imageDelay.querySelector('button').id = 's-image-delay-unit';
+    pace.appendChild(settingsRow(bt('settings.image-interval', '图片间隔'), imageDelay));
     const pageDelay = el('input', 'ab-input ab-input--num');
     pageDelay.id = 's-page-delay';
     pageDelay.type = 'number';
@@ -311,33 +327,51 @@ function buildSettingsDrawerBody() {
     pageDelay.step = '1';
     const maxPages = isAdmin && state.mode === 'search' && searchState.submode === 'batch'
         ? searchState.endPage : null;
-    pageDelay.placeholder = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
-    pageDelay.value = s.pageDelayMs ?? '';
-    pageDelay.addEventListener('change', () => {
+    pageDelay.defaultValue = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
+    pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
+    function commitPageDelay() {
         if (!pageDelay.reportValidity()) {
-            pageDelay.value = s.pageDelayMs ?? '';
+            pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
             return;
         }
         s.pageDelayMs = pageDelay.value === '' ? null : pageDelay.valueAsNumber;
+        pageDelay.value = s.pageDelayMs ?? pageDelay.defaultValue;
         saveSettings();
-    });
+        savePacing({pageDelayMs: s.pageDelayMs});
+    }
+    pageDelay.addEventListener('change', commitPageDelay);
     pace.appendChild(settingsRow(() => bt('batch:label.settings.page-delay'), pageDelay,
         () => bt('batch:label.settings.page-delay.hint')));
     const concurrentInput = el('input', 'ab-input ab-input--num');
+    concurrentInput.id = 's-concurrent';
     concurrentInput.type = 'number';
     concurrentInput.min = '1';
+    concurrentInput.max = scheduleState.editing ? '256' : '16';
+    concurrentInput.required = true;
+    concurrentInput.step = '1';
     concurrentInput.value = s.concurrent;
     concurrentInput.addEventListener('change', () => {
-        s.concurrent = Math.max(1, parseInt(concurrentInput.value, 10) || 1);
+        if (!concurrentInput.reportValidity() || !Number.isInteger(concurrentInput.valueAsNumber)) {
+            concurrentInput.value = s.concurrent;
+            return;
+        }
+        s.concurrent = concurrentInput.valueAsNumber;
         saveSettings();
-        if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent, getIntervalMs());
+        if (!scheduleState.editing) window.PixivBatch.packets.settings(s.concurrent);
     });
     pace.appendChild(settingsRow(bt('settings.concurrent', '最大并发数'), concurrentInput));
-
-    pace.appendChild(settingsRow(bt('settings.verify-upload'), switchControl(s.verifyAfterUpload !== false, value => {
-        s.verifyAfterUpload = value;
-        saveSettings();
-    }), () => bt('settings.verify-upload.help')));
+    for (const [input, key] of [[concurrentInput, 'concurrent'], [interval.querySelector('input'), 'interval'],
+        [imageDelay.querySelector('input'), 'imageDelay'], [pageDelay, 'pageDelayMs']]) {
+        input.addEventListener('input', () => { input.dataset.editing = '1'; });
+        input.addEventListener('change', () => { delete input.dataset.editing; });
+        input.addEventListener('blur', () => {
+            if (!input.dataset.editing) return;
+            // 重输自动值后浏览器不会触发 change，只有实际编辑过才固定该值。
+            if (input === pageDelay && input.value === input.defaultValue) commitPageDelay();
+            else input.value = s[key] ?? input.defaultValue;
+            delete input.dataset.editing;
+        });
+    }
     const history = group('settings.group.history');
     const historyOptions = el('div', 'ab-settings-dependent');
     historyOptions.hidden = !s.skipHistory;
@@ -509,7 +543,6 @@ function openDownloadOptionsDrawer(section) {
     const footer = el('div', 'ab-drawer-actions');
     const done = el('button', 'ab-btn ab-btn--primary', () => bt('settings.done', null));
     done.type = 'button';
-    done.addEventListener('click', closeDrawer);
     footer.appendChild(done);
     const sections = [
         ['filters', () => bt('settings.section.filters', null)],
@@ -535,11 +568,17 @@ function openDownloadOptionsDrawer(section) {
         icon: 'sliders',
         title: () => bt('settings.title', null),
         body,
-        footer
+        footer,
+        beforeClose: () => {
+            // Escape 不会像点击完成那样先让输入框失焦。
+            if (content.contains(document.activeElement)) document.activeElement.blur();
+            return controls?.beforeClose() ?? true;
+        }
     });
+    done.addEventListener('click', drawer.requestClose);
     attachSettingsHint(drawer.box.querySelector('.ab-drawer-title'), scope);
     renderContent();
-    if (isAdmin) mountAltDownloadProfiles(profiles, renderContent);
+    const controls = isAdmin ? mountAltDownloadProfiles(profiles, renderContent) : null;
 }
 
 // 字段语义与可见性由贡献方提供；宿主只负责共享草稿和持久化。

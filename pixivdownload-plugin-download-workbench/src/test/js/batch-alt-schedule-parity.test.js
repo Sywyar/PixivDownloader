@@ -173,7 +173,8 @@ test('同轮刷新保留已识别的进度位置，持久缓存不保存展示�
 test('普通队列保留操作，计划行禁止触发普通队列的取消和移除', () => {
     const h = setup();
     const actions = row => row.querySelectorAll('button').map(button => button.dataset.action).join();
-    h.c.PixivBatch.packets = {selectedPacket: () => ({id: 'p', state: 'RUNNING'}), workMessage: () => ''};
+    const selected = {id: 'p', state: 'RUNNING'};
+    h.c.PixivBatch.packets = {selectedPacket: () => selected, rowPacket: () => selected, workMessage: () => ''};
     const item = {id: '42', kind: 'image', status: 'pending', rawStatus: 'pending', title: 'Work', packetId: 'p'};
     assert.equal(actions(h.c.queueItemRow(item)), 'pause,cancel');
     assert.equal(h.c.queueItemRow(item, {readOnly: true}).querySelectorAll('button').length, 0);

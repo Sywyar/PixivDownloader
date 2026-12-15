@@ -10,7 +10,7 @@ window.PixivDownloadProfiles = (() => {
         context.onCleanup(() => extensions.delete(key));
     }
     const commonKeys = ['interval', 'intervalUnit', 'imageDelay', 'imageDelayUnit', 'pageDelayMs', 'concurrent',
-        'autoStartOnEnqueue', 'autoStartWhileDownloading', 'skipHistory', 'verifyAfterUpload', 'verifyHistoryFiles', 'redownloadDeleted', 'bookmark',
+        'autoStartOnEnqueue', 'autoStartWhileDownloading', 'skipHistory', 'verifyHistoryFiles', 'redownloadDeleted', 'bookmark',
         'fileNameTemplate', 'pathOverflowAction'];
     const clone = value => JSON.parse(JSON.stringify(value));
     const plain = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -40,10 +40,10 @@ window.PixivDownloadProfiles = (() => {
         return clone({settings: values, filters: normalizeSearchFilters(filters)});
     }
 
-    function prepare(profile, settings, contributions) {
+    function prepare(profile, settings, contributions, draft = false) {
         if (!plain(profile?.settings) || !plain(profile?.filters)) throw new Error('profiles.invalid');
         const known = capture(settings, {}, contributions).settings;
-        const values = profile.settings;
+        const values = {...profile.settings};
         if (Object.keys(values).some(key => !Object.hasOwn(known, key))) throw new Error('profiles.unavailable');
         for (const key of Object.keys(values)) {
             if (key === 'pageDelayMs') {
@@ -58,10 +58,19 @@ window.PixivDownloadProfiles = (() => {
         for (const key of ['interval', 'imageDelay', 'concurrent']) {
             if (Object.hasOwn(values, key) && (!Number.isFinite(values[key])
                 || values[key] < (key === 'concurrent' ? 1 : 0)
-                || key === 'concurrent' && !Number.isInteger(values[key]))) throw new Error('profiles.invalid');
+                || key === 'concurrent' && (!Number.isInteger(values[key]) || values[key] > (draft ? 256 : 16)))) throw new Error('profiles.invalid');
         }
         for (const key of ['intervalUnit', 'imageDelayUnit']) {
             if (Object.hasOwn(values, key) && !['s', 'ms'].includes(values[key])) throw new Error('profiles.invalid');
+        }
+        for (const [key, max] of [['interval', draft ? 2 ** 63 - 1024 : 3600000], ['imageDelay', 2147483647]]) {
+            const unit = key + 'Unit';
+            if (!(key in values || unit in values)) continue;
+            // 未提供数值时只换算显示单位，不按新单位重新解释旧值。
+            const scale = (values[unit] ?? known[unit]) === 's' ? 1000 : 1;
+            const ms = Math.round(key in values ? values[key] * scale : known[key] * (known[unit] === 's' ? 1000 : 1));
+            if (!(key in values)) values[key] = ms / scale;
+            if (!Number.isFinite(ms) || ms < 0 || ms > max) throw new Error('profiles.invalid');
         }
         if (values.pathOverflowAction && !['ASK', 'TRUNCATE', 'DEFAULT_NAME', 'CANCEL'].includes(values.pathOverflowAction))
             throw new Error('profiles.invalid');
@@ -80,6 +89,7 @@ window.PixivDownloadProfiles = (() => {
         const context = adapter.context();
         let catalog = null;
         let busy = false;
+        let applying;
         const current = () => !controller.signal.aborted && root.isConnected && adapter.context() === context;
         const t = key => adapter.translate('profiles.' + key);
         const make = (tag, key) => {
@@ -156,8 +166,8 @@ window.PixivDownloadProfiles = (() => {
             modified.hidden = !applied || same(adapter.capture(), {settings: applied.settings, filters: applied.filters});
         }
         function error(error) {
-            message(['profiles.conflict', 'profiles.invalid', 'profiles.unavailable',
-                'profiles.too-large'].includes(error?.message) ? error.message.slice(9) : 'failed', 'error');
+            message(['profiles.conflict', 'profiles.invalid', 'profiles.unavailable', 'profiles.apply-failed',
+                'profiles.state-failed', 'profiles.state-unknown', 'profiles.state-saved', 'profiles.not-ready', 'profiles.too-large'].includes(error?.message) ? error.message.slice(9) : 'failed', 'error');
         }
         function message(key, tone = '') {
             status.textContent = key ? t(key) : '';
@@ -199,6 +209,7 @@ window.PixivDownloadProfiles = (() => {
             try {
                 await action();
                 if (current()) { busy = false; render(); }
+                return true;
             } catch (failure) {
                 busy = false;
                 if (current()) {
@@ -206,6 +217,7 @@ window.PixivDownloadProfiles = (() => {
                     render();
                     error(failure);
                 }
+                return false;
             } finally {
                 restoreFocus(focused);
             }
@@ -232,18 +244,17 @@ window.PixivDownloadProfiles = (() => {
                 if (!select.value) { adapter.select(''); render(); }
                 return;
             }
-            run(async () => {
-                await adapter.apply(clone(profile));
-                if (current()) {
-                    adapter.select(profile.id);
-                    adapter.applied?.();
-                }
-            });
+            applying = run(async () => {
+                await adapter.apply(clone(profile), current);
+                if (current()) adapter.select(profile.id);
+            }).finally(() => { applying = null; });
         });
         button('new', false, async () => {
             const name = await adapter.prompt(t('name'), '');
             if (!current() || name == null) return;
             if (!name.trim() || name.trim().length > 80) throw new Error('profiles.invalid');
+            await adapter.beforeCapture?.();
+            if (!current()) return;
             const profile = {id: crypto.randomUUID(), name: name.trim(), ...adapter.capture()};
             await save([...catalog.profiles, profile]);
             if (current()) adapter.select(profile.id);
@@ -251,6 +262,8 @@ window.PixivDownloadProfiles = (() => {
         button('save', true, async () => {
             const id = adapter.selected();
             if (!await adapter.confirm('overwrite') || !current()) return;
+            await adapter.beforeCapture?.();
+            if (!current()) return;
             const values = adapter.capture();
             await save(catalog.profiles.map(profile => profile.id === id ? {...profile, ...values} : profile));
         }, picker, true);
@@ -273,7 +286,8 @@ window.PixivDownloadProfiles = (() => {
         reload.addEventListener('click', () => { if (!busy) load(); });
         actions.append(reload);
         root.addEventListener('focusin', refreshStatus);
-        const controls = {refresh: refreshStatus, dispose: () => {controller.abort(); root.removeEventListener('focusin', refreshStatus);}};
+        const controls = {refresh: refreshStatus, beforeClose: () => applying ?? true,
+            dispose: () => { controller.abort(); root.removeEventListener('focusin', refreshStatus); }};
         mounts.set(root, controls);
         render();
         load();

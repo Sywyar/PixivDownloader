@@ -610,7 +610,12 @@ test('另一版工作台的插画和小说批量预览按下载设置翻页，�
     for (const [kind, pageSize] of [['illust', 60], ['novel', 24]]) {
         const h = setup();
         h.load('../pixiv-batch/batch-pagination.js');
-        h.run("state.settings.pageDelayMs=50;searchState.submode='batch';searchState.word='test';"
+        h.load('../pixiv-batch/packet-queue.js');
+        h.context.fetch = async url => {
+            assert.ok(url.endsWith('/api/batch/pacing'));
+            return Response.json({pageDelayMs: 50, imageDelayMs: 0});
+        };
+        h.run("searchState.submode='batch';searchState.word='test';"
             + "searchState.startPage=2;searchState.endPage=8;renderSearchStage=()=>{};applySearchFilters=()=>{};");
         h.run("searchState.kind=" + JSON.stringify(kind));
         const calls = [];

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.gui;
 
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.plugin.api.download.type.DownloadAcquisitionMode;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout;
@@ -186,6 +187,11 @@ final class DesktopCoreConfigCatalog {
                 null,
                 order++
         ));
+        fields.add(core("download.packet-capacity", GuiConfigGroups.DOWNLOAD, GuiConfigFieldType.INT,
+                Integer.toString(DownloadConfig.DEFAULT_PACKET_RETENTION.capacity()), GuiConfigEffect.HOT_RELOAD,
+                1, PacketStore.MAX_PACKETS, order++));
+        fields.add(core("download.packet-auto-reclaim", GuiConfigGroups.DOWNLOAD, GuiConfigFieldType.BOOL,
+                Boolean.toString(DownloadConfig.DEFAULT_PACKET_RETENTION.autoReclaim()), GuiConfigEffect.HOT_RELOAD, null, null, order++));
         fields.add(core(
                 "archive.expire-minutes",
                 GuiConfigGroups.DOWNLOAD,

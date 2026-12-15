@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download.schedule.source.executor;
 
+import top.sywyar.pixivdownload.download.state.BatchPacing;
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,16 +68,19 @@ class PixivScheduledSourceExecutorTest {
     private PixivFetchService fetchService;
     private PixivSchedulePersistenceCodec persistenceCodec;
     private PixivScheduledLocalWorkLookup localWorkLookup;
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path stateDir;
+    private BatchPacing pacing;
     private PixivScheduledSourceSupport support;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
+        pacing = new BatchPacing(stateDir.resolve("pacing.json"));
         objectMapper = JsonMapper.builderWithJackson2Defaults().build();
         fetchService = mock(PixivFetchService.class);
         persistenceCodec = new PixivSchedulePersistenceCodec(objectMapper);
         localWorkLookup = mock(PixivScheduledLocalWorkLookup.class);
         support = new PixivScheduledSourceSupport(
-                objectMapper, fetchService, persistenceCodec, localWorkLookup, 37, 0L);
+                objectMapper, fetchService, persistenceCodec, localWorkLookup, () -> 37, 0L, pacing);
     }
 
     @Test
@@ -201,7 +206,7 @@ class PixivScheduledSourceExecutorTest {
         PixivSchedulePersistenceCodec isolatedCodec = mock(PixivSchedulePersistenceCodec.class);
         PixivScheduledLocalWorkLookup isolatedLookup = mock(PixivScheduledLocalWorkLookup.class);
         PixivScheduledSourceSupport isolatedSupport = new PixivScheduledSourceSupport(
-                objectMapper, isolatedFetch, isolatedCodec, isolatedLookup, 37, 0L);
+                objectMapper, isolatedFetch, isolatedCodec, isolatedLookup, () -> 37, 0L, pacing);
         List<ScheduledSourceExecutor> executors = executors(isolatedSupport);
 
         assertThat(executors).extracting(ScheduledSourceExecutor::sourceType)
@@ -453,7 +458,7 @@ class PixivScheduledSourceExecutorTest {
         AtomicInteger batchSize = new AtomicInteger(37);
         PixivScheduledSourceSupport dynamicSupport = new PixivScheduledSourceSupport(
                 objectMapper, fetchService, persistenceCodec, localWorkLookup,
-                batchSize::get, 0L);
+                batchSize::get, 0L, pacing);
         PixivUserNewScheduledSourceExecutor executor =
                 new PixivUserNewScheduledSourceExecutor(dynamicSupport);
         ScheduledTaskDefinition task = definition("user-new", """
@@ -673,7 +678,7 @@ class PixivScheduledSourceExecutorTest {
         when(fetchService.fetchSearchPage(false, "fixture", "date_d", "all", "s_tag", 2, "PHPSESSID=8_secret"))
                 .thenReturn(new PixivFetchService.SearchPage(List.of("2"), 2));
 
-        top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> support.discoverSearch(context));
+        ManualPacketExecution.call(() -> support.discoverSearch(context));
 
         assertThat(context.sink.submittedKeys()).containsExactly("illust:1", "illust:2");
         assertThat(context.isPending(new ScheduledWorkKey("illust", "1"))).isTrue();
@@ -727,6 +732,27 @@ class PixivScheduledSourceExecutorTest {
     }
 
     @Test
+    void manualSearchReadsCurrentPacingAtEachPageBoundaryAndDropsDraftDelays() throws Exception {
+        var draft = new ScheduledTaskDraft(19L, "search", "unused", 1,
+                """
+                {"kind":"illust","source":{"word":"fixture","maxPages":3},"download":{"pageDelayMs":60000,"imageDelayMs":300,"concurrent":2,"intervalMs":50}}
+                """, ScheduledTaskPresentation.empty());
+        var manual = ManualPacketExecution.call(() -> support.prepare(draft));
+        assertThat(objectMapper.readTree(manual.definitionJson()).path("download").propertyNames())
+                .doesNotContain("pageDelayMs", "imageDelayMs", "concurrent", "intervalMs");
+        assertThat(objectMapper.readTree(support.prepare(draft).definitionJson()).at("/download/pageDelayMs").asInt()).isEqualTo(60000);
+        var starts = new ArrayList<Long>();
+        when(fetchService.fetchSearchPage(eq(false), any(), any(), any(), any(), anyInt(), any())).thenAnswer(call -> {
+            starts.add(System.nanoTime());
+            if (starts.size() == 2) pacing.update(objectMapper.readTree("{\"pageDelayMs\":80}"));
+            return new PixivFetchService.SearchPage(List.of(String.valueOf(100 - starts.size())), 3);
+        });
+        ManualPacketExecution.call(() -> support.discoverSearch(context(manual, null)));
+        assertThat(starts).hasSize(3);
+        assertThat(starts.get(2) - starts.get(1)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(79));
+    }
+
+    @Test
     void cancellationDuringPageWaitPreventsFurtherRequests() throws Exception {
         var cancelled = new AtomicBoolean();
         var waiting = new CountDownLatch(1);
@@ -772,7 +798,7 @@ class PixivScheduledSourceExecutorTest {
         ScheduledTaskDefinition seriesTask = definition("series", """
                 {"kind":"illust","source":{"seriesId":"9"},"fetchLimit":1}
                 """);
-        when(fetchService.discoverSeriesArtworkIds("9", "PHPSESSID=8_secret"))
+        when(fetchService.discoverSeriesArtworkIds(eq("9"), eq("PHPSESSID=8_secret"), any()))
                 .thenReturn(List.of("21", "20"));
         TestContext seriesContext = context(seriesTask, null);
         new PixivSeriesScheduledSourceExecutor(support).discover(seriesContext);
@@ -810,7 +836,7 @@ class PixivScheduledSourceExecutorTest {
         ScheduledTaskDefinition task = definition("my-bookmarks", """
                 {"kind":"illust","source":{"rest":"hide"},"fetchLimit":1}
                 """);
-        when(fetchService.discoverMyIllustBookmarkIds("hide", "PHPSESSID=8_secret"))
+        when(fetchService.discoverMyIllustBookmarkIds(eq("hide"), eq("PHPSESSID=8_secret"), any()))
                 .thenReturn(List.of("3", "2", "1"));
         completeLocally("illust:3");
         TestContext context = context(task, null);

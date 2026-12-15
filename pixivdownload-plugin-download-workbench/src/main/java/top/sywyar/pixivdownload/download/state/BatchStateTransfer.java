@@ -13,8 +13,8 @@ import java.util.List;
 
 /** 迁移工作台保存的偏好与显式选择的凭据。 */
 public final class BatchStateTransfer implements EnvironmentFileContribution {
-    private static final int MAX_BYTES = 8 * 1024 * 1024;
-    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+    static final int MAX_BYTES = 8 * 1024 * 1024;
+    static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
             .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .build();
@@ -49,8 +49,23 @@ public final class BatchStateTransfer implements EnvironmentFileContribution {
             settings.put("autoStartOnEnqueue", false);
             settings.remove("collectionId");
             result.put("pixiv_batch_settings", JSON.writeValueAsString(settings));
-            result.remove("pixiv_batch_queue");
+            if (saved.has("pixiv_batch_queue") || result.has("pixiv_batch_queue")) {
+                var queue = new LegacyQueue();
+                if (result.has("pixiv_batch_queue")) queue.merge(result.get("pixiv_batch_queue"));
+                if (saved.has("pixiv_batch_queue")) queue.merge(saved.get("pixiv_batch_queue"));
+                result.set("pixiv_batch_queue", queue.array());
+            }
             output.write(JSON.writeValueAsBytes(result));
+        } catch (JacksonException invalid) {
+            throw new IOException("transfer.file-invalid", invalid);
+        } finally { java.util.Arrays.fill(bytes, (byte) 0); }
+    }
+
+    static JsonNode readBounded(InputStream input) throws IOException {
+        var bytes = input.readNBytes(MAX_BYTES + 1);
+        try {
+            if (bytes.length > MAX_BYTES) throw new IOException("transfer.file-limit");
+            return JSON.readTree(bytes);
         } catch (JacksonException invalid) {
             throw new IOException("transfer.file-invalid", invalid);
         } finally { java.util.Arrays.fill(bytes, (byte) 0); }

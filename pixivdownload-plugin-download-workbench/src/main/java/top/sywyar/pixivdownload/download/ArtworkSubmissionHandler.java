@@ -31,7 +31,7 @@ public final class ArtworkSubmissionHandler implements DownloadSubmissionHandler
     @Override
     public void submit(DownloadSubmission submission, DownloadAttempt attempt, String credential) {
         long id = submission.positiveDecimalWorkId();
-        if (!Set.of("fileNameTemplate", "verifyAfterUpload", "imageFormats", "ugoiraFormats", "pathOverflowAction",
+        if (!Set.of("fileNameTemplate", "imageFormats", "ugoiraFormats", "pathOverflowAction",
                         "mediaQuality", "mediaWebpLossless", "mediaMaximumEdge", "bookmark", "collectionId",
                         "acquisitionMode", "username", "pages")
                 .containsAll(submission.options().keySet()))
@@ -46,7 +46,6 @@ public final class ArtworkSubmissionHandler implements DownloadSubmissionHandler
             }
             other.setSelectedPages(Set.copyOf(pages));
         });
-        submission.readOption("verifyAfterUpload", value -> other.setVerifyAfterUpload(booleanOption(value)));
         other.setFileNameTemplate(options.get("fileNameTemplate"));
         other.setPathOverflowAction(options.get("pathOverflowAction"));
         var media = new MediaOutputSettings();

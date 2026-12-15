@@ -27,7 +27,7 @@ test('方案创建关闭提示框后恢复操作焦点，刷新失败仍可重�
     };
     const root = document.createElement('section');
     body.appendChild(root);
-    let selected = '', failRead = false;
+    let selected = '', failRead = false, failApply = false;
     let catalog = {revision: '0', profiles: []};
     const context = vm.createContext({window: {}, document, isAdmin: true, BASE: '', AbortController, AbortSignal,
         crypto: require('node:crypto').webcrypto,
@@ -38,6 +38,7 @@ test('方案创建关闭提示框后恢复操作焦点，刷新失败仍可重�
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../main/resources/static/pixiv-batch/download-profiles.js'), 'utf8'), context);
     context.window.PixivDownloadProfiles.mount(root, {
         context: () => 'manual', selected: () => selected, select: id => { selected = id; },
+        apply: async () => { if (failApply) throw new Error('profiles.apply-failed'); },
         capture: () => ({settings: {}, filters: {}}), translate: key => key, buttonClass: '', primaryButtonClass: '',
         prompt: async () => { document.activeElement = body; return 'Daily'; }
     });
@@ -60,6 +61,20 @@ test('方案创建关闭提示框后恢复操作焦点，刷新失败仍可重�
     await settle();
     assert.equal(root.querySelector('[role="status"]').textContent, '');
     assert.equal(root.querySelector('select').value, selected);
+    const select = root.querySelector('select');
+    selected = '';
+    failApply = true;
+    select.value = catalog.profiles[0].id;
+    select.dispatchEvent({type: 'change'});
+    await settle();
+    assert.equal(selected, '');
+    assert.equal(select.value, '');
+    assert.equal(root.querySelector('[role="status"]').textContent, 'profiles.apply-failed');
+    failApply = false;
+    select.value = catalog.profiles[0].id;
+    select.dispatchEvent({type: 'change'});
+    await settle();
+    assert.equal(selected, catalog.profiles[0].id);
 });
 
 test('方案只复制下载参数和筛选，不携带凭据、队列、收藏夹或来源状态', () => {
@@ -77,11 +92,15 @@ test('方案只复制下载参数和筛选，不携带凭据、队列、收藏�
 
 test('应用前完整校验，未知能力或非法参数不部分修改当前设置', () => {
     const api = setup();
-    const live = {interval: 2, concurrent: 1, intervalUnit: 's'};
-    for (const settings of [{concurrent: 0}, {interval: -1}, {intervalUnit: 'day'}, {cookie: 'secret'}]) {
+    const live = {interval: 2, concurrent: 1, intervalUnit: 's', imageDelay: 100, imageDelayUnit: 'ms'};
+    for (const settings of [{concurrent: 0}, {interval: -1}, {intervalUnit: 'day'}, {cookie: 'secret'},
+        {concurrent: 17}, {interval: 3600.001}, {interval: 3600001, intervalUnit: 'ms'},
+        {imageDelay: 2147483648}, {imageDelay: 2147483.648, imageDelayUnit: 's'}]) {
         assert.throws(() => api.prepare({settings, filters: {}}, live, []));
         assert.equal(live.concurrent, 1);
     }
+    const max = {concurrent: 16, interval: 3600, imageDelay: 2147483647};
+    assert.deepEqual({...api.prepare({settings: max, filters: {}}, live, []).settings}, max);
     const profile = {settings: {concurrent: 4, interval: 0}, filters: {content: 'safe'}};
     const prepared = api.prepare(profile, live, []);
     Object.assign(live, prepared.settings);

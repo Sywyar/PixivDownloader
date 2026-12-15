@@ -1,4 +1,8 @@
+INSERT INTO startup_repairs(repair_id) VALUES('fixture-storage-migration');
 INSERT INTO download_directories(claim_id,work_type,work_id,directory) VALUES('artwork-fixture','ARTWORK',5000000001,'{77}/插画');
+INSERT INTO novel_storage_files(novel_id,relative_path) VALUES(5000000001,'cover.jpg');
+INSERT INTO work_storage_locations(target_path,location_uri,object_key,windows_path_key) VALUES('{77}/小说/cover.jpg','fixture://novels/cover.jpg','novels/cover.jpg',NULL);
+INSERT INTO work_storage_cleanup(entry_id,work_kind,work_id,logical_uri,source_uri,source_key,target_uri,target_key,sha256,logical_path,original_path_key,logical_path_key) VALUES('fixture-cleanup','novel',5000000001,'fixture://old/cover.jpg','fixture://old','cover.jpg','fixture://novels','novels/cover.jpg','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{77}/小说/cover.jpg','{77}/旧目录/cover.jpg','{77}/小说/cover.jpg');
 INSERT INTO path_prefixes VALUES(77,'D:/fixture/作品');
 INSERT INTO file_name_templates VALUES(1,'{artwork_id}_p{page}');
 INSERT INTO file_author_names VALUES(88,'作者');
@@ -52,5 +56,5 @@ INSERT INTO notification_remote_index_state VALUES(1,123,'aaaaaaaaaaaaaaaaaaaaaa
 INSERT INTO download_queue_settings(id,concurrency,interval_ms,next_run) VALUES(1,2,800,1);
 INSERT INTO download_packets(packet_id,presentation_json,definition_json,state_json) VALUES('70707070-0000-4000-8000-000000000001','{"title":"迁移样例","attributes":{}}','{"ids":["12370"]}','{"id":"70707070-0000-4000-8000-000000000001","name":"迁移样例","sourceType":"example-download.ids","grants":[],"created":1700000000123,"run":1,"owner":"example-download","packageId":"example-download","schema":"example-download.schedule.definition","version":1,"state":"COMPLETED","libraryIds":[],"discoveryComplete":true}');
 INSERT INTO download_packet_selection(packet_id,work_type,work_id,signature) VALUES('70707070-0000-4000-8000-000000000001','example-download','12370','fixture-work-signature');
-INSERT INTO download_packet_receipts(principal,request_id,packet_id,added,request_hash) VALUES('','70707070-0000-4000-8000-000000000002','70707070-0000-4000-8000-000000000001',1,'fixture-request-signature');
+INSERT INTO download_packet_receipts(principal,request_id,packet_id,added,request_hash,item_count) VALUES('','70707070-0000-4000-8000-000000000002','70707070-0000-4000-8000-000000000001',1,'fixture-request-signature',3);
 INSERT INTO download_packet_items(packet_id,work_type,work_id,ordinal,work_json,item_json,status) VALUES('70707070-0000-4000-8000-000000000001','example-download','12370',0,'{"key":{"workType":"example-download","id":"12370"},"payloadSchema":"example-download.schedule.work","payloadVersion":1,"payloadJson":"{}","presentation":{"title":"Example 12370","attributes":{}},"relations":[]}','{"key":{"workType":"example-download","id":"12370"},"presentation":{"title":"Example 12370","attributes":{}},"status":"downloaded","result":{"outcome":"COMPLETED","resultCode":"work.completed","attributes":{},"liveStatusAvailable":false}}','downloaded');

@@ -538,11 +538,16 @@ async function runSearch(page) {
                 const ctx = {...context, startPage, endPage};
                 return altAcquisitionJson(acquisition.type, 'search', builder(ctx), 'range', ctx);
             };
+            const pacing = context.startPage === context.endPage ? null : await window.PixivBatch.packets.searchPacing();
+            const current = () => {
+                lease.assertCurrent();
+                pacing?.signal.throwIfAborted();
+                return isCurrent();
+            };
+            if (!current()) return;
             data = await window.PixivBatch.pagination.fetchSearchRange(acquisition,
-                context.startPage, context.endPage, state.settings.pageDelayMs, fetchRange, () => {
-                    lease.assertCurrent();
-                    return isCurrent();
-                });
+                context.startPage, context.endPage, pacing?.pageDelayMs, fetchRange, current);
+            if (!current()) return;
         } else {
             data = await altAcquisitionJson(acquisition.type, 'search', builder(context), 'search', context);
         }
@@ -561,6 +566,7 @@ async function runSearch(page) {
         }
     } catch (e) {
         if (!isCurrent()) return;
+        if (e?.name === 'AbortError') { searchState.loading = false; return; }
         searchState.rawResults = [];
         searchState.total = 0;
         searchState.page = page;

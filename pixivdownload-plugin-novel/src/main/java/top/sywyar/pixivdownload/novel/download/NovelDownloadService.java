@@ -405,7 +405,7 @@ public class NovelDownloadService implements NovelDownloader {
             try (var files = Files.list(outputPath)) {
                 files.forEach(file -> publications.put(downloadPath.resolve(file.getFileName()), file));
             }
-            var uploads = new WorkUploadProgress.Tracker(status::setUploadProgress, other.isVerifyAfterUpload());
+            var uploads = new WorkUploadProgress.Tracker(status::setUploadProgress);
             ScopedValue.where(WorkUploadProgress.CURRENT, uploads).where(DownloadProgressBudget.CURRENT, status.publication()).call(() -> {
                 workAssets.publishFiles(WorkType.NOVEL, novelId, publications, () -> {
                     ensureNotCancelled(status);

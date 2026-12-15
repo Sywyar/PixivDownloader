@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.download;
 
+import top.sywyar.pixivdownload.core.download.ManualPacketExecution;
+import top.sywyar.pixivdownload.download.state.BatchPacing;
 import top.sywyar.pixivdownload.core.download.DownloadProgressBudget;
 
 import top.sywyar.pixivdownload.core.download.DownloadStepProgress;
@@ -96,6 +98,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
     private static final String DASHBOARD_NAMESPACE = "batch";
     private static final int MAX_DASHBOARD_TEXT_CODE_POINTS = 512;
 
+    private final BatchPacing pacing;
     private final DownloadSettings downloadSettings;
     private final ApplicationEventPublisher eventPublisher;
     private final ArtworkDownloadHistory artworkDownloadHistory;
@@ -148,7 +151,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                    WorkMetadataCapture workMetadataCapture,
                                    MessageResolver messages,
                                    DownloadLifecycle downloadLifecycle, DatabaseAvailability database,
-                                   RuntimePathProvider paths, FileTransactionService fileTransactions, WorkStorageAccess storage) {
+                                   RuntimePathProvider paths, FileTransactionService fileTransactions, WorkStorageAccess storage, BatchPacing pacing) {
+        this.pacing = pacing;
         this.downloadSettings = downloadSettings;
         this.eventPublisher = eventPublisher;
         this.artworkDownloadHistory = artworkDownloadHistory;
@@ -255,7 +259,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         var uploads = new WorkUploadProgress.Tracker(progress -> {
             status.setUploadProgress(progress);
             eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
-        }, options.isVerifyAfterUpload());
+        });
         var progressScope = ScopedValue.where(DownloadStepProgress.CURRENT, steps).where(WorkUploadProgress.CURRENT, uploads);
         return progressScope.call(() -> executeImages(task, artworkId, title, imageUrls, referer, options, cookie,
                 userUuid, requestedPlan, attempt, status));
@@ -390,6 +394,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                 for (String url : imageUrls) validatePixivUrl(url);
                 try (var pipeline = new ImageOutputPipeline(!"original".equals(mediaSettings.getImageFormats()), () -> !database.available() || status.isCancelled() || DownloadCancellation.requested())) {
                     int requestIndex = -1;
+                    boolean manual = ManualPacketExecution.active();
+                    boolean previousImage = false;
                     for (int i = 0; i < imageUrls.size(); i++) {
                         if (!selected.isEmpty() && !selected.contains(i)) continue;
                         requestIndex++;
@@ -407,6 +413,8 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
 
                         try {
                             BooleanSupplier cancelled = () -> !database.available() || status.isCancelled() || DownloadCancellation.requested();
+                            if (manual && previousImage) sleepCancellable(pacing.current().imageDelayMs(), cancelled);
+                            previousImage = true;
                             MediaSink pageSink;
                             if (unresolvedFirstDownload) pageSink = rebuild.initialPage(downloadPath, fileNamePlan.baseName(i));
                             else if (resume != null) pageSink = rebuild.partialPage(fileTransactions, downloadPathGuard,
@@ -453,7 +461,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
                                 status.setImageProgress(null);
                                 eventPublisher.publishEvent(new DownloadProgressEvent(this, artworkId, status, userUuid));
                             }
-                            if (other.getDelayMs() > 0) sleepCancellable(other.getDelayMs(), () -> !database.available() || status.isCancelled() || DownloadCancellation.requested());
+                            if (!manual && other.getDelayMs() > 0) sleepCancellable(other.getDelayMs(), cancelled);
                         } catch (Exception e) {
                             if (e instanceof CancellationException || e instanceof LocalizedException
                                     || e instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException

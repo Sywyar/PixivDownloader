@@ -47,7 +47,6 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
     /** 汇总同一次执行中的并发发布进度。 */
     public static final class Tracker {
         private final Consumer<WorkUploadProgress> listener;
-        private final boolean verifyAfterUpload;
         private final java.util.Map<WorkStorageReference, String> checkedUploads = new java.util.HashMap<>();
         private final java.util.LinkedHashSet<Publication> observed = new java.util.LinkedHashSet<>();
         private long total;
@@ -131,22 +130,8 @@ public record WorkUploadProgress(long uploadedBytes, long totalBytes, long sentB
          * @param listener 按顺序接收最新的上传进度快照
          */
         public Tracker(Consumer<WorkUploadProgress> listener) {
-            this(listener, false);
-        }
-
-        /** 使用本次下载的回读策略快照创建追踪器。
-         * @param listener 接收进度快照的监听器
-         * @param verifyAfterUpload 是否回读已上传的字节
-         */
-        public Tracker(Consumer<WorkUploadProgress> listener, boolean verifyAfterUpload) {
             this.listener = Objects.requireNonNull(listener);
-            this.verifyAfterUpload = verifyAfterUpload;
         }
-
-        /** 查询本次下载是否需要核验对象存储收到的字节。
-         * @return 是否核验上传内容
-         */
-        public boolean verifyAfterUpload() { return verifyAfterUpload; }
 
         /** 为本次执行记录已完成校验的不可变上传对象。
          * @param ref 已上传的对象引用

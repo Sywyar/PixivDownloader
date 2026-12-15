@@ -420,14 +420,15 @@ for (const file of batchFiles) {
         await r.manager.refresh();
         assert.equal(html.length, 2);
         assert.ok(html.every(row => !row.includes('data-remove-id')));
-        assert.equal(await r.manager.removeFromQueue('2'), false);
+        const key = JSON.stringify([packetId, 'illust', '2']);
+        assert.equal(await r.manager.removeFromQueue(key), false);
         assert.ok(r.requests.every(request => !request.url.endsWith('/items/delete')));
 
         packetState = 'PAUSED';
         items[0].status = 'downloaded';
         await r.manager.refresh();
-        assert.match(html[1], /data-remove-id="2"/);
-        assert.equal(await r.manager.removeFromQueue('2'), true);
+        assert.ok(html[1].includes('data-remove-id="' + key + '"'));
+        assert.equal(await r.manager.removeFromQueue(key), true);
         assert.equal(html.length, 1);
         assert.equal(r.ui.stats.success, 1);
         assert.equal(r.ui.stats.pending, 0);
@@ -597,10 +598,17 @@ for (const file of batchFiles) {
     }
     for (const [cleared, key] of [[0, 'packet.none-to-clear'], [2, 'packet.cleared']]) {
         test(file + ' reports ' + cleared + ' cleared candidates', async () => {
-            const r = packetHarness(file, req => req.url.endsWith('/queue/clear-candidates')
+            const r = packetHarness(file, req => new URL(req.url).pathname.endsWith('/queue/clear-candidates')
                 ? {status: 200, body: {cleared}} : undefined);
+            r.mount();
+            await r.manager.refresh();
+            r.context.confirm = () => false;
+            assert.equal(await r.manager.stopAndClear(), false);
+            assert.ok(!r.requests.some(req => req.method === 'POST'));
+            r.context.confirm = () => { r.manager.candidateSnapshot = 'b'.repeat(64); return true; };
             assert.equal(await r.manager.stopAndClear(), true);
             const write = r.requests.find(req => req.method === 'POST');
+            assert.equal(new URL(write.url).searchParams.get('expectedCandidateSnapshot'), 'a'.repeat(64));
             assert.equal(write.headers.Prefer, 'return=representation');
             assert.deepEqual(r.ui.messages.map(item => item.message), [key]);
         });
@@ -619,7 +627,11 @@ for (const file of batchFiles) {
                 await flush();
                 if (invalidate === 'switch') { r.context.serverBase = 'http://localhost:8102'; await r.manager.targetChanged(); }
                 if (invalidate === 'leave') r.events.get('pagehide')({});
-                if (invalidate === 'clear') await r.manager.stopAndClear();
+                if (invalidate === 'clear') {
+                    r.manager.candidateSnapshot = 'a'.repeat(64);
+                    r.context.confirm = () => true;
+                    await r.manager.stopAndClear();
+                }
                 later.resolve(phase === 'options' ? {} : phase === 'receipt' ? {body:{packet:entry(),added:1}} : undefined);
                 assert.equal(await run, 0);
                 assert.equal(r.manager.packetId, null);
@@ -636,7 +648,7 @@ for (const file of batchFiles) {
             const url = new URL(req.url);
             if (url.pathname.endsWith('/items')) {
                 const offset = +url.searchParams.get('offset'), limit = +url.searchParams.get('limit');
-                return {body:{total:items.length, items:items.slice(offset,offset+limit)}};
+                return {body:{offset, exportInfo:{revision:'a'.repeat(64)}, total:items.length, items:items.slice(offset,offset+limit)}};
             }
         });
         r.mount();
@@ -649,6 +661,12 @@ for (const file of batchFiles) {
         const rows = await r.manager.allWorks();
         assert.equal(rows.length, 207);
         assert.equal(rows[206].id, '207');
+        const exported = await r.manager.exportText(false, true);
+        assert.equal(exported.count, 207);
+        assert.deepEqual(exported.content.split('\n'), Array.from(rows, row => row.url + ' | ' + row.title));
+        const filtered = await r.manager.exportText(true, false);
+        assert.equal(filtered.count, 104);
+        assert.deepEqual(filtered.content.split('\n'), Array.from(rows).filter(row => row.status !== 'completed').map(row => row.url));
         assert.equal(r.manager.queue.length, 50);
         await r.manager.refresh();
         assert.equal(r.manager.pageControls, controls);
@@ -664,10 +682,11 @@ for (const file of batchFiles) {
             const url = new URL(req.url);
             if (!url.pathname.endsWith('/items')) return undefined;
             const offset = Number(url.searchParams.get('offset'));
-            if (offset === 0) return {body:{total:201, items:[], undiscoveredWorks:items.slice(0, 200)}};
+            const exportInfo = {revision: 'a'.repeat(64)};
+            if (offset === 0) return {body:{offset, exportInfo, total:201, items:[], undiscoveredWorks:items.slice(0, 200)}};
             const discovered = {...items.at(-1), status:'downloaded'};
             return {body: url.searchParams.get('exportOrder') === 'true'
-                ? {total:201, items:[discovered]} : {total:201, items:[], undiscoveredWorks:[items[199]]}};
+                ? {offset, exportInfo, total:201, items:[discovered]} : {total:201, items:[], undiscoveredWorks:[items[199]]}};
         });
         r.mount();
         await r.manager.refresh();
@@ -679,9 +698,13 @@ for (const file of batchFiles) {
         r.events.get('pagehide')({});
     });
     test(file + ' clears only candidates and reports a server refusal', async () => {
-        const r = packetHarness(file, req => req.url.endsWith('/queue/clear-candidates')
+        const r = packetHarness(file, req => new URL(req.url).pathname.endsWith('/queue/clear-candidates')
             ? {status:409,body:{error:'still draining'}} : undefined);
         r.manager.packetId = packetId;
+        r.context.confirm = () => true;
+        assert.equal(await r.manager.stopAndClear(), false);
+        assert.ok(!r.requests.some(req => req.method === 'POST'));
+        r.manager.candidateSnapshot = 'a'.repeat(64);
         assert.equal(await r.manager.stopAndClear(), false);
         assert.equal(r.manager.packetId, packetId);
         assert.deepEqual(r.requests.filter(req => req.method !== 'GET').map(req => [req.method,new URL(req.url).pathname]),
@@ -736,6 +759,8 @@ test('Page Scrape drops a related-work response after clearing and keeps the fir
     r.context.Api = {getRelatedArtworks: () => getIds.promise};
     const operate = method(r,'handleScrapeRelated').bind({manager:r.manager,setStatus() {}});
     const pending = operate();
+    r.manager.candidateSnapshot = 'a'.repeat(64);
+    r.context.confirm = () => true;
     await r.manager.stopAndClear();
     getIds.resolve({illusts:[{id:'14'},{id:'12'}],nextIds:['14','15','invalid']});
     await pending;
@@ -894,10 +919,10 @@ for (const file of batchFiles) {
         });
         r.mount();
         await r.manager.refresh();
-        assert.equal(await r.manager.removeFromQueue('1'), true);
+        assert.equal(await r.manager.removeFromQueue(JSON.stringify([packetId, 'illust', '1'])), true);
         assert.equal(r.manager.packetId, packetId);
         assert.deepEqual(Array.from(r.ui.rows, row => row.id), ['2']);
-        assert.equal(await r.manager.removeFromQueue('2'), true);
+        assert.equal(await r.manager.removeFromQueue(JSON.stringify([packetId, 'illust', '2'])), true);
         assert.equal(r.manager.packetId, other.id);
         assert.deepEqual(Array.from(r.ui.rows, row => row.id), ['3']);
         assert.equal(r.requests.some(req => new URL(req.url).pathname.endsWith(packetId)), false);

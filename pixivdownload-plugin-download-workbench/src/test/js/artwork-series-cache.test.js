@@ -18,5 +18,5 @@ test('submits one Packet for a series selection and leaves metadata discovery to
     assert.equal(await f.batch.packets.enqueue(items), 2);
     assert.equal(f.writes.length, 2);
     assert.notEqual(f.writes[0].data.definition.download.fileNameTemplate, f.writes[1].data.definition.download.fileNameTemplate);
-    assert.ok(f.writes.every(r => r.url === '/api/download/batches'));
+    assert.ok(f.writes.every(r => r.url.split('?')[0] === '/api/download/batches/queue/enqueue'));
 });

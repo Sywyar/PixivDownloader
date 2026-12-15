@@ -53,6 +53,34 @@
     font-weight: 600;
 }
 
+/* 旧版队列待迁移提示：只在后端仍保留旧队列时出现，与队列条同样按宽度换行。 */
+.ab-legacy-queue {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+    border-block-end: 1px solid var(--line);
+}
+
+.ab-legacy-queue-label {
+    display: flex;
+    flex: 1 1 12rem;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ab-legacy-queue-text {
+    min-width: 0;
+}
+
+.ab-legacy-queue-actions {
+    display: flex;
+    gap: 6px;
+    margin-inline-start: auto;
+}
+
 .ab-queue-bar-actions {
     display: flex;
     align-items: center;

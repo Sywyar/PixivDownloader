@@ -11,6 +11,7 @@ import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.plugin.CorePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivPluginProvider;
+import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.ProgramIdentity;
 import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
@@ -34,6 +35,10 @@ import static org.mockito.Mockito.*;
 
 @DisplayName("真实业务路由的程序授权经过宿主过滤器")
 class BusinessProgramAuthorizationTest {
+    // 旧队列属于管理员工作台，迁移或丢弃由本人确认。
+    private static final Set<String> ADMIN_QUEUE_MIGRATION = Set.of(
+            "GET /api/batch/legacy-queue", "DELETE /api/batch/legacy-queue", "POST /api/batch/legacy-queue/remove");
+
     @Test
     @DisplayName("业务 owner 显式权限可调用，空授权不能借管理员或宽路由执行")
     void checksDeclaredBusinessRoutes() throws Exception {
@@ -141,8 +146,14 @@ class BusinessProgramAuthorizationTest {
                             String concrete = path.replaceAll("\\{[^}]+}", "123");
                             var httpMethod = top.sywyar.pixivdownload.plugin.api.web.HttpMethod.valueOf(verb.name());
                             var route = routes.resolve(concrete, httpMethod).orElse(null);
-                            if (route != null && (route.route().accessPolicy() == top.sywyar.pixivdownload.plugin.api.web.AccessPolicy.GUI
-                                    || route.route().accessPolicy() == top.sywyar.pixivdownload.plugin.api.web.AccessPolicy.LOCAL)) continue;
+                            if (ADMIN_QUEUE_MIGRATION.contains(verb + " " + path)) {
+                                assertThat(route).as(path).isNotNull();
+                                assertThat(route.route().accessPolicy()).as(path).isEqualTo(AccessPolicy.ADMIN);
+                                assertThat(route.route().programPermissions()).as(path).isEmpty();
+                                continue;
+                            }
+                            if (route != null && (route.route().accessPolicy() == AccessPolicy.GUI
+                                    || route.route().accessPolicy() == AccessPolicy.LOCAL)) continue;
                             if (route == null || !route.route().programPermissions().containsKey(httpMethod)) uncovered.add(verb + " " + path);
                         }
                     }

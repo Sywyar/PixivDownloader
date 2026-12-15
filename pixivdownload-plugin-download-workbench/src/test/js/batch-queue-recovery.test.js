@@ -80,7 +80,7 @@ test('未选中的包收到作品更新时刷新包计数，保留当前作品�
 test('部分发现的包保留已下载、已暂停和尚未派发的行', async () => {
     const f = fixture();
     f.queue.packets.push(header('p'));
-    f.respond((req, read) => req.url.includes('/items?') ? {total: 3, items: [work('1', 'downloaded')],
+    f.respond((req, read) => req.url.includes('/items?') ? {offset: 0, exportInfo: {revision: 'a'.repeat(64)}, total: 3, items: [work('1', 'downloaded')],
         undiscoveredWorks: [work('2', 'held'), work('3')]} : read(req));
     await f.mount();
     assert.deepEqual(Array.from(f.state.queue, row => [row.id, row.status]), [
@@ -97,7 +97,7 @@ test('按提交顺序合并已发现和待发现作品，进度只更新原行',
     const next = work('300', 'pending');
     const last = work('100', 'pending');
     f.queue.packets.push(header('p', {state: 'RUNNING'}));
-    const page = {total: 4, items: [first, next], undiscoveredWorks: [novel, last],
+    const page = {offset: 0, exportInfo: {revision: 'a'.repeat(64)}, total: 4, items: [first, next], undiscoveredWorks: [novel, last],
         workOrder: [first.key, novel.key, next.key, last.key]};
     f.respond((req, read) => req.url.includes('/items?') ? page : read(req));
     await f.mount();
@@ -118,7 +118,7 @@ test('运行中的跨页导出和打包各读取完整且唯一的作品集合',
     const last = work(201);
     const expected = Array.from({length: 201}, (_, i) => i + 1);
     f.queue.items.set('p', complete);
-    let packIds;
+    let packIds, replaced = false;
     f.respond((req, next) => {
         if (req.url === '/api/archive/pack-artworks') {
             packIds = req.payload.artworkIds;
@@ -127,10 +127,11 @@ test('运行中的跨页导出和打包各读取完整且唯一的作品集合',
         const url = new URL(req.url, 'http://localhost');
         if (!url.pathname.endsWith('/items') || url.searchParams.get('limit') !== '200') return next(req);
         const offset = Number(url.searchParams.get('offset'));
-        if (offset === 0) return {total: 201, items: complete};
-        const discovered = {...last, status: 'downloaded'};
+        const exportInfo = {revision: (replaced && offset ? 'b' : 'a').repeat(64)};
+        if (offset === 0) return {offset, exportInfo, total: 201, items: complete};
+        const discovered = {...(replaced ? work(202) : last), status: 'downloaded'};
         const order = url.searchParams.get('exportOrder') === 'true' ? [...complete, discovered] : [discovered, ...complete];
-        return {total: 201, items: order.slice(offset)};
+        return {offset, exportInfo, total: 201, items: order.slice(offset)};
     });
     await f.mount();
     const rows = await f.api.allWorks();
@@ -142,6 +143,16 @@ test('运行中的跨页导出和打包各读取完整且唯一的作品集合',
     await f.c.triggerAdminPack();
     assert.equal(new Set(packIds).size, 201);
     assert.deepEqual(packIds.sort((a, b) => a - b), expected);
+    packIds = null;
+    replaced = true;
+    f.c.queueItemDisplayTitle = item => item.id;
+    f.c.setDockStatus = message => f.messages.push({message});
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../main/resources/static/pixiv-batch-alt/alt-queue-model.js'), 'utf8'), f.c);
+    assert.equal(await f.c.queueExportText(false), null);
+    assert.equal(f.messages.at(-1).message, 'packet.selection-changed');
+    await f.c.triggerAdminPack();
+    assert.equal(packIds, null);
+    assert.equal(f.messages.at(-1).message, 'packet.selection-changed');
     f.api.close();
 });
 

@@ -213,8 +213,8 @@
         }
         const download = {...existing.download, ...window.PixivBatch.snapshotPixivDownload()};
         if (context.manualPacket) {
-            delete download.concurrent;
-            delete download.intervalMs;
+            // 手动下载包的并发数和三种间隔由队列设置决定，不随包保存。
+            ['concurrent', 'intervalMs', 'imageDelayMs', 'pageDelayMs'].forEach(key => delete download[key]);
             if (sourceType === SOURCE.SEARCH) {
                 selected.source.mode = ['r18', 'r18g', 'r18plus'].includes(filters.content) ? 'r18' : filters.content;
             }
@@ -351,7 +351,7 @@
         }
     }
 
-    function applyDownload(value, controls = true) {
+    function applyDownload(value, controls = true, maxPages) {
         const download = withDefaults(value, defaults.download);
         Object.assign(state.settings, window.PixivMediaSettings.snapshot(download));
         Object.assign(state.settings, {
@@ -365,7 +365,6 @@
             imageDelay: download.imageDelayMs,
             pageDelayMs: download.pageDelayMs ?? null,
             imageDelayUnit: 'ms',
-            verifyAfterUpload: download.verifyAfterUpload !== false,
             verifyHistoryFiles: !!download.verifyFiles,
             skipHistory: download.skipHistory,
             redownloadDeleted: !!download.redownloadDeleted,
@@ -382,7 +381,10 @@
         });
         state.settings.pathOverflowAction = download.pathOverflowAction;
         const delay = document.getElementById('s-page-delay');
-        if (delay) delay.value = state.settings.pageDelayMs ?? '';
+        if (delay) {
+            delay.defaultValue = String(window.PixivBatch.defaultSearchPageDelay(maxPages));
+            delay.value = state.settings.pageDelayMs ?? delay.defaultValue;
+        }
         const pathAction = document.getElementById('s-path-overflow-action');
         if (pathAction) pathAction.value = download.pathOverflowAction;
         if (typeof download.fileNameTemplate === 'string') {
@@ -517,7 +519,7 @@
             seriesState.seriesId = seriesId ? Number(seriesId) : null;
             if (seriesId) loadSeriesPreview();
         }
-        applyDownload(params.download || {});
+        applyDownload(params.download || {}, true, source.maxPages);
         setSearchFiltersUI(restored.filters);
         syncSettings();
         applyNovelSettingsVisibility();

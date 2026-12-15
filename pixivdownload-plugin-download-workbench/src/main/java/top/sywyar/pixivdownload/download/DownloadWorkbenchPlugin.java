@@ -36,7 +36,8 @@ import java.util.Set;
 public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
 
     @Override public List<top.sywyar.pixivdownload.plugin.api.storage.EnvironmentFileContribution> environmentFiles() {
-        return List.of(new top.sywyar.pixivdownload.download.state.BatchStateTransfer());
+        return List.of(new top.sywyar.pixivdownload.download.state.BatchStateTransfer(),
+                new top.sywyar.pixivdownload.download.state.LegacyQueue.Transfer());
     }
 
     /** 下载工作台插件 id：下载进度 SSE 推流随该插件运行期归属（停用 / 卸载时其推流被统一关闭）。 */
@@ -117,7 +118,10 @@ public class DownloadWorkbenchPlugin implements PixivFeaturePlugin {
                 WebRouteContribution.admin("/api/pixiv/search").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
                 WebRouteContribution.admin("/api/pixiv/search/range").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
                 WebRouteContribution.admin("/api/pixiv/series/*").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("pixiv.read", "permission.pixiv.read"))),
+                WebRouteContribution.admin("/api/batch/legacy-queue"),
+                WebRouteContribution.admin("/api/batch/legacy-queue/remove"),
                 WebRouteContribution.admin("/api/batch/state").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.POST, new ProgramPermission("state.write", "permission.state.write"))),
+                WebRouteContribution.admin("/api/batch/pacing").withProgramPermissions(Map.of(HttpMethod.GET, new ProgramPermission("state.read", "permission.state.read"), HttpMethod.PUT, new ProgramPermission("state.write", "permission.state.write"))),
         WebRouteContribution.admin("/pixiv-batch.html"),
         WebRouteContribution.admin("/pixiv-batch/**"),
         WebRouteContribution.admin("/pixiv-batch-alt.html"),

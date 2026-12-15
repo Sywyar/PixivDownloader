@@ -31,7 +31,6 @@ public class DownloadRequest {
 
     @Data
     public static class Other {
-        private boolean verifyAfterUpload = true;
         @com.fasterxml.jackson.annotation.JsonIgnore
         private String scheduleRunIdentity;
 

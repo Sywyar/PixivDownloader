@@ -316,7 +316,7 @@ final class LegacyDdlBaseline {
                     + "presentation_json TEXT NOT NULL, definition_json TEXT NOT NULL, state_json TEXT NOT NULL)",
             "CREATE UNIQUE INDEX idx_download_packets_id ON download_packets(packet_id)",
             "CREATE TABLE download_packet_receipts (principal TEXT NOT NULL, request_id TEXT NOT NULL, packet_id TEXT NOT NULL,"
-                    + "added INTEGER NOT NULL, request_hash TEXT NOT NULL, PRIMARY KEY(principal,request_id))",
+                    + "added INTEGER NOT NULL, request_hash TEXT NOT NULL, item_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(principal,request_id))",
             "CREATE INDEX idx_packet_receipt_packet ON download_packet_receipts(packet_id)",
             "CREATE TABLE download_packet_selection (packet_id TEXT NOT NULL, work_type TEXT NOT NULL, work_id TEXT NOT NULL,"
                     + "signature TEXT NOT NULL, initial_status TEXT, ordinal INTEGER, PRIMARY KEY(packet_id,work_type,work_id))",

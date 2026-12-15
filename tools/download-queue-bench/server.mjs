@@ -39,6 +39,7 @@ let serverState = {};
 const packetClients = new Set();
 let packet, works = [], cursor = 0, cooling = 0, paused = true, epoch = 0;
 let settings = {concurrency: 1, intervalMs: 2000};
+let pacing = {imageDelayMs: 0, pageDelayMs: null};
 function packetChange(item) {
     const data = {packetId: packet.id, work: item?.key, status: item?.status};
     for (const client of packetClients) client.write('event: change\ndata: ' + JSON.stringify(data) + '\n\n');
@@ -203,6 +204,7 @@ async function api(req, res, url) {
     if (p === '/__reset' && req.method === 'POST') {
         epoch++; packet = undefined; works = []; cursor = 0; cooling = 0; paused = true;
         settings = {concurrency: 1, intervalMs: 2000};
+        pacing = {imageDelayMs: 0, pageDelayMs: null};
         serverState = {}; statuses.clear(); tasks.clear(); taskRevision++;
         Object.assign(counters, {stateSaves: 0, stateBytes: 0, maxStateBytes: 0, sseEvents: 0, downloads: 0,
             completed: 0, statusPolls: 0, unknown: {}});
@@ -245,11 +247,14 @@ async function api(req, res, url) {
             pump();
             return send(res, 201, enqueue ? {packet, added: works.length} : packet);
         }
-        if (!route) {
+        if (!route || route === '/groups') {
             const offset = Number(url.searchParams.get('offset') || 0);
             const list = packet && (!candidate || display) ? [packet] : [];
-            return send(res, 200, {offset: Math.min(offset, list.length), total: list.length, packets: list.slice(offset),
-                candidates: candidate ? [packet] : [], downloading: !!packet?.active, paused, settings});
+            const page = {offset: Math.min(offset, list.length), total: list.length,
+                candidates: candidate ? [packet] : [], downloading: !!packet?.active, paused, settings};
+            // 压测只有一个手动下载包，分组列表里它自成一行。
+            return send(res, 200, route ? {...page, rows: list.slice(offset).map(item => ({id: item.id, autoGroup: false, packetCount: 1, packet: item}))}
+                : {...page, packets: list.slice(offset)});
         }
         if (route === '/queue/membership' && req.method === 'POST') {
             const {keys} = JSON.parse(await readBody(req));
@@ -291,6 +296,13 @@ async function api(req, res, url) {
             if (packet) { pump(); packetChange(); }
             return send(res, 200, {paused});
         }
+    }
+    // 图片间隔与翻页间隔由下载插件保存，PUT 为部分更新。
+    if (p === '/api/batch/pacing') {
+        if (req.method !== 'PUT') return send(res, 200, pacing);
+        pacing = {...pacing, ...JSON.parse(await readBody(req))};
+        res.writeHead(204);
+        return res.end();
     }
     if (p === '/api/batch/state') {
         if (req.method === 'POST') {

@@ -48,6 +48,23 @@ class WorkbenchMessagesTest {
         assertThat(response.getBody().error()).isEqualTo(expected);
     }
 
+    @Test
+    void legacyQueueErrorsUseThePublishedHttpMessages() throws IOException {
+        var policy = org.mockito.Mockito.mock(top.sywyar.pixivdownload.i18n.LocaleBundlePolicy.class);
+        var messages = new top.sywyar.pixivdownload.download.DownloadWorkbenchPluginConfiguration()
+                .downloadWorkbenchMessages(null, policy);
+        for (String suffix : java.util.List.of("", "en", "ja", "ko", "zh-Hant")) {
+            var locale = suffix.isEmpty() ? Locale.SIMPLIFIED_CHINESE : Locale.forLanguageTag(suffix);
+            org.mockito.Mockito.when(policy.normalize(locale)).thenReturn(locale);
+            org.mockito.Mockito.when(policy.resourceSuffixChain(locale)).thenReturn(java.util.List.of(suffix));
+            var bundle = load("i18n/http/download-workbench-workbench" + (suffix.isEmpty() ? "" : "_" + suffix) + ".properties");
+            assertThat(messages.get(locale, "batch.legacy-unreadable"))
+                    .isEqualTo(bundle.getProperty("BatchStateController.legacyQueue.GET.response.500"));
+            assertThat(messages.get(locale, "batch.legacy-changed"))
+                    .isEqualTo(bundle.getProperty("BatchStateController.removeLegacyQueue.POST.response.409"));
+        }
+    }
+
     private static Properties load(String name) throws IOException {
         Properties properties = new Properties();
         try (var stream = WorkbenchMessagesTest.class.getClassLoader().getResourceAsStream(name)) {

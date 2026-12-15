@@ -60,7 +60,7 @@ function runtime(loadCore = false) {
     });
     context.window = context;
     const run = code => vm.runInContext(code, context);
-    run("let state = {queue: []}; PixivBatch.packets = {allWorks: async () => state.queue, renderPanel() {}};");
+    run("let state = {queue: []}; PixivBatch.packets = {allWorks: async mapPage => mapPage(state.queue), renderPanel() {}};");
     if (!loadCore) run("const BASE = '';");
     const html = fs.readFileSync(path.join(resources, 'pixiv-batch-alt.html'), 'utf8');
     const names = ['batch-archive.js', 'queue-display.js', 'alt-queue-model.js', 'alt-queue.js', 'alt-engine.js', 'batch-admin-archive.js'];
@@ -77,6 +77,7 @@ function runtime(loadCore = false) {
     }
     // 下载包工作区由 alt-packets.js 构建，归档卡用例只关心下载坞重建后的归档区。
     context.buildQueueBar = context.buildPacketWorkspace = () => node();
+    context.PixivBatch.legacyQueue = {build: () => node(), refresh() {}};
     return {context, requests, timers, run, get,
         show: (...args) => context.showArchiveCard(...args),
         link: () => descendants([get('abArchiveBox')]).find(item => item.tag === 'a')?.href,

@@ -49,7 +49,7 @@ test('binds the novel source, format, series and translation options once per su
         assert.equal(download.novelTranslateLanguage, 'en-US');
         assert.equal(download.novelTranslateSegmentSize, 80);
     }
-    assert.ok(f.writes.every(r => r.url === '/api/download/batches'));
+    assert.ok(f.writes.every(r => r.url.split('?')[0] === '/api/download/batches/queue/enqueue'));
 });
 
 test('流式 JSON 保留错误响应与取消信号，不把失败读取当成成功', async () => {

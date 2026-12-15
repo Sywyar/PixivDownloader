@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.config;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -64,6 +65,7 @@ public class RuntimeConfigReloadService {
     private final UpdateConfig updateConfig;
     private final NarrationTtsConfig narrationTtsConfig;
     private final NotificationConfig notificationConfig;
+    private final DownloadConfig downloadConfig;
     private final ScheduleConfig scheduleConfig;
     private final ObjectProvider<PluginLifecycleService> pluginLifecycleService;
     private final ConfigurableEnvironment environment;
@@ -121,6 +123,14 @@ public class RuntimeConfigReloadService {
         NotificationConfig nextNotification = bind(binder, "notification", NotificationConfig::new, NotificationConfig.class);
         ScheduleConfig nextSchedule = bind(binder, "schedule", ScheduleConfig::new, ScheduleConfig.class);
 
+        var defaults = DownloadConfig.DEFAULT_PACKET_RETENTION;
+        var retention = new DownloadConfig.PacketRetention(
+                binder.bind("download.packet-capacity", Integer.class).orElse(defaults.capacity()),
+                binder.bind("download.packet-auto-reclaim", Boolean.class).orElse(defaults.autoReclaim()));
+        var previous = downloadConfig.getPacketRetention();
+        if (previous.capacity() != retention.capacity()) applied.add("download.packet-capacity");
+        if (previous.autoReclaim() != retention.autoReclaim()) applied.add("download.packet-auto-reclaim");
+        downloadConfig.applyPacketRetention(retention);
         applyArchiveConfig(nextArchive, applied);
         applyGuestInviteConfig(nextGuestInvite, applied);
         applySetupConfig(nextSetup, applied);

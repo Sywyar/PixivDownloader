@@ -54,8 +54,13 @@ final class ProgramPermissionDocumentation {
             if (post && path.equals(BATCH + "/queue/enqueue"))
                 submit.add(Map.of("when", Map.of("keyFrom", "query#/replaceCandidateSnapshot"),
                         "permission", "core:batches.delete", "reportedIn", DENIAL));
+            if (post && path.equals(BATCH + "/queue/clear-submitted"))
+                submit.add(Map.of("when", Map.of("keyFrom", "query#/cancelActive", "value", true),
+                        "permission", "core:batches.cancel", "reportedIn", DENIAL));
             Object fixedSource = extensions.get("x-manual-batch-source");
-            boolean retryBatch = post && (path.equals(BATCH + "/{id}/resume") || path.equals(BATCH + "/{id}/retry"));
+            boolean retryBatch = post && (path.equals(BATCH + "/{id}/resume") || path.equals(BATCH + "/{id}/retry")
+                    || path.equals(BATCH + "/queue/retry")
+                    || path.equals(BATCH + "/groups/{id}/resume") || path.equals(BATCH + "/groups/{id}/retry"));
 
             boolean scheduleMetadata = post && path.equals(ProgramKeyService.SCHEDULE_AUTHOR_METADATA);
             if (scheduleDefinition || createBatch || scheduleMetadata) {

@@ -38,7 +38,8 @@
         const id = item
             ? opaqueText(item.workId != null ? item.workId : item.id)
             : opaqueText(workId);
-        return `q:${encodedQueueIdentityPart(type)}.${encodedQueueIdentityPart(id)}`;
+        const packet = item?.packetId ? '.' + encodedQueueIdentityPart(item.packetId) : '';
+        return `q:${encodedQueueIdentityPart(type)}.${encodedQueueIdentityPart(id)}${packet}`;
     }
 
     function normalizedCancelWorkKey(value) {

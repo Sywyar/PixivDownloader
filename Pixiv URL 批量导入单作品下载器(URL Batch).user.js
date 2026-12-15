@@ -158,6 +158,7 @@
     })();
 
     const CONFIG = {
+        STORAGE_KEY: 'pixiv_single_import_batch_v1',
         DEFAULT_INTERVAL: 2,
         DEFAULT_CONCURRENT: 1,
         SKIP_HISTORY_KEY: 'pixiv_single_import_skip_history',
@@ -165,7 +166,6 @@
         REDOWNLOAD_DELETED_KEY: 'pixiv_single_import_redownload_deleted',
         R18_ONLY_KEY: 'pixiv_single_import_r18_only',
         INTERVAL_UNIT_KEY: 'pixiv_single_import_interval_unit',
-        IMAGE_DELAY_KEY: 'pixiv_single_import_image_delay',
         IMAGE_DELAY_UNIT_KEY: 'pixiv_single_import_image_delay_unit',
         BOOKMARK_KEY: 'pixiv_single_import_bookmark',
         NOVEL_FORMAT_KEY: 'pixiv_single_import_novel_format'
@@ -179,7 +179,6 @@
         [CONFIG.VERIFY_HISTORY_FILES_KEY, OLD_IMPORT_PREFIX + '_verify_history_files'],
         [CONFIG.R18_ONLY_KEY, OLD_IMPORT_PREFIX + '_r18_only'],
         [CONFIG.INTERVAL_UNIT_KEY, OLD_IMPORT_PREFIX + '_interval_unit'],
-        [CONFIG.IMAGE_DELAY_KEY, OLD_IMPORT_PREFIX + '_image_delay'],
         [CONFIG.IMAGE_DELAY_UNIT_KEY, OLD_IMPORT_PREFIX + '_image_delay_unit'],
         [CONFIG.BOOKMARK_KEY, OLD_IMPORT_PREFIX + '_bookmark']
     ];
@@ -1174,6 +1173,21 @@
             'packet.clear': "Clear the unsubmitted candidates?",
             'packet.auto-idle': "Automatically submit when idle",
             'packet.auto-busy': "Automatically submit additions while downloads are running",
+            'packet.group-count': "{count} packets",
+            'packet.legacy-found': "Old queue: {count} works",
+            'packet.legacy-import': "Import old queue",
+            'packet.legacy-discard': "Discard old queue",
+            'packet.legacy-confirm-discard': "Discard {count} works from the old queue? Downloaded files are not affected.",
+            'packet.legacy-imported': "Added {count} works from the old queue to the candidate batch",
+            'packet.legacy-changed': "The old queue changed. Review it and try again.",
+            'packet.legacy-unconfirmed': "The server could not confirm every work. The old entries are still available. Check the packets and remove any invalid packet before retrying.",
+            'packet.selection-changed': "The packet or its group members changed. Review the selection and try again.",
+            'packet.retry-credentials': "Rebind credentials in the backend queue before retrying all works.",
+            'packet.none-applied': "No packets qualify for this action. Check the queue status.",
+            'packet.action-unconfirmed': "Could not confirm the result. Refresh the queue and check its status.",
+            'packet.invalid-image-delay': "Enter an image interval from 0 to 2147483647 milliseconds in whole numbers.",
+            'packet.capacity-auto': "The limit is {count} packets. Automatic reclamation is on. Remove packets or raise the limit.",
+            'packet.capacity-manual': "The limit is {count} packets. Turn on automatic reclamation or raise the limit in Settings.",
             'packet.state.candidate': "Candidate batch",
             'packet.state.queued': "Queued",
             'packet.state.running': "Running",
@@ -1196,7 +1210,6 @@
             'download.options.tagsFuzzy': 'Partial tags (comma-separated, all required)',
             'download.options.bookmark': 'Pixiv bookmarks', 'download.options.page': 'Image pages',
             'download.options.words': 'Novel words', 'download.options.min': 'Minimum', 'download.options.max': 'Maximum',
-            'download.options.verifyAfterUpload': 'Verify SHA-256 after upload',
             'download.options.fileNameTemplate': 'Filename template',
             'download.options.template-hint': 'Blank uses the server default. Example: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'Local collection', 'download.options.none': 'Do not add to a collection',
@@ -1278,6 +1291,21 @@
             'packet.clear': "清空尚未提交的候选包？",
             'packet.auto-idle': "空闲时加入作品自动提交",
             'packet.auto-busy': "入队时已有下载任务则自动提交",
+            'packet.group-count': "{count} 个下载包",
+            'packet.legacy-found': "旧版队列 {count} 个作品",
+            'packet.legacy-import': "导入旧版队列",
+            'packet.legacy-discard': "丢弃旧版队列",
+            'packet.legacy-confirm-discard': "丢弃旧版队列中的 {count} 个作品？已下载的文件不受影响。",
+            'packet.legacy-imported': "已从旧版队列加入 {count} 个作品到候选包",
+            'packet.legacy-changed': "旧版队列已更改，请核对后重试。",
+            'packet.legacy-unconfirmed': "无法确认全部作品已入队，旧记录已保留。请核对下载包，移除无效包后重试。",
+            'packet.selection-changed': "下载包或组成员已更改，请核对后重试。",
+            'packet.retry-credentials': "请先在后端队列重新绑定凭据，再重试全部。",
+            'packet.none-applied': "当前没有符合条件的下载包。请核对队列状态。",
+            'packet.action-unconfirmed': "无法确认操作结果，请刷新队列后核对。",
+            'packet.invalid-image-delay': "图片间隔须为 0 至 2147483647 毫秒的整数。",
+            'packet.capacity-auto': "上限为 {count} 个下载包，已开启自动回收。请清理下载包或提高上限。",
+            'packet.capacity-manual': "上限为 {count} 个下载包，自动回收已关闭。可在设置中开启自动回收或提高上限。",
             'packet.state.candidate': "候选包",
             'packet.state.queued': "排队中",
             'packet.state.running': "下载中",
@@ -1300,7 +1328,6 @@
             'download.options.tagsFuzzy': '模糊标签（逗号分隔，全部匹配）',
             'download.options.bookmark': 'Pixiv 收藏数', 'download.options.page': '图片页数',
             'download.options.words': '小说字数', 'download.options.min': '最小值', 'download.options.max': '最大值',
-            'download.options.verifyAfterUpload': '上传完成后检查 SHA-256',
             'download.options.fileNameTemplate': '文件名模板',
             'download.options.template-hint': '留空使用服务端默认值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本地收藏夹', 'download.options.none': '不加入收藏夹',
@@ -1382,6 +1409,21 @@
             'packet.clear': "清空尚未提交的候選包？",
             'packet.auto-idle': "閒置時加入作品自動提交",
             'packet.auto-busy': "下載進行時自動提交新加入的作品",
+            'packet.group-count': "{count} 個下載包",
+            'packet.legacy-found': "舊版佇列 {count} 個作品",
+            'packet.legacy-import': "匯入舊版佇列",
+            'packet.legacy-discard': "捨棄舊版佇列",
+            'packet.legacy-confirm-discard': "捨棄舊版佇列中的 {count} 個作品？已下載的檔案不受影響。",
+            'packet.legacy-imported': "已從舊版佇列加入 {count} 個作品到候選包",
+            'packet.legacy-changed': "舊版佇列已變更，請核對後再試。",
+            'packet.legacy-unconfirmed': "無法確認所有作品已加入佇列，已保留舊記錄。請核對下載包，移除無效的下載包後再試。",
+            'packet.selection-changed': "下載包或群組成員已變更，請核對後再試。",
+            'packet.retry-credentials': "請先在後端佇列重新綁定憑證，再全部重試。",
+            'packet.none-applied': "目前沒有符合條件的下載包。請確認佇列狀態。",
+            'packet.action-unconfirmed': "無法確認操作結果，請重新整理佇列後確認。",
+            'packet.invalid-image-delay': "圖片間隔須為 0 至 2147483647 毫秒的整數。",
+            'packet.capacity-auto': "上限為 {count} 個下載包，已開啟自動回收。請清理下載包或提高上限。",
+            'packet.capacity-manual': "上限為 {count} 個下載包，自動回收已關閉。可在設定中開啟自動回收或提高上限。",
             'packet.state.candidate': "候選包",
             'packet.state.queued': "排隊中",
             'packet.state.running': "下載中",
@@ -1404,7 +1446,6 @@
             'download.options.tagsFuzzy': '模糊標籤（逗號分隔，全部符合）',
             'download.options.bookmark': 'Pixiv 收藏數', 'download.options.page': '圖片頁數',
             'download.options.words': '小說字數', 'download.options.min': '最小值', 'download.options.max': '最大值',
-            'download.options.verifyAfterUpload': '上傳後檢查 SHA-256',
             'download.options.fileNameTemplate': '檔名範本',
             'download.options.template-hint': '留空使用伺服器預設值。例如：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '本機收藏夾', 'download.options.none': '不加入收藏夾',
@@ -1486,6 +1527,21 @@
             'packet.clear': "未送信の候補をクリアしますか？",
             'packet.auto-idle': "待機中は追加した作品を自動送信",
             'packet.auto-busy': "ダウンロード中は追加した作品を自動的に送信",
+            'packet.group-count': "{count} 個のパケット",
+            'packet.legacy-found': "旧キュー {count} 件",
+            'packet.legacy-import': "旧キューを取り込む",
+            'packet.legacy-discard': "旧キューを破棄",
+            'packet.legacy-confirm-discard': "旧キューの {count} 件を破棄しますか？ダウンロード済みのファイルには影響しません。",
+            'packet.legacy-imported': "旧キューから {count} 件を候補パケットに追加しました",
+            'packet.legacy-changed': "旧キューが変更されました。内容を確認してから、もう一度お試しください。",
+            'packet.legacy-unconfirmed': "全作品の登録を確認できないため、旧キューの記録を残しました。パケットを確認し、無効なものを削除してからもう一度お試しください。",
+            'packet.selection-changed': "Packet またはグループの構成が変わりました。選択内容を確認してから、もう一度お試しください。",
+            'packet.retry-credentials': "すべて再試行するには、バックエンドのキューで認証情報を再設定してください。",
+            'packet.none-applied': "操作の対象となるパケットがありません。キューの状態を確認してください。",
+            'packet.action-unconfirmed': "操作結果を確認できません。キューを更新し、状態を確認してください。",
+            'packet.invalid-image-delay': "画像の間隔は 0～2147483647 ミリ秒の整数で指定してください。",
+            'packet.capacity-auto': "上限は {count} Packet です。自動削除は有効です。不要な Packet を削除するか、上限を引き上げてください。",
+            'packet.capacity-manual': "上限は {count} Packet です。設定で自動削除を有効にするか、上限を引き上げてください。",
             'packet.state.candidate': "候補パケット",
             'packet.state.queued': "待機中",
             'packet.state.running': "実行中",
@@ -1508,7 +1564,6 @@
             'download.options.tagsFuzzy': '部分一致タグ（カンマ区切り、すべて必須）',
             'download.options.bookmark': 'Pixiv ブックマーク数', 'download.options.page': '画像ページ数',
             'download.options.words': '小説の文字数', 'download.options.min': '最小値', 'download.options.max': '最大値',
-            'download.options.verifyAfterUpload': 'アップロード後にSHA-256を検証する',
             'download.options.fileNameTemplate': 'ファイル名テンプレート',
             'download.options.template-hint': '空欄の場合はサーバーの既定値を使用します。例：{artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': 'ローカルコレクション', 'download.options.none': 'コレクションに追加しない',
@@ -1590,6 +1645,21 @@
             'packet.clear': "아직 제출하지 않은 후보를 비울까요?",
             'packet.auto-idle': "대기 중에 추가한 작품 자동 제출",
             'packet.auto-busy': "다운로드 중에 추가한 작품 자동 제출",
+            'packet.group-count': "패킷 {count}개",
+            'packet.legacy-found': "이전 대기열 작품 {count}개",
+            'packet.legacy-import': "이전 대기열 가져오기",
+            'packet.legacy-discard': "이전 대기열 버리기",
+            'packet.legacy-confirm-discard': "이전 대기열의 작품 {count}개를 버릴까요? 이미 다운로드한 파일에는 영향이 없습니다.",
+            'packet.legacy-imported': "이전 대기열에서 작품 {count}개를 후보 패킷에 추가했습니다",
+            'packet.legacy-changed': "이전 대기열이 변경되었습니다. 내용을 확인한 후 다시 시도하세요.",
+            'packet.legacy-unconfirmed': "일부 작품이 대기열에 추가되었는지 확인할 수 없어 이전 기록을 유지했습니다. 패킷을 확인하고 유효하지 않은 패킷을 삭제한 후 다시 시도하세요.",
+            'packet.selection-changed': "Packet 또는 그룹 구성원이 변경되었습니다. 선택 내용을 확인한 후 다시 시도하세요.",
+            'packet.retry-credentials': "모두 다시 시도하려면 백엔드 대기열에서 인증 정보를 다시 연결하세요.",
+            'packet.none-applied': "현재 이 작업을 적용할 패킷이 없습니다. 대기열 상태를 확인하세요.",
+            'packet.action-unconfirmed': "작업 결과를 확인할 수 없습니다. 대기열을 새로 고친 후 상태를 확인하세요.",
+            'packet.invalid-image-delay': "이미지 간격은 0~2147483647밀리초 사이의 정수로 입력하세요.",
+            'packet.capacity-auto': "한도는 Packet {count}개이며 자동 정리가 켜져 있습니다. Packet을 삭제하거나 한도를 높이세요.",
+            'packet.capacity-manual': "한도는 Packet {count}개입니다. 설정에서 자동 정리를 켜거나 한도를 높이세요.",
             'packet.state.candidate': "후보 패킷",
             'packet.state.queued': "대기 중",
             'packet.state.running': "실행 중",
@@ -1612,7 +1682,6 @@
             'download.options.tagsFuzzy': '부분 태그 (쉼표로 구분, 모두 일치)',
             'download.options.bookmark': 'Pixiv 북마크 수', 'download.options.page': '이미지 페이지 수',
             'download.options.words': '소설 글자 수', 'download.options.min': '최솟값', 'download.options.max': '최댓값',
-            'download.options.verifyAfterUpload': '업로드 후 SHA-256 확인',
             'download.options.fileNameTemplate': '파일 이름 템플릿',
             'download.options.template-hint': '비워 두면 서버 기본값을 사용합니다. 예: {artwork_title}_{artwork_id}_p{page}',
             'download.options.collection': '로컬 컬렉션', 'download.options.none': '컬렉션에 추가하지 않음',
@@ -1661,7 +1730,6 @@
                 tagsExact: String(saved.tagsExact || ''),
                 tagsFuzzy: String(saved.tagsFuzzy || ''),
                 fileNameTemplate: String(saved.fileNameTemplate || ''),
-                verifyAfterUpload: saved.verifyAfterUpload !== false,
                 autoTranslate: saved.autoTranslate === true,
                 autoTranslateLanguage: String(saved.autoTranslateLanguage || ''),
                 autoTranslateSegmentSize: number(saved.autoTranslateSegmentSize) ?? 0,
@@ -1749,7 +1817,7 @@
                     throw new Error(text('collection-changed'));
                 }
             }
-            const result = {verifyAfterUpload: settings.verifyAfterUpload, fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
+            const result = {fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
             if (kind === 'novel') {
                 if (settings.autoTranslate) {
                     const auth = await request('/api/auth/check');
@@ -1876,7 +1944,6 @@
                 input.placeholder = text(bound.toLowerCase());
             }
         }
-        field('verifyAfterUpload', 'checkbox');
         field('fileNameTemplate', 'text');
         const collection = field('collection', 'select', ['none']);
         collection.options[0].value = '';
@@ -1978,6 +2045,14 @@
             clearTimeout(this.timer);
             this.timer = null;
             this.revision++;
+            this.legacyCache = null;
+            this.candidateSnapshot = null;
+            this.candidateStamps = null;
+            this.candidateCount?.remove();
+            this.candidateCount = null;
+            this.pacingBase = this.serverImageDelayMs = this.imageWrite = this.pacingWrite = null;
+            this.serverSettings = null;
+            this.savingPacing = false;
             this.finishedTranslations.clear();
             this.thumbnailMembership = null;
             this._queueController.abort();
@@ -1987,6 +2062,9 @@
             this.resetObservation();
             this.packetBase = serverBase;
             this.packetId = null;
+            this.selectedEntry = null;
+            this.retryNeedsCredentials = false;
+            this.renderRetry();
             this.packetOffset = this.pageOffset = 0;
             this.fingerprint = this.currentDigest = this.summary = null;
             this.queue = [];
@@ -2023,16 +2101,10 @@
                         if (stale()) return reject(new DOMException('Target changed', 'AbortError'));
                         try {
                             if (response.status < 200 || response.status >= 300) {
-                                let reason;
-                                try {
-                                    const body = JSON.parse(response.responseText);
-                                    reason = [body?.error || body?.message || body?.code, body?.field, body?.reason]
-                                        .filter(value => typeof value === 'string' && value).join(' · ');
-                                }
+                                let body;
+                                try { body = JSON.parse(response.responseText); }
                                 catch (_) { /* The backend may return an empty error response. */ }
-                                const error = new Error(reason || 'HTTP ' + response.status);
-                                error.status = response.status;
-                                throw error;
+                                throw this.responseError(response.status, body);
                             }
                             if (response.status === 204) return resolve(null);
                             const body = JSON.parse(response.responseText);
@@ -2046,17 +2118,38 @@
                 else signal.addEventListener('abort', abort, {once: true});
             });
         }
+        responseError(status, body) {
+            const code = typeof body?.code === 'string' ? body.code : undefined;
+            const reason = typeof body?.reason === 'string' && /^[\w.-]+$/.test(body.reason) ? body.reason : undefined;
+            const field = reason !== 'unknown_field' && typeof body?.field === 'string'
+                && /^(?:[\w.-]+|(?:\/[\w.~:-]+)*)$/.test(body.field) ? body.field : undefined;
+            const summary = [body?.error, body?.message, code].find(value => typeof value === 'string' && value) || 'HTTP ' + status;
+            const parts = [summary];
+            const detail = {status, code, field, reason};
+            if (['query', 'path', 'header', 'part', 'body'].includes(body?.in)) detail.in = body.in;
+            if (code === 'batch.capacity-exceeded' && Number.isInteger(body.capacity) && typeof body.autoReclaim === 'boolean') {
+                Object.assign(detail, {capacity: body.capacity, autoReclaim: body.autoReclaim});
+                parts[0] = t(body.autoReclaim ? 'packet.capacity-auto' : 'packet.capacity-manual', null, {count: body.capacity});
+            } else if (code === 'batch.receipt-limit' && Number.isInteger(body.receiptLimit) && packetUuid.test(body.packetId)) {
+                Object.assign(detail, {packetId: body.packetId, receiptLimit: body.receiptLimit});
+            } else if (code === 'batch.action-changed') {
+                parts[0] = t('packet.selection-changed');
+            } else if (field === '/imageDelayMs' && ['type', 'out_of_range'].includes(reason)) {
+                parts[0] = t('packet.invalid-image-delay');
+            } else if (reason !== 'unknown_field' && !(field && summary.includes(field))) parts.push(field, reason);
+            return Object.assign(new Error(parts.filter(Boolean).join(' · ')), detail);
+        }
         error(failure) {
             if (failure.name === 'AbortError') return;
             if (failure.status === 401 && typeof handleUnauthorized === 'function') handleUnauthorized();
             this.ui.setStatus(failure.message, 'error');
         }
-        async submit(sourceType, kind, source, startImmediately = false) {
+        // manual 只加入候选包，不按自动提交设置启动；submissionId 固定时重复提交返回同一回执。
+        async submit(sourceType, kind, source, startImmediately = false, {manual = false, submissionId} = {}) {
             const base = serverBase;
             if (this.packetBase !== base) this.targetChanged();
             const signal = this._queueController.signal;
             const cfg = {...(this.globalSettings || this)};
-            const imageDelayMs = this.getImageDelayMs();
             const filter = UserscriptDownloadOptions.read(cfg.r18Only);
             const optionsKind = kind === 'novel' || source.works?.some(w => w.kind === 'novel') ? 'novel' : 'illust';
             let options;
@@ -2076,7 +2169,7 @@
                 tagsExact: tags(filter.tagsExact), tagsFuzzy: tags(filter.tagsFuzzy), pagesMin: filter.pageMin,
                 pagesMax: filter.pageMax, bookmarksMin: filter.bookmarkMin, bookmarksMax: filter.bookmarkMax,
                 wordsMin: filter.wordsMin, wordsMax: filter.wordsMax};
-            const download = {skipHistory: !!cfg.skipHistory, imageDelayMs, verifyAfterUpload: options.verifyAfterUpload !== false, verifyFiles: !!cfg.verifyHistoryFiles,
+            const download = {skipHistory: !!cfg.skipHistory, verifyFiles: !!cfg.verifyHistoryFiles,
                 redownloadDeleted: !!cfg.redownloadDeleted, bookmark: !!cfg.bookmark, novelFormat: cfg.novelFormat,
                 novelMerge: !!cfg.mergeNovelSeries, novelMergeFormat: cfg.mergeNovelSeries ? cfg.mergeNovelFormat : undefined,
                 novelMergeDiscoveredSeries: !!cfg.mergeNovelSeries,
@@ -2084,20 +2177,112 @@
                 novelAutoTranslate: options.autoTranslate, novelTranslateLanguage: options.autoTranslateLanguage || undefined,
                 novelTranslateSegmentSize: options.autoTranslateSegmentSize, novelTranslateMerge: options.autoTranslateMerge,
                 novelTranslateMergeFormat: options.autoTranslateMergeFormat};
-            const query = new URLSearchParams({whenIdle: startImmediately || GM_getValue('packetStartIdle', false),
-                whileDownloading: startImmediately || GM_getValue('packetStartBusy', false)});
-            query.set('submissionId', crypto.randomUUID());
+            const query = new URLSearchParams({whenIdle: !manual && (startImmediately || GM_getValue('packetStartIdle', false)),
+                whileDownloading: !manual && (startImmediately || GM_getValue('packetStartBusy', false))});
+            query.set('submissionId', submissionId || crypto.randomUUID());
+            if (source.works?.length) query.set('expectedItems', source.works.length);
             const receipt = await this.request(base, '/api/download/batches/queue/enqueue?' + query, 'POST', {name: Array.from(source.username || sourceType).slice(0, 100).join(''),
                 sourceType, activationToken: descriptor.activationToken, definition: {kind, source, filters, download}},
                 library.defaultId ? {'X-Acquisition-Credentials': library.defaultId} : {}, signal);
-            if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added))
+            if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added) || receipt.added < 0
+                    || (source.works && receipt.added > source.works.length))
                 throw new Error(UserscriptDownloadOptions.text('unavailable'));
-            this.packetId = receipt.packet.id;
-            this.packetOffset = null;
+            const packet = receipt.packet;
+            this.packetId = packet.autoSubmitted && packet.submissionGroup || packet.id;
+            this.selectedEntry = null;
+            if (packet.state === 'CANDIDATE') this.packetOffset = 0;
             this.pageOffset = 0;
             await this.refresh();
             if (signal.aborted || base !== serverBase) throw new DOMException('Target changed', 'AbortError');
             return receipt;
+        }
+        // 旧版脚本把队列保存在 GM 存储中，由各脚本的 legacyQueueKeys() 给出全部键（User Batch 按画师分键），合并为一次导入或丢弃。
+        // 轮询复用已提示的快照，用户操作时再逐键核对原文。
+        legacyQueue() {
+            const keys = this.legacyQueueKeys?.() || [];
+            const id = keys.join('\n');
+            if (this.legacyCache?.id === id) return this.legacyCache;
+            const snapshots = new Map(), works = [];
+            let total = 0;
+            for (const key of keys) {
+                const raw = GM_getValue(key, null);
+                let saved;
+                try { saved = JSON.parse(raw); } catch { continue; }
+                const queue = Array.isArray(saved?.queue) ? saved.queue : [];
+                if (!queue.length) continue;
+                snapshots.set(key, raw);
+                total += queue.length;
+                for (const item of queue) {
+                    if (item?.id == null || ['completed', 'skipped'].includes(item.status)) continue;
+                    const id = String(item.id), novel = item.kind === 'novel' || /^n\d+$/.test(id);
+                    const work = {kind: novel ? 'novel' : 'illust', id: novel ? id.replace(/^n/, '') : id};
+                    if (/^\d+$/.test(work.id)) works.push(work);
+                }
+            }
+            this.legacyCache = snapshots.size ? {id, keys: [...snapshots.keys()], snapshots, total, works} : null;
+            return this.legacyCache;
+        }
+        checkLegacy(legacy, remove = false) {
+            const unchanged = key => GM_getValue(key, null) === legacy.snapshots.get(key);
+            const changed = () => {
+                this.legacyCache = null;
+                throw new Error(t('packet.legacy-changed'));
+            };
+            if (this.legacyQueueKeys().join('\n') !== legacy.id || !legacy.keys.every(unchanged)) changed();
+            if (remove) for (const key of legacy.keys) {
+                if (!unchanged(key)) changed();
+                GM_deleteValue(key);
+            }
+            if (remove) this.legacyCache = null;
+        }
+        // 用快照和分片序号查找原回执，不保存下载定义或凭据。四个种子的 FNV-1a 只作幂等键。
+        legacySubmissionId(text) {
+            const hex = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35].map(seed => {
+                let hash = seed >>> 0;
+                for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+                return hash.toString(16).padStart(8, '0');
+            }).join('');
+            return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+        }
+        async importLegacy() {
+            const legacy = this.legacyCache || this.legacyQueue();
+            if (!legacy || this.legacyBusy) return false;
+            this.legacyBusy = true;
+            const base = this.packetBase, signal = this._queueController.signal;
+            try {
+                this.checkLegacy(legacy);
+                const snapshot = this.legacySubmissionId(JSON.stringify([legacy.keys, legacy.works]));
+                let added = 0;
+                for (let offset = 0, chunk = 0; offset < legacy.works.length; offset += 1000, chunk++) {
+                    const submissionId = this.legacySubmissionId(snapshot + ':' + chunk);
+                    const works = legacy.works.slice(offset, offset + 1000);
+                    const saved = await this.request(base, '/api/download/batches/queue/receipts/' + submissionId, 'GET', undefined, {}, signal);
+                    if (signal.aborted || base !== serverBase) return false;
+                    const receipt = saved ?? await this.submit('explicit-list', 'mixed', {acquisitionMode: 'single-import', works},
+                        false, {manual: true, submissionId});
+                    if (!packetUuid.test(receipt?.packet?.id) || !Number.isInteger(receipt.added) || receipt.added < 0 || receipt.added > works.length)
+                        throw new Error(UserscriptDownloadOptions.text('unavailable'));
+                    if (receipt.itemCount !== works.length) throw new Error(t('packet.legacy-unconfirmed'));
+                    added += receipt.added;
+                }
+                if (signal.aborted || base !== serverBase) return false;
+                this.checkLegacy(legacy, true);
+                this.ui.setStatus(t('packet.legacy-imported', null, {count: added}));
+                await this.refresh();
+                return true;
+            } catch (error) { this.error(error); return false; }
+            finally { this.legacyBusy = false; }
+        }
+        async discardLegacy() {
+            const legacy = this.legacyCache || this.legacyQueue();
+            if (!legacy || this.legacyBusy) return false;
+            try {
+                this.checkLegacy(legacy);
+                if (!confirm(t('packet.legacy-confirm-discard', null, {count: legacy.total}))) return false;
+                this.checkLegacy(legacy, true);
+            } catch (error) { this.error(error); return false; }
+            await this.refresh();
+            return true;
         }
         async addItemsToQueue(ids, kind = 'illust') {
             return this.explicit(ids.map(id => ({kind, id: String(id).replace(/^n/, '')})));
@@ -2133,31 +2318,76 @@
                 collectionResult: url && attrs.collectionStatus ? {status: attrs.collectionStatus} : undefined,
                 filterSkipped: item.status === 'skipped-filter',
                 removable: !!packet && !['RUNNING', 'PAUSING', 'CANCELLING'].includes(packet.state) && status !== 'downloading',
-                kind, key: item.key, title: item.presentation?.title || id, status, lastMessage: item.message || ''};
+                kind, key: item.key, packetId: packet?.id, runIdentity: packet?.runIdentity,
+                title: item.presentation?.title || id, status, lastMessage: item.message || ''};
         }
-        async allWorks() {
+        // 合并显示：自动提交组列为一行，组号即首个成员包 ID；只有一个成员时按普通下载包处理。
+        groupEntry(row) {
+            if (row.packet && (!row.autoGroup || row.packetCount <= 1))
+                return row.autoGroup ? {...row.packet, groupId: row.id} : row.packet;
+            const codes = Array.isArray(row.codes) ? row.codes : [];
+            return {...row, group: true, packet: undefined,
+                code: row.needsCredentials ? 'batch.credentials-required'
+                    : codes.find(code => code !== 'batch.credentials-required') || null};
+        }
+        itemsPath(entry) {
+            return '/api/download/batches/' + (entry?.group ? 'groups/' : '') + entry.id + '/items';
+        }
+        async allWorks(mapPage = rows => rows) {
             const id = this.packetId, base = this.packetBase, signal = this._queueController.signal;
             if (!id) return [];
+            const entry = this.selectedEntry;
+            if (entry?.id !== id || this.renderedPacketId !== id) return null;
             const rows = [];
+            let total, revision;
             try {
                 for (let offset = 0; ; offset += 200) {
-                    const page = await this.request(base, '/api/download/batches/' + id + '/items?offset=' + offset + '&limit=200&exportOrder=true',
+                    const page = await this.request(base, this.itemsPath(entry) + '?offset=' + offset + '&limit=200&exportOrder=true',
                         'GET', undefined, {}, signal);
                     if (id !== this.packetId) return null;
-                    rows.push(...this.pageItems(page).map(item => this.project(item)));
+                    const current = this.selectedEntry;
+                    total ??= page.total;
+                    revision ??= page.exportInfo?.revision;
+                    if (current?.id !== id || !!current.group !== !!entry.group || current.memberSnapshot !== entry.memberSnapshot
+                            || current.candidateRevision !== entry.candidateRevision || total !== page.total || page.offset !== offset
+                            || !Number.isSafeInteger(total) || total < 0
+                            || typeof revision !== 'string' || !revision || revision !== page.exportInfo?.revision)
+                        throw new Error(t('packet.selection-changed'));
+                    const owners = new Map((page.packets || []).map(member => [member.id, member]));
+                    const works = this.pageItems(page).map(item => {
+                        const owner = entry.group ? owners.get(item.packetId) : entry;
+                        if (!owner) throw new Error(t('packet.selection-changed'));
+                        return this.project(item, owner);
+                    });
+                    rows.push(...mapPage(works));
                     if (offset + 200 >= page.total) return rows;
                 }
             } catch (error) { this.error(error); return null; }
         }
-        async readProgress(rows, runIdentity, base, revision) {
-            if (typeof runIdentity !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runIdentity)) return;
-            const active = rows.filter(row => row.status === 'downloading' && row.url);
+        async exportText(undownloaded, withTitle) {
+            let count = 0;
+            const chunks = await this.allWorks(rows => {
+                const lines = [];
+                for (const item of rows) {
+                    if (undownloaded && item.status === 'completed') continue;
+                    const link = item.url || item.id;
+                    lines.push(withTitle ? link + ' | ' + item.title : link);
+                }
+                count += lines.length;
+                return lines.length ? [lines.join('\n')] : [];
+            });
+            return chunks && {content: chunks.join('\n'), count};
+        }
+        // 每件作品按所属下载包的运行身份查询进度（合并显示时组内成员各不相同）。
+        async readProgress(rows, base, revision) {
+            const active = rows.filter(row => row.status === 'downloading' && row.url
+                && typeof row.runIdentity === 'string' && /^[1-9][0-9]{0,18}$/.test(row.runIdentity));
             // Poll the running works shown on this page or in the current-work panel.
             for (const row of active) {
                 if (revision !== this.revision) return;
                 const route = row.kind === 'novel' ? '/api/novel/status/' : '/api/download/status/';
                 try {
-                    const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + runIdentity);
+                    const status = await this.request(base, route + row.key.id + '?scheduleRunIdentity=' + row.runIdentity);
                     if (revision !== this.revision || !status?.success) continue;
                     row.stepProgress = status.stepProgress;
                     row.overallPercent = status.overallPercent;
@@ -2210,47 +2440,75 @@
                 }
             }
         }
+        async packetPage(base, revision) {
+            const read = (offset, limit) => this.request(base, '/api/download/batches/groups?limit=' + limit + '&offset=' + offset);
+            const id = this.selectedEntry?.id === this.packetId && this.selectedEntry?.groupId || this.packetId;
+            const matches = row => row.id === id || row.packet?.id === id;
+            let offset = this.packetOffset, queue = await read(offset, 20);
+            if (revision !== this.revision) return;
+            const last = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
+            const draft = id && queue.candidates?.some(packet => packet.id === id);
+            const validOffset = draft ? 0 : Math.min(offset, last);
+            if (validOffset !== offset) {
+                offset = validOffset;
+                queue = await read(offset, 20);
+                if (revision !== this.revision) return;
+            }
+            // 新成员可能加入任意一页的旧组。只在选中项移出当前页时查找，不把成员单独追加到列表。
+            if (id && !draft && queue.total > 20 && !queue.rows.some(matches)) {
+                for (let start = Math.floor(last / 200) * 200; start >= 0; start -= 200) {
+                    const page = await read(start, 200);
+                    if (revision !== this.revision) return;
+                    const index = page.rows.findIndex(matches);
+                    if (index < 0) continue;
+                    const first = Math.floor(index / 20) * 20;
+                    offset = start + first;
+                    queue = {...page, rows: page.rows.slice(first, first + 20)};
+                    break;
+                }
+            }
+            this.packetOffset = offset;
+            queue.packets = queue.rows.map(row => this.groupEntry(row));
+            if (!offset && queue.candidates?.length) queue.packets.unshift(...queue.candidates);
+            const packet = queue.packets.find(entry => entry.id === id || entry.groupId === id);
+            if (!packet) this.pageOffset = 0;
+            return {queue, packet: packet || queue.packets[0]};
+        }
+        get hasCandidates() { return !!this.candidateStamps?.length; }
         async refresh() {
             if (this.suspended || !this.ui?.elements?.startBtn) return;
             if (this.packetBase !== serverBase) return this.targetChanged();
             const base = this.packetBase, revision = ++this.revision;
+            // 读取期间只要有过编辑，即使写入已结束，也不能用旧快照回填输入框。
+            const before = this.pacingWrite, editing = this.savingPacing;
             clearTimeout(this.timer);
             try {
-                const offset = this.packetOffset || 0;
-                const queue = await this.request(base, '/api/download/batches?limit=20&offset=' + offset);
+                const result = await this.packetPage(base, revision);
                 if (revision !== this.revision) return;
-                const lastOffset = Math.floor(Math.max(0, queue.total - 1) / 20) * 20;
-                this.packetOffset = this.packetOffset === null ? lastOffset : Math.min(offset, lastOffset);
-                if (this.packetOffset !== offset) return this.refresh();
-                this.hasCandidates = !!queue.candidates?.length;
-                if (offset === 0 && this.hasCandidates) queue.packets = [...queue.candidates, ...queue.packets];
+                const {queue, packet} = result;
                 this.isRunning = !!queue.downloading;
                 this.isPaused = queue.paused;
-                this.serverSettings = queue.settings;
-                const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
-                const unit = this.globalSettings?.intervalUnit || intervalUnitBtn?.textContent || 's';
-                const amount = queue.settings.intervalMs / (unit === 's' ? 1000 : 1);
-                if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: queue.settings.concurrency});
-                if (concurrent && document.activeElement !== concurrent) concurrent.value = queue.settings.concurrency;
-                if (interval && document.activeElement !== interval) interval.value = amount;
-                const selected = this.packetId || queue.packets[0]?.id;
-                let rows = [], packet = null, offPageActive = null, total = 0;
+                this.retryNeedsCredentials = queue.attention?.retryNeedsCredentials === true;
+                this.renderRetry();
+                if (!editing && before === this.pacingWrite) this.applySettings(queue.settings);
+                this.loadPacing(base);
+                const selected = this.packetId = packet?.id || null;
+                this.selectedEntry = packet;
+                let rows = [], offPageActive = null, total = 0;
                 if (selected) {
-                    const listed = queue.packets.find(packet => packet.id === selected);
-                    const [header, page] = await Promise.all([listed || this.request(base, '/api/download/batches/' + selected),
-                        this.request(base, '/api/download/batches/' + selected + '/items?limit=50&offset=' + this.pageOffset)]);
+                    const page = await this.request(base, this.itemsPath(packet) + '?limit=50&offset=' + this.pageOffset);
                     if (revision !== this.revision) return;
-                    this.packetId = selected;
-                    packet = header;
                     total = page.total;
                     if (this.pageOffset > 0 && this.pageOffset >= total) {
                         this.pageOffset = Math.floor(Math.max(0, total - 1) / 50) * 50;
                         return this.refresh();
                     }
-                    rows = this.pageItems(page).map(item => this.project(item, packet));
-                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, packet);
+                    const owners = new Map((page.packets || []).map(member => [member.id, member]));
+                    const owner = item => packet.group ? owners.get(item.packetId) : packet;
+                    rows = this.pageItems(page).map(item => this.project(item, owner(item)));
+                    if (page.offPageActiveWork) offPageActive = this.project(page.offPageActiveWork, owner(page.offPageActiveWork));
                 }
-                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, packet?.runIdentity, base, revision);
+                await this.readProgress(offPageActive ? [...rows, offPageActive] : rows, base, revision);
                 if (revision !== this.revision) return;
                 await this.readTranslations(rows, base, revision);
                 if (revision !== this.revision) return;
@@ -2264,6 +2522,14 @@
                 const current = offPageActive ?? rows.find(item => item.status === 'downloading') ?? null;
                 const currentDigest = JSON.stringify(current);
                 if (this.currentDigest !== currentDigest) { this.ui.setCurrent(current); this.currentDigest = currentDigest; }
+                // 在任何下载包页都显示这次开始操作覆盖的候选作品总数。
+                const start = this.ui.elements.startBtn;
+                if (this.candidateCount?.parentNode !== start)
+                    this.candidateCount = start.appendChild(document.createElement('span'));
+                const count = queue.candidates?.reduce((sum, p) => sum + p.total, 0);
+                const suffix = count ? ' (' + count + ')' : '';
+                if (this.candidateCount.textContent !== suffix) this.candidateCount.textContent = suffix;
+                this.candidateStamps = queue.candidates?.map(p => ({id: p.id, revision: p.candidateRevision}));
                 const summary = JSON.stringify([this.stats, this.isPaused, this.isRunning, this.hasCandidates, rows.length]);
                 if (this.summary !== summary) {
                     this.ui.updateStats(this.stats);
@@ -2271,6 +2537,7 @@
                     this.summary = summary;
                 }
                 this.pager(total, packet, queue);
+                this.candidateSnapshot = queue.candidateSnapshot;
             } catch (error) {
                 if (revision !== this.revision) return;
                 if (error.status === 404 && this.packetId) {
@@ -2342,19 +2609,35 @@
                     label.append(box, caption);
                     controls.append(label);
                 }
+                // 只有存在旧版队列时才显示导入与丢弃，打开页面不写入。
+                const legacyImport = document.createElement('button');
+                legacyImport.type = 'button';
+                legacyImport.addEventListener('click', () => this.importLegacy());
+                const legacyDiscard = document.createElement('button');
+                legacyDiscard.type = 'button';
+                legacyDiscard.addEventListener('click', () => this.discardLegacy());
+                controls.append(legacyImport, legacyDiscard);
+                this.legacyControls = {legacyImport, legacyDiscard};
                 anchor.after(controls);
                 this.pageControls = controls;
             }
+            const legacy = this.legacyQueue();
+            const {legacyImport, legacyDiscard} = this.legacyControls;
+            legacyImport.hidden = legacyDiscard.hidden = !legacy;
+            if (legacy) {
+                legacyImport.textContent = t('packet.legacy-import');
+                legacyImport.title = t('packet.legacy-found', null, {count: legacy.total});
+                legacyDiscard.textContent = t('packet.legacy-discard');
+            }
             const [link, select, older, newer, previous, next, outcome, resumePacket] = this.pageControls.children;
-            const packets = queue.packets.slice();
-            if (packet && !packets.some(entry => entry.id === packet.id)) packets.push(packet);
             const existing = new Map(Array.from(select.options, option => [option.value, option]));
-            packets.forEach((entry, index) => {
+            queue.packets.forEach((entry, index) => {
                 const option = existing.get(entry.id) || document.createElement('option');
                 existing.delete(entry.id);
                 option.value = entry.id;
                 const state = t('packet.state.' + entry.state.toLowerCase(), entry.state);
-                const label = entry.name + ' · ' + state;
+                const label = [entry.name, state, entry.group ? t('packet.group-count', null, {count: entry.packetCount}) : '']
+                    .filter(Boolean).join(' · ');
                 if (option.textContent !== label) option.textContent = label;
                 if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null);
             });
@@ -2368,7 +2651,7 @@
             if (outcome.textContent !== detail) outcome.textContent = detail;
             const finalization = packet?.state === 'FAILED' && packet.code === 'schedule.work.finalizer-failed'
                 && !(packet.failed || packet.pending || packet.paused);
-            resumePacket.hidden = !finalization && !(packet?.state === 'FAILED' && packet.canResume === true);
+            resumePacket.hidden = !finalization && packet?.canResume !== true;
             resumePacket.dataset.finalization = String(finalization);
             resumePacket.textContent = t(finalization ? 'packet.retry-finalization' : 'packet.resume');
             const label = t('packet.workbench');
@@ -2377,21 +2660,37 @@
             previous.disabled = this.pageOffset === 0;
             next.disabled = this.pageOffset + 50 >= total;
         }
-        async command(action, item) {
-            const base = this.packetBase;
+        async command(action, item, expectedSnapshot) {
+            const base = this.packetBase, signal = this._queueController.signal;
+            const packetId = this.packetId, retryAll = action === 'queue/retry';
+            if (!action.startsWith('queue/') && !packetId) return false;
+            const group = !action.startsWith('queue/') && !item && this.selectedEntry?.id === packetId && this.selectedEntry.group;
+            const needsReceipt = group || retryAll;
             try {
                 const route = '/api/download/batches/';
-                const packetId = this.packetId;
-                if (!action.startsWith('queue/') && !packetId) return false;
-                const path = action.startsWith('queue/') ? action : packetId + '/' + (item ? 'items/' : '') + action;
-                const signal = this._queueController.signal;
+                const path = action.startsWith('queue/') ? action : item ? (item.packetId || packetId) + '/items/' + action
+                    : (group ? 'groups/' : '') + packetId + '/' + action;
                 let body = item?.key;
                 if (action === 'queue/submit') {
-                    const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
-                    body = {candidates: (queue.candidates || []).map(p => ({id:p.id, revision:p.candidateRevision}))};
+                    if (!this.hasCandidates || this.candidateStamps.some(p => !packetUuid.test(p.id) || !Number.isSafeInteger(p.revision) || p.revision < 0))
+                        throw this.responseError(409, {code: 'batch.action-changed'});
+                    body = {candidates: this.candidateStamps, requireAll: true};
                 }
                 const clearing = action === 'queue/clear-candidates';
-                const result = await this.request(base, route + path, 'POST', body, clearing ? {Prefer: 'return=representation'} : {}, signal);
+                if (clearing && !/^[0-9a-f]{64}$/.test(expectedSnapshot)) throw new Error(t('packet.selection-changed'));
+                const query = clearing ? '?expectedCandidateSnapshot=' + expectedSnapshot : '';
+                const result = await this.request(base, route + path + query, 'POST', body,
+                    clearing || retryAll ? {Prefer: 'return=representation'} : {}, signal);
+                if (needsReceipt) {
+                    if (!Number.isSafeInteger(result?.applied) || result.applied < 0
+                            || !Number.isSafeInteger(result.skipped) || result.skipped < 0)
+                        throw new Error(t('packet.action-unconfirmed'));
+                    if (!result.applied) {
+                        await this.refresh();
+                        if (!signal.aborted && this.packetBase === base) this.ui.setStatus(t('packet.none-applied'));
+                        return false;
+                    }
+                }
                 if (clearing) {
                     const key = result == null ? 'packet.clear-processed' : result.cleared ? 'packet.cleared' : 'packet.none-to-clear';
                     this.ui.setStatus(t(key, null, {count: result?.cleared}));
@@ -2401,31 +2700,204 @@
                 }
                 await this.refresh();
                 return true;
-            } catch (error) { this.error(error); return false; }
+            } catch (error) {
+                if (signal.aborted || this.packetBase !== base) return false;
+                if (needsReceipt && error.name === 'SyntaxError') error = new Error(t('packet.action-unconfirmed'));
+                this.error(error);
+                if (needsReceipt && !error.status || action === 'queue/submit' && error.code === 'batch.action-changed') await this.refresh();
+                return false;
+            }
         }
-        start() { return this.command('queue/submit'); }
+        start() { return this.command(this.candidateStamps?.length === 0 ? 'queue/start' : 'queue/submit'); }
         pause() { return this.command('queue/pause'); }
         resume() { return this.command('queue/start'); }
+        renderRetry() {
+            const button = this.ui.elements?.retryBtn;
+            if (!button) return;
+            button.dataset.label ??= button.textContent;
+            button.disabled = !!this.retryNeedsCredentials;
+            const text = button.disabled ? t('packet.retry-credentials') : button.dataset.label;
+            if (button.textContent !== text) button.textContent = text;
+        }
         retry() { return this.command('queue/retry'); }
         async stopAndClear() {
+            const snapshot = this.candidateSnapshot;
+            if (!confirm(t('packet.clear'))) return false;
             this.resetObservation();
-            return this.command('queue/clear-candidates');
+            const cleared = await this.command('queue/clear-candidates', null, snapshot);
+            if (!cleared) await this.refresh();
+            return cleared;
         }
-        removeFromQueue(id) {
-            const item = this.queue.find(row => row.id === id);
-            return item?.removable && this.packetId === this.renderedPacketId ? this.command('delete', item) : Promise.resolve(false);
+        removeFromQueue(key) {
+            if (this.packetId !== this.renderedPacketId) return Promise.resolve(false);
+            const item = this.queue.find(row => packetRowKey(row) === key);
+            return item?.removable ? this.command('delete', item) : Promise.resolve(false);
         }
-        async savePacing(concurrency, intervalMs) {
+        applySettings(settings) {
+            if (!settings) return;
+            this.serverSettings = settings;
+            const {concurrent, interval, intervalUnitBtn} = this.ui.elements;
+            const unit = this.globalSettings?.intervalUnit || intervalUnitBtn?.textContent || 's';
+            const amount = settings.intervalMs / (unit === 's' ? 1000 : 1);
+            if (this.globalSettings) Object.assign(this.globalSettings, {interval: amount, concurrent: settings.concurrency});
+            showPacketValue(concurrent, settings.concurrency);
+            showPacketValue(interval, amount);
+        }
+        // 读取的另一项仅用于回填，不将它写回服务器。
+        savePacing(concurrency, intervalMs) {
             const base = this.packetBase, signal = this._queueController.signal;
-            const update = async () => {
-                try {
-                    await this.request(base, '/api/download/batches/queue/settings', 'PUT', {concurrency, intervalMs}, {}, signal);
-                    await this.refresh();
-                } catch (error) { this.error(error); }
+            const read = async () => {
+                const queue = await this.request(base, '/api/download/batches?offset=0&limit=1', 'GET', undefined, {}, signal);
+                const settings = queue?.settings;
+                if (!Number.isInteger(settings?.concurrency) || !Number.isInteger(settings?.intervalMs))
+                    throw new Error(UserscriptDownloadOptions.text('unavailable'));
+                return settings;
             };
-            this.pacingWrite = (this.pacingWrite || Promise.resolve()).then(update);
-            return this.pacingWrite;
+            this.savingPacing = true;
+            const write = (this.pacingWrite || Promise.resolve()).then(async () => {
+                let sent = false;
+                try {
+                    const changes = {concurrency, intervalMs};
+                    if (concurrency === undefined || intervalMs === undefined) {
+                        const latest = await read();
+                        if (signal.aborted) return;
+                        this.serverSettings = latest;
+                        concurrency ??= latest.concurrency;
+                        intervalMs ??= latest.intervalMs;
+                    }
+                    sent = true;
+                    await this.request(base, '/api/download/batches/queue/settings', 'PUT', changes, {}, signal);
+                    if (!signal.aborted) this.serverSettings = {concurrency, intervalMs};
+                } catch (error) {
+                    if (signal.aborted) return;
+                    this.error(error);
+                    if (sent) {
+                        try {
+                            const latest = await read();
+                            if (!signal.aborted) this.serverSettings = latest;
+                        } catch (readError) { if (!signal.aborted) this.error(readError); }
+                    }
+                } finally {
+                    if (!signal.aborted && this.pacingWrite === write) {
+                        this.savingPacing = false;
+                        this.applySettings(this.serverSettings);
+                    }
+                }
+            });
+            this.pacingWrite = write;
+            return write;
         }
+        // 图片间隔由下载插件保存、对整个队列生效：每个服务器只在首次刷新时读取，之后以本页写入的值为准。
+        // 读取失败时不重试，避免每次轮询都报同一个错误；切换服务器或重新打开页面后再读。
+        loadPacing(base) {
+            if (this.pacingBase === base) return;
+            this.pacingBase = base;
+            return this.saveImageDelay();
+        }
+        applyImageDelay(imageDelayMs) {
+            if (!Number.isInteger(imageDelayMs)) return;
+            const {imageDelay, imageDelayUnitBtn} = this.ui.elements;
+            const unit = this.globalSettings?.imageDelayUnit || imageDelayUnitBtn?.textContent || 'ms';
+            const amount = unit === 's' ? imageDelayMs / 1000 : imageDelayMs;
+            if (this.globalSettings) this.globalSettings.imageDelay = amount;
+            showPacketValue(imageDelay, amount);
+        }
+        // 只提交图片间隔：翻页间隔由工作台维护，这里不覆盖。切换单位不改变毫秒值，不重复提交。
+        saveImageDelay(imageDelayMs, explicit = false) {
+            const base = this.packetBase, signal = this._queueController.signal;
+            const read = async () => {
+                const pacing = await this.request(base, '/api/batch/pacing', 'GET', undefined, {}, signal);
+                if (!signal.aborted) this.serverImageDelayMs = pacing.imageDelayMs;
+            };
+            const write = (this.imageWrite || Promise.resolve()).then(async () => {
+                try {
+                    if (imageDelayMs === undefined) await read();
+                    else if (explicit || imageDelayMs !== this.serverImageDelayMs) {
+                        await this.request(base, '/api/batch/pacing', 'PUT', {imageDelayMs}, {}, signal);
+                        if (!signal.aborted) this.serverImageDelayMs = imageDelayMs;
+                    }
+                } catch (error) {
+                    if (signal.aborted) return;
+                    this.error(error);
+                    // 响应丢失时写入可能已生效，先回读再比较下一次输入。
+                    if (imageDelayMs !== undefined && (!error.status || error.status >= 500)) {
+                        this.serverImageDelayMs = null;
+                        try { await read(); }
+                        catch (readError) { if (!signal.aborted) this.error(readError); }
+                    }
+                }
+                if (!signal.aborted && this.imageWrite === write) this.applyImageDelay(this.serverImageDelayMs);
+            });
+            this.imageWrite = write;
+            return write;
+        }
+    }
+
+    function showPacketValue(input, value) {
+        if (!input) return;
+        input.defaultValue = value;
+        if (!input.dataset?.editing) input.value = value;
+    }
+
+    // 逐键输入只留在本页。change 确认后才写入，收到回执时保留更新的输入。
+    function bindPacketPacing(ui, intervalKey, imageKey, previous) {
+        for (const name of ['interval', 'imageDelay', 'concurrent']) {
+            const input = ui.elements[name], old = previous?.[name];
+            input.required = true;
+            if (name === 'concurrent') input.max = '16';
+            if (old) {
+                input.defaultValue = old.defaultValue;
+                input.value = old.value;
+                if (old.dataset.editing) input.dataset.editing = '1';
+            } else if (ui.manager?.globalSettings) showPacketValue(input, ui.manager.globalSettings[name]);
+            input.addEventListener('input', () => { input.dataset.editing = '1'; });
+            input.addEventListener('change', () => {
+                if (ui.elements[name] !== input || !ui.manager) return;
+                delete input.dataset.editing;
+                if (!input.reportValidity()) { input.value = input.defaultValue; return; }
+                const value = Number(input.value);
+                if (ui.manager.globalSettings) ui.manager.globalSettings[name] = value;
+                if (name === 'imageDelay') ui.manager.saveImageDelay(ui.manager.getImageDelayMs(), true);
+                else if (name === 'interval') ui.manager.savePacing(undefined, ui.manager.getIntervalMs());
+                else ui.manager.savePacing(value);
+            });
+            input.addEventListener('blur', () => {
+                if (input.dataset.editing) input.value = input.defaultValue;
+                delete input.dataset.editing;
+            });
+        }
+        bindPacketDelayUnit(ui, 'interval', intervalKey, previous?.intervalUnitBtn?.textContent);
+        bindPacketDelayUnit(ui, 'imageDelay', imageKey, previous?.imageDelayUnitBtn?.textContent);
+    }
+
+    // 单位只在首次挂载时读取偏好。其他标签页可以随时更新 GM 存储，换算始终以眼前的控件为准。
+    function bindPacketDelayUnit(ui, name, storageKey, unit) {
+        const input = ui.elements[name], button = ui.elements[name + 'UnitBtn'];
+        const fallback = name === 'interval' ? 's' : 'ms';
+        input.step = 'any';
+        button.textContent = unit || ui.manager?.globalSettings?.[name + 'Unit'] || GM_getValue(storageKey, fallback) || fallback;
+        const maximum = name === 'interval' ? 3600000 : 2147483647;
+        const setLimit = () => { input.max = String(maximum / (button.textContent === 's' ? 1000 : 1)); };
+        setLimit();
+        button.addEventListener('click', () => {
+            const value = Number(input.value) || 0;
+            const seconds = button.textContent === 's';
+            const next = seconds ? 'ms' : 's';
+            input.value = seconds ? Math.round(value * 1000) : +(value / 1000).toFixed(3);
+            button.textContent = next;
+            input.defaultValue = input.value;
+            setLimit();
+            const settings = ui.manager?.globalSettings;
+            if (settings) {
+                settings[name + 'Unit'] = next;
+                settings[name] = Number(input.value);
+            }
+            GM_setValue(storageKey, next);
+        });
+    }
+
+    function packetRowKey(row) {
+        return JSON.stringify([row.packetId, row.key.workType, row.key.id]);
     }
 
     function renderPacketRows(node, rows, createRow) {
@@ -2443,7 +2915,7 @@
         view.empty.hidden = !!rows.length;
         const next = new Map();
         rows.forEach((row, index) => {
-            const key = JSON.stringify([row.key.workType, row.key.id]);
+            const key = packetRowKey(row);
             const digest = JSON.stringify(row);
             let cached = view.rows.get(key);
             if (!cached || cached.digest !== digest) {
@@ -2613,6 +3085,10 @@
     /* ========== API 封装 ========== */
     /* ========== 下载管理器 ========== */
     class DownloadManager extends UserscriptPacketQueue {
+        // 旧版脚本保存未完成队列的 GM 存储键，由共享队列客户端提示导入或丢弃。
+        legacyQueueKeys() {
+            return [CONFIG.STORAGE_KEY];
+        }
         constructor(ui) {
             super(ui);
             this.skipHistory = GM_getValue(CONFIG.SKIP_HISTORY_KEY, false);
@@ -2657,13 +3133,13 @@
         }
 
         getIntervalMs() {
-            const unit = GM_getValue(CONFIG.INTERVAL_UNIT_KEY, 's');
+            const unit = this.ui.elements.intervalUnitBtn?.textContent || 's';
             const val = parseFloat(this.ui.elements.interval.value) || 0;
             return unit === 's' ? Math.round(val * 1000) : Math.round(val);
         }
 
         getImageDelayMs() {
-            const unit = GM_getValue(CONFIG.IMAGE_DELAY_UNIT_KEY, 'ms');
+            const unit = this.ui.elements.imageDelayUnitBtn?.textContent || 'ms';
             const val = parseFloat(this.ui.elements.imageDelay ? this.ui.elements.imageDelay.value : 0) || 0;
             return unit === 's' ? Math.round(val * 1000) : Math.round(val);
         }
@@ -3036,6 +3512,7 @@
             document.body.appendChild(container);
             this.root = container;
 
+            const previous = this.elements;
             this.elements = {
                 textarea: textarea,
                 interval: container.querySelector('#download-interval'),
@@ -3054,6 +3531,7 @@
                 serverBaseInput: container.querySelector('#server-base-url'),
                 parseBtn: container.querySelector('#parse-btn'),
                 startBtn: container.querySelector('#start-btn'),
+                retryBtn: container.querySelector('#retry-failed-btn'),
                 pauseBtn: container.querySelector('#pause-btn'),
                 clearBtn: container.querySelector('#clear-btn'),
                 status: status,
@@ -3062,59 +3540,12 @@
                 currentDownload: currentDownload
             };
 
-            for (const name of ['interval', 'imageDelay', 'concurrent']) {
-                const input = this.elements[name];
-                if (name !== 'concurrent') input.step = 'any';
-                const key = 'pixiv_single_import_' + name;
-                if (name === 'imageDelay') input.value = GM_getValue(key, input.value);
-                input.addEventListener('change', () => {
-                    if (!input.reportValidity()) return;
-                    if (name === 'imageDelay') GM_setValue(key, input.value);
-                    else this.manager.savePacing(Number(this.elements.concurrent.value), this.manager.getIntervalMs());
-                });
-            }
-            // 恢复已存单位并绑定切换事件
-            const savedUnit = GM_getValue(CONFIG.INTERVAL_UNIT_KEY, 's');
-            if (this.elements.intervalUnitBtn) {
-                this.elements.intervalUnitBtn.textContent = savedUnit;
-                this.elements.intervalUnitBtn.addEventListener('click', () => {
-                    const curUnit = GM_getValue(CONFIG.INTERVAL_UNIT_KEY, 's');
-                    const cur = parseFloat(this.elements.interval.value) || 0;
-                    if (curUnit === 's') {
-                        GM_setValue(CONFIG.INTERVAL_UNIT_KEY, 'ms');
-                        this.elements.interval.value = Math.round(cur * 1000);
-                        this.elements.intervalUnitBtn.textContent = 'ms';
-                    } else {
-                        GM_setValue(CONFIG.INTERVAL_UNIT_KEY, 's');
-                        this.elements.interval.value = +(cur / 1000).toFixed(3);
-                        this.elements.intervalUnitBtn.textContent = 's';
-                    }
-                    this.elements.interval.dispatchEvent(new Event('change'));
-                });
-            }
-
-            const savedImgUnit = GM_getValue(CONFIG.IMAGE_DELAY_UNIT_KEY, 'ms');
-            if (this.elements.imageDelayUnitBtn) {
-                this.elements.imageDelayUnitBtn.textContent = savedImgUnit;
-                this.elements.imageDelayUnitBtn.addEventListener('click', () => {
-                    const curUnit = GM_getValue(CONFIG.IMAGE_DELAY_UNIT_KEY, 'ms');
-                    const cur = parseFloat(this.elements.imageDelay.value) || 0;
-                    if (curUnit === 's') {
-                        GM_setValue(CONFIG.IMAGE_DELAY_UNIT_KEY, 'ms');
-                        this.elements.imageDelay.value = Math.round(cur * 1000);
-                        this.elements.imageDelayUnitBtn.textContent = 'ms';
-                    } else {
-                        GM_setValue(CONFIG.IMAGE_DELAY_UNIT_KEY, 's');
-                        this.elements.imageDelay.value = +(cur / 1000).toFixed(3);
-                        this.elements.imageDelayUnitBtn.textContent = 's';
-                    }
-                    this.elements.imageDelay.dispatchEvent(new Event('change'));
-                });
-            }
+            bindPacketPacing(this, CONFIG.INTERVAL_UNIT_KEY, CONFIG.IMAGE_DELAY_UNIT_KEY, previous);
         }
 
         bindManager(manager) {
             this.manager = manager;
+            manager.renderRetry();
             this.elements.skipHistory.checked = manager.skipHistory;
             this.elements.verifyHistoryFiles.checked = manager.verifyHistoryFiles;
             if (this.elements.redownloadDeleted) this.elements.redownloadDeleted.checked = manager.redownloadDeleted ?? false;
@@ -3181,7 +3612,7 @@
         }
 
         async handleClear() {
-            if (confirm(t('packet.clear'))) await this.manager.stopAndClear();
+            await this.manager.stopAndClear();
         }
 
         renderQueue(queue) {
@@ -3207,7 +3638,7 @@
                     ? `<div>${escapeHtml(UserscriptDownloadOptions.text('translate.' + q.translation.phase, q.translation))}</div>` : '';
                 const canRemove = q.removable;
                 const removeBtn = canRemove
-                    ? `<button data-remove-id="${escapeHtml(q.id)}" title="${t('common.action.remove', '从队列移除')}" style="background:none;border:none;color:var(--pixiv-panel-muted, #aaa);cursor:pointer;font-size:11px;padding:1px 2px;line-height:1;">✕</button>`
+                    ? `<button data-remove-id="${escapeHtml(packetRowKey(q))}" title="${t('common.action.remove', '从队列移除')}" style="background:none;border:none;color:var(--pixiv-panel-muted, #aaa);cursor:pointer;font-size:11px;padding:1px 2px;line-height:1;">✕</button>`
                     : '';
                 const isNovel = q.kind === 'novel';
                 const nid = isNovel ? (q.novelId || String(q.id).replace(/^n/, '')) : q.id;
@@ -3298,28 +3729,25 @@
         }
 
         async handleExportAll() {
-            const rows = await this.manager?.allWorks();
-            if (!rows) return;
-            if (!rows || rows.length === 0) {
+            const result = await this.manager?.exportText(false, true);
+            if (!result) return;
+            if (!result.count) {
                 alert(t('import.alert.queue-empty-export', '队列为空，无内容可导出'));
                 return;
             }
-            const lines = rows.map(item => `${item.url || item.id} | ${item.title}`);
-            this._downloadTxt(lines.join('\n'), 'pixiv_single_import_all_list.txt');
-            this.setStatus(`已导出 ${lines.length} 个作品`, 'success');
+            this._downloadTxt(result.content, 'pixiv_single_import_all_list.txt');
+            this.setStatus(t('import.status.exported', null, {count: result.count}), 'success');
         }
 
         async handleExportFailed() {
-            const rows = await this.manager?.allWorks();
-            if (!rows) return;
-            const items = rows.filter(q => q.status !== 'completed');
-            if (items.length === 0) {
+            const result = await this.manager?.exportText(true, true);
+            if (!result) return;
+            if (!result.count) {
                 alert(t('import.alert.no-undownloaded', '没有未下载的作品'));
                 return;
             }
-            const lines = items.map(item => `${item.url || item.id} | ${item.title}`);
-            this._downloadTxt(lines.join('\n'), 'pixiv_single_import_undownloaded_list.txt');
-            this.setStatus(`已导出 ${lines.length} 个未下载作品`, 'success');
+            this._downloadTxt(result.content, 'pixiv_single_import_undownloaded_list.txt');
+            this.setStatus(t('import.status.exported-undownloaded', null, {count: result.count}), 'success');
         }
 
         _downloadTxt(content, filename) {

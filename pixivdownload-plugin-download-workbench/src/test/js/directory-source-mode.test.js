@@ -16,6 +16,6 @@ test('preserves acquisition mode and source username in mixed Packets', async t 
             {kind: 'illust', id: '42', acquisitionMode: mode, username: 'reader', pages: [2, 0]},
             {kind: 'novel', id: '42', acquisitionMode: mode, username: 'reader', mergeAfterSeriesId: '9'}
         ]);
-        assert.equal(f.writes.at(-1).url, '/api/download/batches');
+        assert.equal(f.writes.at(-1).url.split('?')[0], '/api/download/batches/queue/enqueue');
     }
 });

@@ -68,6 +68,8 @@ class DownloadWorkbenchContributionTest {
             assertRoute(path, HttpMethod.GET, AccessPolicy.ADMIN);
         }
         assertRoute("/api/batch/state", HttpMethod.POST, AccessPolicy.ADMIN);
+        assertRoute("/api/batch/pacing", HttpMethod.GET, AccessPolicy.ADMIN);
+        assertRoute("/api/batch/pacing", HttpMethod.PUT, AccessPolicy.ADMIN);
         assertThat(plugin.routes()).noneMatch(route -> route.pathPattern().startsWith("/api/download/media/"));
         assertThat(plugin.guiConfigContributions().stream().flatMap(config -> config.fields().stream()))
                 .extracting(field -> field.key())

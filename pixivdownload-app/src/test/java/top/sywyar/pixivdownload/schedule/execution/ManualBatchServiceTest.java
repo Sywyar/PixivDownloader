@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
+import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.core.db.MainDatabase;
+import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.SyncTaskExecutor;
@@ -20,6 +23,7 @@ import top.sywyar.pixivdownload.plugin.api.contract.InputFieldException;
 import top.sywyar.pixivdownload.plugin.api.schedule.capability.ScheduleCapabilityOwner;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialBindResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialContext;
+import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialHandle;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialPolicy;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialProbeResult;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialRequirement;
@@ -44,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -53,6 +58,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("独立手动批次的真实引擎与生命周期")
 class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
+    private final DownloadConfig downloadConfig = new DownloadConfig();
+    private javax.sql.DataSource queueTestSource;
+    private boolean spyDatabase;
     javax.sql.DataSource dataSource() {
         return new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + directory.resolve("queue.db") + "?foreign_keys=on");
     }
@@ -60,7 +68,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     private record Fixture(ManualBatchService service, String token, AtomicInteger probes, ScheduledCredentialPolicy policy,
                            ScheduleCapabilityRegistry registry, ScheduleCapabilityPublication workPublication,
                            top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary library,
-                           org.springframework.jdbc.core.JdbcTemplate jdbc) {}
+                           org.springframework.jdbc.core.JdbcTemplate jdbc, MainDatabase database) {}
 
     private Fixture service(ScheduledSourceExecutor source, ScheduledWorkExecutor work) {
         return service(source, work, false);
@@ -108,23 +116,1468 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 bundle.credentialPolicies(), bundle.guards()));
         var workPublication = separateWorkOwner ? publishWork(registry, 1, work) : sourcePublication;
         var json = JsonMapper.builder().build();
-        var ds = dataSource();
+        var ds = queueTestSource == null ? dataSource() : queueTestSource;
         var registrySchema = top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins();
         var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
         top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializer(jdbc, registrySchema.contributions(),
                 registrySchema.mergedSchema(), top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages(), event -> {}).initialize();
-        var store = new top.sywyar.pixivdownload.schedule.batch.PacketStore(
-                top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.main(ds), json);
+        var database = top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.main(ds);
+        if (spyDatabase) database = spy(database);
+        var store = new PacketStore(database, json);
         var keys = mock(top.sywyar.pixivdownload.setup.ProgramKeyService.class, call ->
                 call.getMethod().getName().equals("backgroundIdentity") ? call.getArgument(0) : RETURNS_DEFAULTS.answer(call));
         var library = mock(top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.class);
         var service = new ManualBatchService(registry, mock(ScheduledTaskStore.class), new ScheduleRunState(),
                 mock(TransactionTemplate.class), new ScheduleConfig(), new ScheduleWorkPersistenceCodec(json),
                 new ScheduleNetworkRouteResolver(mock(OutboundProxySettings.class)), workers,
-                new ScheduleWorkConcurrencyLimiter(), store, library, keys, json, () -> true);
+                new ScheduleWorkConcurrencyLimiter(), store, library, keys, json, () -> true, downloadConfig);
         service.start();
         service.queuePaused(false);
-        return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication, library, jdbc);
+        return new Fixture(service, activationToken(registry), probes, policy, registry, workPublication, library, jdbc, database);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "packet.capacity.sample", matches = "[0-9]+")
+    void measureInactiveQueue() throws Exception {
+        int size = Integer.getInteger("packet.capacity.sample");
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            service.queuePaused(true);
+            var seed = service.create(request(fixture.token(), "shared"), null);
+            service.stop();
+            var jdbc = fixture.jdbc();
+            var header = jdbc.queryForObject("SELECT state_json FROM download_packets WHERE packet_id=?", String.class, seed.id().toString());
+            var json = JsonMapper.shared();
+            jdbc.execute("DELETE FROM download_packets");
+            jdbc.execute("DELETE FROM download_packet_selection");
+            var rows = new java.util.ArrayList<Object[]>();
+            var keys = new java.util.ArrayList<Object[]>();
+            for (int i = 0; i < size; i++) {
+                var id = java.util.UUID.randomUUID().toString();
+                var h = (tools.jackson.databind.node.ObjectNode) json.readTree(header);
+                boolean pending = i % 16 == 0;
+                h.put("id", id).put("state", pending ? "PAUSED" : "COMPLETED").put("discoveryComplete", !pending);
+                rows.add(new Object[]{id, h.toString()});
+                keys.add(new Object[]{id, WORK, "shared", "signature"});
+            }
+            new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()))
+                    .executeWithoutResult(ignored -> {
+                        jdbc.batchUpdate("INSERT INTO download_packets(packet_id,definition_json,presentation_json,state_json) VALUES(?,'{}','{}',?)", rows);
+                        jdbc.batchUpdate("INSERT INTO download_packet_selection(packet_id,work_type,work_id,signature,ordinal) VALUES(?,?,?,?,0)", keys);
+                    });
+            rows.clear(); keys.clear();
+            long before = liveHeap();
+            long start = System.nanoTime();
+            service.start();
+            long loaded = System.nanoTime();
+            assertThat(service.queue(0, 100, null).capacityUsed()).isEqualTo(size);
+            long firstPage = System.nanoTime();
+            long after = liveHeap();
+            long page = System.nanoTime();
+            for (int i = 0; i < 10; i++) assertThat(service.groups(0, 100, false, null).total()).isEqualTo(size);
+            long queried = System.nanoTime();
+            for (int i = 0; i < 10; i++) assertThat(service.membership(List.of(new ScheduledWorkKey(WORK, "shared")), null)).hasSize((size + 15) / 16);
+            System.out.printf(java.util.Locale.ROOT, "PACKET_SAMPLE size=%d retainedBytes=%d loadMs=%.2f firstPageMs=%.2f groupMeanMs=%.2f membershipMeanMs=%.2f%n",
+                    size, after - before, (loaded-start)/1e6, (firstPage-loaded)/1e6, (queried-page)/1e7, (System.nanoTime()-queried)/1e7);
+        } finally { service.stop(); }
+    }
+
+    private static long liveHeap() throws InterruptedException {
+        for (int i = 0; i < 3; i++) { System.gc(); Thread.sleep(150); }
+        return java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+    }
+
+    @Test
+    void queueGroupsAndCapacityOnSqlite() throws Exception {
+        exerciseQueueGroups(300);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
+    void queueGroupsAndCapacityOnPostgres() throws Exception {
+        try (var database = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {
+            queueTestSource = database.pool();
+            exerciseQueueGroups(6);
+        }
+    }
+
+    private void exerciseQueueGroups(int count) throws Exception {
+        var reader = Thread.currentThread();
+        var borrows = new AtomicInteger();
+        queueTestSource = new org.springframework.jdbc.datasource.DelegatingDataSource(queueTestSource == null ? dataSource() : queueTestSource) {
+            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+                if (Thread.currentThread() == reader) borrows.incrementAndGet();
+                return super.getConnection();
+            }
+        };
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, context -> {
+            try { release.await(); }
+            catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            for (var row : JsonMapper.shared().readTree(context.task().definitionJson()).path("works"))
+                context.workSink().submit(work(row.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var candidate = new ManualBatchService.EnqueuePolicy(false, false, null);
+        try {
+            var initial = service.queue(0, 1, null);
+            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(256);
+            assertThat(downloadConfig.isPacketAutoReclaim()).isFalse();
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(512, true));
+            service.settings(new PacketStore.Settings(1, 0));
+            assertThatThrownBy(() -> downloadConfig.setPacketCapacity(initial.maxCapacity() + 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var mvc = http(fixture);
+            String settings = "/api/download/batches/queue/settings";
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
+                            .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0}"))
+                    .andExpect(status().isNoContent());
+            assertThat(downloadConfig.isPacketAutoReclaim()).isTrue();
+            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(512);
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
+                            .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0,\"capacity\":0}"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/capacity"));
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(settings)
+                            .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0,\"autoReclaim\":true}"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/autoReclaim"));
+            assertThat(JsonMapper.shared().valueToTree(initial.settings()).propertyNames()).containsExactlyInAnyOrder("concurrency", "intervalMs");
+            for (int i = 0; i < count; i++)
+                service.enqueue(request(fixture.token(), "item-" + i), "fixture-secret", null, auto);
+            var groups = service.groups(0, 1, false, null);
+            assertThat(groups.total()).isOne();
+            var group = groups.rows().getFirst();
+            assertThat(group.autoGroup()).isTrue();
+            assertThat(group.packetCount()).isEqualTo(count);
+            assertThat(group.total()).isEqualTo(count);
+            assertThat(group.state()).isEqualTo(ManualBatchService.State.RUNNING);
+            var other = new ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of());
+            assertThat(service.groups(0, 100, false, other).rows()).isEmpty();
+            assertThat(service.queue(0, 1, other).capacityUsed()).isNull();
+            assertThatThrownBy(() -> service.groupPackets(group.id(), 0, 1, other)).hasMessage("batch.not-found");
+            var members = service.groupPackets(group.id(), count - 3, 2, null);
+            var items = service.groupItems(group.id(), count - 3, 2, true, ManualBatchService.WorkCategory.PENDING, false, null);
+            assertThat(items.items()).extracting(i -> i.packetId()).containsExactlyElementsOf(members.packets().stream()
+                    .map(ManualBatchService.View::id).toList());
+            assertThat(items.items()).extracting(i -> i.key().id()).containsExactly("item-" + (count-3), "item-" + (count-2));
+            borrows.set(0);
+            var exported = service.groupItems(group.id(), count - 3, 2, false, null, true, null);
+            assertThat(borrows.get()).as("only the two packets on this page need a database read").isLessThanOrEqualTo(2);
+            assertThat(exported.total()).isEqualTo(count);
+            assertThat(exported.items()).isEqualTo(items.items());
+            var removed = members.packets().getLast();
+            service.item(removed.id(), work("item-" + (count-2)).key(), ManualBatchService.ItemAction.DELETE, null);
+            var hidden = service.groupItems(group.id(), count - 3, 2, false, null, true, null);
+            assertThat(hidden.total()).isEqualTo(count);
+            assertThat(hidden.items()).containsExactly(exported.items().getFirst());
+            assertThat(service.groupItems(group.id(), count - 1, 1, false, null, true, null).items())
+                    .extracting(i -> i.key().id()).containsExactly("item-" + (count-1));
+            var draft = service.enqueue(request(fixture.token(), "manual"), "fixture-secret", null, candidate).packet();
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(draft.id(), draft.candidateRevision())), false);
+            service.enqueue(request(fixture.token()), "fixture-secret", null, auto);
+            var another = service.enqueue(request(fixture.token(), "other"), "separate-secret", null, auto).packet();
+            assertThat(another.submissionGroup()).isEqualTo(group.id());
+            var changed = new ManualBatchService.Request("changed", SOURCE, fixture.token(),
+                    "{\"works\":[{\"id\":\"filtered\"}],\"filters\":{\"one\":true}}", null);
+            assertThat(service.enqueue(changed, null, null, auto).packet().submissionGroup()).isNotEqualTo(group.id());
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(1, false));
+            service.settings(new PacketStore.Settings(1, 0));
+            assertThatThrownBy(() -> service.enqueue(request(fixture.token(), "overflow"), "fixture-secret", null, auto))
+                    .hasMessage("batch.capacity-exceeded");
+            release.countDown();
+            service.stop();
+            service.start();
+            assertThat(service.queue(0, 1, null).capacityUsed()).isEqualTo(count + 4);
+            assertThat(downloadConfig.getPacketCapacity()).isOne();
+            var restored = service.groups(0, 10, false, null).rows().stream().filter(row -> row.id().equals(group.id())).findFirst().orElseThrow();
+            mvc.perform(post("/api/download/batches/groups/" + group.id() + "/cancel").param("expectedMembers", restored.memberSnapshot()))
+                    .andExpect(status().isOk());
+            borrows.set(0);
+            var cancelled = service.groups(0, 10, false, null).rows().stream().filter(row -> row.id().equals(group.id())).findFirst().orElseThrow();
+            assertThat(borrows).as("refreshing a cancelled group does not reload every selection").hasValue(0);
+            assertThat(cancelled.cancelled()).isPositive();
+            assertThat(cancelled.total()).isEqualTo(restored.total());
+            service.stop();
+            service.start();
+            assertThat(service.groups(0, 10, false, null).rows()).contains(cancelled);
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    void exportRevisionChangesWhenReclamationReplacesTheFirstMemberWithoutChangingTotal() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            if ("1".equals(JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString())) {
+                started.countDown();
+                awaitGate(release);
+                ctx.workSink().completeLocally(work("1"), ScheduledWorkResult.alreadyCompleted());
+            } else {
+                try { assertThat(finish.await(60, TimeUnit.SECONDS)).isTrue(); }
+                catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        try {
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(68, true));
+            service.settings(new PacketStore.Settings(1, 0));
+            var group = service.enqueue(request(fixture.token(), "1"), "fixture-secret", null, auto).packet().id();
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            service.enqueue(request(fixture.token(), "2", "3"), "fixture-secret", null, auto);
+            release.countDown();
+            awaitCompleted(service, group);
+            for (int i = 4; i <= 201; i += 3)
+                service.enqueue(request(fixture.token(), "" + i, "" + (i + 1), "" + (i + 2)), "fixture-secret", null, auto);
+            String path = "/api/download/batches/groups/" + group + "/items";
+            var first = exportPage(fixture, path, 0);
+            var last = exportPage(fixture, path, 200);
+            var appended = service.enqueue(request(fixture.token(), "202"), "fixture-secret", null, auto).packet();
+            assertThat(appended.submissionGroup()).isEqualTo(group);
+            assertThatThrownBy(() -> service.get(group)).hasMessage("batch.not-found");
+            var changed = exportPage(fixture, path, 200);
+            assertThat(last.at("/items/0/key/id").asString()).isEqualTo("201");
+            assertThat(changed.at("/items/0/key/id").asString()).isEqualTo("202");
+            assertExportRevisions(first, last, changed);
+        } finally {
+            release.countDown();
+            finish.countDown();
+            service.stop();
+        }
+    }
+
+    @Test
+    void exportRevisionChangesWhenACandidateLosesAndGainsOneWork() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()), false, false, context -> ScheduledGuardDecision.proceed(), """
+                {"type":"object","examples":[{}],"properties":{"works":{"type":"array","maxItems":201}},
+                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
+                """);
+        var service = fixture.service();
+        var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+        try {
+            String[] works = java.util.stream.IntStream.rangeClosed(1, 201).mapToObj(Integer::toString).toArray(String[]::new);
+            var id = service.enqueue(request(fixture.token(), works), null, null, draft).packet().id();
+            String path = "/api/download/batches/" + id + "/items";
+            var first = exportPage(fixture, path, 0);
+            var last = exportPage(fixture, path, 200);
+            service.item(id, work("1").key(), ManualBatchService.ItemAction.DELETE, null);
+            assertThat(service.enqueue(request(fixture.token(), "202"), null, null, draft).packet().id()).isEqualTo(id);
+            var changed = exportPage(fixture, path, 200);
+            assertThat(last.at("/candidateWorks/0/id").asString()).isEqualTo("201");
+            assertThat(changed.at("/candidateWorks/0/id").asString()).isEqualTo("202");
+            assertExportRevisions(first, last, changed);
+        } finally { service.stop(); }
+    }
+
+    private tools.jackson.databind.JsonNode exportPage(Fixture fixture, String path, int offset) throws Exception {
+        var result = http(fixture).perform(get(path).param("exportOrder", "true").param("limit", "200").param("offset", "" + offset))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(201)).andReturn();
+        return JsonMapper.shared().readTree(result.getResponse().getContentAsByteArray());
+    }
+
+    private static void assertExportRevisions(tools.jackson.databind.JsonNode first, tools.jackson.databind.JsonNode last,
+                                              tools.jackson.databind.JsonNode changed) {
+        String key = "/exportInfo/revision";
+        String revision = first.at(key).asString("");
+        assertThat(revision).matches("[0-9a-f]{64}").isEqualTo(last.at(key).asString(""));
+        assertThat(changed.at(key).asString("")).matches("[0-9a-f]{64}").isNotEqualTo(revision);
+    }
+
+    @Test
+    void exportPositionsSurviveDiscoveryRepeatedKeysRemovalAndRestart() throws Exception {
+        var entered = new CountDownLatch(1);
+        var discover = new CountDownLatch(1);
+        var published = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            entered.countDown();
+            awaitGate(discover);
+            ctx.workSink().completeLocally(work("shared"), ScheduledWorkResult.alreadyCompleted());
+            published.countDown();
+            awaitGate(finish);
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var first = service.enqueue(request(fixture.token(), "shared", "hidden"), "fixture-secret", null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var group = first.submissionGroup();
+            assertThat(service.groupItems(group, 0, 10, false, null, true, null).total()).isEqualTo(2);
+            discover.countDown();
+            assertThat(published.await(10, TimeUnit.SECONDS)).isTrue();
+            var next = service.enqueue(request(fixture.token(), "shared"), "fixture-secret", null, auto).packet();
+            var active = service.groupItems(group, 0, 10, false, null, true, null);
+            assertThat(active.total()).isEqualTo(3);
+            assertThat(active.items()).extracting(i -> i.packetId()).containsExactly(first.id(), first.id(), next.id());
+            finish.countDown();
+            awaitCompleted(service, next.id());
+            var done = service.groupItems(group, 0, 10, false, null, true, null);
+            assertThat(done.total()).isEqualTo(3);
+            assertThat(done.items()).extracting(i -> i.key().id()).containsExactly("shared", "shared");
+            assertThat(done.items()).extracting(i -> i.packetId()).containsExactly(first.id(), next.id());
+            service.item(first.id(), work("shared").key(), ManualBatchService.ItemAction.DELETE, null);
+            service.stop();
+            service.start();
+            var empty = service.groupItems(group, 0, 2, false, null, true, null);
+            assertThat(empty.total()).isEqualTo(3);
+            assertThat(empty.items()).isEmpty();
+            var last = service.groupItems(group, 2, 1, false, null, true, null);
+            assertThat(last.items()).extracting(i -> i.packetId()).containsExactly(next.id());
+            assertThat(service.groupItems(group, 0, 10, false, null, false, null).total()).isOne();
+        } finally {
+            discover.countDown();
+            finish.countDown();
+            service.stop();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void enqueueHonoursIdleStartWhenPaused(boolean whenIdle) throws Exception {
+        var attempts = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            ctx.workSink().submit(work("101"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> { attempts.incrementAndGet(); return ScheduledWorkResult.completed(); }));
+        var service = fixture.service();
+        try {
+            service.queuePaused(true);
+            http(fixture).perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101")
+                            .param("whenIdle", Boolean.toString(whenIdle)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1));
+            var queue = service.queue(0, 10, null);
+            assertThat(queue.paused()).isEqualTo(!whenIdle);
+            if (whenIdle) awaitCompleted(service, queue.packets().getFirst().id());
+            else assertThat(queue.candidates()).hasSize(1);
+            assertThat(attempts.get()).isEqualTo(whenIdle ? 1 : 0);
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"paused", "candidate", "earlier", "other-owner", "other-definition"})
+    void reclaimProtectsWholeSourcesUntilDiscovery(String scenario) throws Exception {
+        var attempts = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            ctx.workSink().submit(work("101"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> { attempts.incrementAndGet(); return ScheduledWorkResult.completed(); }));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            String credential = durableCredential(fixture);
+            service.queuePaused(true);
+            service.settings(new PacketStore.Settings(1, 0));
+            var first = service.create(request(fixture.token()), credential);
+            boolean candidate = scenario.equals("candidate");
+            var other = new ManualBatchService.Request("Other", SOURCE, fixture.token(),
+                    scenario.equals("other-definition") ? "{\"filters\":{\"one\":true}}" : "{}", null);
+            var owner = scenario.equals("other-owner") ? new ProgramIdentity(java.util.UUID.randomUUID(),
+                    java.util.Set.of("core:batches.create", "fixture:batches.execute")) : null;
+            var second = candidate ? service.enqueue(other, credential, null,
+                    new ManualBatchService.EnqueuePolicy(false, false, null)).packet() : service.create(other, credential, owner);
+            if (!candidate) service.stop(second.id(), true);
+            service.queuePaused(false);
+            awaitCompleted(service, first.id());
+            assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_items WHERE packet_id=?",
+                    Integer.class, second.id().toString())).isZero();
+            String success = "SELECT success_time FROM download_packet_items WHERE packet_id=?";
+            assertThat(fixture.jdbc().queryForObject(success, Long.class, first.id().toString())).isGreaterThanOrEqualTo(second.createdTime());
+            if (scenario.equals("earlier")) fixture.jdbc().update("UPDATE download_packet_items SET success_time=? WHERE packet_id=?",
+                    second.createdTime() - 1, first.id().toString());
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(2, true));
+            var submission = java.util.UUID.randomUUID();
+            if (candidate || scenario.equals("paused")) {
+                mvc.perform(enqueueRequest(fixture, submission, "202")).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("batch.capacity-exceeded"));
+                mvc.perform(get("/api/download/batches/queue/receipts/" + submission)).andExpect(status().isNoContent());
+                assertThat(service.get(first.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+                if (candidate) service.submitCandidates(null,
+                        List.of(new ManualBatchService.CandidateStamp(second.id(), second.candidateRevision())), false);
+                else service.resume(second.id(), false);
+                awaitCompleted(service, second.id());
+                assertThat(service.get(second.id()).skipped()).isOne();
+                assertThat(attempts.get()).isOne();
+            }
+            mvc.perform(enqueueRequest(fixture, submission, "202")).andExpect(status().isOk());
+            assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void reclaimPreservesReusableSuccessAndRollsBackFailedAdmission() throws Exception {
+        var fixture = service(sourceExecutor(1, context -> {
+            for (var row : JsonMapper.shared().readTree(context.task().definitionJson()).path("works"))
+                context.workSink().submit(work(row.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("fixture-secret"));
+            when(fixture.library().enabledSelections()).thenReturn(List.of(
+                    new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+            when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
+            var first = service.create(request(fixture.token(), "shared"), "fixture-secret");
+            awaitCompleted(service, first.id());
+            service.queuePaused(true);
+            var second = service.create(request(fixture.token(), "shared"), "fixture-secret");
+            var membership = service.membership(List.of(work("shared").key()), null);
+            fixture.jdbc().update("UPDATE download_packet_items SET success_time=? WHERE packet_id=?", second.createdTime(), first.id().toString());
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(2, true));
+            service.settings(new PacketStore.Settings(1, 0));
+            assertThatThrownBy(() -> service.create(request(fixture.token(), "new"), "fixture-secret")).hasMessage("batch.capacity-exceeded");
+            assertThat(service.membership(List.of(work("shared").key()), null)).isEqualTo(membership);
+            service.stop(second.id(), false);
+            // 待回收的首包不占索引，保留的第二包让新包在回收之后插入失败。
+            fixture.jdbc().execute("CREATE UNIQUE INDEX deny_packet ON download_packets ((1)) WHERE packet_id <> '" + first.id() + "'");
+            assertThatThrownBy(() -> service.create(request(fixture.token(), "new"), "fixture-secret"))
+                    .hasRootCauseInstanceOf(java.sql.SQLException.class);
+            assertThat(service.get(first.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            assertThat(fixture.jdbc().queryForObject("SELECT count(*) FROM download_packets", Integer.class)).isEqualTo(2);
+            fixture.jdbc().execute("DROP INDEX deny_packet");
+            service.create(request(fixture.token(), "new"), "fixture-secret");
+            assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
+            assertThat(service.membership(List.of(work("shared").key()), null)).isEmpty();
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"cancelled", "queued", "retry", "retry-all", "missing", "cancelled-missing"})
+    void groupRetryUsesEligibleMembersNotHistoricalFailuresOrReasons(String scenario) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString();
+            if (id.equals("101")) { entered.countDown(); awaitGate(release); }
+            if (id.equals("102")) { second.countDown(); awaitGate(finish); }
+            ctx.cancellation().throwIfCancellationRequested();
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            if (calls.incrementAndGet() == 1)
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.retry");
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        boolean missing = scenario.endsWith("missing");
+        boolean retry = missing || scenario.startsWith("retry");
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var credential = durableCredential(fixture);
+            var a = service.enqueue(request(fixture.token(), "101"), credential, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            if (missing) when(fixture.library().enabledSelections()).thenReturn(List.of());
+            var b = service.enqueue(request(fixture.token(), "102"), "temporary-second", null, auto).packet();
+            assertThat(b.submissionGroup()).isEqualTo(a.id());
+            var changed = new ManualBatchService.Request("changed", SOURCE, fixture.token(),
+                    "{\"works\":[{\"id\":\"303\"}],\"filters\":{\"one\":true}}", null);
+            var c = service.enqueue(changed, durableCredential(fixture), null, auto).packet();
+            assertThat(c.submissionGroup()).isNotEqualTo(a.id());
+            release.countDown();
+            assertThat(second.await(10, TimeUnit.SECONDS)).isTrue();
+            service.queuePaused(true);
+            finish.countDown();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> !service.queue(0, 1, null).downloading());
+            if (!scenario.equals("queued")) service.stop(b.id(), true);
+            if (!retry) service.stop(a.id(), false);
+            if (missing) {
+                service.stop();
+                service.start();
+                assertThat(service.get(b.id()).code()).isEqualTo("batch.credentials-required");
+                if (scenario.equals("cancelled-missing")) service.stop(b.id(), false);
+                assertThat(service.groups(0, 1, false, null).rows().getFirst().codes()).contains("batch.credentials-required");
+            }
+            assertThat(service.get(a.id()).failed()).isOne();
+            assertThat(service.get(c.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            var page = mvc.perform(get(root + "groups")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rows[0].failed").value(1))
+                    .andExpect(jsonPath("$.attention.failedWorks").value(retry ? 1 : 0))
+                    .andExpect(jsonPath("$.attention.retryNeedsCredentials").value(false));
+            var before = fixture.jdbc().queryForList("SELECT state_json FROM download_packets ORDER BY packet_id", String.class);
+            if (scenario.equals("retry-all")) {
+                mvc.perform(post(root + "queue/retry").header("Prefer", "return=representation"))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(1)).andExpect(jsonPath("$.skipped").value(2));
+            } else {
+                mvc.perform(post(root + "groups/" + a.id() + "/retry")).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.applied").value(retry ? 1 : 0)).andExpect(jsonPath("$.skipped").value(retry ? 1 : 2));
+            }
+            mvc.perform(post(root + "queue/retry").header("Prefer", "return=representation"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(0)).andExpect(jsonPath("$.skipped").value(3));
+            mvc.perform(post(root + "queue/retry")).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 1, null).paused()).isTrue();
+            assertThat(calls).hasValue(1);
+            if (!retry) {
+                assertThat(fixture.jdbc().queryForList("SELECT state_json FROM download_packets ORDER BY packet_id", String.class))
+                        .isEqualTo(before);
+            } else {
+                service.queuePaused(false);
+                awaitCompleted(service, a.id());
+                awaitCompleted(service, c.id());
+                assertThat(calls).hasValue(3);
+            }
+            page.andExpect(jsonPath("$.rows[0].retryableFailed").value(retry ? 1 : 0))
+                    .andExpect(jsonPath("$.rows[0].needsCredentials").value(scenario.equals("missing")));
+        } finally { release.countDown(); finish.countDown(); service.stop(); }
+    }
+
+    private static void assertDatabaseUnavailable(Fixture fixture, org.springframework.test.web.servlet.MockMvc mvc,
+                                                  org.springframework.test.web.servlet.RequestBuilder request) throws Exception {
+        doThrow(new top.sywyar.pixivdownload.core.database.DatabaseBusyException(),
+                new top.sywyar.pixivdownload.core.database.DatabaseUnavailableException())
+                .doCallRealMethod().when(fixture.database()).transaction(any());
+        for (var code : List.of("DATABASE_BUSY", "DATABASE_UNAVAILABLE"))
+            mvc.perform(request).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value(code));
+    }
+
+    private static void assertControlFailure(org.springframework.test.web.servlet.MockMvc mvc,
+                                             org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+                                             String code, String action, String scope, int targets) throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ManualBatchService.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var locale = java.util.Locale.JAPAN;
+            var message = top.sywyar.pixivdownload.i18n.TestI18nBeans.appMessages().get(locale, code);
+            var result = mvc.perform(request.locale(locale)).andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(code)).andExpect(jsonPath("$.error").value(message)).andReturn();
+            assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
+                    .doesNotContain("fixture_", "saved-fixture", "state_json", "download_packet");
+            assertThat(events.list).filteredOn(event -> event.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.WARN))
+                    .singleElement().satisfies(event -> {
+                        assertThat(event.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
+                        assertThat(event.getFormattedMessage()).contains("Manual packet", "action=" + action, scope,
+                                "applied=0", "targets=" + targets).doesNotContain("fixture_", "saved-fixture", "state_json", "download_packet");
+                        assertThat(event.getThrowableProxy()).isNull();
+                    });
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder settingsRequest(String json) {
+        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/download/batches/queue/settings")
+                .contentType("application/json").content(json);
+    }
+
+    @Test
+    void independentQueueSettingEditsMergeInEitherOrder() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            var edits = List.of("{\"concurrency\":7}", "{\"intervalMs\":700}");
+            for (var order : List.of(edits, edits.reversed())) {
+                mvc.perform(settingsRequest("{\"concurrency\":4,\"intervalMs\":2000}")).andExpect(status().isNoContent());
+                for (var json : order) mvc.perform(settingsRequest(json)).andExpect(status().isNoContent());
+                assertThat(service.queue(0, 1, null).settings()).isEqualTo(new PacketStore.Settings(7, 700));
+            }
+            for (var json : List.of("{}", "{\"concurrency\":0}", "{\"concurrency\":3.9}", "{\"intervalMs\":3600001}",
+                    "{\"intervalMs\":\"0\"}", "{\"concurrency\":null,\"intervalMs\":0}", "{\"concurrency\":1,\"intervalMs\":null}"))
+                mvc.perform(settingsRequest(json)).andExpect(status().isBadRequest());
+            mvc.perform(settingsRequest("{\"intervalMs\":0}")).andExpect(status().isNoContent());
+            service.stop();
+            service.start();
+            assertThat(service.queue(0, 1, null).settings()).isEqualTo(new PacketStore.Settings(7, 0));
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"enqueue", "submit", "settings"})
+    void savesFailBeforeCommitAndCanBeRetriedAfterRecovery(String action) throws Exception {
+        spyDatabase = true;
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            calls.incrementAndGet();
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var id = java.util.UUID.randomUUID();
+        String root = "/api/download/batches/queue/";
+        try {
+            service.queuePaused(true);
+            service.settings(new PacketStore.Settings(1, 0));
+            if (action.equals("submit")) mvc.perform(enqueueRequest(fixture, id, "101")).andExpect(status().isOk());
+            var before = service.queue(0, 2, null);
+            var request = switch (action) {
+                case "submit" -> post(root + "submit").contentType("application/json").content(candidateSelection(before.candidates()));
+                case "enqueue" -> enqueueRequest(fixture, id, "101");
+                default -> settingsRequest("{\"concurrency\":2,\"intervalMs\":0}");
+            };
+            assertDatabaseUnavailable(fixture, mvc, request);
+            var table = switch (action) {
+                case "enqueue" -> "download_packet_receipts";
+                case "submit" -> "download_packets";
+                default -> "download_queue_settings";
+            };
+            String check = switch (action) {
+                case "enqueue" -> "item_count=0";
+                case "submit" -> "state_json NOT LIKE '%\"state\":\"QUEUED\"%'";
+                default -> "concurrency=1";
+            };
+            boolean sqlite;
+            try (var connection = fixture.jdbc().getDataSource().getConnection()) {
+                sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
+            }
+            fixture.jdbc().execute(sqlite ? "CREATE TRIGGER fixture_save BEFORE " + (action.equals("enqueue") ? "INSERT" : "UPDATE")
+                    + " ON " + table + " WHEN NOT (NEW." + check + ") BEGIN SELECT RAISE(ABORT,'fixture_save'); END"
+                    : "ALTER TABLE " + table + " ADD CONSTRAINT fixture_save CHECK (" + check + ")");
+            try {
+                assertControlFailure(mvc, request, action.equals("settings") ? "batch.settings-save-failed" : "batch." + action + "-failed",
+                        action.toUpperCase(java.util.Locale.ROOT), "scope=queue", 1);
+            } finally {
+                fixture.jdbc().execute(sqlite ? "DROP TRIGGER fixture_save" : "ALTER TABLE " + table + " DROP CONSTRAINT fixture_save");
+            }
+            assertThat(service.queue(0, 2, null)).isEqualTo(before);
+            assertThat(calls).hasValue(0);
+            if (action.equals("enqueue")) mvc.perform(get(root + "receipts/" + id)).andExpect(status().isNoContent());
+            mvc.perform(request).andExpect(action.equals("enqueue") ? status().isOk() : status().isNoContent());
+            if (action.equals("settings")) assertThat(service.queue(0, 1, null).settings().concurrency()).isEqualTo(2);
+            else mvc.perform(get(root + "receipts/" + id)).andExpect(status().isOk());
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"enqueue", "submit", "settings"})
+    void committedQueueChangesSurviveDispatchFailure(String action) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            if (action.equals("settings") && calls.getAndIncrement() == 0) {
+                entered.countDown();
+                awaitGate(release);
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var id = java.util.UUID.randomUUID();
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            if (action.equals("settings")) {
+                service.create(request(fixture.token()), "fixture-secret");
+                assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            }
+            var submit = action.equals("submit");
+            var enqueue = enqueueRequest(fixture, id, "101").param("whenIdle", String.valueOf(!submit)).param("whileDownloading", "true");
+            if (!action.equals("enqueue")) mvc.perform(enqueue).andExpect(status().isOk());
+            var queue = service.queue(0, 2, null);
+            rejectRunning(fixture, action.equals("settings") ? queue.packets().stream()
+                    .filter(p -> p.state() == ManualBatchService.State.QUEUED).findFirst().orElseThrow().id() : null);
+            if (submit) mvc.perform(post("/api/download/batches/queue/submit").contentType("application/json")
+                    .content(candidateSelection(queue.candidates()))).andExpect(status().isNoContent());
+            else if (action.equals("enqueue")) mvc.perform(enqueue).andExpect(status().isOk());
+            else mvc.perform(settingsRequest("{\"concurrency\":2,\"intervalMs\":0}")).andExpect(status().isNoContent());
+            mvc.perform(get("/api/download/batches/queue/receipts/" + id)).andExpect(status().isOk());
+            var paused = service.queue(0, 2, null);
+            assertThat(paused.pauseReason()).isEqualTo(ManualBatchService.PauseReason.FAILURE);
+            assertThat(paused.waiting()).isOne();
+            assertThat(paused.candidates()).isEmpty();
+            assertThat(paused.settings().concurrency()).isEqualTo(action.equals("settings") ? 2 : 1);
+            allowRunning(fixture);
+            release.countDown();
+            service.queuePaused(false);
+            for (var packet : paused.packets()) awaitCompleted(service, packet.id());
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    private static void rejectRunning(Fixture fixture, java.util.UUID packet) throws Exception {
+        String id = packet == null ? "" : "packet_id='" + packet + "' AND ";
+        boolean sqlite;
+        try (var connection = fixture.jdbc().getDataSource().getConnection()) {
+            sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
+        }
+        fixture.jdbc().execute(sqlite
+                ? "CREATE TRIGGER fixture_dispatch BEFORE UPDATE ON download_packets WHEN "
+                + (packet == null ? "" : "NEW." + id) + "NEW.state_json LIKE '%\"state\":\"RUNNING\"%' BEGIN SELECT RAISE(ABORT,'fixture_dispatch'); END"
+                : "ALTER TABLE download_packets ADD CONSTRAINT fixture_dispatch CHECK (NOT ("
+                + id + "state_json LIKE '%\"state\":\"RUNNING\"%'))");
+    }
+
+    private static void allowRunning(Fixture fixture) throws Exception {
+        try (var connection = fixture.jdbc().getDataSource().getConnection()) {
+            fixture.jdbc().execute(connection.getMetaData().getDatabaseProductName().equals("SQLite")
+                    ? "DROP TRIGGER fixture_dispatch" : "ALTER TABLE download_packets DROP CONSTRAINT fixture_dispatch");
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"first", "last", "queue", "restart"})
+    void committedRetriesStayQueuedAfterDispatchFailure(String mode) throws Exception {
+        var calls = new AtomicInteger();
+        var fixture = failedPair(calls, 0);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        try {
+            var group = service.groups(0, 1, false, null).rows().getFirst().id();
+            var members = service.groupPackets(group, 0, 2, null).packets();
+            boolean first = mode.equals("first");
+            var blocked = members.get(first ? 0 : 1);
+            service.settings(new PacketStore.Settings(2, 0));
+            service.queuePaused(false);
+            rejectRunning(fixture, blocked.id());
+            mvc.perform(post(root + (mode.equals("queue") ? "queue" : "groups/" + group) + "/retry")
+                            .header("Prefer", "return=representation"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(2));
+            if (!first) awaitCompleted(service, members.getFirst().id());
+            var queue = service.queue(0, 2, null);
+            assertThat(queue.paused()).isTrue();
+            assertThat(queue.pauseReason()).isEqualTo(ManualBatchService.PauseReason.FAILURE);
+            assertThat(queue.waiting()).isEqualTo(first ? 2 : 1);
+            assertThat(service.get(blocked.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThat(service.get(blocked.id()).run()).isEqualTo(blocked.run());
+            assertThat(fixture.jdbc().queryForObject("SELECT state_json FROM download_packets WHERE packet_id=?",
+                    String.class, blocked.id().toString())).contains("\"state\":\"QUEUED\"");
+            mvc.perform(post(root + "queue/start")).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 2, null)).isEqualTo(queue);
+            assertThat(calls).hasValue(first ? 2 : 3);
+            allowRunning(fixture);
+            if (mode.equals("restart")) { service.stop(); service.start(); }
+            mvc.perform(post(root + "queue/start")).andExpect(status().isNoContent());
+            for (var member : members) awaitCompleted(service, member.id());
+            assertThat(calls).hasValue(4);
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void deletedAutoGroupCannotControlNewPacketsWhileAnUnrelatedCandidateSurvives() throws Exception {
+        var calls = new AtomicInteger();
+        var fixture = failedPair(calls, 0);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        try {
+            var group = service.groups(0, 1, false, null).rows().getFirst().id();
+            var members = service.groupPackets(group, 0, 2, null).packets();
+            var credential = durableCredential(fixture);
+            service.enqueue(request(fixture.token(), "103"), credential, null,
+                    new ManualBatchService.EnqueuePolicy(false, false, null));
+            var owners = (java.util.Map<?, ?>) org.springframework.test.util.ReflectionTestUtils.getField(service, "currentAutoGroups");
+            service.delete(members.getFirst().id());
+            assertThat(owners).hasSize(1);
+            blockPacketDeletion(fixture, members.getLast().id());
+            assertThatThrownBy(() -> service.delete(members.getLast().id())).isInstanceOf(RuntimeException.class);
+            assertThat(owners).hasSize(1);
+            fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
+            service.delete(members.getLast().id());
+            service.clearCandidates(null, service.queue(0, 1, null).candidateSnapshot());
+            assertThat(owners).isEmpty();
+            service.create(request(fixture.token(), "104"), credential);
+            var fresh = service.enqueue(request(fixture.token(), "105"), credential, null,
+                    new ManualBatchService.EnqueuePolicy(true, true, null)).packet();
+            assertThat(fresh.submissionGroup()).isEqualTo(fresh.id());
+            for (String action : List.of("pause", "cancel"))
+                mvc.perform(post("/api/download/batches/groups/" + group + "/" + action)).andExpect(status().isNotFound());
+            awaitCompleted(service, fresh.id());
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void removingTheLastAutoMemberReleasesOnlyItsOwner() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+        try {
+            var credential = durableCredential(fixture);
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(3, false));
+            var kept = service.enqueue(request(fixture.token(), "100"), credential, null, auto).packet();
+            awaitCompleted(service, kept.id());
+            for (int i = 0; i < 16; i++) {
+                var owner = new ProgramIdentity(java.util.UUID.randomUUID(),
+                        java.util.Set.of("core:batches.create", "core:batches.queue", "fixture:batches.execute"));
+                var member = service.enqueue(request(fixture.token(), "101"), credential, owner, auto).packet();
+                awaitCompleted(service, member.id());
+                service.enqueue(request(fixture.token(), "102"), credential, owner, draft);
+                service.delete(member.id());
+                service.clearCandidates(owner, service.queue(0, 1, owner).candidateSnapshot());
+            }
+            var groups = (java.util.Map<?, ?>) org.springframework.test.util.ReflectionTestUtils.getField(service, "currentAutoGroups");
+            assertThat(groups).hasSize(1);
+            service.delete(kept.id());
+            assertThat(groups).isEmpty();
+            service.stop();
+            service.start();
+            assertThat(service.groups(0, 1, false, null).total()).isZero();
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"full", "unrelated", "space", "other-work", "replace", "candidate", "foreign", "earlier"})
+    void admissionProtectsOnlyReusableIncomingWorks(String mode) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var preparing = new CountDownLatch(1);
+        var admit = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var source = spy(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString();
+            if ("101".equals(id)) { entered.countDown(); awaitGate(release); }
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }));
+        var fixture = service(source, workExecutor(ctx -> { calls.incrementAndGet(); return ScheduledWorkResult.completed(); }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            String credential = durableCredential(fixture);
+            var a = service.enqueue(request(fixture.token(), "101"), credential, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var submitted = java.util.UUID.randomUUID();
+            String work = mode.equals("other-work") ? "103" : "101";
+            boolean draft = mode.equals("replace") || mode.equals("candidate");
+            if (draft) service.enqueue(request(fixture.token(), "104"), credential, null,
+                    new ManualBatchService.EnqueuePolicy(false, false, null));
+            String snapshot = mode.equals("replace") ? service.queue(0, 1, null).candidateSnapshot() : null;
+            doAnswer(invocation -> {
+                if (preparing.getCount() > 0) { preparing.countDown(); awaitGate(admit); }
+                return invocation.callRealMethod();
+            }).when(source).prepare(any());
+            var owner = mode.equals("foreign") ? new ProgramIdentity(java.util.UUID.randomUUID(),
+                    java.util.Set.of("core:batches.create", "core:batches.queue", "fixture:batches.execute")) : null;
+            var pending = executor.submit(() -> service.enqueue(request(fixture.token(), work), credential, owner,
+                    new ManualBatchService.EnqueuePolicy(true, true, submitted, snapshot)));
+            assertThat(preparing.await(10, TimeUnit.SECONDS)).isTrue();
+            release.countDown();
+            awaitCompleted(service, a.id());
+            boolean unrelated = mode.equals("unrelated");
+            if (unrelated) awaitCompleted(service, service.enqueue(request(fixture.token(), "102"), credential, null, auto).packet().id());
+            if (mode.equals("earlier")) fixture.jdbc().update("UPDATE download_packet_items SET success_time=? WHERE packet_id=?",
+                    a.createdTime() - 1, a.id().toString());
+            boolean reuses = work.equals("101") && !mode.equals("earlier");
+            boolean full = mode.equals("full") || draft || owner != null;
+            int capacity = unrelated || mode.equals("space") || mode.equals("candidate") ? 2 : 1;
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(capacity, true));
+            admit.countDown();
+            if (full) {
+                assertThatThrownBy(() -> pending.get(10, TimeUnit.SECONDS)).hasRootCauseMessage("batch.capacity-exceeded");
+                assertThat(service.queue(0, 2, null).candidates()).hasSize(draft ? 1 : 0);
+                assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts WHERE request_id=?",
+                        Integer.class, submitted.toString())).isZero();
+            } else {
+                var b = pending.get(10, TimeUnit.SECONDS).packet();
+                awaitCompleted(service, b.id());
+                assertThat(service.get(b.id()).skipped()).isEqualTo(reuses ? 1 : 0);
+            }
+            if (reuses) assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            assertThat(calls).hasValue(unrelated || !reuses ? 2 : 1);
+        } finally { release.countDown(); admit.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"list", "whole", "normalized", "reject", "other", "full"})
+    void concurrentReclamationHonoursPendingAdmission(String mode) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var preparing = new CountDownLatch(1);
+        var admit = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var source = spy(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString("101");
+            if (id.equals("101")) { entered.countDown(); awaitGate(release); }
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }));
+        var fixture = service(source, workExecutor(ctx -> {
+            calls.incrementAndGet();
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(2, true));
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            String credential = durableCredential(fixture);
+            var first = mode.equals("whole") || mode.equals("normalized") ? request(fixture.token()) : request(fixture.token(), "101");
+            doAnswer(invocation -> {
+                if (entered.getCount() == 0 && preparing.getCount() > 0) {
+                    preparing.countDown();
+                    awaitGate(admit);
+                    if (mode.equals("reject")) throw new IllegalArgumentException();
+                }
+                var result = (ScheduledTaskDefinition) invocation.callRealMethod();
+                if (!mode.equals("normalized") || !"{}".equals(result.definitionJson())) return result;
+                return new ScheduledTaskDefinition(result.taskId(), result.sourceType(), result.definitionSchema(),
+                        result.definitionVersion(), "{\"includeArchived\":false}", result.presentation());
+            }).when(source).prepare(any());
+            var a = service.create(first, credential);
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var pending = executor.submit(() -> service.create(mode.equals("other") ? request(fixture.token(), "104") : first, credential));
+            assertThat(preparing.await(10, TimeUnit.SECONDS)).isTrue();
+            release.countDown();
+            awaitCompleted(service, a.id());
+            var d = service.create(request(fixture.token(), "102"), credential);
+            awaitCompleted(service, d.id());
+            if (mode.equals("full")) {
+                downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(1, true));
+                admit.countDown();
+                assertThatThrownBy(() -> pending.get(10, TimeUnit.SECONDS)).hasRootCauseMessage("batch.capacity-exceeded");
+                assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+                assertThat(calls).hasValue(2);
+                return;
+            }
+            awaitCompleted(service, service.create(request(fixture.token(), "103"), credential).id());
+            if (mode.equals("other")) {
+                assertThatThrownBy(() -> service.get(a.id())).hasMessage("batch.not-found");
+            } else {
+                assertThatThrownBy(() -> service.get(d.id())).hasMessage("batch.not-found");
+                assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            }
+            admit.countDown();
+            if (mode.equals("reject")) {
+                assertThatThrownBy(() -> pending.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(
+                        top.sywyar.pixivdownload.plugin.api.contract.InputFieldException.class);
+                awaitCompleted(service, service.create(request(fixture.token(), "104"), credential).id());
+                assertThatThrownBy(() -> service.get(a.id())).hasMessage("batch.not-found");
+            } else {
+                var b = pending.get(10, TimeUnit.SECONDS);
+                awaitCompleted(service, b.id());
+                assertThat(service.get(b.id()).skipped()).isEqualTo(mode.equals("other") ? 0 : 1);
+            }
+            assertThat(calls).hasValue(mode.equals("other") || mode.equals("reject") ? 4 : 3);
+        } finally { release.countDown(); admit.countDown(); service.stop(); }
+    }
+
+    @Test
+    void preparationBusyStillChecksReceiptsBeforeRejectingNewWork() throws Exception {
+        var preparing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var source = spy(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()));
+        var fixture = service(source, workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var mvc = http(fixture);
+        var service = fixture.service();
+        downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(1, true));
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var saved = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, saved, "101")).andExpect(status().isOk());
+            doAnswer(invocation -> {
+                preparing.countDown();
+                awaitGate(release);
+                return invocation.callRealMethod();
+            }).when(source).prepare(any());
+            var pending = executor.submit(() -> mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "102")));
+            assertThat(preparing.await(10, TimeUnit.SECONDS)).isTrue();
+            var id = java.util.UUID.randomUUID();
+            try {
+                mvc.perform(enqueueRequest(fixture, id, "103")).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("batch.preparation-busy")).andExpect(jsonPath("$.capacity").doesNotExist());
+                mvc.perform(enqueueRequest(fixture, saved, "101")).andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1));
+                mvc.perform(enqueueRequest(fixture, saved, "103")).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("batch.action-changed"));
+            } finally { release.countDown(); }
+            pending.get(10, TimeUnit.SECONDS).andExpect(status().isOk());
+            mvc.perform(enqueueRequest(fixture, id, "103")).andExpect(status().isOk());
+            assertThat(service.queue(0, 1, null).candidates()).extracting(ManualBatchService.View::total).containsExactly(3);
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"before", "after", "held"})
+    void removedWorkDoesNotPinReusableSuccess(String mode) throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> {
+            for (var row : JsonMapper.shared().readTree(ctx.task().definitionJson()).path("works"))
+                ctx.workSink().submit(work(row.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            var credential = durableCredential(fixture);
+            var first = service.create(request(fixture.token(), "101"), credential);
+            awaitCompleted(service, first.id());
+            service.queuePaused(true);
+            var second = service.create(request(fixture.token(), "101", "102"), credential);
+            var key = work("101").key();
+            service.item(second.id(), key, ManualBatchService.ItemAction.PAUSE, null);
+            if (mode.equals("after")) {
+                service.item(second.id(), work("102").key(), ManualBatchService.ItemAction.PAUSE, null);
+                service.queuePaused(false);
+                awaitIdle(service);
+                assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_items WHERE packet_id=? AND work_id='101'",
+                        Integer.class, second.id().toString())).isOne();
+            }
+            if (!mode.equals("held")) service.item(second.id(), key, ManualBatchService.ItemAction.DELETE, null);
+            fixture.jdbc().update("UPDATE download_packet_items SET success_time=? WHERE packet_id=?", second.createdTime(), first.id().toString());
+            service.stop();
+            service.start();
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(2, true));
+            if (mode.equals("held")) {
+                assertThatThrownBy(() -> service.create(request(fixture.token(), "103"), credential)).hasMessage("batch.capacity-exceeded");
+            } else {
+                service.create(request(fixture.token(), "103"), credential);
+                assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
+            }
+        } finally { service.stop(); }
+    }
+
+    private Fixture failedPair(AtomicInteger calls, int temporary) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString();
+            if ("101".equals(id)) { entered.countDown(); awaitGate(release); }
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            if (calls.incrementAndGet() <= 2)
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.retry");
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            String first = temporary == 2 ? "temporary-first" : durableCredential(fixture);
+            var a = service.enqueue(request(fixture.token(), "101"), first, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            if (temporary > 0) when(fixture.library().enabledSelections()).thenReturn(List.of());
+            var b = service.enqueue(request(fixture.token(), "102"), temporary > 0 ? "temporary-second" : first, null, auto).packet();
+            assertThat(b.submissionGroup()).isEqualTo(a.id());
+            release.countDown();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(2)
+                            .allMatch(packet -> packet.state() == ManualBatchService.State.FAILED && packet.failed() == 1));
+            service.queuePaused(true);
+            return fixture;
+        } catch (Throwable error) {
+            release.countDown();
+            service.stop();
+            throw error;
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"mixed", "both", "single", "paused"})
+    void retryCountsReflectCredentialConflictsAcrossTheRequestedScope(String scenario) throws Exception {
+        int missing = scenario.equals("both") ? 2 : 1;
+        var calls = new AtomicInteger();
+        var fixture = failedPair(calls, missing);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        try {
+            service.stop();
+            service.start();
+            var row = service.groups(0, 1, false, null).rows().getFirst();
+            String group = root + "groups/" + row.id();
+            if (scenario.equals("paused")) {
+                var suspended = service.groupPackets(row.id(), 0, 2, null).packets().stream()
+                        .filter(member -> member.state() == ManualBatchService.State.SUSPENDED).findFirst().orElseThrow();
+                service.stop(suspended.id(), true);
+            }
+            var before = service.groupPackets(row.id(), 0, 2, null);
+            var headers = fixture.jdbc().queryForList("SELECT state_json FROM download_packets ORDER BY packet_id", String.class);
+            for (var path : List.of(group + "/retry", root + "queue/retry")) {
+                mvc.perform(post(path)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.credentials-required"));
+                assertThat(service.groupPackets(row.id(), 0, 2, null)).isEqualTo(before);
+                assertThat(fixture.jdbc().queryForList("SELECT state_json FROM download_packets ORDER BY packet_id", String.class)).isEqualTo(headers);
+            }
+            assertThat(calls).hasValue(2);
+            mvc.perform(get(root + "groups")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rows[0].failed").value(2))
+                    .andExpect(jsonPath("$.rows[0].needsCredentials").value(true))
+                    .andExpect(jsonPath("$.rows[0].retryableFailed").value(0))
+                    .andExpect(jsonPath("$.attention.failedWorks").value(0))
+                    .andExpect(jsonPath("$.attention.failedPackets").value(0))
+                    .andExpect(jsonPath("$.attention.retryNeedsCredentials").value(true));
+            if (scenario.equals("single")) {
+                mvc.perform(post(root + row.id() + "/retry")).andExpect(status().isOk());
+                service.queuePaused(false);
+                awaitCompleted(service, row.id());
+                assertThat(calls).hasValue(3);
+                return;
+            }
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(group + "/credentials")
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("X-Acquisition-Credential", durableCredential(fixture)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(missing));
+            mvc.perform(get(root + "groups")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rows[0].retryableFailed").value(2))
+                    .andExpect(jsonPath("$.attention.failedWorks").value(2))
+                    .andExpect(jsonPath("$.attention.failedPackets").value(2))
+                    .andExpect(jsonPath("$.attention.retryNeedsCredentials").value(false));
+            mvc.perform(post(group + "/retry")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(2)).andExpect(jsonPath("$.skipped").value(0));
+            service.queuePaused(false);
+            for (var member : before.packets()) awaitCompleted(service, member.id());
+            assertThat(calls).hasValue(4);
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"group", "queue", "delete"})
+    void failedGroupControlRollsBackAndCanBeRetriedAfterRestart(String action) throws Exception {
+        var calls = new AtomicInteger();
+        spyDatabase = true;
+        var fixture = failedPair(calls, 0);
+        var service = fixture.service();
+        var jdbc = fixture.jdbc();
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        try {
+            var row = service.groups(0, 1, false, null).rows().getFirst();
+            String group = root + "groups/" + row.id();
+            boolean removing = action.equals("delete");
+            var request = removing ? delete(group).param("expectedMembers", row.memberSnapshot())
+                    : post((action.equals("queue") ? root + "queue" : group) + "/retry").header("Prefer", "return=representation");
+            var members = service.groupPackets(row.id(), 0, 2, null);
+            String headers = "SELECT state_json FROM download_packets ORDER BY packet_id";
+            String works = "SELECT * FROM download_packet_items ORDER BY packet_id,ordinal";
+            var before = jdbc.queryForList(headers, String.class);
+            var items = jdbc.queryForList(works);
+            assertDatabaseUnavailable(fixture, mvc, request);
+            if (removing) blockPacketDeletion(fixture, members.packets().getLast().id());
+            else jdbc.execute("CREATE UNIQUE INDEX fixture_one_queued ON download_packets ((1)) WHERE state_json LIKE '%\"state\":\"QUEUED\"%'");
+            try {
+                assertControlFailure(mvc, request, removing ? "batch.delete-failed" : "batch.retry-failed",
+                        removing ? "DELETE" : "RETRY", action.equals("queue") ? "scope=queue" : "group=" + row.id(), 2);
+            } finally { jdbc.execute(removing ? "DROP TABLE fixture_packet_reference" : "DROP INDEX fixture_one_queued"); }
+            assertThat(jdbc.queryForList(headers, String.class)).isEqualTo(before);
+            assertThat(jdbc.queryForList(works)).isEqualTo(items);
+            assertThat(service.groupPackets(row.id(), 0, 2, null)).isEqualTo(members);
+            assertThat(service.queue(0, 2, null).waiting()).isZero();
+            service.stop();
+            service.start();
+            service.queuePaused(false);
+            assertThat(service.groupPackets(row.id(), 0, 2, null).packets()).hasSize(2)
+                    .allMatch(packet -> packet.failed() == 1 && packet.run() == 1);
+            assertThat(calls).hasValue(2);
+            mvc.perform(request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(2)).andExpect(jsonPath("$.skipped").value(0));
+            if (removing) assertThat(service.groups(0, 1, false, null).total()).isZero();
+            else for (var member : members.packets()) awaitCompleted(service, member.id());
+            assertThat(calls).hasValue(removing ? 2 : 4);
+        } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void groupBindingCommitsTogetherAfterCheckingEveryDefinition(boolean echo) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = blockedFirstPacket(entered, release, new AtomicInteger());
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var mvc = http(fixture);
+        var jdbc = fixture.jdbc();
+        String states = "SELECT state_json FROM download_packets ORDER BY packet_id";
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var a = service.enqueue(request(fixture.token(), "101"), "temporary-one", null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var b = service.enqueue(request(fixture.token(), "second-value"), "temporary-two", null, auto).packet();
+            assertThat(b.submissionGroup()).isEqualTo(a.id());
+            service.queuePaused(true);
+            release.countDown();
+            service.stop();
+            service.start();
+            String route = "/api/download/batches/groups/" + a.id() + "/credentials";
+            var before = jdbc.queryForList(states, String.class);
+            assertThat(before).hasSize(2).allMatch(row -> row.contains("batch.credentials-required"));
+            var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route)
+                    .header("X-Requested-With", "XMLHttpRequest");
+            if (echo) request.header(top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME, "second-value");
+            else jdbc.execute("CREATE UNIQUE INDEX fixture_bind ON download_packets ((1)) WHERE state_json LIKE '%\"state\":\"PAUSED\"%'");
+            org.springframework.test.web.servlet.ResultActions response;
+            try { response = mvc.perform(request).andExpect(echo ? status().isBadRequest() : status().isInternalServerError()); }
+            finally { if (!echo) jdbc.execute("DROP INDEX fixture_bind"); }
+            assertThat(jdbc.queryForList(states, String.class)).isEqualTo(before);
+            assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(2)
+                    .allMatch(packet -> packet.state() == ManualBatchService.State.SUSPENDED);
+            response.andExpect(jsonPath("$.code").value(echo ? "INVALID_TOOL_REQUEST" : "batch.credentials-save-failed"));
+            if (echo) response.andExpect(jsonPath("$.field").value("/definition"));
+            assertThat(response.andReturn().getResponse().getContentAsString()).doesNotContain("second-value", "fixture_bind", "state_json");
+            service.stop();
+            service.start();
+            assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(2)
+                    .allMatch(packet -> packet.state() == ManualBatchService.State.SUSPENDED);
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header(top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME, durableCredential(fixture)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(2)).andExpect(jsonPath("$.skipped").value(0));
+            service.stop();
+            service.start();
+            assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(2)
+                    .allMatch(packet -> packet.state() == ManualBatchService.State.PAUSED && packet.code() == null);
+            assertThat(jdbc.queryForList(states, String.class)).allMatch(row -> row.contains("primary") && !row.contains("saved-fixture"));
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    void groupOperationsKeepWorkOwnersAndRecoverMissingCredentials() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            for (var item : JsonMapper.shared().readTree(ctx.task().definitionJson()).path("works"))
+                ctx.workSink().submit(work(item.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            entered.countDown();
+            try { release.await(); }
+            catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var http = http(fixture);
+        String root = "/api/download/batches/groups/";
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var first = service.enqueue(request(fixture.token(), "a"), "fixture-secret", null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var before = service.groups(0, 5, false, null).rows().getFirst().memberSnapshot();
+            var second = service.enqueue(request(fixture.token(), "b","c"), "fixture-secret", null, auto).packet();
+            String group = root + first.id();
+            var confirmed = service.groups(0, 5, false, null).rows().getFirst().memberSnapshot();
+            assertThat(confirmed).matches("[0-9a-f]{64}").isNotEqualTo(before);
+            http.perform(post(group + "/cancel").param("expectedMembers", before))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(group).param("expectedMembers", before))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(service.get(second.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            var page = service.groupItems(first.id(), 1, 1, false, null, false, null);
+            assertThat(page.offPageActiveWork().packetId()).isEqualTo(first.id());
+            assertThat(page.offPageActiveWork().key().id()).isEqualTo("a");
+            assertThat(page.items().getFirst().packetId()).isEqualTo(second.id());
+            assertThat(page.packets()).extracting(ManualBatchService.View::id).containsExactly(first.id(), second.id());
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(group)
+                            .header("X-Requested-With", "XMLHttpRequest"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.clear-active"));
+            http.perform(get(group + "/items").param("offset", "1").param("limit", "1").param("exportOrder", "true"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].key.id").value("b"))
+                    .andExpect(jsonPath("$.packets[0].id").value(second.id().toString()));
+            service.stop(second.id(), true);
+            release.countDown();
+            awaitCompleted(service, first.id());
+            service.stop(); service.start();
+            var restored = service.groups(0, 5, false, null).rows().getFirst();
+            assertThat(restored.codes()).containsExactly("batch.credentials-required");
+            http.perform(post(group + "/pause")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(0)).andExpect(jsonPath("$.skipped").value(2));
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(group + "/credentials")
+                            .header("X-Requested-With", "XMLHttpRequest")
+                            .header(top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME, "fixture-again"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(1)).andExpect(jsonPath("$.skipped").value(1));
+            assertThat(service.groups(0, 5, false, null).rows().getFirst().codes()).isEmpty();
+            http.perform(post(group + "/resume")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(1)).andExpect(jsonPath("$.skipped").value(1));
+            http.perform(post(group + "/pause")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(1)).andExpect(jsonPath("$.skipped").value(1));
+            http.perform(post(group + "/retry")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(0)).andExpect(jsonPath("$.skipped").value(2));
+            http.perform(post(group + "/cancel").param("expectedMembers", confirmed).header("X-Requested-With", "XMLHttpRequest"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(1));
+            var next = service.enqueue(request(fixture.token(), "after"), "fixture-secret", null, auto).packet();
+            assertThat(next.submissionGroup()).isEqualTo(next.id());
+            awaitCompleted(service, next.id());
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(group)
+                            .param("expectedMembers", confirmed).header("X-Requested-With", "XMLHttpRequest"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(2));
+            http.perform(get(group + "/packets")).andExpect(status().isNotFound());
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"cancel", "pause", "delete", "replace", "replace-ready", "stop"})
+    void groupBindingReleasesQueueDuringProbesAndSkipsChangedMembers(String change) throws Exception {
+        var probing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            try {
+                while (!release.await(50, TimeUnit.MILLISECONDS)) ctx.cancellation().throwIfCancellationRequested();
+            } catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var policy = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var owner = new ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of("core:batches.create", "core:batches.credentials",
+                "core:batches.queue", "core:credentials.use", "fixture:batches.execute"));
+        var handles = new CopyOnWriteArrayList<ScheduledCredentialHandle>();
+        var http = http(fixture);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            service.settings(new PacketStore.Settings(1, 0));
+            service.create(request(fixture.token()), "temporary-blocker");
+            var first = service.enqueue(request(fixture.token(), "one"), "temporary-first", owner, policy).packet();
+            var second = service.enqueue(request(fixture.token(), "two"), "temporary-second", owner, policy).packet();
+            var last = service.enqueue(request(fixture.token(), "three"), "temporary-last", owner, policy).packet();
+            service.stop();
+            service.start();
+            assertThat(service.groupPackets(first.id(), 0, 10, owner).total()).isEqualTo(3);
+            var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("saved-fixture"));
+            when(fixture.library().enabledSelections()).thenReturn(List.of(
+                    new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+            doAnswer(call -> {
+                ScheduledCredentialContext ctx = call.getArgument(0);
+                handles.add(ctx.credential());
+                // 每个包探测两份凭据。也覆盖首包已准备完毕、次包仍在探测时的并发换绑。
+                if (handles.size() == (change.equals("replace-ready") ? 3 : 1)) {
+                    probing.countDown();
+                    awaitGate(release);
+                }
+                return call.callRealMethod();
+            }).when(fixture.policy()).probeForBinding(any());
+            var route = "/api/download/batches/groups/" + first.id() + "/credentials";
+            var other = new ProgramIdentity(java.util.UUID.randomUUID(), owner.permissions());
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route)
+                            .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, other).header("X-Requested-With", "XMLHttpRequest"))
+                    .andExpect(status().isNotFound());
+            assertThat(handles).isEmpty();
+            var binding = executor.submit(() -> http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route)
+                    .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, owner).header("X-Requested-With", "XMLHttpRequest")
+                    .header(top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME, "binding-fixture")));
+            Future<?> stopping = null;
+            try {
+                assertThat(probing.await(10, TimeUnit.SECONDS)).isTrue();
+                var read = executor.submit(() -> service.queue(0, 10, owner));
+                assertThat(read.get(3, TimeUnit.SECONDS).packets()).hasSize(3);
+                if (change.equals("stop")) {
+                    stopping = executor.submit(() -> { service.stop(); });
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while (service.isRunning() && System.nanoTime() < deadline) Thread.sleep(10);
+                    assertThat(service.isRunning()).isFalse();
+                    assertThat(stopping.isDone()).isFalse();
+                } else {
+                    switch (change) {
+                        case "cancel" -> service.stop(first.id(), false);
+                        case "pause" -> service.stop(first.id(), true);
+                        case "delete" -> service.delete(first.id());
+                        case "replace", "replace-ready" -> service.credentials(first.id(), first.run(), null);
+                        default -> throw new AssertionError(change);
+                    }
+                    service.delete(second.id());
+                }
+            } finally { release.countDown(); }
+            binding.get(10, TimeUnit.SECONDS).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(stopping == null ? 1 : 0))
+                    .andExpect(jsonPath("$.skipped").value(stopping == null ? 2 : 3));
+            int prepared = stopping != null ? 1 : change.equals("replace-ready") ? 3 : 2;
+            assertThat(handles).hasSize(prepared * 2).noneMatch(ScheduledCredentialHandle::isPresent);
+            if (stopping != null) {
+                stopping.get(10, TimeUnit.SECONDS);
+                service.start();
+                assertThat(service.groupPackets(first.id(), 0, 10, owner).packets())
+                        .allMatch(packet -> "batch.credentials-required".equals(packet.code()));
+            } else {
+                assertThat(service.get(last.id()).state()).isEqualTo(ManualBatchService.State.PAUSED);
+                assertThatThrownBy(() -> service.get(second.id())).hasMessage("batch.not-found");
+                if (change.equals("delete")) assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
+                if (change.equals("cancel")) assertThat(service.get(first.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+                if (change.equals("pause")) {
+                    assertThat(service.get(first.id()).state()).isEqualTo(ManualBatchService.State.PAUSED);
+                    assertThat(service.get(first.id()).code()).isEqualTo("batch.credentials-required");
+                }
+                if (change.startsWith("replace")) assertThat(fixture.jdbc().queryForObject(
+                        "SELECT state_json FROM download_packets WHERE packet_id=?", String.class, first.id().toString()))
+                        .doesNotContain("primary", "binding-fixture");
+            }
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    void reclaimUsesCompletionOrderAndOwnerWhileAnUnrelatedSourceRuns() throws Exception {
+        var gate = new CountDownLatch(1);
+        var entered = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            var works = JsonMapper.shared().readTree(ctx.task().definitionJson()).path("works");
+            if (works.isMissingNode()) {
+                entered.countDown();
+                try { gate.await(); } catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            }
+            for (var item : works) ctx.workSink().submit(work(item.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        try {
+            var admin = service.create(request(fixture.token(), "admin"), "fixture-secret");
+            awaitCompleted(service, admin.id());
+            var owner = new ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of("core:batches.create", "fixture:batches.execute"));
+            var first = service.create(request(fixture.token(), "one"), "fixture-secret", owner);
+            awaitCompleted(service, first.id());
+            var second = service.create(request(fixture.token(), "two"), "fixture-secret", owner);
+            awaitCompleted(service, second.id());
+            var entireSource = service.create(request(fixture.token()), "fixture-secret", owner);
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(4, true));
+            service.settings(new PacketStore.Settings(3, 0));
+            service.create(request(fixture.token(), "third"), "fixture-secret", owner);
+            assertThatThrownBy(() -> service.get(first.id())).hasMessage("batch.not-found");
+            assertThat(service.get(second.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            assertThat(service.get(admin.id()).state()).isEqualTo(ManualBatchService.State.COMPLETED);
+            assertThat(service.get(entireSource.id()).state()).isEqualTo(ManualBatchService.State.RUNNING);
+        } finally { gate.countDown(); service.stop(); }
+    }
+
+    @Test
+    void restoreCurrentGroupAndSerializeCancelWithConcurrentAdmission() throws Exception {
+        var gate = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            try {
+                while (!gate.await(50, TimeUnit.MILLISECONDS)) ctx.cancellation().throwIfCancellationRequested();
+            } catch (InterruptedException interrupted) {
+                throw ScheduledExecutionException.cancelled();
+            }
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var policy = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var saved = new top.sywyar.pixivdownload.plugin.api.download.context.AcquisitionCredentials(List.of("group-secret"));
+        when(fixture.library().enabledSelections()).thenReturn(List.of(
+                new top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary.Selection("primary", saved)));
+        when(fixture.library().resolve(List.of("primary"))).thenReturn(saved);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            service.settings(new PacketStore.Settings(1, 0));
+            // 整源包一直占用执行位；显式包在重启前后都能保留为 QUEUED。
+            service.create(request(fixture.token()), "group-secret");
+            var first = service.enqueue(request(fixture.token(), "one"), "group-secret", null, policy).packet();
+            service.stop();
+            service.start();
+            var next = service.enqueue(request(fixture.token(), "two"), "group-secret", null, policy).packet();
+            assertThat(next.submissionGroup()).isEqualTo(first.id());
+            var http = http(fixture);
+            var start = new CountDownLatch(1);
+            var cancelling = executor.submit(() -> {
+                start.await();
+                return http.perform(post("/api/download/batches/groups/" + first.id() + "/cancel"))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+            });
+            var joining = executor.submit(() -> {
+                start.await();
+                return service.enqueue(request(fixture.token(), "three"), "group-secret", null, policy).packet();
+            });
+            start.countDown();
+            int applied = JsonMapper.shared().readTree(cancelling.get(15, TimeUnit.SECONDS)).path("applied").asInt();
+            var concurrent = joining.get(15, TimeUnit.SECONDS);
+            if (first.id().equals(concurrent.submissionGroup())) {
+                assertThat(applied).isEqualTo(3);
+                assertThat(service.get(concurrent.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            } else {
+                assertThat(applied).isEqualTo(2);
+                assertThat(service.get(concurrent.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            }
+            var fresh = service.enqueue(request(fixture.token(), "four"), "group-secret", null, policy).packet();
+            assertThat(fresh.submissionGroup()).isNotEqualTo(first.id());
+            http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/download/batches/groups/" + first.id()))
+                    .andExpect(status().isOk());
+            service.stop();
+            service.start();
+            var afterDelete = service.enqueue(request(fixture.token(), "five"), "group-secret", null, policy).packet();
+            assertThat(afterDelete.submissionGroup()).isEqualTo(afterDelete.id());
+        } finally { gate.countDown(); service.stop(); }
     }
 
     private void blockPacketDeletion(Fixture fixture, java.util.UUID packet) {
@@ -274,14 +1727,14 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 """, task -> Thread.startVirtualThread(task));
         var service = fixture.service();
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(3, 0));
+            service.settings(new PacketStore.Settings(3, 0));
             var submission = new ManualBatchService.EnqueuePolicy(false, false, null);
             var draft = service.enqueue(request(fixture.token(), "500", "400", "300", "200", "100"), "fixture-secret",
                     null, submission).packet();
             var id = draft.id();
             assertThat(service.items(id, 0, 5).candidateWorks()).extracting(ScheduledWorkKey::id)
                     .containsExactly("500", "400", "300", "200", "100");
-            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(id, draft.candidateRevision())));
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(id, draft.candidateRevision())), false);
             assertThat(firstStarted.await(10, TimeUnit.SECONDS)).isTrue();
             var first = service.items(id, 0, 2, true);
             assertThat(first.workOrder()).extracting(ScheduledWorkKey::id).containsExactly("500", "400");
@@ -379,7 +1832,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 first = service.items(id, 0, 200, false, null, true);
                 assertThat(first.candidateWorks()).hasSize(200);
                 assertThat(service.items(id, 0, 1).candidateWorks()).containsExactly(work("1201").key());
-                service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(id, draft.candidateRevision())));
+                service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(id, draft.candidateRevision())), false);
                 assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             } else {
                 id = service.create(request(fixture.token(), expected), "fixture-secret").id();
@@ -406,6 +1859,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .andExpect(jsonPath("$.items[0].status").value("skipped-downloaded"))
                     .andReturn().getResponse().getContentAsByteArray();
             var page = JsonMapper.shared().readTree(second);
+            assertThat(page.at("/exportInfo/revision").asString()).isEqualTo(first.exportInfo().revision());
+            assertThat(service.items(id, 0, 1, true, null, true).exportInfo()).isNull();
             for (var row : page.path("items")) ids.add(row.path("key").path("id").asString());
             for (var row : page.path("undiscoveredWorks")) ids.add(row.path("key").path("id").asString());
             assertThat(ids).containsExactly(expected);
@@ -541,7 +1996,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.queue(0, 1, null).candidates()).extracting(ManualBatchService.View::id).containsExactly(result.packet().id());
             var newer = service.enqueue(original, null, null, new ManualBatchService.EnqueuePolicy(false, false, null));
             assertThat(service.enqueue(replacement, null, null, replace).packet().id()).isEqualTo(result.packet().id());
-            service.delete(result.packet().id());
+            service.delete(result.packet().id(), result.packet().candidateRevision());
             assertThatThrownBy(() -> service.enqueue(replacement, null, null, replace)).hasMessage("batch.action-changed");
             assertThat(service.queue(0, 1, null).candidates()).extracting(ManualBatchService.View::id).containsExactly(newer.packet().id());
             assertThat(service.queue(0, 1, key).candidates()).extracting(ManualBatchService.View::id).containsExactly(foreign);
@@ -599,7 +2054,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(fresh.added()).isOne();
             assertThat(fresh.packet().id()).isNotEqualTo(first.id());
             assertThat(service.get(first.id())).isEqualTo(merged.packet());
-            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(fresh.packet().id(), fresh.packet().candidateRevision())));
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(fresh.packet().id(), fresh.packet().candidateRevision())), false);
             awaitCompleted(service, fresh.packet().id());
             assertThat(executed).containsExactly("B");
             assertThat(service.get(first.id()).state()).isEqualTo(ManualBatchService.State.CANDIDATE);
@@ -653,13 +2108,464 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
-    void aRetriedSubmissionKeepsItsReceiptAndAnUnsubmittedCandidateSurvivesRestart() {
+    void explicitAdmissionNeedsAPreparedListAndReplaysTheOriginalCountIncludingDuplicates() throws Exception {
+        var source = spy(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()));
+        var fixture = service(source, workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String root = "/api/download/batches/queue/";
+        String submission = java.util.UUID.randomUUID().toString();
+        var body = JsonMapper.shared().createObjectNode().put("name", "Fixture").put("sourceType", SOURCE)
+                .put("activationToken", "retired");
+        body.set("definition", JsonMapper.shared().readTree(request("retired", "101", "102", "103").definitionJson()));
+        try {
+            mvc.perform(post(root + "enqueue").param("submissionId", submission)
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.source-changed"));
+            verify(source, never()).prepare(any());
+            mvc.perform(get(root + "receipts/" + submission)).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 1, null).capacityUsed()).isZero();
+            body.put("activationToken", fixture.token());
+            mvc.perform(post(root + "enqueue").param("expectedItems", "0").param("submissionId", submission)
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/expectedItems"));
+            mvc.perform(post(root + "enqueue").param("expectedItems", "4").param("submissionId", submission)
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.items-unconfirmed"));
+            mvc.perform(get(root + "receipts/" + submission)).andExpect(status().isNoContent());
+            var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+            service.enqueue(request(fixture.token(), "101", "102"), null, null, draft);
+            var response = mvc.perform(post(root + "enqueue").param("submissionId", submission).param("expectedItems", "3")
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.itemCount").value(3))
+                    .andExpect(jsonPath("$.added").value(1)).andExpect(jsonPath("$.packet.pending").value(3))
+                    .andReturn().getResponse().getContentAsByteArray();
+            String id = JsonMapper.shared().readTree(response).at("/packet/id").asString();
+            mvc.perform(get("/api/download/batches/" + id + "/items")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.total").value(3));
+            String duplicate = java.util.UUID.randomUUID().toString();
+            mvc.perform(post(root + "enqueue").param("submissionId", duplicate).param("expectedItems", "3")
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(0)).andExpect(jsonPath("$.itemCount").value(3));
+            service.stop();
+            service.start();
+            for (String key : List.of(submission, duplicate)) {
+                mvc.perform(get(root + "receipts/" + key)).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.added").value(key.equals(submission) ? 1 : 0))
+                        .andExpect(jsonPath("$.itemCount").value(3));
+            }
+            mvc.perform(post(root + "enqueue").param("submissionId", submission).param("expectedItems", "2")
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isConflict());
+        } finally { service.stop(); }
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder enqueueRequest(
+            Fixture fixture, java.util.UUID submission, String... works) {
+        var body = JsonMapper.shared().createObjectNode().put("name", "Fixture").put("sourceType", SOURCE)
+                .put("activationToken", fixture.token());
+        body.set("definition", JsonMapper.shared().readTree(request(fixture.token(), works).definitionJson()));
+        return post("/api/download/batches/queue/enqueue").param("submissionId", submission.toString())
+                .header(top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver.HEADER_NAME, "fixture-secret")
+                .contentType("application/json").content(body.toString());
+    }
+
+    @Test
+    void importedChunksRespectTheSourceLimitAndCountEverySelectedWork() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var mvc = http(fixture);
+        try {
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101", "102", "103", "104").param("expectedItems", "4"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST"))
+                    .andExpect(jsonPath("$.field").value("/definition/works")).andExpect(jsonPath("$.reason").value("maxItems"));
+            for (String[] works : List.of(new String[]{"101", "102", "103"}, new String[]{"104"})) {
+                var id = java.util.UUID.randomUUID();
+                mvc.perform(enqueueRequest(fixture, id, works).param("expectedItems", Integer.toString(works.length)))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(works.length))
+                        .andExpect(jsonPath("$.itemCount").value(works.length));
+                mvc.perform(get("/api/download/batches/queue/receipts/" + id)).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.itemCount").value(works.length));
+            }
+            var candidates = fixture.service().queue(0, 1, null).candidates();
+            assertThat(candidates).extracting(ManualBatchService.View::total).containsExactly(3, 1);
+        } finally { fixture.service().stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "\"$defs\":{\"list limit\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/list%%20limit\"}}",
+            "\"$defs\":{\"selected\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/s%%65lected\"}}",
+            "\"$defs\":{\"list\":{\"$anchor\":\"selected\",\"allOf\":[%s]}},\"properties\":{\"works\":{\"$ref\":\"#selected\"}}",
+            "\"patternProperties\":{\"^works$\":%s}",
+            "\"if\":{\"required\":[\"works\"]},\"then\":{\"properties\":{\"works\":%s}}",
+            "\"dependentSchemas\":{\"works\":{\"properties\":{\"works\":%s}}}",
+            "\"properties\":{\"works\":{\"anyOf\":[%s,{\"type\":\"null\"}]}}",
+            "\"properties\":{\"works\":{\"oneOf\":[%s,{\"type\":\"null\"}]}}",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"const\":null}]",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":[\"null\",\"string\"]}]",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},false]",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"allOf\":[{\"type\":\"null\"}]}]",
+            "\"allOf\":[{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}]",
+            "\"$defs\":{\"input\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}},\"$ref\":\"#/$defs/input\""
+    })
+    void explicitListLimitsFollowLocalReferencesAndMatchingProperties(String fields) throws Exception {
+        var limits = """
+                {"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}}},"minItems":2,"maxItems":3}
+                """;
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()), false, false, ctx -> ScheduledGuardDecision.proceed(),
+                """
+                {"type":"object","examples":[{"works":[{"id":"101"},{"id":"102"}]}],%s,
+                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
+                """.formatted(fields.formatted(limits)));
+        var mvc = http(fixture);
+        try {
+            for (var ids : List.of(new String[]{"101"}, new String[]{"101", "102", "103", "104", "105"})) {
+                var id = java.util.UUID.randomUUID();
+                mvc.perform(enqueueRequest(fixture, id, ids).param("expectedItems", Integer.toString(ids.length)))
+                        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/definition/works"))
+                        .andExpect(jsonPath("$.reason").value(fields.contains("\"works\":{\"oneOf\"") ? "oneOf" : ids.length == 1 ? "minItems" : "maxItems"));
+                mvc.perform(get("/api/download/batches/queue/receipts/" + id)).andExpect(status().isNoContent());
+            }
+            for (var ids : List.of(new String[]{"101", "102", "103"}, new String[]{"104", "105"})) {
+                var id = java.util.UUID.randomUUID();
+                mvc.perform(enqueueRequest(fixture, id, ids).param("expectedItems", Integer.toString(ids.length)))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(ids.length));
+                mvc.perform(get("/api/download/batches/queue/receipts/" + id))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.itemCount").value(ids.length));
+            }
+            var duplicate = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, duplicate, "101", "104").param("expectedItems", "2"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(0)).andExpect(jsonPath("$.itemCount").value(2));
+            var shortSlice = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, shortSlice, "101", "106").param("expectedItems", "2"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1)).andExpect(jsonPath("$.itemCount").value(2));
+            mvc.perform(enqueueRequest(fixture, shortSlice, "101", "106").param("expectedItems", "2"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1));
+            var invalid = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, invalid, "101", "107").param("expectedItems", "2"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/definition/works"));
+            mvc.perform(get("/api/download/batches/queue/receipts/" + invalid)).andExpect(status().isNoContent());
+            assertThat(fixture.service().queue(0, 1, null).candidates()).extracting(ManualBatchService.View::total).containsExactly(3, 3);
+        } finally { fixture.service().stop(); }
+    }
+
+    @Test
+    void membershipForEnqueueUsesTheSubmittingIdentityEvenWhenAnAdminCanSeeOtherPackets() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()), false, false, ctx -> ScheduledGuardDecision.proceed(),
+                """
+                {"type":"object","examples":[{"works":[{"id":"101"},{"id":"102"}]}],
+                 "properties":{"works":{"type":"array","minItems":2,"maxItems":3}},
+                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
+                """);
+        var mvc = http(fixture);
+        var owner = new ProgramIdentity(java.util.UUID.randomUUID(),
+                java.util.Set.of("core:batches.read", "core:batches.create", "fixture:batches.execute"));
+        String path = "/api/download/batches/queue/membership";
+        var keys = JsonMapper.shared().writeValueAsBytes(java.util.Map.of("keys",
+                List.of(work("101").key(), work("102").key(), work("103").key())));
+        try {
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "100", "101", "102"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(3));
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "103", "107")
+                            .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, owner))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(2));
+            mvc.perform(post(path).contentType("application/json").content(keys))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.matches.length()").value(3));
+            mvc.perform(post(path).param("forEnqueue", "true").contentType("application/json").content(keys))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.matches.length()").value(2));
+            for (String value : List.of("true", "false"))
+                mvc.perform(post(path).param("forEnqueue", value).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, owner)
+                                .contentType("application/json").content(keys))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.matches.length()").value(1))
+                        .andExpect(jsonPath("$.matches[0].key.id").value("103"));
+
+            var rejected = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, rejected, "101", "102", "103").param("expectedItems", "3"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.reason").value("minItems"))
+                    .andExpect(jsonPath("$.field").value("/definition/works"));
+            mvc.perform(get("/api/download/batches/queue/receipts/" + rejected)).andExpect(status().isNoContent());
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101", "102").param("expectedItems", "2"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.itemCount").value(2)).andExpect(jsonPath("$.added").value(0));
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "103", "104", "105").param("expectedItems", "3"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.itemCount").value(3)).andExpect(jsonPath("$.added").value(3));
+        } finally { fixture.service().stop(); }
+    }
+
+    @Test
+    void unannotatedListsRunAsWholeSourcesButNeverAcknowledgeAnItemCount() throws Exception {
+        var source = sourceExecutor(1, context -> {
+            for (var row : JsonMapper.shared().readTree(context.task().definitionJson()).path("works"))
+                context.workSink().submit(work(row.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        });
+        var work = spy(workExecutor(context -> ScheduledWorkResult.completed()));
+        var fixture = service(source, work, false, false, ctx -> ScheduledGuardDecision.proceed(),
+                """
+                {"type":"object","examples":[{}],"properties":{"works":{"type":"array","maxItems":3}}}
+                """);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var submission = java.util.UUID.randomUUID();
+        try {
+            mvc.perform(enqueueRequest(fixture, submission, "101", "102").param("expectedItems", "2"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.items-unconfirmed"));
+            mvc.perform(get("/api/download/batches/queue/receipts/" + submission)).andExpect(status().isNoContent());
+            mvc.perform(enqueueRequest(fixture, submission, "101", "102"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1))
+                    .andExpect(jsonPath("$.itemCount").value(0));
+            var packet = service.queue(0, 1, null).candidates().getFirst();
+            mvc.perform(enqueueRequest(fixture, submission, "101", "102").param("expectedItems", "2"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.items-unconfirmed"));
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(packet.id(), packet.candidateRevision())), false);
+            awaitCompleted(service, packet.id());
+            assertThat(service.get(packet.id()).completed()).isEqualTo(2);
+            verify(work, times(2)).execute(any(), any());
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void oldUnverifiedReceiptCannotAcknowledgeAMigrationAndDeletingTheInvalidCandidateAllowsRetry() throws Exception {
+        var source = sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint());
+        var work = workExecutor(ctx -> ScheduledWorkResult.completed());
+        var before = service(source, work);
+        var submission = java.util.UUID.randomUUID();
+        var policy = new ManualBatchService.EnqueuePolicy(false, false, submission, null, false, 3);
+        ManualBatchService.View draft;
+        try {
+            draft = before.service().enqueue(request(before.token(), "1", "2", "3"), null, null, policy).packet();
+        } finally { before.service().stop(); }
+        var jdbc = before.jdbc();
+        String id = draft.id().toString();
+        // Simulate an earlier whole-source acknowledgment that stored the definition without its selection.
+        jdbc.execute("ALTER TABLE download_packet_receipts DROP COLUMN item_count");
+        jdbc.update("UPDATE download_packet_receipts SET added=1 WHERE request_id=?", submission.toString());
+        jdbc.update("DELETE FROM download_packet_selection WHERE packet_id=?", id);
+        var header = (tools.jackson.databind.node.ObjectNode) JsonMapper.shared().readTree(
+                jdbc.queryForObject("SELECT state_json FROM download_packets WHERE packet_id=?", String.class, id));
+        header.putNull("layout").put("selectionCount", 0);
+        jdbc.update("UPDATE download_packets SET state_json=? WHERE packet_id=?", header.toString(), id);
+        var after = service(source, work);
+        var service = after.service();
+        var mvc = http(after);
+        String path = "/api/download/batches/queue/receipts/" + submission;
+        try {
+            mvc.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1))
+                    .andExpect(jsonPath("$.packet.pending").value(0)).andExpect(jsonPath("$.itemCount").value(0));
+            var request = request(after.token(), "1", "2", "3");
+            assertThatThrownBy(() -> service.enqueue(request, null, null, policy)).hasMessage("batch.items-unconfirmed");
+            assertThatThrownBy(() -> service.delete(draft.id())).hasMessage("batch.action-changed");
+            service.delete(draft.id(), draft.candidateRevision());
+            mvc.perform(get(path)).andExpect(status().isNoContent());
+            var receipt = service.enqueue(request, null, null, policy);
+            assertThat(receipt.itemCount()).isEqualTo(3);
+            assertThat(service.items(receipt.packet().id(), 0, 10).total()).isEqualTo(3);
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void missingSourceCannotAcknowledgeAnItemListAndCanBeRetriedAfterPublication() throws Exception {
+        var source = sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint());
+        var work = workExecutor(context -> ScheduledWorkResult.completed());
+        var fixture = service(source, work);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String root = "/api/download/batches/queue/";
+        String id = java.util.UUID.randomUUID().toString();
+        var body = JsonMapper.shared().createObjectNode().put("name", "Fixture").put("sourceType", SOURCE)
+                .put("activationToken", fixture.token());
+        body.set("definition", JsonMapper.shared().readTree(request(fixture.token(), "101").definitionJson()));
+        try {
+            ScheduledSourceDescriptor descriptor;
+            try (var planning = fixture.registry().prepareSource(SOURCE).orElseThrow()) {
+                assertThat(fixture.registry().activate(planning)).isTrue();
+                descriptor = planning.descriptor().orElseThrow();
+            }
+            assertThat(ScheduleCapabilityRegistryTestAccess.withdraw(fixture.registry(), fixture.workPublication())).isPresent();
+            mvc.perform(post(root + "enqueue").param("submissionId", id).param("expectedItems", "1")
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.source-unavailable"));
+            mvc.perform(get(root + "receipts/" + id)).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 1, null).capacityUsed()).isZero();
+            var next = bindingBundle(new ScheduleCapabilityOwner("fixture", "fixture-package", 2),
+                    source, work, fixture.policy(), guard(context -> ScheduledGuardDecision.proceed()));
+            ScheduleCapabilityRegistryTestAccess.publish(fixture.registry(), ScheduleOwnerBundle.prepare(
+                    next.owner(), List.of(descriptor), next.sourceExecutors(), next.workExecutors(),
+                    next.credentialPolicies(), next.guards()));
+            body.put("activationToken", activationToken(fixture.registry()));
+            mvc.perform(post(root + "enqueue").param("submissionId", id).param("expectedItems", "1")
+                            .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.packet.pending").value(1))
+                    .andExpect(jsonPath("$.itemCount").value(1));
+            var whole = service.enqueue(request("retired"), null, null, new ManualBatchService.EnqueuePolicy(false, false, null));
+            assertThat(whole.packet().state()).isEqualTo(ManualBatchService.State.CANDIDATE);
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void clearingAndReplacingCandidatesRequireTheConfirmedOwnerAndRevision() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+        var program = new ProgramIdentity(java.util.UUID.randomUUID(),
+                java.util.Set.of("fixture:batches.execute", "core:batches.create", "core:batches.read", "core:batches.delete"));
+        String path = "/api/download/batches/queue/clear-candidates";
+        String param = "expectedCandidateSnapshot";
+        try {
+            var first = service.enqueue(request(fixture.token(), "101"), null, null, draft).packet();
+            var original = service.groups(0, 1, false, null).candidateSnapshot();
+            var foreign = service.enqueue(request(fixture.token(), "101"), null, program, draft).packet();
+            assertThat(service.queue(0, 1, null).candidateSnapshot()).isEqualTo(original);
+            var own = service.queue(0, 1, program).candidateSnapshot();
+            service.enqueue(request(fixture.token(), "102"), null, null, draft);
+            var replace = new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID(), original);
+            var replacement = request(fixture.token(), "103");
+            for (String change : List.of("append", "same-count", "submitted")) {
+                if (change.equals("same-count"))
+                    service.item(first.id(), work("101").key(), ManualBatchService.ItemAction.DELETE, null);
+                if (change.equals("submitted")) {
+                    service.submitCandidates(null, null, false);
+                    org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() ->
+                            !service.queue(0, 1, null).downloading());
+                }
+                var before = service.queue(0, 10, null);
+                mvc.perform(post(path).param(param, original)).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("batch.action-changed"));
+                assertThatThrownBy(() -> service.enqueue(replacement, null, null, replace)).hasMessage("batch.action-changed");
+                assertThat(service.queue(0, 10, null)).isEqualTo(before);
+                assertThat(service.get(foreign.id())).isEqualTo(foreign);
+            }
+            service.enqueue(replacement, null, null, draft);
+            mvc.perform(post(path)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.reason").value("required"));
+            mvc.perform(post(path).param(param, "invalid")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.field").value("/expectedCandidateSnapshot")).andExpect(jsonPath("$.in").value("query"));
+            mvc.perform(post(path).param(param, own)).andExpect(status().isConflict());
+            mvc.perform(post(path).param(param, own).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, program)
+                    .header("Prefer", "return=representation")).andExpect(status().isOk()).andExpect(jsonPath("$.cleared").value(1));
+            assertThat(service.queue(0, 1, program).candidates()).isEmpty();
+            var current = service.queue(0, 1, null);
+            assertThat(current.candidates()).hasSize(1);
+            mvc.perform(post(path).param(param, current.candidateSnapshot())).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 1, null).candidates()).isEmpty();
+            assertThat(service.get(first.id()).state()).isNotEqualTo(ManualBatchService.State.CANDIDATE);
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void deletingACandidateChecksTheConfirmedRevisionAndStateEvenWithoutNotifications() throws Exception {
+        var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(context -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var policy = new ManualBatchService.EnqueuePolicy(false, false, null);
+        try {
+            service.queuePaused(true);
+            var first = service.enqueue(request(fixture.token(), "101"), null, null, policy).packet();
+            String path = "/api/download/batches/" + first.id();
+            String revision = Long.toString(first.candidateRevision());
+            service.enqueue(request(fixture.token(), "102"), null, null, policy);
+            mvc.perform(delete(path).param("expectedCandidateRevision", revision)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(service.get(first.id()).pending()).isEqualTo(2);
+            var changed = service.item(first.id(), new ScheduledWorkKey("fixture-work", "101"),
+                    ManualBatchService.ItemAction.DELETE, null).orElseThrow();
+            assertThat(changed.total()).isEqualTo(first.total());
+            mvc.perform(delete(path).param("expectedCandidateRevision", revision)).andExpect(status().isConflict());
+            mvc.perform(delete(path)).andExpect(status().isConflict());
+            assertThat(service.queue(0, 1, null).capacityUsed()).isOne();
+            mvc.perform(delete(path).param("expectedCandidateRevision", Long.toString(changed.candidateRevision())))
+                    .andExpect(status().isNoContent());
+            var submitted = service.enqueue(request(fixture.token(), "103"), null, null, policy).packet();
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(submitted.id(), submitted.candidateRevision())), false);
+            awaitIdle(service);
+            path = "/api/download/batches/" + submitted.id();
+            mvc.perform(delete(path).param("expectedCandidateRevision", Long.toString(submitted.candidateRevision())))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(service.queue(0, 1, null).capacityUsed()).isOne();
+            mvc.perform(delete(path)).andExpect(status().isNoContent());
+        } finally { service.stop(); }
+    }
+
+    @Test
+    void packetReceiptLimitPreservesDraftAndReplaysAndIsIndependentOfQueueCapacity() throws Exception {
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            try { release.await(); }
+            catch (InterruptedException interrupted) { throw ScheduledExecutionException.cancelled(); }
+            ctx.workSink().submit(work("101"));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var jdbc = fixture.jdbc();
+        var mvc = http(fixture);
+        var original = java.util.UUID.randomUUID();
+        var retry = java.util.UUID.randomUUID();
+        try {
+            mvc.perform(enqueueRequest(fixture, original, "101")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.added").value(1));
+            var packet = service.queue(0, 1, null).candidates().getFirst();
+            var before = jdbc.queryForMap("SELECT * FROM download_packets WHERE packet_id=?", packet.id().toString());
+            var rows = java.util.stream.IntStream.range(1, 4999).mapToObj(i ->
+                    new Object[]{java.util.UUID.randomUUID().toString(), original.toString()}).toList();
+            new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()))
+                    .executeWithoutResult(status -> jdbc.batchUpdate("""
+                            INSERT INTO download_packet_receipts(principal,request_id,packet_id,request_hash,added,item_count)
+                            SELECT principal,?,packet_id,request_hash,0,item_count FROM download_packet_receipts WHERE principal='' AND request_id=?
+                            """, rows));
+            var last = java.util.UUID.randomUUID();
+            mvc.perform(enqueueRequest(fixture, last, "101")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.added").value(0)).andExpect(jsonPath("$.itemCount").value(1));
+            for (var settings : List.of(downloadConfig.getPacketRetention(), new DownloadConfig.PacketRetention(4096, true))) {
+                downloadConfig.applyPacketRetention(settings);
+                for (String id : List.of("101", "102")) {
+                    var rejected = id.equals("101") ? java.util.UUID.randomUUID() : retry;
+                    var response = mvc.perform(enqueueRequest(fixture, rejected, id).param("expectedItems", "1"))
+                            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.receipt-limit"))
+                            .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("5000")))
+                            .andExpect(jsonPath("$.packetId").value(packet.id().toString()))
+                            .andExpect(jsonPath("$.receiptLimit").value(5000)).andExpect(jsonPath("$.capacity").doesNotExist())
+                            .andExpect(jsonPath("$.autoReclaim").doesNotExist()).andReturn().getResponse();
+                    assertThat(response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
+                            .doesNotContain("fixture-secret", "{0}").contains("5000");
+                    mvc.perform(get("/api/download/batches/queue/receipts/" + rejected)).andExpect(status().isNoContent());
+                }
+            }
+            assertThat(service.queue(0, 1, null).candidates()).containsExactly(packet);
+            assertThat(jdbc.queryForMap("SELECT * FROM download_packets WHERE packet_id=?", packet.id().toString())).isEqualTo(before);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM download_packet_selection", Long.class)).isOne();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isEqualTo(5000);
+            mvc.perform(enqueueRequest(fixture, original, "101")).andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1));
+            mvc.perform(enqueueRequest(fixture, last, "101")).andExpect(status().isOk()).andExpect(jsonPath("$.added").value(0));
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(packet.id(), packet.candidateRevision())), false);
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.receipt-limit"));
+            downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(1, false));
+            mvc.perform(enqueueRequest(fixture, retry, "102")).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("batch.capacity-exceeded")).andExpect(jsonPath("$.capacity").value(1))
+                    .andExpect(jsonPath("$.autoReclaim").value(false)).andExpect(jsonPath("$.receiptLimit").doesNotExist());
+            downloadConfig.setPacketCapacity(2);
+            mvc.perform(enqueueRequest(fixture, retry, "102")).andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1));
+            release.countDown();
+            awaitCompleted(service, packet.id());
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    void aRetriedSubmissionKeepsItsReceiptAndAnUnsubmittedCandidateSurvivesRestart() throws Exception {
         var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
                 workExecutor(context -> ScheduledWorkResult.completed()));
         var service = fixture.service();
         try {
             var policy = new ManualBatchService.EnqueuePolicy(false, false, java.util.UUID.randomUUID());
             var command = request(fixture.token());
+            var mvc = http(fixture);
+            String lookup = "/api/download/batches/queue/receipts/" + policy.submissionId();
+            mvc.perform(get(lookup)).andExpect(status().isNoContent()).andExpect(header().string("Cache-Control", "no-store"));
             var original = service.enqueue(command, null, null, policy);
             assertThat(original.packet().state()).isEqualTo(ManualBatchService.State.CANDIDATE);
             assertThat(service.queue(0, 20, null).total()).isZero();
@@ -672,23 +2578,372 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(replay.added()).isEqualTo(original.added());
             var different = new ManualBatchService.Request("Other work", command.sourceType(), command.activationToken(), "{}", null);
             assertThatThrownBy(() -> service.enqueue(different, null, null, policy)).hasMessage("batch.action-changed");
+            mvc.perform(get(lookup)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.packet.id").value(original.packet().id().toString()))
+                    .andExpect(jsonPath("$.added").value(original.added())).andExpect(jsonPath("$.requestHash").doesNotExist());
+            var other = new ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of("core:batches.read"));
+            mvc.perform(get(lookup).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, other)).andExpect(status().isNoContent());
             assertThatThrownBy(() -> service.membership(java.util.Collections.nCopies(201,
                     new top.sywyar.pixivdownload.plugin.api.schedule.work.ScheduledWorkKey("test", "1")), null))
                     .isInstanceOf(top.sywyar.pixivdownload.plugin.api.contract.InputFieldException.class);
             var changed = new ManualBatchService.CandidateStamp(original.packet().id(), original.packet().candidateRevision() + 1);
-            assertThatThrownBy(() -> service.submitCandidates(null, List.of(changed))).hasMessage("batch.action-changed");
+            assertThatThrownBy(() -> service.submitCandidates(null, List.of(changed), false)).hasMessage("batch.action-changed");
             assertThat(service.queue(0, 20, null).candidates()).hasSize(1);
             blockPacketDeletion(fixture, original.packet().id());
-            assertThatThrownBy(() -> service.clearCandidates(null)).isInstanceOf(RuntimeException.class);
+            var confirmed = service.queue(0, 1, null).candidateSnapshot();
+            assertThatThrownBy(() -> service.clearCandidates(null, confirmed)).hasMessage("batch.clear-failed")
+                    .hasCauseInstanceOf(org.springframework.dao.DataAccessException.class);
             assertThat(service.queue(0, 20, null).candidates()).extracting(ManualBatchService.View::id)
                     .containsExactly(original.packet().id());
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isEqualTo(1);
             fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
-            assertThat(service.clearCandidates(null)).isEqualTo(1);
-            assertThat(service.clearCandidates(null)).isZero();
+            assertThat(service.clearCandidates(null, confirmed)).isEqualTo(1);
+            assertThat(service.clearCandidates(null, service.queue(0, 1, null).candidateSnapshot())).isZero();
             assertThat(service.queue(0, 20, null).candidates()).isEmpty();
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packet_receipts", Long.class)).isZero();
+            mvc.perform(get(lookup)).andExpect(status().isNoContent());
         } finally { service.stop(); }
+    }
+
+    @Test
+    void staleOrEmptyCandidateSelectionCannotStartTheQueue() throws Exception {
+        var calls = new AtomicInteger();
+        var fixture = service(sourceExecutor(1, ctx -> {
+            calls.incrementAndGet();
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String path = "/api/download/batches/queue/submit";
+        var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+        try {
+            service.queuePaused(true);
+            String credential = durableCredential(fixture);
+            for (int i = 0; i < 2; i++) service.create(request(fixture.token()), credential);
+            mvc.perform(post(path).contentType("application/json").content("{\"candidates\":[]}"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            var first = service.enqueue(request(fixture.token(), "101"), credential, null, draft).packet();
+            var shown = candidateSelection(List.of(first));
+            service.enqueue(request(fixture.token(), "102"), credential, null, draft);
+            mvc.perform(post(path).contentType("application/json").content(shown))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            mvc.perform(post(path).content(shown))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            mvc.perform(post(path).content("{")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_TOOL_REQUEST"));
+            var refreshed = service.groups(0, 1, false, null).candidates();
+            assertThat(refreshed).singleElement().satisfies(packet -> assertThat(packet.total()).isEqualTo(2));
+            service.enqueue(request(fixture.token(), "103", "104"), credential, null, draft);
+            var both = service.queue(0, 1, null).candidates();
+            assertThat(both).hasSize(2);
+            mvc.perform(post(path).contentType("application/json").content(candidateSelection(refreshed)))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            service.clearCandidates(null, service.queue(0, 1, null).candidateSnapshot());
+            mvc.perform(post(path).contentType("application/json").content(candidateSelection(both)))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            mvc.perform(post(path)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(service.queue(0, 1, null).paused()).isTrue();
+            assertThat(service.queue(0, 1, null).waiting()).isEqualTo(2);
+            assertThat(calls).hasValue(0);
+            service.enqueue(request(fixture.token(), "105"), credential, null, draft);
+            var current = service.queue(0, 1, null).candidates();
+            mvc.perform(post(path).contentType("application/json").content(candidateSelection(current))).andExpect(status().isNoContent());
+            assertThat(service.queue(0, 1, null).paused()).isFalse();
+            assertThat(service.queue(0, 1, null).candidates()).isEmpty();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> calls.get() == 3);
+        } finally { service.stop(); }
+    }
+
+    private static String candidateSelection(List<ManualBatchService.View> shown) {
+        var body = JsonMapper.shared().createObjectNode().put("requireAll", true);
+        var candidates = body.putArray("candidates");
+        shown.forEach(packet -> candidates.addObject().put("id", packet.id().toString()).put("revision", packet.candidateRevision()));
+        return body.toString();
+    }
+
+    private static String submittedSnapshot(org.springframework.test.web.servlet.MockMvc mvc, String page) throws Exception {
+        return JsonMapper.shared().readTree(mvc.perform(get("/api/download/batches" + page))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("submittedSnapshot").asString("");
+    }
+
+    @Test
+    void clearRequiresTheConfirmedSubmittedScopeAcrossPagesAndOwners() throws Exception {
+        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()));
+        var service = fixture.service();
+        var mvc = http(fixture);
+        String path = "/api/download/batches/queue/clear-submitted";
+        String param = "expectedSubmittedSnapshot";
+        var program = new ProgramIdentity(java.util.UUID.randomUUID(),
+                java.util.Set.of("fixture:batches.execute", "core:batches.create", "core:batches.delete"));
+        try {
+            service.queuePaused(true);
+            var own = service.create(request(fixture.token()), null, program);
+            String original = submittedSnapshot(mvc, "?limit=1");
+            mvc.perform(post(path).param(param, original).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, program))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(original).matches("[0-9a-f]{64}");
+            assertThat(service.get(own.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            for (int i = 0; i < 21; i++) service.create(request(fixture.token()), null);
+            var confirmed = submittedSnapshot(mvc, "/groups?offset=20&limit=1");
+            assertThat(submittedSnapshot(mvc, "?finishedLast=true")).isEqualTo(confirmed);
+            var draft = service.enqueue(request(fixture.token(), "101"), null, null,
+                    new ManualBatchService.EnqueuePolicy(false, false, null)).packet();
+            assertThat(submittedSnapshot(mvc, "/groups?limit=1")).isEqualTo(confirmed);
+            service.delete(own.id());
+            service.create(request(fixture.token()), null);
+            var before = service.queue(0, 100, null);
+            mvc.perform(post(path).param(param, confirmed)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("batch.action-changed"));
+            mvc.perform(post(path)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.reason").value("required"));
+            mvc.perform(post(path).param(param, "invalid")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.field").value("/expectedSubmittedSnapshot"));
+            assertThat(service.queue(0, 100, null)).isEqualTo(before);
+            mvc.perform(post(path).param(param, submittedSnapshot(mvc, "?offset=20&limit=1")).param("cancelActive", "true"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.cleared").value(22));
+            assertThat(service.queue(0, 1, null).paused()).isTrue();
+            assertThat(service.get(draft.id())).isEqualTo(draft);
+        } finally { service.stop(); }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<char[]> secretBuffers(ManualBatchService service, java.util.UUID id) {
+        var packets = (java.util.Map<?, ?>) org.springframework.test.util.ReflectionTestUtils.getField(service, "packets");
+        return (List<char[]>) org.springframework.test.util.ReflectionTestUtils.getField(packets.get(id), "secrets");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"single", "group", "pause"})
+    void temporaryCredentialsAreErasedAfterCommittedCancellation(String mode) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = blockedFirstPacket(entered, release, new AtomicInteger());
+        var service = fixture.service();
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+            var a = service.enqueue(request(fixture.token(), "101"), "fixture-secret", null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var b = service.enqueue(request(fixture.token(), "102"), "fixture-secret", null, auto).packet();
+            var running = secretBuffers(service, a.id());
+            var waiting = secretBuffers(service, b.id());
+            char[] first = running.getFirst(), second = waiting.getFirst();
+            if (mode.equals("group")) {
+                var mvc = http(fixture);
+                var members = service.groups(0, 10, false, null).rows().getFirst().memberSnapshot();
+                var command = post("/api/download/batches/groups/" + a.id() + "/cancel").param("expectedMembers", members);
+                fixture.jdbc().execute("CREATE UNIQUE INDEX fixture_stop ON download_packets ((1)) WHERE state_json LIKE '%\"state\":\"CANCEL%'");
+                try { mvc.perform(command).andExpect(status().isInternalServerError()); }
+                finally { fixture.jdbc().execute("DROP INDEX fixture_stop"); }
+                assertThat(running.size()).isOne();
+                assertThat(waiting.size()).isOne();
+                assertThat(first[0] != 0 && second[0] != 0).isTrue();
+                mvc.perform(command).andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(2));
+            } else {
+                service.stop(b.id(), true);
+                assertThat(waiting.size()).isOne();
+                if (mode.equals("pause")) {
+                    service.credentials(b.id(), b.run(), "rebound-fixture");
+                    assertThat(java.util.Arrays.equals(second, new char[second.length])).isTrue();
+                    second = waiting.getFirst();
+                    release.countDown();
+                    awaitCompleted(service, a.id());
+                    service.stop();
+                } else {
+                    service.stop(b.id(), false);
+                    service.stop(a.id(), false);
+                }
+            }
+            assertThat(waiting.size()).isZero();
+            assertThat(java.util.Arrays.equals(second, new char[second.length])).isTrue();
+            release.countDown();
+            if (!mode.equals("pause")) {
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10))
+                        .until(() -> service.get(a.id()).state() == ManualBatchService.State.CANCELLED);
+                assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            }
+            assertThat(running.size()).isZero();
+            assertThat(java.util.Arrays.equals(first, new char[first.length])).isTrue();
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    private Fixture blockedFirstPacket(CountDownLatch entered, CountDownLatch release, AtomicInteger calls) {
+        return service(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString();
+            if ("101".equals(id)) {
+                entered.countDown();
+                awaitGate(release);
+                ctx.cancellation().throwIfCancellationRequested();
+            }
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            calls.incrementAndGet();
+            return ScheduledWorkResult.completed();
+        }));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void clearStopsWaitingPacketsBeforeTheRunningOneDrains(boolean automatic) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var fixture = blockedFirstPacket(entered, release, calls);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var draft = new ManualBatchService.EnqueuePolicy(false, false, null);
+        String path = "/api/download/batches/queue/clear-submitted";
+        String param = "expectedSubmittedSnapshot";
+        try {
+            String credential = durableCredential(fixture);
+            service.settings(new PacketStore.Settings(1, 0));
+            var a = service.enqueue(request(fixture.token(), "101"), credential, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var before = submittedSnapshot(mvc, "/groups?limit=1");
+            var b = service.enqueue(request(fixture.token(), "102"), credential, null, automatic ? auto : draft).packet();
+            if (!automatic) service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(b.id(), b.candidateRevision())), false);
+            mvc.perform(post(path).param(param, before).param("cancelActive", "true"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.action-changed"));
+            assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.RUNNING);
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            var confirmed = submittedSnapshot(mvc, "?limit=1");
+            mvc.perform(post(path).param(param, confirmed)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("batch.clear-active"));
+            for (int i = 0; i < 2; i++)
+                mvc.perform(post(path).param(param, confirmed).param("cancelActive", "true"))
+                        .andExpect(status().isAccepted()).andExpect(jsonPath("$.cleared").value(0))
+                        .andExpect(jsonPath("$.stopping[0]").value(a.id().toString()));
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            assertThat(service.queue(0, 1, null).paused()).isFalse();
+            assertThat(service.queue(0, 1, null).waiting()).isZero();
+            release.countDown();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> !service.queue(0, 1, null).downloading());
+            assertThat(calls).hasValue(0);
+            assertThat(service.get(b.id()).run()).isZero();
+            var candidate = service.enqueue(request(fixture.token(), "103"), credential, null, draft).packet();
+            if (automatic) {
+                var later = service.enqueue(request(fixture.token(), "104"), credential, null, auto).packet();
+                awaitCompleted(service, later.id());
+                mvc.perform(post(path).param(param, confirmed)).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("batch.action-changed"));
+                assertThat(service.get(later.id()).completed()).isOne();
+                assertThat(calls).hasValue(1);
+            } else {
+                mvc.perform(post(path).param(param, confirmed)).andExpect(status().isOk()).andExpect(jsonPath("$.cleared").value(2));
+                assertThat(service.queue(0, 1, null).total()).isZero();
+            }
+            assertThat(service.get(candidate.id())).isEqualTo(candidate);
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @Test
+    void clearCancelsOnlyTheAuthorizedProgramsPacketsAndLeavesOtherWorkRunning() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var fixture = blockedFirstPacket(entered, release, calls);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var owner = new ProgramIdentity(java.util.UUID.randomUUID(), java.util.Set.of(
+                "core:batches.create", "fixture:batches.execute", "core:batches.delete", "core:batches.cancel", "core:batches.queue"));
+        var deleteOnly = new ProgramIdentity(owner.id(), java.util.Set.of("core:batches.delete"));
+        String path = "/api/download/batches/queue/clear-submitted";
+        String param = "expectedSubmittedSnapshot";
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var a = service.enqueue(request(fixture.token(), "101"), "fixture-secret", owner, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var b = service.enqueue(request(fixture.token(), "102"), "fixture-secret", owner, auto).packet();
+            String snapshot = service.queue(0, 1, owner).submittedSnapshot();
+            var outside = service.enqueue(request(fixture.token(), "103"), "fixture-secret", null, auto).packet();
+            mvc.perform(post(path).param("cancelActive", "true").param(param, snapshot)
+                            .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, deleteOnly))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("auth.program.forbidden"))
+                    .andExpect(jsonPath("$.programPermission").value("core:batches.cancel"));
+            assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.RUNNING);
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            mvc.perform(post(path).param("cancelActive", "true").param(param, snapshot)
+                            .requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, owner))
+                    .andExpect(status().isAccepted()).andExpect(jsonPath("$.stopping[0]").value(a.id().toString()));
+            release.countDown();
+            awaitCompleted(service, outside.id());
+            assertThat(service.get(b.id()).run()).isZero();
+            assertThat(calls).hasValue(1);
+            blockPacketDeletion(fixture, b.id());
+            mvc.perform(post(path).param(param, snapshot).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, deleteOnly))
+                    .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("batch.clear-failed"));
+            assertThat(service.queue(0, 1, owner).total()).isEqualTo(2);
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.CANCELLED);
+            fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
+            mvc.perform(post(path).param(param, snapshot).requestAttr(ProgramIdentity.REQUEST_ATTRIBUTE, deleteOnly))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.cleared").value(2));
+            assertThat(service.queue(0, 1, null).packets()).extracting(ManualBatchService.View::id).containsExactly(outside.id());
+        } finally { release.countDown(); service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"pause", "cancel", "close", "clear", "retry-pause", "retry-cancel"})
+    void stoppingMultiplePacketsRollsBackBeforePublishingAnySignal(String failure) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var fixture = blockedFirstPacket(entered, release, calls);
+        var service = fixture.service();
+        var mvc = http(fixture);
+        var jdbc = fixture.jdbc();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        boolean pause = failure.endsWith("pause"), clear = "clear".equals(failure), retry = failure.startsWith("retry-");
+        String root = "/api/download/batches/";
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var credential = durableCredential(fixture);
+            var a = service.enqueue(request(fixture.token(), "101"), credential, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var b = service.enqueue(request(fixture.token(), "102"), credential, null, auto).packet();
+            assertThat(b.submissionGroup()).isEqualTo(a.id());
+            if (retry) service.enqueue(request(fixture.token(), "103"), credential, null, auto);
+            String members = service.groups(0, 10, false, null).rows().getFirst().memberSnapshot();
+            String path = root + "groups/" + a.id() + (pause ? "/pause" : "/cancel");
+            var command = clear ? post(root + "queue/clear-submitted").param("cancelActive", "true")
+                    .param("expectedSubmittedSnapshot", submittedSnapshot(mvc, "?limit=1")) : post(path);
+            if (!pause && !clear) command.param("expectedMembers", members);
+            String sql = "SELECT state_json FROM download_packets ORDER BY packet_id";
+            var headers = jdbc.queryForList(sql, String.class);
+            String match = "close".equals(failure) ? "\"autoGroupClosed\":true" : retry && !pause ? "\"state\":\"CANCELLED\""
+                    : pause ? "\"state\":\"PAUS" : "\"state\":\"CANCEL";
+            jdbc.execute("CREATE UNIQUE INDEX fixture_stop ON download_packets ((1)) WHERE state_json LIKE '%" + match + "%'");
+            org.springframework.test.web.servlet.MvcResult response;
+            try { response = mvc.perform(command).andExpect(status().isInternalServerError()).andReturn(); }
+            finally { jdbc.execute("DROP INDEX fixture_stop"); }
+            assertThat(jdbc.queryForList(sql, String.class)).isEqualTo(headers);
+            assertThat(service.get(a.id()).state()).isEqualTo(ManualBatchService.State.RUNNING);
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThat(JsonMapper.shared().readTree(response.getResponse().getContentAsByteArray()).path("code").asString())
+                    .isEqualTo("batch.stop-failed");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM download_packet_selection WHERE initial_status = 'cancelled'",
+                    Integer.class)).isZero();
+            if (retry) {
+                mvc.perform(command).andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(3))
+                        .andExpect(jsonPath("$.skipped").value(0));
+                mvc.perform(command).andExpect(status().isOk()).andExpect(jsonPath("$.applied").value(0))
+                        .andExpect(jsonPath("$.skipped").value(3));
+            }
+            release.countDown();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() ->
+                    !service.queue(0, 1, null).downloading() && service.queue(0, 1, null).waiting() == 0);
+            var state = !retry ? ManualBatchService.State.COMPLETED :
+                    pause ? ManualBatchService.State.PAUSED : ManualBatchService.State.CANCELLED;
+            assertThat(service.get(b.id()).state()).isEqualTo(state);
+            assertThat(calls).hasValue(retry ? 0 : 2);
+            service.stop();
+            service.start();
+            assertThat(service.get(a.id()).state()).isEqualTo(state);
+            assertThat(service.get(b.id()).state()).isEqualTo(state);
+            if (retry && !pause) assertThat(service.get(b.id()).cancelled()).isOne();
+        } finally { release.countDown(); service.stop(); }
     }
 
     @Test
@@ -709,20 +2964,21 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             // 等待数覆盖调用者可见的全部已提交下载包，不受分页影响，也不含候选包。
             assertThat(service.queue(0, 20, null).waiting()).isEqualTo(22);
             assertThat(service.queue(0, 20, key).waiting()).isOne();
-            assertThat(service.clearSubmitted(key)).isOne();
-            assertThat(service.clearSubmitted(key)).isZero();
+            assertThat(service.clearSubmitted(key, service.queue(0, 1, key).submittedSnapshot(), false).cleared()).isOne();
+            assertThat(service.clearSubmitted(key, service.queue(0, 1, key).submittedSnapshot(), false).cleared()).isZero();
             var last = service.queue(20, 20, null).packets().getFirst().id();
             blockPacketDeletion(fixture, last);
-            assertThatThrownBy(() -> service.clearSubmitted(null)).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> service.clearSubmitted(null, service.queue(0, 1, null).submittedSnapshot(), false))
+                    .hasMessage("batch.clear-failed").hasCauseInstanceOf(org.springframework.dao.DataAccessException.class);
             assertThat(service.queue(0, 20, null).total()).isEqualTo(21);
             assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM download_packets", Integer.class)).isEqualTo(22);
             fixture.jdbc().execute("DROP TABLE fixture_packet_reference");
             service.create(command, null, key);
-            assertThat(service.clearSubmitted(null)).isEqualTo(22);
+            assertThat(service.clearSubmitted(null, service.queue(0, 1, null).submittedSnapshot(), false).cleared()).isEqualTo(22);
             var cleared = service.queue(0, 20, null);
             assertThat(cleared.paused()).isTrue();
             assertThat(cleared.waiting()).isZero();
-            assertThat(service.clearSubmitted(null)).isZero();
+            assertThat(service.clearSubmitted(null, service.queue(0, 1, null).submittedSnapshot(), false).cleared()).isZero();
             service.stop();
             service.start();
             var remaining = service.queue(0, 20, null);
@@ -760,7 +3016,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         try {
             service.queuePaused(true);
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(2, 0));
+            service.settings(new PacketStore.Settings(2, 0));
             var ids = new java.util.ArrayList<java.util.UUID>();
             for (var title : List.of("alpha", "bravo", "charlie")) {
                 ids.add(service.create(new ManualBatchService.Request(title, SOURCE, fixture.token(),
@@ -775,7 +3031,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             assertThat(service.get(ids.getFirst()).pending()).isZero();
             assertThat(service.get(ids.getLast()).state()).isEqualTo(ManualBatchService.State.QUEUED);
             assertThat(service.queue(0, 20, null).waiting()).isOne();
-            assertThatThrownBy(() -> service.clearSubmitted(null)).hasMessage("batch.clear-active");
+            assertThatThrownBy(() -> service.clearSubmitted(null, service.queue(0, 1, null).submittedSnapshot(), false)).hasMessage("batch.clear-active");
             assertThat(service.queue(0, 20, null).total()).isEqualTo(3);
             release.countDown();
             awaitCompleted(service, ids.getLast());
@@ -1001,6 +3257,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         return org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                 new top.sywyar.pixivdownload.schedule.batch.ManualBatchController(fixture.service(),
                         new top.sywyar.pixivdownload.gui.ToolApiRequests(messages, mock(top.sywyar.pixivdownload.i18n.WebI18nService.class)), messages))
+                .setControllerAdvice(new top.sywyar.pixivdownload.GlobalExceptionHandler(messages))
                 .addFilters(new top.sywyar.pixivdownload.setup.CsrfProtectionFilter(locale, messages,
                         mock(top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry.class)))
                 .addFilters(additionalFilters).build();
@@ -1270,6 +3527,145 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             awaitCompleted(service, id);
             assertThat(observed).containsExactly("replacement-fixture");
         } finally { service.stop(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void groupResumeRollsBackOnExternalOrInternalConflictAndLaterWriteFailure(boolean internal) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var restored = new java.util.concurrent.atomic.AtomicBoolean();
+        var calls = new AtomicInteger();
+        spyDatabase = true;
+        var fixture = service(sourceExecutor(1, ctx -> {
+            String id = JsonMapper.shared().readTree(ctx.task().definitionJson()).at("/works/0/id").asString();
+            if (!restored.get()) {
+                if (id.equals("101")) { entered.countDown(); awaitGate(release); }
+                else { second.countDown(); awaitGate(finish); }
+                throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.unavailable");
+            }
+            ctx.workSink().submit(work(id));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            calls.incrementAndGet();
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        try {
+            String credential = durableCredential(fixture);
+            service.settings(new PacketStore.Settings(1, 0));
+            var a = service.enqueue(request(fixture.token(), "101"), credential, null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var b = service.enqueue(request(fixture.token(), "102"), credential, null, auto).packet();
+            assertThat(b.submissionGroup()).isEqualTo(a.id());
+            release.countDown();
+            assertThat(second.await(10, TimeUnit.SECONDS)).isTrue();
+            if (!internal) {
+                finish.countDown();
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() ->
+                        service.get(b.id()).state() == ManualBatchService.State.FAILED);
+            }
+            var conflict = service.enqueue(request(fixture.token(), internal ? "101" : "102"), credential, null,
+                    internal ? auto : new ManualBatchService.EnqueuePolicy(false, false, null)).packet();
+            if (internal) assertThat(conflict.submissionGroup()).isEqualTo(a.id());
+            finish.countDown();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(internal ? 3 : 2)
+                            .allMatch(packet -> packet.state() == ManualBatchService.State.FAILED));
+            restored.set(true);
+            String resume = root + "groups/" + a.id() + "/resume";
+            var jdbc = fixture.jdbc();
+            String states = "SELECT state_json FROM download_packets ORDER BY packet_id";
+            var before = jdbc.queryForList(states, String.class);
+            mvc.perform(post(resume)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("batch.work-already-queued"));
+            assertThat(service.queue(0, 10, null).waiting()).isZero();
+            assertThat(jdbc.queryForList(states, String.class)).isEqualTo(before);
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(root + "queue/settings")
+                    .contentType("application/json").content("{\"concurrency\":1,\"intervalMs\":0}")).andExpect(status().isNoContent());
+            service.delete(conflict.id(), internal ? null : conflict.candidateRevision());
+            before = jdbc.queryForList(states, String.class);
+            assertDatabaseUnavailable(fixture, mvc, post(resume));
+            jdbc.execute("CREATE UNIQUE INDEX fixture_one_queued ON download_packets ((1)) WHERE state_json LIKE '%\"state\":\"QUEUED\"%'");
+            try {
+                assertControlFailure(mvc, post(resume), "batch.resume-failed", "RESUME", "group=" + a.id(), 2);
+            } finally { jdbc.execute("DROP INDEX fixture_one_queued"); }
+            assertThat(jdbc.queryForList(states, String.class)).isEqualTo(before);
+            assertThat(service.queue(0, 10, null).waiting()).isZero();
+            service.stop();
+            service.start();
+            service.queuePaused(false);
+            assertThat(service.groupPackets(a.id(), 0, 10, null).packets()).hasSize(2)
+                    .allMatch(packet -> packet.state() == ManualBatchService.State.FAILED && packet.run() == 1);
+            assertThat(calls).hasValue(0);
+            rejectRunning(fixture, b.id());
+            mvc.perform(post(resume)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(2)).andExpect(jsonPath("$.skipped").value(0));
+            awaitCompleted(service, a.id());
+            assertThat(service.get(b.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThat(service.queue(0, 2, null).pauseReason()).isEqualTo(ManualBatchService.PauseReason.FAILURE);
+            allowRunning(fixture);
+            service.queuePaused(false);
+            awaitCompleted(service, b.id());
+            assertThat(calls).hasValue(2);
+        } finally {
+            release.countDown();
+            finish.countDown();
+            service.stop();
+        }
+    }
+
+    @Test
+    void queuedGroupCanResumeAnIndividualDelayedMemberEvenWhenQueueStartAndRetryDoNothing() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fixture = service(sourceExecutor(1, ctx -> {
+            for (var item : JsonMapper.shared().readTree(ctx.task().definitionJson()).path("works"))
+                ctx.workSink().submit(work(item.path("id").asString()));
+            return ScheduledDiscoveryResult.withoutCheckpoint();
+        }), workExecutor(ctx -> {
+            entered.countDown();
+            awaitGate(release);
+            return ScheduledWorkResult.completed();
+        }));
+        var service = fixture.service();
+        var auto = new ManualBatchService.EnqueuePolicy(true, true, null);
+        var mvc = http(fixture);
+        String root = "/api/download/batches/";
+        try {
+            service.settings(new PacketStore.Settings(1, 0));
+            var first = service.enqueue(request(fixture.token(), "1"), "fixture-secret", null, auto).packet();
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var next = service.enqueue(request(fixture.token(), "2"), "fixture-secret", null, auto).packet();
+            assertThat(next.submissionGroup()).isEqualTo(first.id());
+            assertThat(service.groups(0, 1, false, null).rows().getFirst().canResume()).isFalse();
+            doReturn(ScheduledCredentialBindResult.fromProbe(ScheduledCredentialProbeResult.retryLater("fixture.delay", 120)))
+                    .doCallRealMethod().when(fixture.policy()).probeForBinding(any());
+            release.countDown();
+            awaitCompleted(service, first.id());
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(service.get(next.id()).state()).isEqualTo(ManualBatchService.State.RETRY_LATER));
+            mvc.perform(get(root + "groups")).andExpect(status().isOk()).andExpect(jsonPath("$.waiting").value(0))
+                    .andExpect(jsonPath("$.rows[0].state").value("QUEUED")).andExpect(jsonPath("$.rows[0].failed").value(0))
+                    .andExpect(jsonPath("$.rows[0].canResume").value(true));
+            mvc.perform(post(root + "queue/start")).andExpect(status().isNoContent());
+            mvc.perform(post(root + "queue/retry")).andExpect(status().isNoContent());
+            assertThat(service.get(next.id()).state()).isEqualTo(ManualBatchService.State.RETRY_LATER);
+            service.queuePaused(true);
+            mvc.perform(post(root + "groups/" + first.id() + "/resume")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.applied").value(1)).andExpect(jsonPath("$.skipped").value(1));
+            assertThat(service.get(next.id()).state()).isEqualTo(ManualBatchService.State.QUEUED);
+            assertThat(service.groups(0, 1, false, null).rows().getFirst().canResume()).isFalse();
+            service.queuePaused(false);
+            awaitCompleted(service, next.id());
+        } finally {
+            release.countDown();
+            service.stop();
+        }
     }
 
     @Test
@@ -1773,7 +4169,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         Runnable captured = null;
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             var id = service.create(request(fixture.token()), "fixture-secret").id();
             captured = queued.poll(10, TimeUnit.SECONDS);
             assertThat(captured).isNotNull();
@@ -1911,12 +4307,12 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 assertThatThrownBy(() -> service.item(id, work("first").key(), ManualBatchService.ItemAction.RESUME, null))
                         .hasMessage("batch.cancelled");
                 assertThat(service.membership(List.of(work("first").key()), null)).isEmpty();
-                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0));
+                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0, false));
             } else {
                 assertThat(stopped.state()).isEqualTo(ManualBatchService.State.PAUSED);
                 assertThat(stopped.completed()).isOne();
                 assertThat(stopped.pending()).isEqualTo(2);
-                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 1, 0));
+                assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 1, 0, false));
                 service.resume(id, false);
                 awaitCompleted(service, id);
                 assertThat(service.get(id).completed()).isEqualTo(3);
@@ -2636,7 +5032,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var service = fixture.service();
         try {
             service.queuePaused(true);
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             var credential = durableCredential(fixture);
             var first = service.create(request(fixture.token()), credential).id();
             var second = service.create(request(fixture.token()), credential).id();
@@ -2930,7 +5326,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                     .andExpect(jsonPath("$.reason").value("minItems"));
             assertThat(service.get(candidate.id())).isEqualTo(expected);
             assertThat(service.items(candidate.id(), 0, 10).candidateWorks()).containsExactly(work("A").key(), work("B").key());
-            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(candidate.id(), expected.candidateRevision())));
+            service.submitCandidates(null, List.of(new ManualBatchService.CandidateStamp(candidate.id(), expected.candidateRevision())), false);
             service.queuePaused(false);
             awaitCompleted(service, candidate.id());
             assertThat(service.get(candidate.id()).completed()).isEqualTo(2);
@@ -3013,7 +5409,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         }));
         var service = fixture.service();
         try {
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 60_000));
+            service.settings(new PacketStore.Settings(1, 60_000));
             var id = service.create(request(fixture.token()), "fixture-secret").id();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (service.items(id, 0, 2).total() < 2 && System.nanoTime() < deadline) Thread.sleep(5);
@@ -3028,7 +5424,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                             .isInstanceOf(RuntimeException.class));
             assertThat(service.get(id).state()).isEqualTo(ManualBatchService.State.PAUSED);
             assertThat(service.items(id, 0, 2).items().getLast().status()).isEqualTo("held");
-            service.settings(new top.sywyar.pixivdownload.schedule.batch.PacketStore.Settings(1, 0));
+            service.settings(new PacketStore.Settings(1, 0));
             service.item(id, key, ManualBatchService.ItemAction.RESUME, null);
             awaitCompleted(service, id);
             assertThat(calls).hasValue(2);
@@ -3360,12 +5756,12 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             var failed = awaitIdle(service);
             assertThat(failed.state()).isEqualTo(ManualBatchService.State.FAILED);
             assertThat(failed.failed()).isEqualTo(1);
-            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(1, 1, 0, 0, 0));
+            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(1, 1, 0, 0, 0, false));
             service.resume(accepted.id(), true);
             var done = awaitIdle(service);
             assertThat(done.state()).isEqualTo(ManualBatchService.State.COMPLETED);
             assertThat(done.completed()).isEqualTo(2);
-            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0));
+            assertThat(service.queue(0, 10, null).attention()).isEqualTo(new ManualBatchService.Attention(0, 0, 0, 0, 0, false));
             assertThat(executions).hasValue(3);
             assertThat(discoveries).hasValue(1);
             var results = events.list.stream().filter(event -> event.getFormattedMessage().startsWith("Manual batch finished packetId=" + accepted.id())).toList();

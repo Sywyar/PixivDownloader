@@ -41,7 +41,7 @@ test('alt'+' refuses a replaced secondary publication after a catalog request',a
     f.owners.set('one',factory()); f.owners.set('two',factory());
     let release, token=null;
     f.window.PixivBatch.scheduleSources={
-        activationToken:()=>token,refresh:()=>new Promise(resolve=>{release=resolve;})};
+        descriptor:()=>token && {activationToken:token,packetItems:true},refresh:()=>new Promise(resolve=>{release=resolve;})};
     await f.mount();
     const attempt=f.api.enqueue([{kind:'one',id:'1'},{kind:'two',id:'2'}]);
     f.owners.set('two',factory());

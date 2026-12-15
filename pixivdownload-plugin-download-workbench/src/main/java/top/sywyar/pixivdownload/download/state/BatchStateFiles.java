@@ -35,6 +35,8 @@ public final class BatchStateFiles {
         return stateFile;
     }
 
+    public Path legacyQueueFile() { return stateFile.resolveSibling("legacy-queue.json"); }
+
     private void migrateLegacyState(Path stateDirectory, String downloadRoot) {
         try {
             Files.createDirectories(stateDirectory);

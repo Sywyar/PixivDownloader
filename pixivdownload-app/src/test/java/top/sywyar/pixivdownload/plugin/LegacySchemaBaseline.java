@@ -589,7 +589,8 @@ final class LegacySchemaBaseline {
                         column("request_id", "TEXT", true, null, 2),
                         column("packet_id", "TEXT", true, null, 0),
                         column("added", "INTEGER", true, null, 0),
-                        column("request_hash", "TEXT", true, null, 0)),
+                        column("request_hash", "TEXT", true, null, 0),
+                        column("item_count", "INTEGER", true, "0", 0)),
                 List.of(explicitIndex("idx_packet_receipt_packet", false, "packet_id"))));
         tables.put("download_packet_selection", new TableSpec("download_packet_selection",
                 List.of(column("packet_id", "TEXT", true, null, 1),

@@ -90,7 +90,7 @@ class S3WorkStorageTest {
             return Mockito.mock(top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTask.class);
         });
         try (var storage = new S3Storage(() -> null, clients, Mockito.mock(PluginMainDatabase.class),
-                Mockito.mock(MessageResolver.class), uploads, Mockito.mock(S3StagingJournal.class), cache, 0)) {
+                Mockito.mock(MessageResolver.class), uploads, Mockito.mock(S3StagingJournal.class), cache, 0, () -> false)) {
             storage.startRecovery(tasks);
             actions.forEach(Runnable::run);
         }
@@ -135,7 +135,7 @@ class S3WorkStorageTest {
                 var storageMessages = ResourceBundleMessageResolver.of(messages, S3StoragePlugin.class.getClassLoader(),
                         new CatalogLocaleBundlePolicy(LocaleCatalog.defaultCatalog()), "i18n.web.storage-s3");
                 try (var engine = new S3Storage(() -> target, ignored -> client, ownerDb, storageMessages,
-                        Mockito.mock(S3MultipartUploads.class), Mockito.mock(S3StagingJournal.class), dir.resolve("cache"), 30)) {
+                        Mockito.mock(S3MultipartUploads.class), Mockito.mock(S3StagingJournal.class), dir.resolve("cache"), 30, () -> false)) {
                     engine.run();
                     assertThat(attempts).containsEntry(early, 1).doesNotContainKey(late).hasSize(32);
                     engine.run(); // Wrap the bucket cursor.
@@ -372,14 +372,16 @@ class S3WorkStorageTest {
         assertThat(section.groupId()).isEqualTo(top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups.WORK_STORAGE);
         assertThat(section.layout()).isEqualTo(top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout.FIELD_LIST);
         var fields = plugin.guiConfigContributions().getFirst().fields();
+        assertThat(fields).filteredOn(field -> field.key().equals("storage-s3.verify-after-upload"))
+                .singleElement().satisfies(field -> assertThat(field.defaultValue()).isEqualTo("true"));
         for (var preset : section.presets()) {
             assertThat(preset.cardId()).isNull();
             var visible = fields.stream().filter(field -> field.visibleWhen().stream()
                     .allMatch(condition -> condition.matches(preset.values()))).map(field -> field.key()).toList();
             String vendor = preset.presetId();
             assertThat(visible).containsExactlyInAnyOrderElementsOf(vendor.equals("oss")
-                    ? List.of("storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.oss-internal", "storage-s3.oss-network-policy", "storage-s3.oss-access-key", "storage-s3.oss-secret-key")
-                    : List.of("storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.aws-vpc", "storage-s3.aws-network-policy", "storage-s3.aws-access-key", "storage-s3.aws-secret-key"));
+                    ? List.of("storage-s3.verify-after-upload", "storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.oss-internal", "storage-s3.oss-network-policy", "storage-s3.oss-access-key", "storage-s3.oss-secret-key")
+                    : List.of("storage-s3.verify-after-upload", "storage-s3.cache-ttl-minutes", "storage-s3.bucket", "storage-s3.region", "storage-s3.aws-vpc", "storage-s3.aws-network-policy", "storage-s3.aws-access-key", "storage-s3.aws-secret-key"));
             assertThat(preset.lockedFieldKeys()).containsExactly("storage-s3.service");
             String region = preset.presetId().equals("aws") ? "eu-west-2" : "cn-shanghai";
             var draft = new MockEnvironment();
@@ -459,8 +461,9 @@ class S3WorkStorageTest {
                         : S3StorageConfiguration.client(target,
                         new S3Target.Endpoint(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), true),
                         "fixture", "fixture", Proxy.NO_PROXY);
+                var verifyUploads = new java.util.concurrent.atomic.AtomicBoolean(false);
                 var engine = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart,
-                        new S3StagingJournal(privateDb, clock), dir.resolve("read-cache"), 30);
+                        new S3StagingJournal(privateDb, clock), dir.resolve("read-cache"), 30, verifyUploads::get);
                 child.registerBean(WorkStorageProvider.class, () -> engine);
                 child.refresh();
                 var original = open(locations, child);
@@ -469,7 +472,7 @@ class S3WorkStorageTest {
                 Path first = dir.resolve("42/42_p0.jpg"), next = dir.resolve("43/43_p0.jpg");
                 Path staged = Files.writeString(dir.resolve("source.jpg"), "first");
                 int beforeUnchecked = objectGets.get();
-                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(update -> {}, false)).call(() -> {
+                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(update -> {})).call(() -> {
                     publisher.publishFiles(Map.of(first, staged), () -> {
                         sql.update("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES(42,'work',?,1,'jpg',100)",
                                 codec.encode(first.getParent().toString()));
@@ -746,7 +749,7 @@ class S3WorkStorageTest {
                     assertThat(objectGets.get()).isEqualTo(reads);
                     byte[] range = {99};
                     try (var uncached = new S3Storage(selected::get, clients, ownerDb, storageMessages, multipart,
-                            new S3StagingJournal(privateDb, clock), dir.resolve("no-cache"), 0)) {
+                            new S3StagingJournal(privateDb, clock), dir.resolve("no-cache"), 0, () -> false)) {
                         assertThatThrownBy(() -> WorkStorageRead.readFully(uncached, namedRef, namedVersion.version(), 1, range, 0, 1))
                                 .isInstanceOf(IOException.class).hasMessage("STORAGE_OWNERSHIP_CONFLICT");
                     }
@@ -784,15 +787,13 @@ class S3WorkStorageTest {
                 Path archivedFile = dir.resolve("45/45_p0.jpg");
                 byte[] archivedBytes = {42, 17};
                 Files.write(staged, archivedBytes);
+                verifyUploads.set(true);
                 int beforeChecked = objectGets.get();
-                ScopedValue.where(WorkUploadProgress.CURRENT, new WorkUploadProgress.Tracker(update -> {}, true)).call(() -> {
-                    reopened.publishFiles(Map.of(archivedFile, staged), () -> {
-                        db.recordDownloadedArtwork(top.sywyar.pixivdownload.core.db.InsertArtworkArgument.builder()
-                                .artworkId(45L).title("Archived remote artwork").folder(archivedFile.getParent().toString())
-                                .count(1).extensions("jpg").time(200L).xRestrict(0).isAi(false).build());
-                        db.replaceArtworkFileNames(45L, List.of("45_p0"));
-                    });
-                    return null;
+                reopened.publishFiles(Map.of(archivedFile, staged), () -> {
+                    db.recordDownloadedArtwork(top.sywyar.pixivdownload.core.db.InsertArtworkArgument.builder()
+                            .artworkId(45L).title("Archived remote artwork").folder(archivedFile.getParent().toString())
+                            .count(1).extensions("jpg").time(200L).xRestrict(0).isAi(false).build());
+                    db.replaceArtworkFileNames(45L, List.of("45_p0"));
                 });
                 assertThat(objectGets.get() - beforeChecked).isOne();
                 assertThat(archivedFile.getParent()).doesNotExist();
@@ -810,7 +811,7 @@ class S3WorkStorageTest {
 
                 var noCredentials = new S3Storage(selected::get, S3StorageConfiguration.clients(new MockEnvironment(),
                         new top.sywyar.pixivdownload.config.ProxyConfig()), ownerDb, storageMessages, multipart,
-                        new S3StagingJournal(privateDb, clock), dir.resolve("missing-credentials-cache"), 30);
+                        new S3StagingJournal(privateDb, clock), dir.resolve("missing-credentials-cache"), 30, () -> false);
                 var reference = locations.find(next).orElseThrow();
                 var transfer = new WorkStorageTransfer(storage);
                 var migrated = WorkStorage.newReference(selected.get().location(), next);
@@ -990,7 +991,7 @@ class S3WorkStorageTest {
             String interruptedId;
             try (var owner = main.forOwner(plugin.id(), List.of());
                  var s3 = new S3Storage(selected::get, clients, owner, localized,
-                         Mockito.mock(S3MultipartUploads.class), staging, dir.resolve("cache"), 0)) {
+                         Mockito.mock(S3MultipartUploads.class), staging, dir.resolve("cache"), 0, () -> false)) {
                 child.registerBean(WorkStorageProvider.class, () -> s3);
                 child.refresh();
                 try (var loaded = open(storage, locations, child)) {
@@ -1205,7 +1206,7 @@ class S3WorkStorageTest {
             }
             try (var owner = main.forOwner(plugin.id(), List.of());
                  var restarted = new S3Storage(selected::get, clients, owner, localized, Mockito.mock(S3MultipartUploads.class),
-                         Mockito.mock(S3StagingJournal.class), dir.resolve("restarted-cache"), 30);
+                         Mockito.mock(S3StagingJournal.class), dir.resolve("restarted-cache"), 30, () -> false);
                  var restartedContext = new AnnotationConfigApplicationContext()) {
                 restartedContext.registerBean(WorkStorageProvider.class, () -> restarted);
                 restartedContext.refresh();

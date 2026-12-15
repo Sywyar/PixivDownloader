@@ -101,6 +101,10 @@ class MiniElement extends MiniEventTarget {
             set: (_, property, value) => {
                 this.setAttribute(dataAttributeName(property), value);
                 return true;
+            },
+            deleteProperty: (_, property) => {
+                this.removeAttribute(dataAttributeName(property));
+                return true;
             }
         });
     }

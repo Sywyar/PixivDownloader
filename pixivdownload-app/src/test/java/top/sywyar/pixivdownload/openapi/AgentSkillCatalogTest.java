@@ -148,6 +148,228 @@ class AgentSkillCatalogTest {
         assertThat(undocumented).isEmpty();
     }
 
+    @Test
+    @DisplayName("五语言目录包含手动队列节奏、分组筛选、回执及旧队列的实际操作")
+    void documentsPacketQueue() throws Exception {
+        MockMvcBuilders.webAppContextSetup(context).build().perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                        "/api/download/batches/{id}", java.util.UUID.randomUUID())
+                                .param("expectedCandidateRevision", "invalid"))
+                .andExpect(status().isBadRequest())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.in").value("query"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.field").value("expectedCandidateRevision"));
+        for (String language : LANGUAGES) {
+            var api = catalog(language);
+            var paths = api.path("paths");
+            var pacing = paths.path("/api/batch/pacing");
+            var schema = pacing.at("/get/responses/200/content/application~1json/schema");
+            var fields = referencedSchema(api, schema).path("properties");
+            for (String key : List.of("imageDelayMs", "pageDelayMs")) {
+                assertThat(fields.path(key).path("minimum").asLong(-1)).isZero();
+                assertThat(fields.path(key).path("maximum").asLong(-1)).isEqualTo(Integer.MAX_VALUE);
+                assertThat(fields.path(key).path("description").asString("")).isNotBlank();
+            }
+            assertThat(fields.path("pageDelayMs").path("type").valueStream().map(JsonNode::asString)).contains("integer", "null");
+            assertThat(pacing.at("/put/responses").propertyNames()).contains("204", "400", "403", "413", "500");
+            assertThat(pacing.at("/get/x-program-permission").asString("")).isEqualTo("download-workbench:state.read");
+            assertThat(pacing.at("/put/x-program-permission").asString("")).isEqualTo("download-workbench:state.write");
+
+            String root = "/api/download/batches/";
+            var receipt = paths.path(root + "queue/receipts/{submissionId}").path("get");
+            assertThat(receipt.path("x-program-permission").asString("")).isEqualTo("core:batches.read");
+            assertThat(receipt.path("responses").propertyNames()).contains("200", "204", "503");
+            assertThat(receipt.at("/responses/200/content/application~1json/schema/$ref").asString("")).isNotBlank();
+            assertThat(receipt.at("/responses/204/description").asString("")).isNotBlank();
+            var lookup = paths.path(root + "queue/membership").path("post");
+            assertThat(lookup.path("x-program-permission").asString("")).isEqualTo("core:batches.read");
+            assertThat(lookup.path("description").asString("")).contains("200", "forEnqueue=true");
+            var scope = parameter(lookup, "forEnqueue");
+            assertThat(scope.path("in").asString("")).isEqualTo("query");
+            assertThat(scope.path("required").asBoolean(false)).isFalse();
+            assertThat(scope.at("/schema/type").asString("")).isEqualTo("boolean");
+            assertThat(scope.path("description").asString("")).contains("false", "true");
+            var enqueue = paths.path(root + "queue/enqueue").path("post");
+            assertThat(enqueue.path("x-program-permission").asString("")).isEqualTo("core:batches.create");
+            assertThat(parameter(enqueue, "expectedItems").at("/schema/minimum").asInt()).isOne();
+            assertThat(enqueue.path("responses").propertyNames()).contains("200", "400", "409");
+            assertThat(enqueue.at("/responses/409/content/application~1json/schema").toString())
+                    .contains("batch.source-changed", "batch.source-unavailable", "batch.items-unconfirmed",
+                            "batch.capacity-exceeded", "batch.preparation-busy", "batch.receipt-limit", "ReceiptLimitError");
+            assertThat(enqueue.at("/responses/409/description").asString("")).contains("packetId", "receiptLimit", "autoReclaim");
+            assertThat(parameter(enqueue, "expectedItems").path("description").asString("")).contains("x-packet-items");
+            var clear = paths.path(root + "queue/clear-candidates").path("post");
+            assertThat(clear.path("x-program-permission").asString("")).isEqualTo("core:batches.delete");
+            var snapshot = parameter(clear, "expectedCandidateSnapshot");
+            assertThat(snapshot.path("required").asBoolean()).isTrue();
+            assertThat(snapshot.path("in").asString("")).isEqualTo("query");
+            assertThat(snapshot.at("/schema/pattern").asString("")).isEqualTo("^[0-9a-f]{64}$");
+            assertThat(clear.path("responses").propertyNames()).contains("200", "204", "400", "409");
+            assertThat(clear.at("/responses/409/content/application~1json/schema").toString()).contains("batch.action-changed");
+            verifyPacketControl(api, paths, root);
+            for (var operation : List.of(receipt, enqueue)) {
+                var result = referencedSchema(api, operation.at("/responses/200/content/application~1json/schema"));
+                assertThat(result.at("/properties/itemCount/description").asString("")).contains("expectedItems");
+            }
+            var delete = paths.path(root + "{id}").path("delete");
+            assertThat(delete.path("x-program-permission").asString("")).isEqualTo("core:batches.delete");
+            assertThat(parameter(delete, "expectedCandidateRevision").path("description").asString("")).contains("candidateRevision");
+            assertThat(delete.path("responses").propertyNames()).contains("204", "400", "404", "409");
+            assertThat(delete.at("/responses/409/content/application~1json/schema").toString())
+                    .contains("batch.not-idle", "batch.action-changed");
+            var group = root + "groups/{id}";
+            assertThat(paths.path(group).at("/delete/x-program-permission").asString("")).isEqualTo("core:batches.delete");
+            assertThat(paths.path(group + "/cancel").at("/post/x-program-permission").asString("")).isEqualTo("core:batches.cancel");
+            assertThat(paths.path(group + "/credentials").at("/put/x-program-permission").asString("")).isEqualTo("core:batches.credentials");
+            for (var operation : List.of(paths.path(group).path("delete"), paths.path(group + "/cancel").path("post"))) {
+                assertThat(operation.path("responses").propertyNames()).contains("200", "404", "409");
+                assertThat(parameter(operation, "expectedMembers").at("/schema/pattern").asString("")).isEqualTo("^[0-9a-f]{64}$");
+            }
+            var grouped = paths.path(group + "/items").path("get");
+            for (var operation : List.of(grouped, paths.path(root + "{id}/items").path("get"))) {
+                assertThat(operation.path("x-program-permission").asString("")).isEqualTo("core:batches.read");
+                assertThat(parameter(operation, "exportOrder").path("description").asString(""))
+                        .contains("exportInfo.revision", "total", "finishedLast");
+                var response = referencedSchema(api, operation.at("/responses/200/content/application~1json/schema"));
+                var info = response.at("/properties/exportInfo");
+                assertThat(info.path("description").asString("")).contains("exportOrder");
+                var variants = info.path("anyOf");
+                assertThat(variants.valueStream().anyMatch(v -> "null".equals(v.path("type").asString("")))).isTrue();
+                var revision = referencedSchema(api, variants.valueStream().filter(v -> v.has("$ref")).findFirst().orElseThrow())
+                        .at("/properties/revision");
+                assertThat(revision.path("pattern").asString("")).isEqualTo("^[0-9a-f]{64}$");
+                assertThat(revision.path("description").asString("")).contains("total");
+            }
+            assertThat(parameter(grouped, "category").at("/schema/enum").valueStream().map(JsonNode::asString))
+                    .containsExactlyInAnyOrder("completed", "skipped", "failed", "cancelled", "paused", "active", "pending");
+            var legacy = paths.path("/api/batch/legacy-queue");
+            var remove = paths.path("/api/batch/legacy-queue/remove").path("post");
+            for (var operation : List.of(legacy.path("get"), pacing.path("get"), receipt, grouped,
+                    paths.path(root + "groups").path("get"), paths.path(group + "/packets").path("get"))) {
+                assertThat(operation.at("/responses/200/headers/Cache-Control/schema/enum").valueStream().map(JsonNode::asString))
+                        .containsExactly("no-store");
+            }
+            var page = referencedSchema(api, legacy.at("/get/responses/200/content/application~1json/schema"));
+            assertThat(page.at("/properties/items/items/type").asString("")).as(language).isEqualTo("object");
+            for (var operation : List.of(legacy.path("get"), remove, legacy.path("delete"))) {
+                var response = referencedSchema(api, operation.at("/responses/200/content/application~1json/schema"));
+                assertThat(response.path("properties").propertyNames()).contains("fingerprint", "total");
+                assertThat(operation.has("x-program-permission")).isFalse();
+            }
+            assertThat(parameter(legacy.path("get"), "limit").at("/schema/maximum").asInt()).isEqualTo(200);
+            var removal = referencedSchema(api, remove.at("/requestBody/content/application~1json/schema"));
+            assertThat(removal.path("required").valueStream().map(JsonNode::asString)).contains("fingerprint", "keys");
+            var key = referencedSchema(api, removal.at("/properties/keys/items"));
+            assertThat(key.path("required").valueStream().map(JsonNode::asString)).contains("kind", "id");
+            assertThat(remove.path("description").asString("")).contains("fingerprint", "keys").doesNotContain("offset", "limit");
+            assertThat(parameter(legacy.path("delete"), "fingerprint").path("required").asBoolean()).isTrue();
+            assertThat(legacy.at("/delete/description").asString("")).contains("fingerprint").doesNotContain("offset", "limit");
+            for (var operation : List.of(remove, legacy.path("delete"))) {
+                assertThat(operation.path("responses").propertyNames()).contains("200", "400", "403", "409", "500");
+            }
+        }
+    }
+
+    private static void verifyPacketControl(JsonNode api, JsonNode paths, String root) {
+        var submit = paths.path(root + "queue/submit").path("post");
+        var submission = referencedSchema(api, submit.at("/requestBody/content/application~1json/schema"));
+        assertThat(submission.at("/properties/requireAll/description").asString("")).contains("candidates");
+        assertThat(submit.at("/responses/409/description").asString("")).contains("batch.action-changed");
+        assertThat(submit.path("x-program-permission").asString("")).isEqualTo("core:batches.queue");
+        for (String path : List.of("/api/download/batches", root + "groups")) {
+            var queue = referencedSchema(api, paths.path(path).at("/get/responses/200/content/application~1json/schema"));
+            assertThat(queue.at("/properties/submittedSnapshot/pattern").asString("")).isEqualTo("^[0-9a-f]{64}$");
+            assertThat(queue.at("/properties/submittedSnapshot/description").asString("")).contains("expectedSubmittedSnapshot");
+            var attention = referencedSchema(api, queue.at("/properties/attention"));
+            assertThat(attention.at("/properties/retryNeedsCredentials/type").asString("")).isEqualTo("boolean");
+            assertThat(attention.at("/properties/retryNeedsCredentials/description").asString("")).contains("queue/retry");
+            for (String field : List.of("failedWorks", "failedPackets"))
+                assertThat(attention.at("/properties/" + field + "/description").asString("")).contains("retryNeedsCredentials");
+        }
+        var groups = referencedSchema(api, paths.path(root + "groups").at("/get/responses/200/content/application~1json/schema"));
+        var row = referencedSchema(api, groups.at("/properties/rows/items"));
+        assertThat(row.at("/properties/retryableFailed/type").asString("")).isEqualTo("integer");
+        assertThat(row.at("/properties/needsCredentials/type").asString("")).isEqualTo("boolean");
+        assertThat(row.at("/properties/failed/description").asString("")).contains("retryableFailed");
+        var retry = paths.path(root + "queue/retry").path("post");
+        assertThat(retry.path("x-program-permission").asString("")).isEqualTo("core:batches.resume");
+        assertThat(retry.at("/x-program-permissions/submit/0/field").asString("")).isEqualTo("batchSubmitPermission");
+        assertThat(retry.at("/x-program-permissions/execution/keyFrom").asString("")).isEqualTo("batch#/sourceType");
+        assertThat(parameter(retry, "Prefer").path("description").asString("")).contains("return=representation");
+        assertThat(retry.path("responses").propertyNames()).contains("200", "204", "403", "404", "409", "500", "503");
+        assertThat(retry.at("/responses/409/description").asString("")).contains("batch.credentials-required");
+        var settings = paths.path(root + "queue/settings").path("put");
+        assertThat(settings.path("x-program-permission").asString("")).isEqualTo("core:batches.queue");
+        var update = referencedSchema(api, settings.at("/requestBody/content/application~1json/schema"));
+        assertThat(update.path("properties").propertyNames()).containsExactlyInAnyOrder("concurrency", "intervalMs");
+        assertThat(update.path("required").size()).isZero();
+        assertThat(update.path("minProperties").asInt()).isOne();
+        assertThat(update.at("/properties/concurrency/maximum").asInt()).isEqualTo(16);
+        assertThat(update.at("/properties/intervalMs/maximum").asInt()).isEqualTo(3_600_000);
+        Map.of("queue/retry", "batch.retry-failed", "groups/{id}/retry", "batch.retry-failed",
+                "queue/enqueue", "batch.enqueue-failed", "queue/submit", "batch.submit-failed",
+                "queue/settings", "batch.settings-save-failed", "groups/{id}/resume", "batch.resume-failed",
+                "groups/{id}", "batch.delete-failed").forEach((route, code) -> {
+            var method = switch (route) {
+                case "groups/{id}" -> "delete";
+                case "queue/settings" -> "put";
+                default -> "post";
+            };
+            var responses = paths.path(root + route).path(method).path("responses");
+            assertThat(responses.propertyNames()).as(route).contains("403", "500", "503");
+            if (!route.equals("queue/settings")) assertThat(responses.has("409")).as(route).isTrue();
+            if (!route.equals("queue/enqueue") && !route.equals("queue/settings"))
+                assertThat(responses.has("404")).as(route).isTrue();
+            assertThat(responses.at("/500/content/application~1json/schema").toString()).as(route).contains(code);
+            assertThat(responses.at("/500/description").asString("")).as(route).contains(code);
+            assertThat(responses.at("/503/content/application~1json/schema").toString()).as(route).contains("DATABASE_BUSY", "DATABASE_UNAVAILABLE");
+        });
+        var receipt = referencedSchema(api, retry.at("/responses/200/content/application~1json/schema"));
+        assertThat(receipt.path("properties").propertyNames()).contains("applied", "skipped");
+        var binding = paths.path(root + "groups/{id}/credentials").path("put");
+        assertThat(binding.path("x-program-permission").asString("")).isEqualTo("core:batches.credentials");
+        assertThat(binding.path("description").asString("")).contains("SUSPENDED", "PAUSED", "batch.credentials-required");
+        assertThat(binding.path("responses").propertyNames()).contains("200", "400", "403", "404", "500", "503");
+        assertThat(binding.at("/responses/500/content/application~1json/schema").toString()).contains("batch.credentials-save-failed");
+        assertThat(binding.at("/responses/500/description").asString("")).contains("batch.credentials-save-failed");
+        var clear = paths.path(root + "queue/clear-submitted").path("post");
+        assertThat(clear.path("x-program-permission").asString("")).isEqualTo("core:batches.delete");
+        var grant = clear.at("/x-program-permissions/submit/0");
+        assertThat(grant.path("permission").asString("")).isEqualTo("core:batches.cancel");
+        assertThat(grant.at("/when/keyFrom").asString("")).isEqualTo("query#/cancelActive");
+        assertThat(grant.at("/when/value").asBoolean()).isTrue();
+        assertThat(grant.at("/reportedIn/pointer").asString("")).isEqualTo("/programPermission");
+        var snapshot = parameter(clear, "expectedSubmittedSnapshot");
+        assertThat(snapshot.path("required").asBoolean()).isTrue();
+        assertThat(snapshot.at("/schema/pattern").asString("")).isEqualTo("^[0-9a-f]{64}$");
+        assertThat(parameter(clear, "cancelActive").path("description").asString("")).contains("core:batches.cancel");
+        assertThat(clear.path("responses").propertyNames()).contains("200", "202", "400", "403", "409", "500", "503");
+        assertThat(clear.at("/responses/409/content/application~1json/schema").toString()).contains("batch.action-changed", "batch.clear-active");
+        for (String status : List.of("200", "202")) {
+            var result = referencedSchema(api, clear.at("/responses/" + status + "/content/application~1json/schema"));
+            assertThat(result.path("properties").propertyNames()).contains("cleared", "stopping");
+            assertThat(result.at("/properties/stopping/items/format").asString("")).isEqualTo("uuid");
+        }
+        for (String path : List.of("queue/clear-candidates", "queue/clear-submitted"))
+            assertThat(paths.path(root + path).at("/post/responses/500/content/application~1json/schema").toString()).contains("batch.clear-failed");
+        for (String path : List.of("groups/{id}/pause", "groups/{id}/cancel", "{id}/pause", "{id}/cancel", "queue/pause", "queue/clear-submitted")) {
+            var responses = paths.path(root + path).at("/post/responses");
+            assertThat(responses.at("/500/content/application~1json/schema").toString()).as(path).contains("batch.stop-failed");
+            assertThat(responses.at("/500/description").asString("")).contains("batch.stop-failed");
+            assertThat(responses.at("/503/content/application~1json/schema").toString()).contains("DATABASE_BUSY", "DATABASE_UNAVAILABLE");
+        }
+    }
+
+    private static JsonNode referencedSchema(JsonNode api, JsonNode schema) {
+        String path = schema.path("$ref").asString("");
+        assertThat(path).startsWith("#/components/schemas/");
+        return api.at(path.substring(1));
+    }
+
+    private static JsonNode parameter(JsonNode operation, String name) {
+        return operation.path("parameters").valueStream().filter(param -> name.equals(param.path("name").asString()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing parameter " + name));
+    }
+
     private JsonNode catalog(String language) throws Exception {
         return JsonMapper.shared().readTree(MockMvcBuilders.webAppContextSetup(context).build()
                 .perform(get("/api/openapi.json").param("lang", language))

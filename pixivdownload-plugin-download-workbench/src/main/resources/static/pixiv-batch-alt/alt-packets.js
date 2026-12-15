@@ -70,6 +70,7 @@ function packetDayText(timeMs) {
 }
 
 function packetSubmissionText(packet) {
+    if (packet.group) return bt('packets.group-count', '{count} 个下载包', {count: packet.packetCount});
     return packet.submissionGroup && packet.submissionGroup !== packet.id
         ? bt('packets.submission-group', '提交批次 {id}', {id: packet.submissionGroup.slice(0, 8)}) : '';
 }
@@ -212,14 +213,18 @@ function buildQueueBar() {
     bindAltText(pause, () => bt('dock.pause.title', '暂停队列，已开始的作品会下完'), 'title');
     actions.append(start, resume, pause, packetMoreMenu('queue-actions', 'dock.more', '更多队列操作', [
         packetMenuItem('trash', 'candidate.clear', '清空候选包', async () => {
-            if (await abConfirm('candidate.confirm-clear')) await window.PixivBatch.packets.command('queue/clear-candidates');
+            const packets = window.PixivBatch.packets;
+            const candidateSnapshot = packets.candidateSnapshot;
+            if (await abConfirm('candidate.confirm-clear')) await packets.command('queue/clear-candidates', null, {candidateSnapshot});
         }, true),
         packetMenuItem('trash', 'packet.clear-all', '清空所有下载包', async button => {
             if (button.disabled) return;
             button.disabled = true;
+            const packets = window.PixivBatch.packets;
+            const snapshot = packets.submittedSnapshot ?? null;
             try {
                 if (await abConfirm('packet.confirm-clear-all', undefined, undefined, {danger: true, confirmLabel: bt('packet.clear-all')}))
-                    await window.PixivBatch.packets.clear();
+                    await packets.clear(snapshot);
             } finally { button.disabled = false; }
         }, true)
     ]));
@@ -245,7 +250,11 @@ function buildAttention() {
         node.append(abIconEl(icon), el('span', 'ab-attention-count'));
         return node;
     };
-    wrap.append(retry, badge('abAttentionPaused', 'pause', 'muted'), badge('abAttentionBlocked', 'alert', 'warn'));
+    const hint = el('span', 'ab-attention-badge ab-attention-badge--warn', () => bt('attention.bind', '先绑定凭据'));
+    hint.id = 'abAttentionCredentials';
+    hint.hidden = true;
+    bindAltText(hint, () => bt('attention.retry-credentials', '请先为缺少凭据的失败下载包绑定凭据，再重试全部。'), 'title');
+    wrap.append(retry, hint, badge('abAttentionPaused', 'pause', 'muted'), badge('abAttentionBlocked', 'alert', 'warn'));
     return wrap;
 }
 
@@ -262,6 +271,7 @@ function syncAttention(attention) {
     const retry = document.getElementById('abAttentionRetry');
     if (!retry) return;
     const failed = attention?.failedWorks || 0;
+    document.getElementById('abAttentionCredentials').hidden = !attention?.retryNeedsCredentials;
     retry.hidden = !(failed > 0);
     bindAltText(retry.lastChild, () => bt('attention.retry', '重试 {count}', {count: failed}));
     bindAltText(retry, () => bt('attention.retry.title', '重试 {packets} 个下载包中的 {count} 个失败作品',
@@ -302,9 +312,13 @@ function buildPacketWorkspace(stats, list) {
     paneHead.append(paneTitle, paneCount, buildAttention());
     const packetList = el('ul', 'ab-packet-list');
     packetList.id = 'abPacketList';
+    const candidatePager = packetPagerBar('candidate');
+    candidatePager.id = 'abCandidatePager';
+    candidatePager.setAttribute('role', 'group');
+    bindAltText(candidatePager, () => bt('packet.state.candidate'), 'aria-label');
     const packetPager = packetPagerBar('packet');
     packetPager.id = 'abPacketPager';
-    pane.append(paneHead, packetList, packetPager);
+    pane.append(paneHead, candidatePager, packetList, packetPager);
 
     const detail = el('section', 'ab-packet-detail');
     detail.id = 'abPacketDetail';
@@ -330,20 +344,24 @@ function buildPacketWorkspace(stats, list) {
             {count: window.PixivBatch.packets.selectedPacket()?.failed || 0}), button => runPacketAction(button, 'retry')),
         packetActionButton('abPacketBind', 'key', () => bt('packet.credentials', '使用当前凭据'),
             button => runPacketAction(button, 'credentials')),
-        packetActionButton('abPacketCancel', 'stop', () => bt('packet.cancel', '取消'), button => runPacketAction(button, 'cancel', {
-            key: 'packet.confirm-cancel', fallback: '取消「{name}」？未完成的作品会立即停止，且不能继续；已下载的文件保留。',
+        packetActionButton('abPacketCancel', 'stop', () => bt('packet.cancel', '取消'), button => runPacketAction(button, 'cancel', packet => ({
+            ...packet.group
+                ? {key: 'packet.confirm-cancel-group', fallback: '取消「{name}」中的 {count} 个下载包？未完成的作品会立即停止且不能继续，已下载的文件保留。'}
+                : {key: 'packet.confirm-cancel', fallback: '取消「{name}」？未完成的作品会立即停止且不能继续，已下载的文件保留。'},
             label: 'packet.cancel', labelFallback: '取消'
-        })),
+        }))),
         packetMoreMenu('packet-actions', 'packet.more', '更多下载包操作', [
             Object.assign(packetMenuItem('key', 'packet.credentials', '使用当前凭据',
                 button => runPacketAction(button, 'credentials')), {id: 'abPacketBindMenu'}),
             packetMenuItem('file-text', 'queue.export-all', '导出全部', handleExport),
             packetMenuItem('file-text', 'queue.export-undownloaded', '导出未下载', handleExportFailed),
             Object.assign(packetMenuItem('box', 'queue.pack-done', '打包已完成', triggerAdminPack), {id: 'abBtnPack'}),
-            Object.assign(packetMenuItem('trash', 'packet.delete', '删除下载包', button => runPacketAction(button, 'delete', {
-                key: 'packet.confirm-delete', fallback: '删除下载包「{name}」？只移除队列记录，已下载的文件保留。',
-                label: 'packet.delete', labelFallback: '删除下载包'
-            }), true), {id: 'abPacketDelete'})
+            Object.assign(packetMenuItem('trash', 'packet.delete', '删除下载包', button => runPacketAction(button, 'delete',
+                // 合并显示的组会删除全部成员，确认时写明包数。
+                packet => ({...packet.group
+                    ? {key: 'packet.confirm-delete-group', fallback: '删除「{name}」中的 {count} 个下载包？只移除队列记录，已下载的文件保留。'}
+                    : {key: 'packet.confirm-delete', fallback: '删除下载包「{name}」？只移除队列记录，已下载的文件保留。'},
+                label: 'packet.delete', labelFallback: '删除下载包'})), true), {id: 'abPacketDelete'})
         ])
     );
     head.append(heading, actions);
@@ -465,7 +483,15 @@ function renderPacketList(model) {
         if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
     });
     prior.forEach(node => node.remove());
-    setText(document.getElementById('abPacketCount'), bt('packets.count', '共 {count} 个', {count: model.packetPage.total}));
+    // 合并显示时一行可能是整组下载包，计数按列表行称“项”，避免与行内的“N 个下载包”矛盾。
+    const count = {count: model.packetPage.total};
+    const drafts = model.candidatePage;
+    const counts = [];
+    if (drafts?.total) counts.push(bt('packets.candidate-count', '{count} 个候选包', {count: drafts.total}));
+    if (count.count || !drafts?.total) counts.push(model.packetPage.merged
+        ? bt('packets.entry-count', '共 {count} 项', count) : bt('packets.count', '共 {count} 个', count));
+    setText(document.getElementById('abPacketCount'), counts.join(' · '));
+    if (drafts) setPacketPager(document.getElementById('abCandidatePager'), drafts);
     setPacketPager(document.getElementById('abPacketPager'), model.packetPage);
     syncAttention(model.queue?.attention);
 }
@@ -477,7 +503,7 @@ function packetLineModel(packet) {
     if (packetActive(packet)) {
         const packets = window.PixivBatch.packets;
         const front = packets.offPageCurrent?.() || state.queue.find(row =>
-            row.packetId === packet.id && row.status === 'downloading');
+            packets.belongs(row) && row.status === 'downloading');
         const more = Math.max(0, (packet.active || 0) - (front ? 1 : 0));
         return {icon: PACKET_STATE_ICONS[packet.state], tone: 'run',
             text: [stateText, front ? queueItemDisplayTitle(front) + (more > 0 ? ' +' + more : '') : ''].filter(Boolean).join(' · ')};
@@ -518,7 +544,7 @@ function renderPacketDetail(model) {
     if (bar.getAttribute('aria-valuenow') !== String(percent)) bar.setAttribute('aria-valuenow', String(percent));
     syncPacketLine();
 
-    const rowsShowPacket = !state.queue.length || state.queue[0].packetId === packet.id;
+    const rowsShowPacket = !state.queue.length || state.queue[0].selectionId === packet.id;
     const list = document.getElementById('abQueueList');
     if (rowsShowPacket) list.removeAttribute('aria-busy');
     else list.setAttribute('aria-busy', 'true');
@@ -531,20 +557,22 @@ function renderPacketDetail(model) {
 function packetActionPlan(packet) {
     const idle = !packetActive(packet);
     const open = idle && !['COMPLETED', 'CANCELLED', 'CANDIDATE'].includes(packet.state);
-    const bind = open && packet.code === 'batch.credentials-required';
+    const bind = packet.group ? packet.needsCredentials === true : open && packet.code === 'batch.credentials-required';
     // 这些原因下原样继续会再次失败，需要重新添加或缩小来源范围。
     const stuck = PACKET_STUCK_CODES.has(packet.code);
-    const retry = open && !bind && packet.failed > 0;
-    const resume = open && !bind && !stuck && packet.state !== 'QUEUED'
+    const retry = packet.group ? packet.retryableFailed > 0 : open && !bind && packet.failed > 0;
+    // 组状态和首个原因可能来自其他成员。继续操作只作用于可恢复的成员。
+    const resume = packet.group ? packet.canResume === true : open && !bind && !stuck && packet.state !== 'QUEUED'
         && (packet.canResume ?? (packet.state !== 'FAILED' || packet.pending > 0));
     return {
         pause: ['QUEUED', 'RUNNING'].includes(packet.state),
         cancel: ['QUEUED', 'RUNNING', 'PAUSING'].includes(packet.state) || open,
         bind: bind || packet.state === 'CANDIDATE' && packet.code === 'batch.credentials-required',
-        bindMenu: open && !bind,
+        // 整组只为缺少凭据而挂起的成员绑定凭据，其它状态没有可绑定的成员，不在菜单里提供。
+        bindMenu: open && !bind && !packet.group,
         resume,
         retry,
-        retryPrimary: retry && (packet.state === 'FAILED' || !resume),
+        retryPrimary: retry && !bind && (packet.state === 'FAILED' || !resume),
         remove: idle
     };
 }
@@ -570,13 +598,15 @@ function syncPacketActions() {
     const plan = packet ? packetActionPlan(packet) : {};
     setPacketButton(pause, !!plan.pause, true);
     const resume = document.getElementById('abPacketResume');
-    setPacketButton(resume, !!plan.resume, !plan.retryPrimary);
+    setPacketButton(resume, !!plan.resume, !plan.retryPrimary && !plan.pause && !plan.bind);
     if (state.isPaused && resumeStartsQueue(packet)) bindAltText(resume, () => bt('packet.resume-start', '继续并开始队列'), 'title');
     else resume.removeAttribute('title');
     const retry = document.getElementById('abBtnRetry');
     setPacketButton(retry, !!plan.retry, !!plan.retryPrimary);
-    if (plan.retry) bindAltText(retry.lastChild, () => bt('packet.retry-count', '重试 {count}',
-        {count: window.PixivBatch.packets.selectedPacket()?.failed || 0}));
+    if (plan.retry) bindAltText(retry.lastChild, () => {
+        const current = window.PixivBatch.packets.selectedPacket();
+        return bt('packet.retry-count', '重试 {count}', {count: current?.group ? current.retryableFailed : current?.failed || 0});
+    });
     setPacketButton(document.getElementById('abPacketBind'), !!plan.bind, true);
     setPacketButton(document.getElementById('abPacketCancel'), !!plan.cancel, false);
     document.getElementById('abPacketBindMenu').hidden = !plan.bindMenu;
@@ -596,17 +626,28 @@ function syncPacketActions() {
     }
 }
 
-async function runPacketAction(button, action, confirm) {
+async function runPacketAction(button, action, confirmation) {
     const packets = window.PixivBatch.packets;
     const packet = packets.selectedPacket();
     if (!packet || packetActionBusy) return;
-    if (confirm && !await abConfirm(confirm.key, confirm.fallback, {name: packet.name},
-        {danger: true, confirmLabel: bt(confirm.label, confirm.labelFallback)})) return;
-    if (packets.selectedPacket()?.id !== packet.id || packetActionBusy) return;
+    const merged = state.settings?.mergeAutoPackets !== false;
     packetActionBusy = true;
     syncPacketActions();
     try {
-        const done = await packets.command(action);
+        if (confirmation) {
+            const ask = confirmation(packet);
+            if (!await abConfirm(ask.key, ask.fallback, {name: packet.name, count: packet.packetCount},
+                {danger: true, confirmLabel: bt(ask.label, ask.labelFallback)})) return;
+            const current = packets.selectedPacket();
+            if (current?.id !== packet.id || !!current.group !== !!packet.group || current.packetCount !== packet.packetCount
+                    || current.memberSnapshot !== packet.memberSnapshot || current.candidateRevision !== packet.candidateRevision
+                    || (current.state === 'CANDIDATE') !== (packet.state === 'CANDIDATE')
+                    || current.run !== packet.run || merged !== (state.settings?.mergeAutoPackets !== false)) {
+                abToast('info', bt('packet.selection-changed', '下载包或组成员已更改，请核对后重试。'));
+                return;
+            }
+        }
+        const done = await packets.command(action, null, packet);
         if (done && action === 'delete') {
             abToast('info', bt('packet.deleted', '已删除下载包「{name}」', {name: packet.name}));
         }
@@ -663,8 +704,12 @@ function syncQueueBar() {
 function syncPacketBadge(model) {
     const badge = document.getElementById('abDockBadge');
     if (!badge) return;
-    const open = model.packets.reduce((sum, packet) => sum + (packet.state === 'CANDIDATE' ? packet.total : packet.pending + packet.active), 0);
-    const partial = model.packetPage.offset > 0 || model.packets.length < model.packetPage.total;
+    let open = model.queue?.candidateWorks || 0, listed = 0;
+    for (const packet of model.packets) {
+        if (packet.state !== 'CANDIDATE') open += packet.pending + packet.active;
+        if (!model.packetPage.merged || packet.state !== 'CANDIDATE') listed++;
+    }
+    const partial = model.packetPage.offset > 0 || listed < model.packetPage.total;
     const text = open + (partial ? '+' : '');
     setText(badge, text);
     badge.hidden = open === 0 && !partial;

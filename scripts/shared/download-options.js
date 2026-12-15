@@ -17,7 +17,6 @@ const UserscriptDownloadOptions = (() => {
             tagsExact: String(saved.tagsExact || ''),
             tagsFuzzy: String(saved.tagsFuzzy || ''),
             fileNameTemplate: String(saved.fileNameTemplate || ''),
-            verifyAfterUpload: saved.verifyAfterUpload !== false,
             autoTranslate: saved.autoTranslate === true,
             autoTranslateLanguage: String(saved.autoTranslateLanguage || ''),
             autoTranslateSegmentSize: number(saved.autoTranslateSegmentSize) ?? 0,
@@ -105,7 +104,7 @@ const UserscriptDownloadOptions = (() => {
                 throw new Error(text('collection-changed'));
             }
         }
-        const result = {verifyAfterUpload: settings.verifyAfterUpload, fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
+        const result = {fileNameTemplate: settings.fileNameTemplate || null, collectionId: collection?.id || null};
         if (kind === 'novel') {
             if (settings.autoTranslate) {
                 const auth = await request('/api/auth/check');

@@ -45,6 +45,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable, Runn
     interface Clients { S3Client open(S3Target target) throws IOException; }
     private final Supplier<S3Target> selected;
     private final Clients clients;
+    private final java.util.function.BooleanSupplier verifyUploads;
     private final PluginMainDatabase database;
     private final S3PathPublisher paths;
     private final S3ReadCache cache;
@@ -63,7 +64,9 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable, Runn
     }
 
     S3Storage(Supplier<S3Target> selected, Clients clients, PluginMainDatabase database, MessageResolver messages,
-              S3MultipartUploads multipart, S3StagingJournal staging, Path cacheDirectory, int ttlMinutes) {
+              S3MultipartUploads multipart, S3StagingJournal staging, Path cacheDirectory, int ttlMinutes,
+              java.util.function.BooleanSupplier verifyUploads) {
+        this.verifyUploads = verifyUploads;
         this.cache = new S3ReadCache(cacheDirectory, ttlMinutes);
         this.selected = selected;
         this.clients = clients;
@@ -226,7 +229,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable, Runn
         info("log.publish.start", target.service(), publication.id, publication.attempt,
                 changes.writes().size(), changes.deletes().size());
         var tracker = WorkUploadProgress.CURRENT.isBound() ? WorkUploadProgress.CURRENT.get() : null;
-        boolean verify = tracker != null && tracker.verifyAfterUpload();
+        boolean verify = verifyUploads.getAsBoolean();
         var budget = DownloadProgressBudget.CURRENT.isBound() ? DownloadProgressBudget.CURRENT.get() : null;
         if (budget == null) budget = new DownloadProgressBudget();
         int weight = verify ? 12 : 9;
@@ -339,7 +342,7 @@ public final class S3Storage implements WorkStorageProvider, AutoCloseable, Runn
                         }
                         checking.finish();
                     }
-                    tracker.verified(new WorkStorageReference(location, write.getKey()), entry.sha256());
+                    if (tracker != null) tracker.verified(new WorkStorageReference(location, write.getKey()), entry.sha256());
                 }
             }
             if (!changes.writes().isEmpty())
