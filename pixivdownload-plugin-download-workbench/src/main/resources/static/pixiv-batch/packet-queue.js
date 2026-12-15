@@ -12,7 +12,7 @@ window.PixivBatch.packets = (() => {
     let packetOffset = 0, itemOffset = 0, itemTotal = 0, packetTotal = 0, selected, view, loaded = false;
     let candidateOffset = 0, candidateTotal = 0, pageTarget, candidateStamps;
     let serverSettings, pendingSettings, lastSettingsWrite = Promise.resolve(), hidden = false;
-    let serverPacing = null, lastPacingWrite, pacingFailure;
+    let serverPacing = null, lastPacingWrite, pacingFailure, readingPacing;
     let packets = [], packetsMerged = false, queueRevision = 0, itemRevision = 0;
     // 合并显示时，所选组本页作品引用到的成员包视图（运行身份、run、来源与状态按成员各自匹配）。
     let members = new Map();
@@ -575,7 +575,7 @@ window.PixivBatch.packets = (() => {
             const owner = session();
             const write = lastSettingsWrite.then(async () => {
                 current(owner);
-                // 这个接口整组写入。只改一个字段时，另一个取本次写入前的服务端值。
+                // 另一字段只用于回填，服务端在队列锁内合并本次修改。
                 if (concurrency === undefined || intervalMs === undefined) {
                     const latest = (await request('?offset=0&limit=1')).settings;
                     current(owner);
@@ -583,7 +583,7 @@ window.PixivBatch.packets = (() => {
                     values.intervalMs ??= latest.intervalMs;
                     if (readOnly) return;
                 }
-                return request('/queue/settings', 'PUT', values);
+                return request('/queue/settings', 'PUT', {concurrency, intervalMs});
             });
             lastSettingsWrite = write.catch(() => {});
             await write;
@@ -594,6 +594,7 @@ window.PixivBatch.packets = (() => {
             if (pendingSettings === values) {
                 pendingSettings = null;
                 if (saved) applySettings(values);
+                else serverSettings = null;
                 if (!readOnly) changed(true, false);
             }
         }
@@ -617,11 +618,24 @@ window.PixivBatch.packets = (() => {
         if (!validPageDelay(result?.pageDelayMs)) throw new Error(bt('packet.invalid-page-delay'));
         return result;
     }
+    // 另存和覆盖都不能把页面初值当成队列设置。复用在途请求，之后的重试只补读缺失项。
+    async function beforeCapture() {
+        const owner = session();
+        if (!pendingSettings && !serverSettings) settings();
+        if (!lastPacingWrite && !serverPacing) pacing();
+        while (pendingSettings || lastPacingWrite) {
+            await Promise.all([lastSettingsWrite, lastPacingWrite]);
+            current(owner);
+        }
+        if (!Number.isInteger(serverSettings?.concurrency) || !Number.isInteger(serverSettings.intervalMs)
+            || !Number.isInteger(serverPacing?.imageDelayMs) || !validPageDelay(serverPacing.pageDelayMs))
+            throw new Error('profiles.not-ready');
+    }
     async function searchPacing() {
         const owner = session(), draft = editingSchedule();
         if (!draft) {
-            // 未知时复用初读或在下一次搜索重读。null 和 0 都是已确认的设置。
-            if (!lastPacingWrite && !validPageDelay(serverPacing?.pageDelayMs)) pacing();
+            // 每次多页搜索读取一次，复用进行中的读取，排在本页尚未完成的写入之后。
+            if (!lastPacingWrite || !readingPacing) pacing();
             while (lastPacingWrite) {
                 await lastPacingWrite;
                 current(owner);
@@ -671,6 +685,7 @@ window.PixivBatch.packets = (() => {
             }
             return success;
         });
+        readingPacing = !values;
         lastPacingWrite = write;
         return write;
     }
@@ -831,7 +846,7 @@ window.PixivBatch.packets = (() => {
         if (state.sharedSse) closeAllSSE();
         lifetime?.abort();
         lifetime = null;
-        pendingSettings = serverPacing = null;
+        pendingSettings = serverSettings = serverPacing = null;
         lastPacingWrite = pacingFailure = null;
         lastSettingsWrite = Promise.resolve();
         events?.close();
@@ -977,7 +992,7 @@ window.PixivBatch.packets = (() => {
             return false;
         }
     }
-    return {open, close, request, responseError, allWorks, workMessage, command, settings, pacing, searchPacing, packetKeys, enqueue, whole,
+    return {open, close, request, responseError, allWorks, workMessage, command, settings, pacing, searchPacing, beforeCapture, packetKeys, enqueue, whole,
         clear, renderPanel, selectedPacket, rowPacket, belongs, offPageCurrent, setView, select, page, filter, setOrderHold,
         releaseOrder, regroup, get candidateSnapshot() { return queueInfo.candidateSnapshot; },
         get submittedSnapshot() { return queueInfo.submittedSnapshot; }};

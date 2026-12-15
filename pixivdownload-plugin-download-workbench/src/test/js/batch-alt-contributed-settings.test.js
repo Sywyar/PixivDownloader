@@ -12,6 +12,12 @@ function harness() {
     const events = new MiniEventTarget();
     const document = {addEventListener() {}};
     class Element extends MiniElement {
+        get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
+        reportValidity() {
+            if (this.value === '') return !this.required;
+            const n = this.valueAsNumber;
+            return Number.isFinite(n) && n >= this.min && n <= this.max && (this.step !== '1' || Number.isInteger(n));
+        }
         get firstChild() { return this.children[0] || null; }
         get parentElement() { return this.parentNode; }
         get isConnected() { return document.body.contains(this); }
@@ -70,6 +76,7 @@ function harness() {
         if (key !== 'pixiv_download_profile_id') writes.push(JSON.parse(value));
     };
     context.storeGet = key => saved.get(key);
+    const flushState = context.flushServerState;
     context.flushServerState = async () => {};
     vm.runInContext('isAdmin = true', context);
     const dispatchSlots = () => events.dispatchEvent({type: 'pixivbatch:slotsrendered'});
@@ -98,7 +105,7 @@ function harness() {
         load('pixivdownload-plugin-translation/src/main/resources/static/pixiv-translation/download-novel-translate-settings-slot.js');
         return owner;
     };
-    return {context, document, events, writes, saved, catalog: () => catalog, load, dispatchSlots, mountNovel, mountAi,
+    return {context, document, events, writes, saved, flushState, catalog: () => catalog, load, dispatchSlots, mountNovel, mountAi,
         input: id => document.getElementById(id)};
 }
 
@@ -176,7 +183,7 @@ for (const [edits, concurrency, intervalMs] of [
         if (req.method === 'PUT' && req.url.endsWith('/queue/settings')) {
             entered.resolve();
             await release.promise;
-            f.queue.settings = req.payload;
+            Object.assign(f.queue.settings, req.payload);
         }
         return handle(req);
     });
@@ -325,6 +332,98 @@ for (const action of ['done', 'escape', 'close', 'edit', 'typing', 'typing-escap
     });
 }
 
+for (const mode of ['failed', 'unknown', 'saved']) test('方案偏好响应异常时核对读回状态，保留手改和入队开关 ' + mode, async () => {
+    const h = optionsHarness(), f = require('./packet-client-fixture').fixture();
+    const {context, drawer} = h;
+    const settings = f.state.settings = vm.runInContext('state.settings', context);
+    Object.assign(settings, {autoStartOnEnqueue: false, skipHistory: false});
+    context.PixivBatch.packets = f.api;
+    context.flushServerState = h.flushState;
+    context.BASE = '';
+    await f.mount();
+    h.catalog().profiles.push({id: 'daily', name: 'Daily', settings: {autoStartOnEnqueue: true, skipHistory: true,
+        pathOverflowAction: 'CANCEL', concurrent: 6, imageDelay: 999, pageDelayMs: 555}, filters: {tagsExact: ['new']}});
+    const fetch = context.fetch;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    let written, reads = 0;
+    context.fetch = async (url, options) => {
+        if (!url.endsWith('/api/batch/state')) return fetch(url, options);
+        if (options.method === 'POST') {
+            written = JSON.parse(options.body).state;
+            started.resolve();
+            await release.promise;
+            if (mode === 'failed') return Response.json({code: 'batch.legacy-unreadable'}, {status: 500});
+            throw new Error('lost response');
+        }
+        reads++;
+        if (mode === 'unknown') throw new Error('offline');
+        return Response.json({state: mode === 'saved' ? written : {}});
+    };
+    f.respond((req, handle) => {
+        if (req.method === 'PUT' && req.url.endsWith('/queue/settings')) Object.assign(f.queue.settings, req.payload);
+        return handle(req);
+    });
+    context.openSettingsDrawer();
+    await new Promise(resolve => setImmediate(resolve));
+    const select = drawer.querySelector('.download-profiles select') || drawer.querySelector('.download-profiles').querySelector('select');
+    select.value = 'daily';
+    select.dispatchEvent({type: 'change'});
+    await started.promise;
+    assert.equal(settings.autoStartOnEnqueue, false);
+    const policy = h.input('s-path-overflow-action');
+    policy.value = 'TRUNCATE';
+    policy.dispatchEvent({type: 'change'});
+    release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    await f.flush();
+    assert.equal(reads, 1);
+    assert.equal(select.value, '');
+    assert.equal(drawer.querySelector('.download-profiles-status').dataset.tone, 'error');
+    assert.deepEqual([settings.autoStartOnEnqueue, settings.skipHistory, settings.pathOverflowAction], [false, false, 'TRUNCATE']);
+    assert.deepEqual([settings.concurrent, context.getImageDelayMs(), settings.pageDelayMs], [6, 999, 555]);
+    f.owners.set('illust', {packetSource: 'test.ids', packetDefinition: items => ({
+        ids: items.map(item => item.id), skipHistory: settings.skipHistory})});
+    assert.equal(await f.api.enqueue([{id: '100'}]), 1);
+    assert.match(f.writes().at(-1).url, /whenIdle=false/);
+    assert.equal(f.writes().at(-1).payload.definition.skipHistory, false);
+    f.api.close();
+});
+
+for (const overwrite of [false, true]) test('读取队列节奏成功后才能保存方案，失败可重试 ' + overwrite, async () => {
+    const h = optionsHarness(), f = require('./packet-client-fixture').fixture();
+    const {context, drawer, click} = h;
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    f.state.settings = vm.runInContext('state.settings', context);
+    context.PixivBatch.packets = f.api;
+    context.abPrompt = async () => 'New';
+    context.abConfirm = async () => true;
+    if (overwrite) {
+        h.saved.set('pixiv_download_profile_id', 'old');
+        h.catalog().profiles.push({id: 'old', name: 'Old', settings: {pageDelayMs: 123}, filters: {}});
+    }
+    const gate = Promise.withResolvers();
+    f.respond((req, handle) => req.url === '/api/batch/pacing' ? gate.promise : handle(req));
+    await f.mount();
+    context.openSettingsDrawer();
+    await settle();
+    const button = drawer.querySelector('[data-i18n="batch:profiles.' + (overwrite ? 'save' : 'new') + '"]');
+    const original = JSON.stringify(h.catalog());
+    click(button);
+    await settle();
+    assert.equal(JSON.stringify(h.catalog()), original);
+    gate.resolve(new Response(null, {status: 503}));
+    await settle();
+    assert.equal(JSON.stringify(h.catalog()), original);
+    f.respond((req, handle) => handle(req));
+    f.queue.pacing = {imageDelayMs: 1500, pageDelayMs: 777};
+    click(button);
+    await settle();
+    const saved = h.catalog().profiles[0].settings;
+    assert.deepEqual([saved.imageDelay, saved.pageDelayMs], [1500, 777]);
+    assert.equal(f.writes().length, 0);
+    f.api.close();
+});
+
 test('统一设置保留分区输入，筛选即时生效且与下载参数一起保存和恢复方案', async () => {
     const h = optionsHarness();
     const {context, document, drawer, click} = h;
@@ -340,7 +439,7 @@ test('统一设置保留分区输入，筛选即时生效且与下载参数一�
     click(sections[1]);
     const interval = drawer.querySelector('.ab-settings').querySelectorAll('input').find(input => input.type === 'number');
     const pacing = [];
-    context.PixivBatch.packets = {settingsChanged: () => false, settings: (...args) => pacing.push(args), pacing: async () => {}};
+    context.PixivBatch.packets = {beforeCapture: async () => {}, settingsChanged: () => false, settings: (...args) => pacing.push(args), pacing: async () => {}};
     interval.value = '7';
     interval.dispatchEvent({type: 'change'});
     assert.equal(h.writes.at(-1).interval, undefined);
@@ -521,6 +620,84 @@ test('历史检查子项随开关展开且收起时保留已选参数', () => {
     toggle.dispatchEvent({type: 'change'});
     assert.equal(dependent.hidden, true);
     assert.equal(h.writes.at(-1).verifyHistoryFiles, true);
+});
+
+test('计划草稿的作品间隔和并发按调度契约校验', () => {
+    const h = harness();
+    const settings = vm.runInContext('scheduleState.editing = {settings: {...state.settings, intervalUnit:"ms"}}; scheduleState.editing.settings', h.context);
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    for (const [name, value] of [['interval', 5400000], ['concurrent', 17], ['concurrent', 32], ['concurrent', 256]]) {
+        const input = h.input('s-' + name);
+        input.value = String(value);
+        input.dispatchEvent({type: 'change'});
+        assert.equal(settings[name], value);
+    }
+    assert.equal(h.writes.length, 0);
+});
+
+test('翻页输入期间方案回执先到，重输的默认值仍显式提交', () => {
+    const h = harness(), writes = [];
+    h.context.PixivBatch.packets = {pacing: v => writes.push(v.pageDelayMs)};
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    const page = h.input('s-page-delay');
+    page.value = page.defaultValue;
+    page.dispatchEvent({type: 'input'});
+    vm.runInContext('state.settings.pageDelayMs = 555', h.context);
+    page.dispatchEvent({type: 'blur'});
+    assert.deepEqual(writes, [Number(page.defaultValue)]);
+});
+
+test('非法数字不改变队列，按当前单位保存有效间隔和整数并发', () => {
+    const h = harness(), calls = [];
+    h.context.PixivBatch.packets = {settings: (...values) => calls.push(values), pacing: values => calls.push({...values})};
+    const s = vm.runInContext('state.settings', h.context);
+    Object.assign(s, {imageDelay: 1500, imageDelayUnit: 'ms', interval: 2, intervalUnit: 's', concurrent: 4});
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    const edit = (id, value) => {
+        const input = h.input('s-' + id);
+        input.value = value;
+        input.dispatchEvent({type: 'input'});
+        input.dispatchEvent({type: 'change'});
+        input.dispatchEvent({type: 'blur'});
+        return Number(input.value);
+    };
+    for (const value of ['-1', '1e', '', '2147483648']) assert.equal(edit('image-delay', value), 1500);
+    for (const value of ['-3', '3600.001', '']) assert.equal(edit('interval', value), 2);
+    for (const value of ['3.9', '0', '17', '']) assert.equal(edit('concurrent', value), 4);
+    assert.deepEqual(calls, []);
+    edit('image-delay', '789');
+    h.input('s-image-delay-unit').click();
+    assert.equal(Number(h.input('s-image-delay').value), 0.789);
+    edit('image-delay', '1.125');
+    edit('interval', '0.789');
+    edit('concurrent', '1e1');
+    assert.deepEqual(calls, [{imageDelayMs: 789}, {imageDelayMs: 1125}, [undefined, 789], [10]]);
+});
+
+for (const end of [3, -1]) test('重输自动翻页默认值只固定一次，清空恢复自动 ' + end, () => {
+    const h = harness(), calls = [];
+    h.context.PixivBatch.packets = {pacing: values => calls.push(values.pageDelayMs)};
+    vm.runInContext("isAdmin=true; state.mode='search'; searchState.submode='batch'; searchState.endPage=" + end, h.context);
+    h.document.body.appendChild(h.context.buildSettingsDrawerBody());
+    const page = h.input('s-page-delay');
+    const value = Number(page.defaultValue);
+    const fire = type => page.dispatchEvent({type});
+    page.focus();
+    fire('blur');
+    assert.deepEqual(calls, []);
+    page.focus();
+    page.value = '';
+    fire('input');
+    page.value = page.defaultValue;
+    fire('input');
+    fire('blur');
+    fire('blur');
+    assert.deepEqual(calls, [value]);
+    page.value = '';
+    fire('input');
+    fire('change');
+    fire('blur');
+    assert.deepEqual(calls, [value, null]);
 });
 
 test('聚焦不阻止后端回填，正在编辑时保留输入，失焦后恢复最新值', async () => {

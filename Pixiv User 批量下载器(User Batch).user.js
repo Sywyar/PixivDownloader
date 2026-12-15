@@ -2770,7 +2770,7 @@
             showPacketValue(concurrent, settings.concurrency);
             showPacketValue(interval, amount);
         }
-        // 接口同时保存两个字段。仅改一项时，等上一次写入结束，再读取另一项的实际值。
+        // 读取的另一项仅用于回填，不将它写回服务器。
         savePacing(concurrency, intervalMs) {
             const base = this.packetBase, signal = this._queueController.signal;
             const read = async () => {
@@ -2784,6 +2784,7 @@
             const write = (this.pacingWrite || Promise.resolve()).then(async () => {
                 let sent = false;
                 try {
+                    const changes = {concurrency, intervalMs};
                     if (concurrency === undefined || intervalMs === undefined) {
                         const latest = await read();
                         if (signal.aborted) return;
@@ -2792,9 +2793,8 @@
                         intervalMs ??= latest.intervalMs;
                     }
                     sent = true;
-                    const values = {concurrency, intervalMs};
-                    await this.request(base, '/api/download/batches/queue/settings', 'PUT', values, {}, signal);
-                    if (!signal.aborted) this.serverSettings = values;
+                    await this.request(base, '/api/download/batches/queue/settings', 'PUT', changes, {}, signal);
+                    if (!signal.aborted) this.serverSettings = {concurrency, intervalMs};
                 } catch (error) {
                     if (signal.aborted) return;
                     this.error(error);
@@ -2830,7 +2830,7 @@
             showPacketValue(imageDelay, amount);
         }
         // 只提交图片间隔：翻页间隔由工作台维护，这里不覆盖。切换单位不改变毫秒值，不重复提交。
-        saveImageDelay(imageDelayMs) {
+        saveImageDelay(imageDelayMs, explicit = false) {
             const base = this.packetBase, signal = this._queueController.signal;
             const read = async () => {
                 const pacing = await this.request(base, '/api/batch/pacing', 'GET', undefined, {}, signal);
@@ -2839,7 +2839,7 @@
             const write = (this.imageWrite || Promise.resolve()).then(async () => {
                 try {
                     if (imageDelayMs === undefined) await read();
-                    else if (imageDelayMs !== this.serverImageDelayMs) {
+                    else if (explicit || imageDelayMs !== this.serverImageDelayMs) {
                         await this.request(base, '/api/batch/pacing', 'PUT', {imageDelayMs}, {}, signal);
                         if (!signal.aborted) this.serverImageDelayMs = imageDelayMs;
                     }
@@ -2884,7 +2884,7 @@
                 if (!input.reportValidity()) { input.value = input.defaultValue; return; }
                 const value = Number(input.value);
                 if (ui.manager.globalSettings) ui.manager.globalSettings[name] = value;
-                if (name === 'imageDelay') ui.manager.saveImageDelay(ui.manager.getImageDelayMs());
+                if (name === 'imageDelay') ui.manager.saveImageDelay(ui.manager.getImageDelayMs(), true);
                 else if (name === 'interval') ui.manager.savePacing(undefined, ui.manager.getIntervalMs());
                 else ui.manager.savePacing(value);
             });

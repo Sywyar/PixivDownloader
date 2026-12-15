@@ -30,10 +30,23 @@ function scheduleServerSave() {
     }, 400);
 }
 
-function flushServerState() {
+async function flushServerState(entries) {
     if (_saveTimer) clearTimeout(_saveTimer);
     _saveTimer = null;
-    return persistStoreEntries({});
+    try {
+        await persistStoreEntries(entries);
+    } catch {
+        // 丢响应时只核对方案偏好，不把其他页面的状态加载到正在编辑的工作台。
+        let saved;
+        try {
+            const response = await fetch(BASE + '/api/batch/state', {cache: 'no-store', credentials: 'same-origin'});
+            if (response.ok) {
+                const {state} = await response.json();
+                if (state) saved = Object.entries(entries).every(([key, value]) => state[key] === value);
+            }
+        } catch { /* 无法确认写入结果，保留当前页面的偏好。 */ }
+        throw new Error(saved == null ? 'profiles.state-unknown' : saved ? 'profiles.state-saved' : 'profiles.state-failed');
+    }
 }
 
 /** 读取最近加载或保存的服务端状态。 */

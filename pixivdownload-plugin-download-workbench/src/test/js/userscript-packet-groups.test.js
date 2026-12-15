@@ -429,6 +429,27 @@ for (const file of batchFiles) {
         r.events.get('pagehide')({});
     });
 
+    test(file + ' commits explicit image delay even when a delayed read returns the same value', async () => {
+        const gate = Promise.withResolvers(), writes = [];
+        const r = packetHarness(file, req => {
+            if (!req.url.endsWith('/api/batch/pacing')) return;
+            if (req.method === 'GET') return gate.promise;
+            writes.push(JSON.parse(req.data));
+            return {status: 204};
+        });
+        r.mount();
+        const inputs = pacingControls(r);
+        await r.manager.refresh();
+        inputs.imageDelay.value = '1500';
+        for (const type of ['input', 'change', 'blur']) inputs.imageDelay.dispatchEvent({type});
+        gate.resolve({body: {imageDelayMs: 1500}});
+        await r.manager.imageWrite;
+        inputs.imageDelayUnitBtn.dispatchEvent({type: 'click'});
+        await r.manager.imageWrite;
+        assert.deepEqual(writes, [{imageDelayMs: 1500}]);
+        r.events.get('pagehide')({});
+    });
+
     test(file + ' commits only valid completed edits and reconciles focus, rejection and remount', async () => {
         const gate = Promise.withResolvers();
         const puts = [];
@@ -438,7 +459,7 @@ for (const file of batchFiles) {
                 const value = JSON.parse(req.data);
                 puts.push(value);
                 if (value.imageDelayMs === 1501) return {status: 400, body: {error: 'rejected'}};
-                if (value.concurrency) settings = value;
+                if (req.url.endsWith('/queue/settings')) settings = {...settings, ...value};
                 return {status: 204};
             }
             if (req.url.endsWith('/api/batch/pacing')) return gate.promise;
@@ -496,7 +517,7 @@ for (const file of batchFiles) {
         r.events.get('pagehide')({});
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(puts, [{imageDelayMs: 1501}, {imageDelayMs: 2500}, {imageDelayMs: 2350},
-            {concurrency: 2, intervalMs: 12000}, {concurrency: 4, intervalMs: 12000}]);
+            {intervalMs: 12000}, {concurrency: 4}]);
     });
 
     test(file + ' keeps visible units and values on remount without writing queue settings', async () => {
@@ -597,12 +618,12 @@ for (const file of batchFiles) {
                     sent.resolve();
                     return gate.promise.then(() => {
                         if (mode === 'rejected') return {status: 400, body: {error: 'rejected'}};
-                        settings = change;
+                        settings = {...settings, ...change};
                         if (mode === 'lost') throw new Error('response lost');
                         return {status: 204};
                     });
                 }
-                settings = change;
+                settings = {...settings, ...change};
                 return {status: 204};
             });
             r.mount();
@@ -625,13 +646,14 @@ for (const file of batchFiles) {
             gate.resolve();
             await Promise.all([first, second]);
             const intervalMs = mode === 'rejected' ? 1500 : 2000;
-            assert.deepEqual(writes, [reverse ? {concurrency: 7, intervalMs: 1500} : {concurrency: 2, intervalMs: 2000},
-                {concurrency: 7, intervalMs}], mode);
+            const edits = [{intervalMs: 2000}, {concurrency: 7}];
+            assert.deepEqual(writes, reverse ? edits.reverse() : edits, mode);
+            assert.deepEqual(settings, {concurrency: 7, intervalMs});
             assert.equal(Number(interval.value), intervalMs / 1000);
             assert.equal(Number(concurrent.value), 7);
             settings = {concurrency: 6, intervalMs: 1234};
             await r.manager.savePacing(8);
-            assert.deepEqual(writes.at(-1), {concurrency: 8, intervalMs: 1234});
+            assert.deepEqual(writes.at(-1), {concurrency: 8});
             r.events.get('pagehide')({});
         }
     });

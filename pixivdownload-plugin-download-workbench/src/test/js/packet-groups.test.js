@@ -520,6 +520,32 @@ test('在途写后恢复自动和显式零，丢失响应后先回读，保留�
     assert.ok(f.messages.some(item => item.message === 'response lost'));
 });
 
+test('两个工作台从相同旧值单独修改并发和间隔，任意提交顺序都保留双方的修改', async () => {
+    for (const order of [[0, 1], [1, 0]]) {
+        const clients = [fixture(), fixture()];
+        const saved = {concurrency: 4, intervalMs: 2000};
+        const gates = clients.map(() => Promise.withResolvers());
+        for (const [i, client] of clients.entries()) {
+            client.queue.settings = {...saved};
+            await client.mount();
+            client.respond(async (req, handle) => {
+                if (req.method === 'PUT') {
+                    await gates[i].promise;
+                    Object.assign(saved, req.payload);
+                }
+                return handle(req);
+            });
+        }
+        const writes = [clients[0].api.settings(7), clients[1].api.settings(undefined, 700)];
+        for (const i of order) {
+            gates[i].resolve();
+            assert.equal(await writes[i], true);
+        }
+        assert.deepEqual(saved, {concurrency: 7, intervalMs: 700});
+        clients.forEach(f => f.api.close());
+    }
+});
+
 test('初读迟到或计划编辑期间完成写入时不覆盖草稿和后续输入', async () => {
     const f = fixture();
     const gate = Promise.withResolvers();

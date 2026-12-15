@@ -535,6 +535,18 @@ test('范围预览等到确认的翻页间隔，请求替换、关闭、失败�
             assert.equal(now, mode === 'draft' ? 100 : 200);
             if (mode === 'replace') assert.ok(h.calls.every(({spec}) => spec.word === 'new'));
         }
+        if (mode === 'zero') {
+            h.calls.length = 0;
+            await h.c.runSearch(1);
+            assert.deepEqual(ranges(), [[1, 1], [2, 2], [3, 3]]);
+            assert.equal(now, 200);
+            assert.equal(reads, 2);
+            f.respond((req, handle) => req.url === '/api/batch/pacing' ? {imageDelayMs: 0, pageDelayMs: 0} : handle(req));
+            h.calls.length = 0;
+            await h.c.runSearch(1);
+            assert.deepEqual(ranges(), [[1, 3]]);
+            assert.equal(now, 200);
+        }
         f.api.close();
     }
 });

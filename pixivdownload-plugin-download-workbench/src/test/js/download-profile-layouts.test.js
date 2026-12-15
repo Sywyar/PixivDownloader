@@ -53,6 +53,36 @@ function harness() {
     return {context, live, saved, mount, draft, api};
 }
 
+test('手动队列与计划只切换显示单位，不改变实际间隔', async () => {
+    for (const draft of [false, true]) {
+        const h = harness();
+        const settings = Object.assign(h.live, {interval: 2, imageDelay: 1500});
+        if (draft) h.draft({settings});
+        await h.mount().apply({settings: {intervalUnit: 'ms', imageDelayUnit: 's'}, filters: {}});
+        assert.deepEqual([settings.interval, settings.intervalUnit, settings.imageDelay, settings.imageDelayUnit], [2000, 'ms', 1.5, 's']);
+        assert.equal(h.saved.has('pacing') || h.saved.has('queue-pacing'), false);
+        if (draft) {
+            await h.mount().apply({settings: {interval: 5400000, concurrent: 256}, filters: {}});
+            assert.deepEqual([settings.interval, settings.concurrent], [5400000, 256]);
+            await assert.rejects(h.mount().apply({settings: {concurrent: 257}, filters: {}}), /profiles.invalid/);
+            assert.equal(h.saved.size, 0);
+        }
+    }
+});
+
+test('工作台偏好保存失败不发布方案，手动编辑保留', async () => {
+    const h = harness();
+    Object.assign(h.live, {autoStartOnEnqueue: false, skipHistory: false});
+    h.context.flushServerState = async () => {
+        h.live.imageFormats = 'manual';
+        throw new Error('profiles.state-failed');
+    };
+    await assert.rejects(h.mount().apply({settings: {autoStartOnEnqueue: true, skipHistory: true, imageFormats: 'png'},
+        filters: {tagsExact: ['new']}}), /profiles.state-failed/);
+    assert.deepEqual([h.live.autoStartOnEnqueue, h.live.skipHistory, h.live.imageFormats], [false, false, 'manual']);
+    assert.deepEqual(h.context.extraFilters.tagsExact, ['manual']);
+});
+
 test('切换立即更新下载参数读取值并独立持久化，直接修改不覆盖方案', async () => {
     const h = harness();
     assert.equal(await h.mount().confirm('overwrite'), false);
@@ -121,7 +151,7 @@ test('方案写回并发与作品间隔时沿用另一页面改过的未指定�
     f.state.settings = h.live;
     h.context.window.PixivBatch.packets = f.api;
     f.respond((req, handle) => {
-        if (req.method === 'PUT' && req.url.endsWith('/queue/settings')) f.queue.settings = req.payload;
+        if (req.method === 'PUT' && req.url.endsWith('/queue/settings')) Object.assign(f.queue.settings, req.payload);
         return handle(req);
     });
     await f.mount();

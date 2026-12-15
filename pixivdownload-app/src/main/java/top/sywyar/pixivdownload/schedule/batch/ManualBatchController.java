@@ -58,8 +58,10 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json",
             schema = @Schema(anyOf = {CapacityError.class, ReceiptLimitError.class, ApiErrorResponse.Basic.class})))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.capacity-exceeded", "batch.receipt-limit", "batch.stopping",
+    @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.capacity-exceeded", "batch.preparation-busy", "batch.receipt-limit", "batch.stopping",
             "batch.source-changed", "batch.source-unavailable", "batch.items-unconfirmed"})
+    @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "500", value = "batch.enqueue-failed")
     @PostMapping(value = "/queue/enqueue", consumes = "application/json")
     public ManualBatchService.Receipt enqueue(@RequestParam(defaultValue = "false") boolean whenIdle,
             @RequestParam(defaultValue = "false") boolean whileDownloading, @RequestParam(required = false) UUID submissionId,
@@ -110,6 +112,8 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @KnownErrorCodes(status = "409", value = {"batch.action-changed", "batch.credentials-required"})
+    @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "500", value = "batch.submit-failed")
     @PostMapping("/queue/submit")
     public ResponseEntity<Void> submitCandidates(HttpServletRequest request) throws IOException {
         var body = ToolApiRequests.readOptional(request, CandidateSubmission.class, BODY_LIMIT);
@@ -198,7 +202,7 @@ public final class ManualBatchController {
     @ApiResponse(responseCode = "409", content = @Content(mediaType = "application/json", schema = @Schema(anyOf = {CapacityError.class, ApiErrorResponse.Basic.class})))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
     @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
-    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.stopping", "batch.work-in-candidate"})
+    @KnownErrorCodes(status = "409", value = {"batch.capacity-exceeded", "batch.preparation-busy", "batch.stopping", "batch.work-in-candidate"})
     @KnownErrorCodes(status = "500", value = {"batch.operation-failed", "error.io"})
     @PostMapping(consumes = "application/json")
     public ResponseEntity<ManualBatchService.View> create(HttpServletRequest request) throws IOException {
@@ -235,20 +239,25 @@ public final class ManualBatchController {
         return ResponseEntity.noContent().build();
     }
 
-    public record SettingsUpdate(@com.fasterxml.jackson.annotation.JsonProperty(required = true)
-                                 @Schema(minimum = "1", maximum = "16") int concurrency,
-                                 @com.fasterxml.jackson.annotation.JsonProperty(required = true)
-                                 @Schema(minimum = "0", maximum = "3600000") long intervalMs) {}
+    @Schema(minProperties = 1)
+    public static final class SettingsUpdate {
+        @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL)
+        @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, minimum = "1", maximum = "16") public Integer concurrency;
+        @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL)
+        @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, minimum = "0", maximum = "3600000") public Long intervalMs;
+    }
 
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = SettingsUpdate.class)))
     @ApiResponse(responseCode = "204", content = @Content)
     @ApiResponse(responseCode = "400", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.InvalidRequest.class)))
     @ApiResponse(responseCode = "413", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ToolApiRequests.BodyLimit.class)))
+    @ApiResponse(responseCode = "500", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.Basic.class)))
+    @KnownErrorCodes(status = "500", value = "batch.settings-save-failed")
     @PutMapping(value = "/queue/settings", consumes = "application/json")
     public ResponseEntity<Void> settings(HttpServletRequest request) throws IOException {
         var input = ToolApiRequests.read(request, SettingsUpdate.class, 16 * 1024);
-        service.settings(new PacketStore.Settings(input.concurrency(), input.intervalMs()));
+        service.updateSettings(input.concurrency, input.intervalMs);
         return ResponseEntity.noContent().build();
     }
 

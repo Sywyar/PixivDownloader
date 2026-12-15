@@ -65,6 +65,9 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     private final DatabaseAvailability database;
     private boolean running;
     private int creating;
+    // 入库前也参与回收保护。锁内只读不可变请求与作品键，不读取正在探测的凭据。
+    private record Preparing(String group, Set<ScheduledWorkKey> keys) {}
+    private final Map<Batch, Preparing> preparing = new HashMap<>();
 
     public ManualBatchService(ScheduleCapabilityAccess capabilities, ScheduledTaskStore schedules,
                               ScheduleRunState scheduledRuns, TransactionTemplate transactions, ScheduleConfig config,
@@ -389,9 +392,19 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                 pausedWorks, pausedPackets, blockedPackets, retryNeedsCredentials);
     }
 
-    public synchronized void settings(PacketStore.Settings changed) {
+    public void settings(PacketStore.Settings changed) {
+        updateSettings(changed.concurrency(), changed.intervalMs());
+    }
+
+    synchronized void updateSettings(Integer concurrency, Long intervalMs) {
+        if (concurrency == null && intervalMs == null) throw new InputFieldException("/", "required");
         load();
-        store.settings(changed);
+        var changed = new PacketStore.Settings(concurrency == null ? settings.concurrency() : concurrency,
+                intervalMs == null ? settings.intervalMs() : intervalMs);
+        try { store.settings(changed); }
+        catch (RuntimeException failure) {
+            throw saveFailure("SETTINGS", "batch.settings-save-failed", null, 1, failure);
+        }
         settings = changed;
         admission.settings(changed);
         dispatch();
@@ -405,7 +418,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         paused = value;
         pauseReason = PauseReason.USER;
         if (!value) dispatch();
-        progress.changed(null, null, null, value ? "paused" : "started");
+        progress.changed(null, null, null, paused ? "paused" : "started");
     }
 
     public org.springframework.web.servlet.mvc.method.annotation.SseEmitter events(String cursor, ProgramIdentity program) {
@@ -600,7 +613,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     "batch.not-found", "Batch source not found");
         } catch (IllegalStateException busy) {
             if (!"batch.capacity-exceeded".equals(busy.getMessage()) && !"batch.stopping".equals(busy.getMessage())
-                    && !"batch.work-in-candidate".equals(busy.getMessage())) throw busy;
+                    && !"batch.preparation-busy".equals(busy.getMessage()) && !"batch.work-in-candidate".equals(busy.getMessage())) throw busy;
             throw new top.sywyar.pixivdownload.i18n.LocalizedException(org.springframework.http.HttpStatus.CONFLICT,
                     busy.getMessage(), "Batch unavailable");
         }
@@ -668,45 +681,43 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         if (request.proxy() != null && (request.proxy().length() > 512
                 || !request.proxy().isBlank() && top.sywyar.pixivdownload.config.OutboundProxyOverride.parse(request.proxy()) == null))
             throw new InputFieldException("/proxy", "invalid_value");
+        requireSource(request.sourceType(), program);
+        try { new ScheduleTaskDefinitionValidator(json).validateDefinitionJson(request.definitionJson()); }
+        catch (IllegalArgumentException invalid) { throw new InputFieldException("/definition", "invalid_value"); }
+        var ids = AcquisitionCredentialsFilter.selectedIds();
+        PacketStore.Submission submission = submission(request, credential, program, policy, ids);
+        Batch batch;
         synchronized (this) {
             if (!running) throw new IllegalStateException("batch.stopping");
             load();
+            if (submission != null) {
+                var saved = store.receipt(submission);
+                if (saved != null) return replay(saved, expectedItems);
+            }
             var retention = downloadConfig.getPacketRetention();
             if (creating >= retention.capacity()) {
-                LOG.info("Manual packet admission rejected reason=busy creating={} capacity={}", creating, retention.capacity());
-                throw new CapacityExceeded(retention);
+                LOG.info("Manual packet admission deferred reason=preparation-busy creating={} capacity={}", creating, retention.capacity());
+                throw new IllegalStateException("batch.preparation-busy");
             }
+            batch = new Batch(UUID.randomUUID(), System.currentTimeMillis(), request, program);
+            preparing.put(batch, null);
             creating++;
         }
-        Batch batch = null;
         try {
-            requireSource(request.sourceType(), program);
-            try { new ScheduleTaskDefinitionValidator(json).validateDefinitionJson(request.definitionJson()); }
-            catch (IllegalArgumentException invalid) { throw new InputFieldException("/definition", "invalid_value"); }
-            var ids = AcquisitionCredentialsFilter.selectedIds();
-            batch = new Batch(UUID.randomUUID(), System.currentTimeMillis(), request, program);
-            batch.taskId = store.nextRunId();
+            try { batch.taskId = store.nextRunId(); }
+            catch (RuntimeException failure) { throw enqueueFailure(policy, batch.id, failure); }
             batch.libraryIds = ids;
             if (ids.isEmpty()) batch.secrets.addAll(credentialCandidates(credential));
             batch.checkForEcho(request);
             if (top.sywyar.pixivdownload.plugin.api.schedule.security.ScheduledCredentialText.containsCredentialMaterial(request.name())
                     || top.sywyar.pixivdownload.plugin.api.schedule.security.ScheduledCredentialText.containsCredentialMaterial(request.activationToken()))
                 throw new InputFieldException("/name", "invalid_value");
-            PacketStore.Submission submission = submission(request, credential, program, policy, ids);
-            if (submission != null) {
-                synchronized (this) {
-                    if (!running) throw new IllegalStateException("batch.stopping");
-                    var receipt = store.receipt(submission);
-                    if (receipt != null) return replay(receipt, expectedItems);
-                }
-            }
             try {
-                prepareDefinition(batch);
+                prepareDefinition(batch, true);
                 batch.checkText(json.writeValueAsString(batch.definition.presentation()));
                 batch.checkForEcho(new Request(request.name(), request.sourceType(), request.activationToken(),
                         batch.definition.definitionJson(), request.proxy()));
-                Batch prepared = batch;
-                top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> matchLibrary(prepared));
+                top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> matchLibrary(batch));
             } catch (ScheduleSourceUnavailableException | ScheduleSourcePublicationChangedException | ScheduledExecutionException deferred) {
                 if (policy != null && (expectedItems != null || batch.layout != null)) {
                     String code = deferred instanceof ScheduleSourcePublicationChangedException
@@ -720,6 +731,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             }
             synchronized (this) {
                 if (!running) throw new IllegalStateException("batch.stopping");
+                preparing.remove(batch);
                 if (submission != null) {
                     var receipt = store.receipt(submission);
                     if (receipt != null) return replay(receipt, expectedItems);
@@ -751,13 +763,13 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     for (Batch other : packets.values()) {
                         if (!replaced.contains(other.id) && open(other.state) && other.state != State.FAILED
                                 && other.request.name().equals(request.name()) && compatibleForAdmission(other, batch))
-                            return duplicateReceipt(submission, other, replaced, 0);
+                            return duplicateReceipt(policy, submission, other, replaced, 0);
                     }
                 }
                 if (selection != null) {
                     Batch existing = excludeDuplicates(batch, selection, policy == null, replaced);
                     if (selection.items.isEmpty() && existing != null) {
-                        return duplicateReceipt(submission, existing, replaced, itemCount);
+                        return duplicateReceipt(policy, submission, existing, replaced, itemCount);
                     }
                     if (policy != null && !auto && !replace) {
                         for (Batch draft : packets.values()) {
@@ -777,7 +789,11 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                             draft.candidateRevision++;
                             draft.selectionCount = merged.items.size();
                             try { store.append(draft.header(), combined, selection, submission); }
-                            catch (RuntimeException failure) { draft.selectionCount = previous; draft.candidateRevision--; throw failure; }
+                            catch (RuntimeException failure) {
+                                draft.selectionCount = previous;
+                                draft.candidateRevision--;
+                                throw enqueueFailure(policy, draft.id, failure);
+                            }
                             LOG.info("Candidate updated packetId={} revision={} added={} total={}", draft.id, draft.candidateRevision, selection.items.size(), draft.selectionCount);
                             draft.changed(null, "candidate");
                             return new Receipt(view(draft), selection.items.size(), itemCount);
@@ -787,7 +803,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                     validateCombined(batch, definition);
                 }
                 var retention = downloadConfig.getPacketRetention();
-                var reclaimed = reclaimForAdmission(batch, replaced, retention);
+                var reclaimed = reclaimForAdmission(batch, selection, replaced, retention);
                 if (!reclaimed.isEmpty()) {
                     replaced = new HashSet<>(replaced);
                     replaced.addAll(reclaimed);
@@ -804,8 +820,16 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
                             && current.selection().equals(batch.selectionGroup) && busy(batch.programId))
                         batch.submissionGroup = current.id();
                 }
-                batch.position = store.create(batch.header(), definition,
-                        batch.owner == null ? ScheduledTaskPresentation.empty() : batch.definition.presentation(), selection, submission, replaced);
+                try {
+                    batch.position = store.create(batch.header(), definition,
+                            batch.owner == null ? ScheduledTaskPresentation.empty() : batch.definition.presentation(), selection, submission, replaced);
+                } catch (RuntimeException failure) {
+                    throw enqueueFailure(policy, batch.id, failure);
+                }
+                if (selection != null && batch.state == State.QUEUED) {
+                    int count = batch.selectionCount;
+                    batch.undiscoveredCounts = new PacketStore.UndiscoveredCounts(count, count, count, 0, 0);
+                }
                 forgetReplaced(replaced);
                 if (replaced.size() > reclaimed.size()) LOG.info("Replaced candidate packets count={}", replaced.size() - reclaimed.size());
                 packets.put(batch.id, batch);
@@ -824,7 +848,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             throw full;
         } finally {
             synchronized (this) {
-                if (batch != null && !packets.containsKey(batch.id)) batch.clearCredentials();
+                preparing.remove(batch);
+                if (!packets.containsKey(batch.id)) batch.clearCredentials();
                 creating--;
                 notifyAll();
             }
@@ -870,7 +895,8 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         }
     }
 
-    private Set<UUID> reclaimForAdmission(Batch incoming, Set<UUID> replacing, DownloadConfig.PacketRetention settings) {
+    private Set<UUID> reclaimForAdmission(Batch incoming, PacketSelection selection, Set<UUID> replacing,
+                                          DownloadConfig.PacketRetention settings) {
         int needed = packets.size() - replacing.size() - settings.capacity() + 1;
         if (needed <= 0) return Set.of();
         if (!settings.autoReclaim()) {
@@ -886,7 +912,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         for (Batch b : completed) {
             var v = view(b);
             if (v.total() != v.completed() + v.skipped()) continue;
-            if (protectsSuccess(b, incoming, replacing)) { protectedCount++; continue; }
+            if (protectsSuccess(b, incoming, selection, replacing)) { protectedCount++; continue; }
             reclaimed.add(b.id);
             if (reclaimed.size() == needed) break;
         }
@@ -896,9 +922,22 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         return reclaimed;
     }
 
-    private boolean protectsSuccess(Batch source, Batch incoming, Set<UUID> replacing) {
+    private boolean protectsSuccess(Batch source, Batch incoming, PacketSelection selection, Set<UUID> replacing) {
         // 整源包发现作品前没有成员记录，按最早可能复用成功结果的创建时间保护。
-        long earliest = incoming.layout == null && compatible(incoming, source) ? incoming.created : Long.MAX_VALUE;
+        boolean reusable = compatible(incoming, source);
+        long earliest = selection == null && reusable ? incoming.created : Long.MAX_VALUE;
+        var pending = new ArrayList<Map.Entry<Batch, Preparing>>();
+        for (var entry : preparing.entrySet()) {
+            var b = entry.getKey();
+            if (!Objects.equals(b.originalProgram, source.originalProgram)
+                    || !Objects.equals(b.request.proxy(), source.request.proxy())
+                    || !b.request.sourceType().equals(source.request.sourceType())) continue;
+            var input = entry.getValue();
+            if (input != null && ((input.keys() == null) != (source.layout == null)
+                    || input.group() != null && !input.group().equals(source.selectionGroup))) continue;
+            if (input == null || input.keys() == null) earliest = Math.min(earliest, b.created);
+            else pending.add(entry);
+        }
         var possible = new ArrayList<UUID>();
         for (var batch : packets.values()) {
             if (!open(batch.state) || replacing.contains(batch.id) || !compatible(batch, source)) continue;
@@ -906,10 +945,19 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             else possible.add(batch.id);
         }
         if (earliest != Long.MAX_VALUE && store.hasSuccessSince(source.id, earliest)) return true;
-        if (possible.isEmpty()) return false;
+        // 本次入队的清单尚未落库，直接查去重后的作品键，复用同一页成功时间。
+        boolean checkIncoming = selection != null && reusable;
+        if (possible.isEmpty() && !checkIncoming && pending.isEmpty()) return false;
         for (int offset = 0; ; offset += 100) {
             var times = store.successTimes(source.id, offset, 100);
-            if (store.membership(times.keySet(), possible, row -> packets.get(row.packet()).created <= times.get(row.key())))
+            if (checkIncoming) for (var entry : times.entrySet()) {
+                if (entry.getValue() >= incoming.created && selection.items.containsKey(entry.getKey())) return true;
+            }
+            for (var request : pending) for (var entry : times.entrySet()) {
+                if (entry.getValue() >= request.getKey().created && request.getValue().keys().contains(entry.getKey())) return true;
+            }
+            if (store.membership(times.keySet(), possible, row -> !"removed".equals(row.status())
+                    && packets.get(row.packet()).created <= times.get(row.key())))
                 return true;
             if (times.size() < 100) return false;
         }
@@ -984,15 +1032,26 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         return true;
     }
 
-    private Receipt duplicateReceipt(PacketStore.Submission submission, Batch existing, Set<UUID> replaced, int itemCount) {
-        store.duplicateReceipt(submission, existing.id, replaced);
-        forgetReplaced(replaced);
-        if (!replaced.isEmpty()) LOG.info("Replaced candidate packets count={}", replaced.size());
-        return new Receipt(view(existing), 0, itemCount);
+    private static RuntimeException enqueueFailure(EnqueuePolicy policy, UUID target, RuntimeException failure) {
+        if (policy == null || !(failure instanceof org.springframework.dao.DataAccessException
+                || failure instanceof org.springframework.transaction.TransactionException)) return failure;
+        return saveFailure("ENQUEUE", "batch.enqueue-failed", target, 1, failure);
     }
 
-    private void forgetEmptyOwner(UUID owner) {
-        if (currentAutoGroups.containsKey(owner) && packets.values().stream().noneMatch(b -> Objects.equals(owner, b.programId)))
+    private Receipt duplicateReceipt(EnqueuePolicy policy, PacketStore.Submission submission, Batch existing,
+                                     Set<UUID> replaced, int itemCount) {
+        var receipt = new Receipt(view(existing), 0, itemCount);
+        try { store.duplicateReceipt(submission, existing.id, replaced); }
+        catch (RuntimeException failure) { throw enqueueFailure(policy, existing.id, failure); }
+        forgetReplaced(replaced);
+        if (!replaced.isEmpty()) LOG.info("Replaced candidate packets count={}", replaced.size());
+        return receipt;
+    }
+
+    private void forgetEmptyGroup(UUID owner) {
+        var group = currentAutoGroups.get(owner);
+        if (group != null && packets.values().stream().noneMatch(b -> b.autoSubmitted && !b.autoGroupClosed
+                && Objects.equals(owner, b.programId) && group.id().equals(b.submissionGroup)))
             currentAutoGroups.remove(owner);
     }
 
@@ -1004,7 +1063,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             old.clearCredentials();
             old.changed(null, "deleted");
         }
-        forgetEmptyOwner(owner);
+        forgetEmptyGroup(owner);
     }
 
     private Batch excludeDuplicates(Batch incoming, PacketSelection selection, boolean directSubmission, Set<UUID> replaced) {
@@ -1095,7 +1154,10 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         UUID group = drafts.size() == 1 ? drafts.getFirst().id : UUID.randomUUID();
         drafts.forEach(b -> { b.state = State.QUEUED; b.submissionGroup = group; });
         try { store.saveAll(drafts.stream().map(Batch::header).toList()); }
-        catch (RuntimeException failure) { drafts.forEach(b -> { b.state = State.CANDIDATE; b.submissionGroup = null; }); throw failure; }
+        catch (RuntimeException failure) {
+            drafts.forEach(b -> { b.state = State.CANDIDATE; b.submissionGroup = null; });
+            throw saveFailure("SUBMIT", "batch.submit-failed", group, drafts.size(), failure);
+        }
         LOG.info("Manual download candidates submitted submissionGroup={} count={}", group, drafts.size());
         queuePaused(false);
     }
@@ -1543,6 +1605,12 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         ControlFailed(String code, Throwable cause) { super(code, cause); }
     }
 
+    private static RuntimeException saveFailure(String action, String code, UUID target, int count, RuntimeException failure) {
+        LOG.warn("Manual packet save failed action={} scope=queue target={} applied=0 targets={} errorType={}",
+                action, target, count, failure.getClass().getSimpleName());
+        return controlFailure(code, failure);
+    }
+
     private static RuntimeException controlFailure(String code, RuntimeException failure) {
         if (failure instanceof top.sywyar.pixivdownload.core.database.DatabaseUnavailableException
                 || failure instanceof top.sywyar.pixivdownload.core.database.DatabaseBusyException) return failure;
@@ -1690,7 +1758,7 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         store.delete(id);
         batch.clearCredentials();
         packets.remove(id);
-        forgetEmptyOwner(batch.programId);
+        if (batch.autoSubmitted) forgetEmptyGroup(batch.programId);
         LOG.info("Manual packet deleted packetId={} state={}", id, batch.state);
         batch.changed(null, "deleted");
     }
@@ -1701,7 +1769,18 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         for (Batch batch : packets.values()) {
             if (slots <= 0) break;
             if (batch.state != State.QUEUED) continue;
-            launch(batch, batch.retryOnly);
+            try {
+                launch(batch, batch.retryOnly);
+            } catch (RuntimeException failure) {
+                // 入队事务已提交。派发故障只暂停后续启动，保留回执与排队顺序。
+                if (!active(batch)) batch.releaseLedger();
+                paused = true;
+                pauseReason = PauseReason.FAILURE;
+                LOG.error("Manual batch dispatch failed packetId={} submissionGroup={} run={} state={} paused=true errorType={}",
+                        batch.id, batch.submissionGroup, batch.run, batch.state, failure.getClass().getSimpleName());
+                progress.changed(null, null, null, "paused");
+                return;
+            }
             slots--;
         }
     }
@@ -1712,39 +1791,43 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
     }
 
     private void launch(Batch batch, boolean pendingOnly) {
+        var queued = batch.header();
         batch.hydrate();
         if (batch.run > 0 || batch.taskId == 0) batch.taskId = store.nextRunId();
-        var previousRunIdentity = batch.lastRunIdentity;
-        batch.state = State.RUNNING;
-        batch.code = null;
-        batch.retryAfterMillis = null;
-        batch.programPermission = null;
-        batch.field = null;
-        batch.reason = null;
-        batch.readyDecision = null;
-        batch.ledger.resetCapacityFailure();
-        batch.run++;
-        batch.lastRunIdentity = batch.taskId;
         var claim = batch.runs.tryMarkRunning(batch.taskId);
         if (claim == null) throw new IllegalStateException("batch.not-idle");
-        admission.register(batch.position, batch.taskId);
-        var thread = Thread.ofVirtual().name("manual-batch-" + batch.id).unstarted(() ->
-                top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> execute(batch, claim, pendingOnly)));
+        boolean saved = false;
         try {
-            persist(batch);
-            thread.start();
+            admission.register(batch.position, batch.taskId);
+            batch.state = State.RUNNING;
+            batch.code = null;
+            batch.retryAfterMillis = null;
+            batch.programPermission = null;
+            batch.field = null;
+            batch.reason = null;
+            batch.readyDecision = null;
+            batch.ledger.resetCapacityFailure();
+            batch.run++;
+            batch.lastRunIdentity = batch.taskId;
+            store.save(batch.header());
+            saved = true;
+            Thread.ofVirtual().name("manual-batch-" + batch.id).start(() ->
+                    top.sywyar.pixivdownload.core.download.ManualPacketExecution.run(() -> execute(batch, claim, pendingOnly)));
         } catch (RuntimeException failure) {
-            batch.run--;
-            batch.lastRunIdentity = previousRunIdentity;
             admission.finish(batch.position, batch.taskId);
-            batch.runs.clear(claim); batch.state = State.FAILED; batch.code = "batch.dispatch-failed";
-            batch.releaseLedger();
-            paused = true;
-            pauseReason = PauseReason.FAILURE;
-            LOG.error("Manual batch dispatch failed packetId={} submissionGroup={} run={} errorType={}", batch.id, batch.submissionGroup,
-                    batch.run, failure.getClass().getSimpleName());
+            batch.runs.clear(claim);
+            batch.state = queued.state();
+            batch.code = queued.code();
+            batch.retryAfterMillis = queued.retryAfterMillis();
+            batch.programPermission = queued.permission();
+            batch.field = queued.field();
+            batch.reason = queued.reason();
+            batch.run = queued.run();
+            batch.lastRunIdentity = queued.lastRunIdentity();
+            if (saved) store.save(queued);
             throw failure;
         }
+        batch.changed(null, batch.state.name());
     }
 
     private void execute(Batch batch, ScheduleRunState.Claim claim, boolean pendingOnly) {
@@ -1876,7 +1959,18 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
         }
     }
 
+    private Preparing preparingInput(Batch batch, String definition) {
+        if (batch.layout == null) return new Preparing(PacketSelection.hash(json.readTree(definition)), null);
+        var list = new PacketSelection(json, batch.layout, definition);
+        return new Preparing(list.group, Set.copyOf(list.items.keySet()));
+    }
+
     private void prepareDefinition(Batch batch) throws ScheduleSourceUnavailableException,
+            ScheduleSourcePublicationChangedException, ScheduledExecutionException {
+        prepareDefinition(batch, false);
+    }
+
+    private void prepareDefinition(Batch batch, boolean admitting) throws ScheduleSourceUnavailableException,
             ScheduleSourcePublicationChangedException, ScheduledExecutionException {
         database.requireAvailable();
         try (var planning = capabilities.prepareSource(batch.request.sourceType()).orElseThrow(
@@ -1913,8 +2007,19 @@ public final class ManualBatchService implements SmartLifecycle, ManualBatchSubm
             }
             if (descriptor.inputSchemaJson() != null)
                 BatchDefinitionSchema.validate(json, descriptor.inputSchemaJson(), draft.definitionJson());
+            // 来源可能补齐默认值。规范化前只能按整源或清单及作品键排除无关记录。
+            Preparing input = null;
+            if (admitting) {
+                input = preparingInput(batch, draft.definitionJson());
+                synchronized (this) { preparing.put(batch, new Preparing(null, input.keys())); }
+            }
             planning.cancellation().throwIfCancellationRequested();
             batch.definition = validator.validatePrepared(top.sywyar.pixivdownload.core.download.ManualPacketExecution.call(() -> source.prepare(draft)), batch.taskId, planning.sourceType(), descriptor.definitionSchema(), descriptor.definitionVersion());
+            if (admitting) {
+                String definition = batch.definition.definitionJson();
+                if (!definition.equals(draft.definitionJson())) input = preparingInput(batch, definition);
+                synchronized (this) { preparing.put(batch, input); }
+            }
             var plan = source.plan(batch.definition);
             ScheduleExecutionPlanGate.validate(descriptor, plan);
             planning.cancellation().throwIfCancellationRequested();

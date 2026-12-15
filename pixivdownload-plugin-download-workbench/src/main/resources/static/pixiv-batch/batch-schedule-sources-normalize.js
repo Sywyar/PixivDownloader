@@ -302,75 +302,97 @@
             return parts(fragment).reduce(own, schema);
         }
 
-        // 清单路径上的对象一定含下一级属性，末端一定是数组。其余业务字段不能靠猜测选择分支。
-        function branches(field, key, stack) {
+        // 清单路径上的对象一定含下一级属性，末端一定是数组。无法选定的分支只有件数范围一致时才可采用。
+        function branches(field, key) {
+            const groups = [];
             const type = key === null ? 'array' : 'object';
-            const accepts = node => node !== false && node?.const !== null
-                && (node?.type === undefined || node.type === type || Array.isArray(node.type) && node.type.includes(type));
-            const simple = node => node && Object.keys(node).every(name => ['type', 'required', 'title', 'description'].includes(name))
-                && (node.required === undefined || Array.isArray(node.required));
+            function accepts(node) {
+                const pending = [node], seen = new Set();
+                while (pending.length) {
+                    const part = pending.pop();
+                    if (part === false || part?.const === null || part?.type !== undefined && part.type !== type
+                        && !(Array.isArray(part.type) && part.type.includes(type))) return false;
+                    if (!part || seen.has(part)) continue;
+                    seen.add(part);
+                    if (Object.hasOwn(part, '$ref')) pending.push(resolve(part.$ref));
+                    if (Array.isArray(part.allOf)) for (const child of part.allOf) pending.push(child);
+                }
+                // 无法解析或循环时交给主栈保留未知范围。
+                return true;
+            }
             const required = name => key === name || Array.isArray(field.required) && field.required.includes(name);
             if (field.if !== undefined && (field.then !== undefined || field.else !== undefined)) {
                 const condition = field.if;
-                const matches = accepts(condition);
-                if (matches && (!simple(condition) || key !== null && condition.required?.some(name => !required(name))))
-                    return false;
-                const branch = matches ? field.then : field.else;
-                if (branch !== undefined) stack.push([branch, false]);
+                const yes = field.then ?? true, no = field.else ?? true;
+                const known = condition && Object.keys(condition).every(name => ['type', 'required', 'title', 'description', '$comment'].includes(name))
+                    && (condition.required === undefined || Array.isArray(condition.required)
+                        && (key === null || condition.required.every(required)));
+                groups.push(!accepts(condition) ? [no] : known ? [yes] : [yes, no]);
             }
-            if (key !== null) for (const [name, branch] of Object.entries(field.dependentSchemas || {})) {
-                if (required(name)) stack.push([branch, false]);
-                else if (!simple(branch)) return false;
-            }
-            for (const options of [field.anyOf, field.oneOf]) {
-                if (!Array.isArray(options)) continue;
-                const choices = options.filter(accepts);
-                if (choices.length === 1) stack.push([choices[0], false]);
-                else if (!choices.length || !choices.every(simple)) return false;
-            }
-            return true;
+            if (key !== null) for (const [name, branch] of Object.entries(field.dependentSchemas || {}))
+                groups.push(required(name) ? [branch] : [branch, true]);
+            for (const options of [field.anyOf, field.oneOf])
+                if (Array.isArray(options)) groups.push(options.filter(accepts));
+            return groups;
         }
 
-        let fields = [schema], min = 1, max = null;
-        for (const key of [...parts(pointer), null]) {
-            // 同层的引用与 allOf 取交集。区分共享节点与循环引用，深链不占用调用栈。
-            const next = [], active = new Set(), seen = new Set();
-            const stack = fields.map(field => [field, false]);
-            while (stack.length) {
-                const [field, leaving] = stack.pop();
-                if (leaving) {
-                    active.delete(field);
-                    seen.add(field);
-                    continue;
+        // 按节点和指针位置缓存结果。显式栈避免深引用溢出，尚未求值完的回边表示循环。
+        const keys = [...parts(pointer), null], cache = [];
+        const stack = [{field: schema, depth: 0}];
+        while (stack.length) {
+            const frame = stack.at(-1);
+            const {field, depth} = frame;
+            const values = cache[depth] ??= new Map(), key = keys[depth];
+            if (frame.groups) {
+                // 分别跟踪最宽和最窄的限制。外层 allOf 或属性约束可能消除内部分支的差异。
+                let min = key === null && Number.isSafeInteger(field.minItems) ? Math.max(1, field.minItems) : 1;
+                let max = key === null && Number.isSafeInteger(field.maxItems) && field.maxItems >= 0 ? field.maxItems : Infinity;
+                let strictMin = min, strictMax = max;
+                for (const [level, choices] of frame.groups) {
+                    if (!choices.length) return unknown;
+                    let lower = Infinity, upper = 0;
+                    for (const choice of choices) {
+                        const bounds = cache[level].get(choice);
+                        lower = Math.min(lower, bounds.min);
+                        upper = Math.max(upper, bounds.max);
+                        strictMin = Math.max(strictMin, bounds.strictMin);
+                        strictMax = Math.min(strictMax, bounds.strictMax);
+                    }
+                    min = Math.max(min, lower);
+                    max = Math.min(max, upper);
                 }
-                if (field === true || seen.has(field)) continue;
-                if (!field || typeof field !== 'object' || Array.isArray(field) || active.has(field)) return unknown;
-                active.add(field);
-                stack.push([field, true]);
-                if (Object.hasOwn(field, '$ref')) stack.push([resolve(field.$ref), false]);
-                if (Array.isArray(field.allOf)) for (const child of field.allOf) stack.push([child, false]);
-                if ((field.if !== undefined || field.dependentSchemas || field.anyOf || field.oneOf)
-                    && !branches(field, key, stack)) return unknown;
-                if (key === null) {
-                    if (Number.isSafeInteger(field.minItems)) min = Math.max(min, field.minItems);
-                    if (Number.isSafeInteger(field.maxItems) && field.maxItems >= 0)
-                        max = Math.min(max ?? field.maxItems, field.maxItems);
-                    continue;
-                }
+                values.set(field, {min, max, strictMin, strictMax});
+                stack.pop();
+                continue;
+            }
+            if (values.has(field)) {
+                if (!values.get(field)) return unknown;
+                stack.pop();
+                continue;
+            }
+            if (field !== true && (!field || typeof field !== 'object' || Array.isArray(field))) return unknown;
+            values.set(field, null);
+            const groups = frame.groups = branches(field, key).map(options => [depth, options]);
+            if (Object.hasOwn(field, '$ref')) groups.push([depth, [resolve(field.$ref)]]);
+            if (Array.isArray(field.allOf)) for (const child of field.allOf) groups.push([depth, [child]]);
+            if (key !== null) {
                 let matched = Object.hasOwn(field.properties || {}, key);
-                if (matched) next.push(field.properties[key]);
+                if (matched) groups.push([depth + 1, [field.properties[key]]]);
                 for (const [pattern, child] of Object.entries(field.patternProperties || {})) {
                     try {
                         if (!new RegExp(pattern, 'u').test(key)) continue;
                     } catch { return unknown; }
                     matched = true;
-                    next.push(child);
+                    groups.push([depth + 1, [child]]);
                 }
-                if (!matched && Object.hasOwn(field, 'additionalProperties')) next.push(field.additionalProperties);
+                if (!matched && Object.hasOwn(field, 'additionalProperties')) groups.push([depth + 1, [field.additionalProperties]]);
             }
-            fields = next;
+            for (const [level, choices] of groups)
+                for (const child of choices) stack.push({field: child, depth: level});
         }
-        const limits = {packetMinItems: min, packetMaxItems: max};
+        const {min, max, strictMin, strictMax} = cache[0].get(schema);
+        if (min !== strictMin || max !== strictMax) return unknown;
+        const limits = {packetMinItems: min, packetMaxItems: max === Infinity ? null : max};
         if (min > 1) {
             const {id, type, workType} = schema['x-packet-items'];
             const path = value => value === '' ? Object.freeze([]) :

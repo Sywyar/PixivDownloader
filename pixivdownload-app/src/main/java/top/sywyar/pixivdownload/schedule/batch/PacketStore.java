@@ -206,28 +206,32 @@ public class PacketStore {
         var groups = keys.stream().collect(java.util.stream.Collectors.groupingBy(ScheduledWorkKey::workType));
         return database.read(s -> {
             for (var group : groups.entrySet()) {
-                for (var table : List.of(SELECTION, ITEMS)) {
-                    var ids = new ArrayList<Expression>();
-                    ids.add(column(table, "work_id"));
-                    group.getValue().forEach(key -> ids.add(value(key.id())));
-                    var work = call(AND, eq(table, "work_type", group.getKey()), call(IN, ids.toArray(Expression[]::new)));
-                    boolean selected = table.equals(SELECTION);
-                    String[] fields = selected ? new String[]{"packet_id", "work_id", "signature", "initial_status"}
-                            : new String[]{"packet_id", "work_id", "status"};
-                    // 限制单次查询的临时行数及数据库参数数。键和包 ID 的组合在每张表内唯一。
-                    for (int start = 0; start < packets.size(); start += 64) {
+                // 实际行覆盖发现前的初始状态，尤其是已经删除、不可恢复的作品。
+                record Slot(UUID packet, ScheduledWorkKey key) {}
+                for (int start = 0; start < packets.size(); start += 64) {
+                    var slice = packets.subList(start, Math.min(start + 64, packets.size()));
+                    var effective = new LinkedHashMap<Slot, Membership>();
+                    for (var table : List.of(SELECTION, ITEMS)) {
+                        var ids = new ArrayList<Expression>();
+                        ids.add(column(table, "work_id"));
+                        group.getValue().forEach(key -> ids.add(value(key.id())));
+                        var work = call(AND, eq(table, "work_type", group.getKey()), call(IN, ids.toArray(Expression[]::new)));
+                        boolean selected = table.equals(SELECTION);
+                        String[] fields = selected ? new String[]{"packet_id", "work_id", "signature", "initial_status"}
+                                : new String[]{"packet_id", "work_id", "status"};
                         var scope = new ArrayList<Expression>();
                         scope.add(column(table, "packet_id"));
-                        var slice = packets.subList(start, Math.min(start + 64, packets.size()));
                         slice.forEach(packet -> scope.add(value(packet.toString())));
                         var match = call(AND, work, call(IN, scope.toArray(Expression[]::new)));
-                        for (var row : s.query(query(table, match, null, Math.min(MAX_PACKETS, slice.size()) * group.getValue().size(), 0, fields))) {
-                            if (visitor.test(new Membership(UUID.fromString((String) row.get("packet_id")),
-                                    new ScheduledWorkKey(group.getKey(), (String) row.get("work_id")),
+                        for (var row : s.query(query(table, match, null, slice.size() * group.getValue().size(), 0, fields))) {
+                            var packet = UUID.fromString((String) row.get("packet_id"));
+                            var key = new ScheduledWorkKey(group.getKey(), (String) row.get("work_id"));
+                            effective.put(new Slot(packet, key), new Membership(packet, key,
                                     selected ? (String) row.get("signature") : null,
-                                    (String) row.get(selected ? "initial_status" : "status")))) return true;
+                                    (String) row.get(selected ? "initial_status" : "status")));
                         }
                     }
+                    for (var row : effective.values()) if (visitor.test(row)) return true;
                 }
             }
             return false;

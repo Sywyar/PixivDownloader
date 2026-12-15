@@ -181,6 +181,20 @@ for (const [size, min, max, expected, left] of [
 
 const listLimits = {type: 'array', minItems: 2, maxItems: 3};
 for (const [name, fields] of [
+    ['条件与清单无关', {properties: {works: listLimits}, if: {required: ['name']}, then: {properties: {name: {maxLength: 4}}}}],
+    ['条件两侧相同', {if: {required: ['name']}, then: {properties: {works: listLimits}}, else: {properties: {works: {...listLimits}}}}],
+    ['可选依赖重复既有限制', {properties: {works: listLimits}, dependentSchemas: {name: {properties: {works: listLimits}}}}],
+    ['外层取交集后各分支相同', {properties: {works: listLimits}, allOf: [{anyOf: [
+        {properties: {works: {maxItems: 9}}}, {properties: {works: listLimits}}]}]}],
+    ['无关依赖', {properties: {works: listLimits}, dependentSchemas: {name: {properties: {name: {maxLength: 4}}}}}],
+    ['无关联合', {properties: {works: listLimits}, anyOf: [{properties: {name: {maxLength: 4}}}, {required: ['other']}]}],
+    ['联合分支相同', {anyOf: [{properties: {works: listLimits}}, {properties: {works: {...listLimits, title: 'Other'}}}]}],
+    ['空分支使用 allOf', {oneOf: [{type: 'object', properties: {works: listLimits}}, {allOf: [{type: 'null'}]}]}],
+    ['空分支使用引用', {$defs: {empty: {type: 'null'}}, oneOf: [{type: 'object', properties: {works: listLimits}}, {$ref: '#/$defs/empty'}]}],
+    ['两侧均使用引用', {$defs: {empty: {type: 'null'}, data: {type: 'object', properties: {works: listLimits}}},
+        oneOf: [{$ref: '#/$defs/data'}, {$ref: '#/$defs/empty'}]}],
+    ['带注释的条件', {if: {required: ['works'], $comment: 'list'}, then: {properties: {works: listLimits}}}],
+    ['根级可空 oneOf', {oneOf: [{type: 'object', properties: {works: listLimits}}, {type: 'null'}]}],
     ['条件为真', {if: {required: ['works']}, then: {properties: {works: listLimits}}}],
     ['条件为假', {if: {type: 'array'}, else: {properties: {works: listLimits}}}],
     ['依赖清单', {dependentSchemas: {works: {properties: {works: listLimits}}}}],
@@ -269,8 +283,10 @@ test('清单引用循环、无法解析或匹配模式无效时保留旧记录�
 test('无法确定条件清单的限制时跳过该来源，另一来源仍可正常分片', async t => {
     const schedules = require('./schedule-sources-test-support');
     for (const conditional of [
+        {if: {required: ['optional']}, then: {properties: {works: listLimits}}, else: {properties: {works: {maxItems: 1}}}},
         {if: {required: ['optional']}, then: {properties: {works: listLimits}}},
         {dependentSchemas: {optional: {properties: {works: listLimits}}}},
+        {properties: {works: listLimits}, dependentSchemas: {optional: {properties: {works: {maxItems: 2}}}}},
         {properties: {works: {anyOf: [listLimits, {type: 'array', minItems: 8}]}}},
         {properties: {works: {oneOf: [listLimits, {type: 'array', maxItems: 1}]}}}
     ]) {
@@ -520,7 +536,7 @@ test('每次只查询 200 个键，多个不同空位各使用一次，缩小分
     assert.equal(h.store.items.length, 0);
 });
 
-for (const failure of ['other-field', 'incompatible']) {
+for (const failure of ['other-field', 'root-error', 'incompatible']) {
     test('候选包无法合入时保留未确认项并限制请求，' + failure, async () => {
         const items = Array.from({length: 76}, (_, i) => ({id: String(i + 1)}));
         const h = harness([...items, {id: '77', kind: 'other'}, {id: '78', status: 'completed'}]);
@@ -540,6 +556,8 @@ for (const failure of ['other-field', 'incompatible']) {
         batch.packets.enqueue = async (works, options) => {
             if (works.some(work => Number(work.id) > 60 && work.kind !== 'other')) {
                 rejected++;
+                if (failure === 'root-error') throw batch.packets.responseError(400, {
+                    code: 'INVALID_TOOL_REQUEST', field: '/definition', reason: 'oneOf'});
                 throw batch.packets.responseError(400, {code: 'INVALID_TOOL_REQUEST', reason: 'minItems',
                     field: failure === 'other-field' ? '/definition/elsewhere' : '/definition/works'});
             }
@@ -547,10 +565,10 @@ for (const failure of ['other-field', 'incompatible']) {
         };
         await h.legacy.refresh();
         await h.click('abLegacyImport');
-        if (failure === 'other-field') {
+        if (failure !== 'incompatible') {
             assert.equal(rejected, 1);
             assert.equal(reads + h.writes().length, 0);
-            assert.match(h.statuses.at(-1).message, /elsewhere.*minItems/);
+            assert.match(h.statuses.at(-1).message, failure === 'root-error' ? /definition.*oneOf/ : /elsewhere.*minItems/);
         } else {
             assert.equal(reads, 1);
             assert.equal(rejected, 10);

@@ -194,7 +194,7 @@ class AgentSkillCatalogTest {
             assertThat(enqueue.path("responses").propertyNames()).contains("200", "400", "409");
             assertThat(enqueue.at("/responses/409/content/application~1json/schema").toString())
                     .contains("batch.source-changed", "batch.source-unavailable", "batch.items-unconfirmed",
-                            "batch.capacity-exceeded", "batch.receipt-limit", "ReceiptLimitError");
+                            "batch.capacity-exceeded", "batch.preparation-busy", "batch.receipt-limit", "ReceiptLimitError");
             assertThat(enqueue.at("/responses/409/description").asString("")).contains("packetId", "receiptLimit", "autoReclaim");
             assertThat(parameter(enqueue, "expectedItems").path("description").asString("")).contains("x-packet-items");
             var clear = paths.path(root + "queue/clear-candidates").path("post");
@@ -297,10 +297,28 @@ class AgentSkillCatalogTest {
         assertThat(parameter(retry, "Prefer").path("description").asString("")).contains("return=representation");
         assertThat(retry.path("responses").propertyNames()).contains("200", "204", "403", "404", "409", "500", "503");
         assertThat(retry.at("/responses/409/description").asString("")).contains("batch.credentials-required");
+        var settings = paths.path(root + "queue/settings").path("put");
+        assertThat(settings.path("x-program-permission").asString("")).isEqualTo("core:batches.queue");
+        var update = referencedSchema(api, settings.at("/requestBody/content/application~1json/schema"));
+        assertThat(update.path("properties").propertyNames()).containsExactlyInAnyOrder("concurrency", "intervalMs");
+        assertThat(update.path("required").size()).isZero();
+        assertThat(update.path("minProperties").asInt()).isOne();
+        assertThat(update.at("/properties/concurrency/maximum").asInt()).isEqualTo(16);
+        assertThat(update.at("/properties/intervalMs/maximum").asInt()).isEqualTo(3_600_000);
         Map.of("queue/retry", "batch.retry-failed", "groups/{id}/retry", "batch.retry-failed",
-                "groups/{id}/resume", "batch.resume-failed", "groups/{id}", "batch.delete-failed").forEach((route, code) -> {
-            var responses = paths.path(root + route).path(route.equals("groups/{id}") ? "delete" : "post").path("responses");
-            assertThat(responses.propertyNames()).as(route).contains("403", "404", "409", "500", "503");
+                "queue/enqueue", "batch.enqueue-failed", "queue/submit", "batch.submit-failed",
+                "queue/settings", "batch.settings-save-failed", "groups/{id}/resume", "batch.resume-failed",
+                "groups/{id}", "batch.delete-failed").forEach((route, code) -> {
+            var method = switch (route) {
+                case "groups/{id}" -> "delete";
+                case "queue/settings" -> "put";
+                default -> "post";
+            };
+            var responses = paths.path(root + route).path(method).path("responses");
+            assertThat(responses.propertyNames()).as(route).contains("403", "500", "503");
+            if (!route.equals("queue/settings")) assertThat(responses.has("409")).as(route).isTrue();
+            if (!route.equals("queue/enqueue") && !route.equals("queue/settings"))
+                assertThat(responses.has("404")).as(route).isTrue();
             assertThat(responses.at("/500/content/application~1json/schema").toString()).as(route).contains(code);
             assertThat(responses.at("/500/description").asString("")).as(route).contains(code);
             assertThat(responses.at("/503/content/application~1json/schema").toString()).as(route).contains("DATABASE_BUSY", "DATABASE_UNAVAILABLE");
