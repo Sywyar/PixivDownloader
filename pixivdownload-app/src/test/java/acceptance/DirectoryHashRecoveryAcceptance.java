@@ -215,7 +215,7 @@ final class DirectoryHashRecoveryAcceptance {
                 var command = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/j", "alias", "actual")
                         .directory(parent.toFile()).redirectInput(ProcessBuilder.Redirect.INHERIT)
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT);
-                try (var junction = new AcceptanceProcess("Create test junction", command.start())) {
+                try (var junction = AcceptanceProcess.start("Create test junction", command)) {
                     junction.awaitSuccess(30);
                 }
             } else {

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.*;
@@ -59,9 +60,12 @@ class OperationHooksTest {
     ExternalCapabilityPublication provider;
     AnnotationConfigApplicationContext child;
     OperationHook hook;
-    final ExecutorService hookExecutor = Executors.newFixedThreadPool(8);
+    final Set<ClassLoader> callbackLoaders = ConcurrentHashMap.newKeySet();
+    final ThreadPoolTaskExecutor hookExecutor = new HttpOperationHookConfiguration(
+            new StaticListableBeanFactory().getBeanProvider(HttpOperationHooks.class)).operationHookExecutor();
 
     @BeforeEach void start() {
+        hookExecutor.initialize();
         store = new WebPublicationStore(root.resolve("publications"), root.resolve("config/enrolled"));
         var targets = List.of(new PageInteraction.Target("save", "save", "core:save", "form", SCHEMA, List.of(OperationVerification.INTERACTION), 16),
                 new PageInteraction.Target("other", "other", "core:other", "form", SCHEMA, List.of(OperationVerification.INTERACTION), 16));
@@ -86,6 +90,7 @@ class OperationHooksTest {
             public Definition definition() { return new Definition("rules-one", Set.of(Phase.BEFORE_INVOKE, Phase.AFTER_COMPLETION),
                     SCHEMA, inputSchema, resultSchema, OperationVerification.INTERACTION, List.of()); }
             public Decision invoke(Invocation invocation) {
+                callbackLoaders.add(Thread.currentThread().getContextClassLoader());
                 events.add(invocation);
                 if (invocation.phase() == Phase.AFTER_COMPLETION && invocation.outcome() == Outcome.FAILED && afterEntered != null) {
                     afterEntered.countDown();
@@ -115,8 +120,9 @@ class OperationHooksTest {
         if (released != null) released.countDown();
         if (afterReleased != null) afterReleased.countDown();
         try (var context = child) {
-            hookExecutor.shutdownNow();
-            assertThat(hookExecutor.awaitTermination(15, TimeUnit.SECONDS)).as("Hook executor termination").isTrue();
+            var workers = hookExecutor.getThreadPoolExecutor();
+            workers.shutdownNow();
+            assertThat(workers.awaitTermination(15, TimeUnit.SECONDS)).as("Hook executor termination").isTrue();
         }
     }
 
@@ -153,9 +159,10 @@ class OperationHooksTest {
             java.nio.file.Files.writeString(arguments, "-cp\n" + argument(String.join(java.io.File.pathSeparator, entries))
                     + "\n" + RestartedTarget.class.getName() + "\n" + argument(root.toString()) + "\n" + phase + "\n" + owner,
                     java.nio.charset.StandardCharsets.UTF_8);
-            var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-            try (var childProcess = new AcceptanceProcess("Hook restart " + phase, process)) {
+            var command = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile());
+            try (var childProcess = AcceptanceProcess.start("Hook restart " + phase, command)) {
+                var process = childProcess.process();
                 int status = childProcess.awaitExit(60);
                 TestDirectoryCleanup.awaitLogRelease(process.toHandle(), log);
                 String output = java.nio.file.Files.readString(log, java.nio.charset.StandardCharsets.UTF_8);
@@ -1327,7 +1334,7 @@ class OperationHooksTest {
                 process.environment().put("PAGE_ORIGIN", origin); process.environment().put("PAGE_REVISION", store.snapshot().identity());
                 process.environment().put("PAGE_ENDPOINTS", HookRequestFilter.JSON.writeValueAsString(Arrays.stream(browserEndpoints)
                         .collect(java.util.stream.Collectors.toMap(value -> value.handler().substring(value.handler().lastIndexOf('#') + 1), OperationTargets.Endpoint::id))));
-                try (var browser = new AcceptanceProcess("Hook browser", process.start())) {
+                try (var browser = AcceptanceProcess.start("Hook browser", process)) {
                     int status = browser.awaitExit(120);
                     TestDirectoryCleanup.awaitLogRelease(browser.process().toHandle(), root.resolve("browser.log"));
                     String output = java.nio.file.Files.readString(root.resolve("browser.log"));
@@ -1514,6 +1521,8 @@ class OperationHooksTest {
             assertThat(drain.isDrained()).isTrue();
             assertThat(events).hasSize(2);
             assertThat(events.get(1).outcome()).isEqualTo(OperationHook.Outcome.TIMED_OUT);
+            assertThat(callbackLoaders).as("Hook threads must not retain the web application")
+                    .isNotEmpty().doesNotContain(context.getServletContext().getClassLoader());
             var text = logs.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
                     .collect(java.util.stream.Collectors.joining("\n"));
             assertThat(text).contains("Hook invocation started", "Hook invocation completed", "unknown-owner", "#invoke", "#save",

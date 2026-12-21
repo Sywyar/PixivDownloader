@@ -17,7 +17,6 @@ import org.springframework.web.context.support.AnnotationConfigWebApplicationCon
 import org.springframework.web.servlet.DispatcherServlet;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import tools.jackson.databind.json.JsonMapper;
-import top.sywyar.pixivdownload.common.GuiTokenProvider;
 import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
@@ -30,12 +29,15 @@ import top.sywyar.pixivdownload.i18n.WebI18nService;
 import top.sywyar.pixivdownload.maintenance.MaintenanceCoordinator;
 import top.sywyar.pixivdownload.plugin.CorePlugin;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
+import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityInvocationRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.LandingRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.PageContributionRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
 import top.sywyar.pixivdownload.plugin.web.page.PagePublicationRequest;
+import top.sywyar.pixivdownload.plugin.web.page.WebPublicationStore;
+import top.sywyar.pixivdownload.plugin.web.page.WebPublications;
 import top.sywyar.pixivdownload.plugin.web.resource.StaticResourceConfig;
 import top.sywyar.pixivdownload.quota.RateLimitService;
 import top.sywyar.pixivdownload.setup.AuthFilter;
@@ -47,6 +49,7 @@ import top.sywyar.pixivdownload.setup.StaticResourceRateLimitService;
 import top.sywyar.pixivdownload.setup.TrustedForwardedRequestFilter;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteService;
 import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
+import top.sywyar.pixivdownload.setup.guest.config.GuestInviteConfig;
 import top.sywyar.pixivdownload.setup.guest.controller.InviteRedeemController;
 
 import java.net.InetAddress;
@@ -62,11 +65,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /** 独立 JVM 的浏览器夹具；使用生产 Cookie/鉴权链，邀请存储和挑战提供者为受控测试数据。 */
 @TestComponent
@@ -92,31 +90,48 @@ public final class CookieIsolationBrowserServer {
                 WebRouteContribution.invitedGuest("/api/cookie-fixture/guest")));
         routes.register("core", declarations);
         var sessions = ConcurrentHashMap.<String>newKeySet();
-        var invites = mock(GuestInviteService.class);
         var guest = new GuestInviteSession(1, "fixture", true, false, false, true, Set.of(), true, Set.of(), true, Set.of(), true, Set.of());
-        when(invites.redeem(anyString())).thenAnswer(call -> {
-            String token = "v1." + UUID.randomUUID(); sessions.add(token); return Optional.of(token);
-        });
-        when(invites.resolveSession(anyString())).thenAnswer(call -> sessions.contains(call.getArgument(0)) ? Optional.of(guest) : Optional.empty());
-        doAnswer(call -> { sessions.remove(call.getArgument(0)); return null; }).when(invites).revokeSession(anyString());
-        var staticLimits = mock(StaticResourceRateLimitService.class);
-        when(staticLimits.isAllowedForInvite(anyString())).thenReturn(true);
-        var limits = mock(RateLimitService.class);
-        when(limits.isAllowedForInvite(anyString())).thenReturn(true);
+        // 受控邀请不接生产数据库，兑换、撤销与解析只触及本进程的会话。
+        var invites = new GuestInviteService(null, null, null) {
+            @Override public Optional<String> redeem(String code) {
+                String token = "v1." + UUID.randomUUID();
+                sessions.add(token);
+                return Optional.of(token);
+            }
+            @Override public Optional<GuestInviteSession> resolveSession(String token) {
+                return sessions.contains(token) ? Optional.of(guest) : Optional.empty();
+            }
+            @Override public void revokeSession(String token) { sessions.remove(token); }
+            @Override public void recordHit(long id) {
+                if (id != guest.id()) throw new AssertionError("Unexpected guest identity");
+            }
+        };
+        var quota = new GuestInviteConfig();
+        var staticLimits = new StaticResourceRateLimitService(quota);
+        var limits = new RateLimitService(quota, messages);
         var auth = new AuthFilter(setup, staticLimits, limits, locale, messages,
-                new StaticListableBeanFactory().getBeanProvider(MaintenanceCoordinator.class), invites, mock(GuiTokenProvider.class), routes);
+                new StaticListableBeanFactory().getBeanProvider(MaintenanceCoordinator.class), invites, () -> null, routes);
         var bundles = new WebI18nBundleRegistry(plugins);
+        var proxy = new ProxySetupService(null, messages) {
+            @Override public void applyAndReload(boolean enabled, String host, int port) {
+                throw new AssertionError("Unexpected proxy configuration");
+            }
+        };
         var context = new AnnotationConfigWebApplicationContext();
         context.register(WebConfig.class, StaticResourceConfig.class);
         context.addBeanFactoryPostProcessor(factory -> {
             factory.registerSingleton("localeResolver", locale);
-            factory.registerSingleton("setup", new SetupController(setup, mock(ProxySetupService.class), messages, invites));
+            factory.registerSingleton("setup", new SetupController(setup, proxy, messages, invites));
             factory.registerSingleton("redeem", new InviteRedeemController(invites, new LandingRegistry(plugins)));
             factory.registerSingleton("i18n", new I18nController(bundles, new WebI18nService(bundles), catalog));
             factory.registerSingleton("fixture", new Fixture(locale, sessions));
             factory.registerSingleton("staticResources", new StaticResourceRegistry(plugins));
-            factory.registerSingleton("pages", mock(PageContributionRegistry.class));
-            factory.registerSingleton("pagePublications", mock(PagePublicationRequest.class));
+            var invocations = new ExternalCapabilityInvocationRegistry();
+            var pages = new PageContributionRegistry(List.of(), invocations);
+            var store = new WebPublicationStore(root.resolve("publications"), root.resolve("config/enrolled"));
+            var publications = new WebPublications(store, pages, invocations, new OperationAdmissions(), List.of());
+            factory.registerSingleton("pages", pages);
+            factory.registerSingleton("pagePublications", new PagePublicationRequest(store, publications));
         });
         var factory = new TomcatServletWebServerFactory(Integer.parseInt(args[1]));
         factory.setAddress(InetAddress.getByName("127.0.0.1"));

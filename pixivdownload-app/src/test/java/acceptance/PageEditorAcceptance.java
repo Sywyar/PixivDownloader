@@ -330,7 +330,7 @@ public final class PageEditorAcceptance {
     private static AcceptanceProcess startBrowser(String script, String origin, String cookie, String phase, Path fixed) throws Exception {
         var builder = new ProcessBuilder("node", script, phase, fixed.toString());
         builder.environment().put("PAGE_ORIGIN", origin); builder.environment().put("PAGE_COOKIE", cookie);
-        return new AcceptanceProcess("Browser " + phase, builder.inheritIO().start());
+        return AcceptanceProcess.start("Browser " + phase, builder.inheritIO());
     }
 
     private static final HttpClient HTTP = HttpClient.newHttpClient();

@@ -10,6 +10,16 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("数据库归档的真实导出、预览与停机替换")
 @Tag("process")
 class DatabaseTransferProcessTest extends DatabaseTransferFixture {
+    @org.junit.jupiter.api.io.TempDir static Path archives;
+
+    // 仅目标端故障共用一次真实导出的字节，每例独立预览、交接和恢复。
+    private Path prepareTarget(Path archive) throws Exception {
+        exportOnce(archives, "source", archive, () -> setup(archives.resolve("source"), "source", 8111));
+        Path target = setup("target", "old", 8222);
+        assertRun(target, "prepare", archive);
+        return target;
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     @DisplayName("预览保持目标不变，下一进程替换主私库及选中配置并保留旧库备份")
@@ -44,7 +54,8 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
         assertRun(target, "prepare", archive);
         assertThat(tag(target.resolve("main.db"))).isEqualTo("目标旧数据");
         assertRun(target, "run", archive);
-        var job = json.readTree(target.resolve("data/environment-transfers/pending.json").toFile());
+        var journal = target.resolve("data/environment-transfers/pending.json").toFile();
+        var job = json.readTree(journal);
         assertThat(job.path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(tag(target.resolve("main.db"))).isEqualTo("归档 🌸");
         assertThat(json.readTree(target.resolve("state/gui/window-state.json").toFile()).path("width").intValue()).isEqualTo(1280);
@@ -70,17 +81,23 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
             assertThat(importedAt(target.resolve("data/environment-transfers").resolve(job.path("id").asString())
                     .resolve("database-backups/pixiv-batch-downloader-import.backup"))).isEqualTo(200);
         }
+        try (var connection = DatabaseProviderTestFixtures.openExisting(target.resolve("main.db"));
+             var sql = connection.createStatement()) {
+            assertThat(sql.executeUpdate("UPDATE tags SET name='恢复后编辑' WHERE tag_id=9007199254740993")).isOne();
+        }
         assertRun(target, "run", archive);
+        var restarted = json.readTree(journal);
+        assertThat(restarted.path("id").asString()).isEqualTo(job.path("id").asString());
+        assertThat(restarted.path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(tag(target.resolve("main.db"))).isEqualTo("恢复后编辑");
     }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     @DisplayName("确认后目标变化或新增清理凭据，拒绝替换且保留原数据")
     void targetChangesBeforeRestore(boolean workCleanup) throws Exception {
-        Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
         Path archive = root.resolve("environment.pdbackup");
-        assertRun(source, "export", archive);
-        assertRun(target, "prepare", archive);
+        Path target = prepareTarget(archive);
         Path protectedFile = root.resolve("pending-cleanup.jpg");
         if (workCleanup) {
             Files.writeString(protectedFile, "keep source");
@@ -107,10 +124,8 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
 
     @Test @DisplayName("提交中断的耐久报告要求人工核对，不能误报全部回滚或继续业务启动")
     void interruptedCommitRemainsRecoveryRequired() throws Exception {
-        Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
         Path archive = root.resolve("environment.pdbackup");
-        assertRun(source, "export", archive);
-        assertRun(target, "prepare", archive);
+        Path target = prepareTarget(archive);
         Path journal = target.resolve("data/environment-transfers/pending.json");
         var job = (tools.jackson.databind.node.ObjectNode) json.readTree(journal.toFile());
         job.put("status", "APPLYING");
@@ -130,10 +145,8 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
 
     @Test @DisplayName("已确认的配置被外部修改时，在任何数据库提交前中止")
     void changedFilePreventsDatabaseCommit() throws Exception {
-        Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
         Path archive = root.resolve("environment.pdbackup");
-        assertRun(source, "export", archive);
-        assertRun(target, "prepare", archive);
+        Path target = prepareTarget(archive);
         Files.writeString(target.resolve("config/config.yaml"), "# changed after preview\n", StandardOpenOption.APPEND);
         byte[] before = Files.readAllBytes(target.resolve("main.db"));
         assertRun(target, "run", archive);
@@ -145,18 +158,6 @@ class DatabaseTransferProcessTest extends DatabaseTransferFixture {
         assertThat(Files.readAllBytes(target.resolve("main.db"))).isEqualTo(before);
         assertThat(tag(target.resolve("main.db"))).isEqualTo("old");
         assertThat(Files.readString(target.resolve("config/config.yaml"))).contains("# changed after preview");
-    }
-
-    private String privateStore(Path directory, long time) throws Exception {
-        Path data = Files.createDirectories(directory.resolve("data"));
-        String identity = UUID.randomUUID().toString();
-        Files.writeString(data.resolve("install_identity.txt"), identity);
-        Path file = Files.createDirectory(data.resolve("pixiv-batch-downloader-import")).resolve("plugin.db");
-        try (var connection = DatabaseProviderTestFixtures.openConnection(file); var sql = connection.createStatement()) {
-            sql.execute("CREATE TABLE imported_works(work_type TEXT NOT NULL,work_id INTEGER NOT NULL,imported_at INTEGER NOT NULL,PRIMARY KEY(work_type,work_id))");
-            sql.execute("INSERT INTO imported_works VALUES('NOVEL',9007199254740993," + time + ")");
-        }
-        return identity;
     }
 
     @org.junit.jupiter.params.ParameterizedTest

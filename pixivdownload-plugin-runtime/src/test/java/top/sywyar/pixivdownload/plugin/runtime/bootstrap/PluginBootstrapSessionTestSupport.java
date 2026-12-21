@@ -4,10 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDiscoveryResult;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginInventory;
-import top.sywyar.pixivdownload.plugin.runtime.install.ExternalPluginInstaller;
-import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallResult;
-import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
-import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PreparedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginDirectorySessionLock;
 import top.sywyar.pixivdownload.plugin.runtime.install.verify.PluginPackageIntegrity;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
@@ -79,19 +75,6 @@ abstract class PluginBootstrapSessionTestSupport {
     }
 
     // ── startup snapshot 短生命周期 + classloader 释放 ──────────────────────────
-
-    protected static PluginInstallResult installFully(ExternalPluginInstaller installer, Path packagePath) {
-        PreparedPluginTransaction prepared = installer.prepareTransaction(
-                packagePath, false, PluginPackageOrigin.localUpload());
-        if (!prepared.readyToCommit()) {
-            return prepared.result();
-        }
-        CommittedPluginTransaction committed = installer.commitTransaction(prepared);
-        installer.verifyCommittedTarget(committed);
-        installer.markActivated(committed);
-        installer.completeTransaction(committed);
-        return prepared.result();
-    }
 
     protected static void assertDirectoryLeaseReleased(Path pluginsDir) throws IOException {
         try (PluginDirectorySessionLock replacement = new PluginDirectorySessionLock(pluginsDir)) {

@@ -1,6 +1,8 @@
 package top.sywyar.pixivdownload.core.db;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -10,12 +12,42 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@DisplayName("PostgreSQL 测试夹具初始化资源释放")
+@DisplayName("PostgreSQL 测试夹具的资源释放")
 class PostgresTestDatabaseTest {
+    @Test
+    @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
+    @DisplayName("连接池关闭失败后仍删除本次 schema 并释放管理连接")
+    void closesAdminWhenPoolCloseFails() throws Exception {
+        var failure = new IllegalStateException("pool close failure");
+        var pool = mock(HikariDataSource.class);
+        doThrow(failure).when(pool).close();
+        var target = mock(DatabaseTarget.class);
+        when(target.openPool(anyInt())).thenReturn(pool);
+        var url = System.getenv("PIXIV_TEST_POSTGRES_URL");
+        var user = System.getenv("PIXIV_TEST_POSTGRES_USER");
+        var password = System.getenv("PIXIV_TEST_POSTGRES_PASSWORD");
+        try (var admin = DriverManager.getConnection(url, user, password)) {
+            PostgresTestDatabase database;
+            try (var driver = mockStatic(DriverManager.class);
+                 var fixtures = mockStatic(DatabaseProviderTestFixtures.class)) {
+                driver.when(() -> DriverManager.getConnection(url, user, password)).thenReturn(admin);
+                fixtures.when(() -> DatabaseProviderTestFixtures.resolve(any(), anyString())).thenReturn(target);
+                database = new PostgresTestDatabase();
+            }
+            try (var check = DriverManager.getConnection(database.properties().getJdbcUrl(), user, password)) {
+                assertThat(check.getSchema()).isNotBlank();
+                assertThatThrownBy(database::close).isSameAs(failure);
+                assertThat(admin.isClosed()).isTrue();
+                assertThat(check.getSchema()).isNull();
+            }
+        }
+    }
+
     private enum FailurePoint { STATEMENT, CREATE_SCHEMA, CLOSE_STATEMENT }
 
     @ParameterizedTest

@@ -33,14 +33,12 @@ public final class PostgresTestDatabase implements AutoCloseable {
             pool = target.openPool(DatabasePoolProperties.MINIMUM_POOL_SIZE);
         } catch (Exception | Error failure) {
             try (admin) {
-                if (created) try (var statement = admin.createStatement()) {
-                    statement.execute("DROP SCHEMA " + schema + " CASCADE");
-                }
+                if (created) dropSchema();
             } catch (VirtualMachineError | ThreadDeath fatal) {
                 if (fatal != failure) fatal.addSuppressed(failure);
                 throw fatal;
             } catch (Exception | Error cleanup) {
-                failure.addSuppressed(cleanup);
+                if (cleanup != failure) failure.addSuppressed(cleanup);
             }
             throw failure;
         }
@@ -55,8 +53,13 @@ public final class PostgresTestDatabase implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        pool.close();
-        try (admin; var statement = admin.createStatement()) {
+        try (admin; AutoCloseable cleanup = this::dropSchema) {
+            pool.close();
+        }
+    }
+
+    private void dropSchema() throws java.sql.SQLException {
+        try (var statement = admin.createStatement()) {
             statement.execute("DROP SCHEMA " + schema + " CASCADE");
         }
     }

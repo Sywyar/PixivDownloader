@@ -34,7 +34,7 @@ export async function hold(stage){
  const guard="setInterval(()=>{if(!require('node:fs').existsSync(process.argv[1]))process.exit(2)},100)";
  const child=spawn(process.execPath,['-e',guard,marker],{stdio:'ignore',windowsHide:true});
  setInterval(()=>{if(!fs.existsSync(marker))process.exit(2)},100);
- fs.writeFileSync(marker+'.tmp',JSON.stringify([process.pid,child.pid]),{flag:'wx'});
+ fs.writeFileSync(marker+'.tmp',JSON.stringify([process.pid,child.pid,Number(process.env.AOT_FIXTURE_HOST_PID)]),{flag:'wx'});
  fs.renameSync(marker+'.tmp',marker+'.json');
  await new Promise(()=>{});
 }
@@ -58,6 +58,7 @@ fs.writeFileSync('app/target/host.jar',s.host);fs.writeFileSync('plugin.jar',s.p
     write('mvnw', '#!/bin/sh\nexec node "./build.mjs" "$@"\n');
     fs.chmodSync(path.join(root, 'mvnw'), 0o755);
     write('scripts/package-local-plugin-staging.ps1', `
+$env:AOT_FIXTURE_HOST_PID = $PID
 function Get-Sha256Hex($Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() }
 function Assert-BootJarBoundary($Path) { if (-not (Test-Path -LiteralPath $Path)) { throw 'Missing built host' } }
 function Get-OfficialDistributionPlugins { param([switch]$IncludeOptional); if (-not $IncludeOptional) { throw 'Missing optional plugins' }; [pscustomobject]@{Module='fixture-plugin'} }
@@ -172,6 +173,7 @@ if(command==='run'){
         write('launcher.mjs', `import {spawn} from 'node:child_process';
 const child=spawn(${JSON.stringify(shell)},${JSON.stringify(args('prepare'))},{stdio:'ignore',windowsHide:true});
 child.once('spawn',()=>process.send({pid:child.pid}));
+child.once('exit',(code,signal)=>process.send({exit:code??signal}));
 process.once('message',()=>process.send({stopped:child.kill()}));
 setInterval(()=>{},1000);
 `);
@@ -182,25 +184,36 @@ setInterval(()=>{},1000);
                 const ready = marker + '.json';
                 fs.writeFileSync(marker, '', { flag: 'wx' });
                 const launcher = start(process.execPath, [path.join(root, 'launcher.mjs')], ['ignore', 'ignore', 'inherit', 'ipc']);
-                let preparePid, stopped = false, owned = [];
+                const scenario = `${shell}, ${stage}, ${stop}`;
+                let prepareExit, stopped = false;
+                const owned = [];
                 launcher.child.on('message', message => {
-                    if (message.pid) preparePid = message.pid;
+                    if (message.pid) owned.push(message.pid);
+                    if (message.exit !== undefined) prepareExit = message.exit;
                     if (message.stopped) stopped = true;
                 });
                 await withCleanup(async () => {
-                    await until(() => preparePid && fs.existsSync(ready), 'Prepare must reach the blocked child');
-                    owned = [preparePid, ...JSON.parse(fs.readFileSync(ready, 'utf8'))];
-                    assert.ok(owned.length === 3 && new Set(owned).size === 3 && owned.every(alive), `Expected three live fixture processes (${shell}, ${stage}, ${stop}): ${owned.join(',')}`);
+                    await until(() => {
+                        assert.ok(!launcher.closed(), `Launcher exited before Prepare was ready (${scenario}): ${launcher.child.exitCode ?? launcher.child.signalCode}`);
+                        assert.equal(prepareExit, undefined, `Prepare exited before readiness (${scenario}): ${prepareExit}`);
+                        return owned.length && fs.existsSync(ready);
+                    }, `Prepare must reach the blocked child (${scenario})`);
+                    // Prepare may forward to a second PowerShell host that owns the build.
+                    const [worker, descendant, host] = JSON.parse(fs.readFileSync(ready, 'utf8'));
+                    if (host !== owned[0]) owned.push(host);
+                    owned.push(worker, descendant);
+                    assert.ok(new Set(owned).size === owned.length && owned.every(alive), `Expected live fixture processes (${scenario}): ${owned}`);
                     invoke('prepare', false);
+                    assert.ok(owned.every(alive), `Prepare and descendants must survive lock contention (${scenario}): ${owned}`);
                     if (stop === 'launcher') assert.ok(launcher.child.kill());
                     else launcher.child.send('stop');
                     await until(() => (stop === 'launcher' ? launcher.closed() : stopped) && owned.every(pid => !alive(pid)),
-                        `Cancellation (${shell}, ${stage}, ${stop}) must stop Prepare and descendants: ${owned.join(',')}`);
+                        `Cancellation (${scenario}) must stop Prepare and descendants: ${owned.join(',')}`);
                     assert.ok(alive(sentinel.child.pid), 'Unrelated processes must survive');
                     assert.equal(fs.readFileSync(stateFile, 'utf8'), first, 'Cancelled Prepare must preserve the published bundle');
                 }, launcher.stop, async () => {
                     fs.unlinkSync(marker);
-                    await until(() => owned.every(pid => !alive(pid)), 'Fixture processes survived cancellation cleanup');
+                    await until(() => owned.every(pid => !alive(pid)), `Fixture processes survived cancellation cleanup (${scenario}): ${owned}`);
                     if (fs.existsSync(ready)) fs.unlinkSync(ready);
                     assert.equal(fs.existsSync(ready), false, 'Fixture readiness file survived cleanup');
                 });
@@ -213,7 +226,10 @@ setInterval(()=>{},1000);
     const run = JSON.parse(fs.readFileSync(path.join(root, 'run.json'), 'utf8'));
     assert.equal(run.env._JAVA_OPTIONS, preserved);
     assert.equal(run.cwd, path.join(runtime, 'instance'));
-    assert.equal(run.plugins, path.join(runtime, 'artifacts', state.bundle, 'plugins'));
+    const bundle = path.join(runtime, 'artifacts', state.bundle);
+    assert.equal(run.plugins, path.join(bundle, 'plugins'));
+    assert.equal(run.jar, path.join(bundle, 'application.jar'));
+    assert.equal(run.cache, path.dirname(training));
     assert.equal(run.instance, path.join(runtime, 'instance/ipc'));
     fs.writeFileSync(path.join(run.cwd, 'config.yaml'), 'keep: true');
     invoke('prepare');

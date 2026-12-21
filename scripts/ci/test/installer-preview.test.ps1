@@ -2,8 +2,9 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo ('target/installer-preview-' + [Guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $utf8 = New-Object Text.UTF8Encoding($false)
 foreach ($file in @('installer-plugin-plan.ps1', 'installer-plugin-install.ps1', 'installer-progress.ps1')) {
     Copy-Item -LiteralPath (Join-Path $repo "packaging/windows/inno/$file") -Destination $fixture
@@ -44,7 +45,6 @@ function New-PreviewPackage([string]$Directory, [string]$File, [string]$Id, [str
     return [pscustomobject]@{ id = $Id; version = $Version; requires = $Requires; file = $File; sha256 = $hash; required = $false; description = "Plugin $Id"; displayNames = @{en = "Display $Id"} }
 }
 
-try {
     $localized = New-PreviewPackage (Join-Path $fixture 'localized') 'localized.jar' 'localized' '1.0.0' '2.0'
     $zip = [IO.Compression.ZipFile]::Open((Join-Path $fixture 'localized/localized.jar'), [IO.Compression.ZipArchiveMode]::Update)
     try {
@@ -226,10 +226,8 @@ try {
         Write-Host 'Production installer copy and reconciliation passed.'
     }
     Write-Host 'Installer preview behavior passed.'
+    $passed = $true
 } finally {
-    # 此目录由本次测试创建，不含用户安装数据。
-    if ([IO.Path]::GetFullPath($fixture).StartsWith([IO.Path]::GetFullPath((Join-Path $repo 'target/installer-preview-')), [StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $fixture -Recurse -Force
-    }
+    Remove-InstallerTestFixture $fixture $passed
 }
 exit 0

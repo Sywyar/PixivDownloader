@@ -1,6 +1,10 @@
 package top.sywyar.pixivdownload.migration;
 
 import acceptance.AcceptanceProcess;
+import acceptance.ProcessClasspath;
+import com.sun.management.HotSpotDiagnosticMXBean;
+import com.sun.management.VMOption;
+import java.lang.management.ManagementFactory;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -8,7 +12,10 @@ import static org.assertj.core.api.Assertions.*;
 
 /** 隔离进程复用当前编译插件；不读取开发工作树中的运行数据。 */
 public final class MigrationProcessHarness {
+    private static final int INITIAL_HEAP_MIB = 128;
+
     private MigrationProcessHarness() {}
+
     public static int run(Path directory, Class<?> entry, String label, String... arguments) throws Exception {
         String bootJar = System.getProperty("database.migration.test.boot-jar", "");
         // surefire:test may resolve the database plugin from the local Maven repository after install.
@@ -59,15 +66,16 @@ public final class MigrationProcessHarness {
                     pixiv.execution-mode=host-process-full-trust
                     """, StandardCharsets.UTF_8);
         }
+        String temp = Files.createTempDirectory(directory, "jvm-").toAbsolutePath().toString();
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Dpixivdownload.plugin-dev.enabled=true",
+                "-Djava.io.tmpdir=" + temp, "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Dpixivdownload.plugin-dev.enabled=true",
                 "-Dpixivdownload.plugin-dev.root=" + development));
         for (String root : List.of("config", "state", "data", "instance", "plugins")) {
             command.add("-Dpixivdownload." + root + "-dir=" + directory.resolve(root));
         }
         if (bootJar.isBlank()) {
-            command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                    entry.getName()));
+            if (reduceInitialHeap()) command.add("-XX:InitialHeapSize=" + INITIAL_HEAP_MIB + "m");
+            command.addAll(List.of("-cp", ProcessClasspath.current(), entry.getName()));
         } else {
             assertThat(Path.of(bootJar)).isRegularFile();
             String entryPath = entry.getName().replace('.', '/');
@@ -87,11 +95,26 @@ public final class MigrationProcessHarness {
         command.addAll(List.of(arguments));
         var builder = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(directory.resolve(label + ".log").toFile());
-        try (var child = new AcceptanceProcess("CLI " + label + " (" + entry.getSimpleName() + ")", builder.start())) {
+        for (String key : List.of("TMP", "TEMP", "TMPDIR")) builder.environment().put(key, temp);
+        try (var child = AcceptanceProcess.start("CLI " + label + " (" + entry.getSimpleName() + ")", builder)) {
             int exit = child.awaitExit(60);
             top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(
                     child.process().toHandle(), directory.resolve(label + ".log"));
             return exit;
+        }
+    }
+
+    // 短命迁移进程只减少 Windows 上过大的初始提交，保留显式参数和堆上下限。
+    private static boolean reduceInitialHeap() {
+        if (!System.getProperty("os.name").startsWith("Windows")) return false;
+        try {
+            var vm = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+            if (vm == null) return false;
+            var heap = vm.getVMOption("InitialHeapSize");
+            return heap.getOrigin() == VMOption.Origin.ERGONOMIC
+                    && Long.parseLong(heap.getValue()) > INITIAL_HEAP_MIB * 1024L * 1024;
+        } catch (IllegalArgumentException unsupported) {
+            return false;
         }
     }
 

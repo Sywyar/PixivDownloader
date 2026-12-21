@@ -2,18 +2,23 @@ package top.sywyar.pixivdownload.plugin.runtime.install;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.InstalledPlugin;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallOutcome;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
+import top.sywyar.pixivdownload.plugin.runtime.install.recovery.PluginRecoveryManifestStore;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginRecoveryGateState;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginTransactionRecoveryReport;
@@ -21,6 +26,41 @@ import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PreparedPlugi
 
 @DisplayName("外置插件事务：发布提交与耐久状态")
 class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestSupport {
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @DisplayName("Windows 上打开的事务清单阻止发布时，保留事务 ID 并隐藏本地路径")
+    void deniedPublicationKeepsIdentityWithoutExposingPaths() throws IOException {
+        Path plugins = temp.resolve("plugins");
+        var installer = new ExternalPluginInstaller(plugins) {
+            Path pending;
+            InputStream reader;
+
+            @Override
+            void beforeInstallTransactionPublished(Path transaction) {
+                pending = transaction;
+                try {
+                    reader = Files.newInputStream(PluginRecoveryManifestStore.manifestPath(transaction));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        };
+        try (installer) {
+            assertThat(installer.recoverPendingTransactions().safeToScan()).isTrue();
+            var prepared = installer.prepareTransaction(
+                    packageFile("held.zip", "1.0.0"), false, PluginPackageOrigin.localUpload());
+            assertThat(prepared.result().outcome()).isEqualTo(PluginInstallOutcome.FAILED);
+            assertThat(prepared.result().messages()).singleElement().asString()
+                    .containsIgnoringCase("access denied").doesNotContain(temp.toString());
+            assertThat(prepared.transactionId()).isEqualTo(installer.pending.getFileName().toString());
+            assertThat(installer.recoveryGateSnapshot().state()).isEqualTo(PluginRecoveryGateState.SAFE);
+        } finally {
+            if (installer.reader != null) installer.reader.close();
+        }
+        assertThat(newInstaller(plugins).listInstalled()).isEmpty();
+        assertThat(installer.pending).doesNotExist();
+    }
 
     @Test
     @DisplayName("安装事务发布后的未检查异常会封闭当前会话")
@@ -43,9 +83,11 @@ class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestS
         assertThat(installer.recoveryGateSnapshot().state())
                 .isEqualTo(PluginRecoveryGateState.BLOCKED);
         assertThat(installer.recoveryGateSnapshot().report().failures())
-                .extracting(PluginTransactionRecoveryReport.Failure::kind)
-                .containsExactly(PluginTransactionRecoveryReport.FailureKind.RECOVERY_FAILED);
-        assertThat(plugins.resolve(".staging")).isDirectory();
+                .singleElement().satisfies(failure -> {
+                    assertThat(failure.kind()).isEqualTo(PluginTransactionRecoveryReport.FailureKind.RECOVERY_FAILED);
+                    assertThat(failure.transactionId()).isEqualTo(prepared.transactionId());
+                });
+        assertThat(plugins.resolve(".staging").resolve(prepared.transactionId())).isDirectory();
         assertThatThrownBy(installer::listInstalled)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("plugin transaction recovery is unsafe")
@@ -79,7 +121,7 @@ class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestS
     void errorAfterOldIsolationRecoversAndRepeatedDiscardIsSafe() {
         Path plugins = temp.resolve("plugins-old-isolated-error");
         ExternalPluginInstaller setup = newInstaller(plugins);
-        installFully(setup, packageFile("old-isolated-error-v1.zip", "1.0.0"));
+        installInitial(setup, packageFile("old-isolated-error-v1.zip", "1.0.0"));
         setup.close();
         AssertionError failure = new AssertionError("simulated old-isolated error");
         ExternalPluginInstaller installer = new ExternalPluginInstaller(plugins) {
@@ -109,7 +151,7 @@ class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestS
         Path plugins = temp.resolve("plugins-published-removal-runtime-failure");
         ExternalPluginInstaller setup = new ExternalPluginInstaller(plugins);
         assertThat(setup.recoverPendingTransactions().safeToScan()).isTrue();
-        installFully(setup, packageFile("published-removal-runtime-failure.zip", "1.0.0"));
+        installInitial(setup, packageFile("published-removal-runtime-failure.zip", "1.0.0"));
         setup.close();
 
         ExternalPluginInstaller installer = new ExternalPluginInstaller(plugins) {
@@ -136,7 +178,7 @@ class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestS
         Path plugins = temp.resolve("plugins-removal-after-commit-failure");
         ExternalPluginInstaller setup = new ExternalPluginInstaller(plugins);
         assertThat(setup.recoverPendingTransactions().safeToScan()).isTrue();
-        installFully(setup, packageFile("removal-after-commit-failure.zip", "1.0.0"));
+        installInitial(setup, packageFile("removal-after-commit-failure.zip", "1.0.0"));
         setup.close();
 
         ExternalPluginInstaller installer = new ExternalPluginInstaller(plugins) {
@@ -160,7 +202,7 @@ class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestS
     void removalErrorAfterCommittedManifestKeepsDurableRemoval() {
         Path plugins = temp.resolve("plugins-removal-after-commit-error");
         ExternalPluginInstaller setup = newInstaller(plugins);
-        installFully(setup, packageFile("removal-after-commit-error.zip", "1.0.0"));
+        installInitial(setup, packageFile("removal-after-commit-error.zip", "1.0.0"));
         setup.close();
 
         ExternalPluginInstaller installer = new ExternalPluginInstaller(plugins) {

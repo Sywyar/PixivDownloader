@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { runAcceptCore } from '../accept.mjs';
 import { runGenerate } from '../generate-static.mjs';
 import snapshot from '../lib/repository-snapshot.mjs';
+import { repositoryCopies } from './lib/surface-fixture.mjs';
 
 const SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(SCRIPTS_DIR, '..', '..');
@@ -50,15 +51,16 @@ function git(args, cwd, opts = {}) {
 }
 
 /** C1 = enforcement start（gate bundle 无 policy）；C2 = policy。 */
-function makeGitRepo(base = os.tmpdir()) {
-    const dir = path.join(base, 'pixiv snapshot repo ' + Date.now() + '-' + Math.random().toString(36).slice(2));
-    fs.mkdirSync(dir, { recursive: true });
+const makeGitRepo = repositoryCopies(base => {
+    const dir = fs.mkdtempSync(path.join(base, 'initial '));
     git(['init', '-q'], dir);
     git(['config', 'user.email', 't@example.com'], dir);
     git(['config', 'user.name', 'test'], dir);
     git(['config', 'core.autocrlf', 'false'], dir);
-    fs.cpSync(path.join(REPO_ROOT, 'scripts', 'i18n'), path.join(dir, 'scripts', 'i18n'), { recursive: true });
-    fs.rmSync(path.join(dir, 'scripts', 'i18n', 'test'), { recursive: true, force: true });
+    fs.cpSync(path.join(REPO_ROOT, 'scripts', 'i18n'), path.join(dir, 'scripts', 'i18n'), {
+        recursive: true,
+        filter: source => source !== path.join(REPO_ROOT, 'scripts', 'i18n', 'test'),
+    });
     fs.rmSync(path.join(dir, 'scripts', 'i18n', 'gate-policy.json'), { force: true });
     fs.cpSync(path.join(REPO_ROOT, 'scripts', 'hooks'), path.join(dir, 'scripts', 'hooks'), { recursive: true });
     const i18nDir = path.join(dir, APP_I18N);
@@ -82,7 +84,7 @@ function makeGitRepo(base = os.tmpdir()) {
     git(['add', '-A'], dir);
     git(['commit', '-q', '-m', 'add gate policy'], dir);
     return dir;
-}
+});
 
 function cleanRepo(root) {
     if (!root) {
@@ -300,16 +302,35 @@ test('snapshot：symlink 条目的 mode 与内容验证（非 Windows）', { ski
     t.diagnostic('verified:posix-link-mode');
 });
 
-test('snapshot：路径含空格 → 物化与验证可用', () => {
+test('snapshot：含空格及非 ASCII 的路径在 tree 与 index 中分别按原始字节核验', () => {
     const base = path.join(os.tmpdir(), 'pixiv snapshot space ' + Date.now());
     fs.mkdirSync(base, { recursive: true });
     const root = makeGitRepo(base);
     try {
+        git(['config', 'core.quotePath', 'true'], root);
+        const rel = process.platform === 'win32' ? '资料 样本.bin' : '资料 "样本"\n副本.bin';
+        const original = Buffer.from([0, 255, 13, 10, 42]);
+        const staged = Buffer.from([0, 255, 10, 42]);
+        fs.writeFileSync(path.join(root, rel), original);
+        git(['add', '--', rel], root);
+        git(['commit', '-q', '-m', 'binary sample'], root);
         const head = git(['rev-parse', 'HEAD'], root).stdout.trim();
+        fs.writeFileSync(path.join(root, rel), staged);
+        git(['add', '--', rel], root);
         const out = path.join(base, 'out with spaces');
-        snapshot.materializePathsTo(root, head, GATE_PATHS, out);
-        snapshot.verifyMaterializedTree(root, head, out, GATE_PATHS);
+        const paths = [...GATE_PATHS, rel];
+        snapshot.materializePathsTo(root, head, paths, out);
+        snapshot.verifyMaterializedTree(root, head, out, paths);
         assert.ok(fs.existsSync(path.join(out, 'scripts', 'i18n', 'check.mjs')));
+        assert.deepEqual(fs.readFileSync(path.join(out, rel)), original);
+        const index = path.join(base, 'index');
+        snapshot.materializeIndexPathsTo(root, [rel], index);
+        const file = path.join(index, rel);
+        assert.deepEqual(fs.readFileSync(file), staged);
+        fs.writeFileSync(file, original);
+        assert.throws(() => snapshot.verifyMaterializedIndex(root, index, [rel]), /blob hash mismatch/);
+        fs.unlinkSync(file);
+        assert.throws(() => snapshot.verifyMaterializedIndex(root, index, [rel]), /missing file/);
     } finally {
         cleanRepo(root);
         fs.rmSync(base, { recursive: true, force: true });

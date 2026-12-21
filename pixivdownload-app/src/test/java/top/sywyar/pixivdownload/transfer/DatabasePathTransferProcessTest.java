@@ -16,6 +16,8 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("数据库归档的路径映射与画廊恢复")
 @Tag("process")
 class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
+    @org.junit.jupiter.api.io.TempDir static Path archives;
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(Collision.class)
     @DisplayName("跨进程恢复生成目标平台路径键，拒绝托管与外部路径碰撞")
@@ -350,30 +352,14 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     @DisplayName("按原路径恢复或只改一个历史别名，各作品保留原前缀 ID")
     void restoresHistoricalAliasesWithOriginalIds(boolean remapFirst) throws Exception {
-        Path source = setup("source", "source", 8111), target = setup("target", "old", 8222);
-        Path library = Files.createDirectory(source.resolve("Library"));
+        Path target = setup("target", "old", 8222);
+        Path library = archives.resolve("source/Library");
         String first = library.toString();
         String alias = first.contains("\\") ? first.replace('\\', '/') : library.resolve(".").toString();
+        Path archive = root.resolve("aliases.pdbackup");
+        exportOnce(archives, "aliases", archive, () -> aliasSource(library, alias));
         assertThat(first).isNotEqualTo(alias);
         assertThat(Files.isSameFile(library, Path.of(alias))).isTrue();
-        Files.createDirectory(library.resolve("A"));
-        Files.createDirectory(library.resolve("B"));
-        var endpoint = DatabaseProviderTestFixtures.sqlite(source.resolve("main.db")).migrationEndpoint();
-        try (var conn = endpoint.target().openConnection(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget.OpenMode.READ_WRITE)) {
-            var schema = CoreMigrationSchema.create(DatabaseSchemaRegistry.forBuiltInPlugins(), true);
-            endpoint.target().applySchema(conn, schema, true);
-            try (var insert = conn.prepareStatement("INSERT INTO path_prefixes(id,path) VALUES(7,?),(8,?)")) {
-                insert.setString(1, first);
-                insert.setString(2, alias);
-                insert.executeUpdate();
-            }
-            try (var sql = conn.createStatement()) {
-                sql.executeUpdate("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES"
-                        + "(1,'A','{7}/A',1,'jpg',1),(2,'B','{8}/B',1,'jpg',2)");
-            }
-        }
-        Path archive = root.resolve("aliases.pdbackup");
-        assertRun(source, "export", archive);
         Path firstDestination = remapFirst ? Files.createDirectory(target.resolve("mapped-prefix")) : library;
         if (remapFirst) Files.createDirectory(firstDestination.resolve("A"));
         assertRun(target, remapFirst ? "prepare-paths" : "prepare", archive);
@@ -403,5 +389,27 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
                 assertThat(rows.next()).isFalse();
             }
         }
+    }
+
+    private Path aliasSource(Path library, String alias) throws Exception {
+        Path source = setup(library.getParent(), "source", 8111);
+        Files.createDirectory(library);
+        Files.createDirectory(library.resolve("A"));
+        Files.createDirectory(library.resolve("B"));
+        var endpoint = DatabaseProviderTestFixtures.sqlite(source.resolve("main.db")).migrationEndpoint();
+        try (var conn = endpoint.target().openConnection(top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget.OpenMode.READ_WRITE)) {
+            var schema = CoreMigrationSchema.create(DatabaseSchemaRegistry.forBuiltInPlugins(), true);
+            endpoint.target().applySchema(conn, schema, true);
+            try (var insert = conn.prepareStatement("INSERT INTO path_prefixes(id,path) VALUES(7,?),(8,?)")) {
+                insert.setString(1, library.toString());
+                insert.setString(2, alias);
+                insert.executeUpdate();
+            }
+            try (var sql = conn.createStatement()) {
+                sql.executeUpdate("INSERT INTO artworks(artwork_id,title,folder,count,extensions,time) VALUES"
+                        + "(1,'A','{7}/A',1,'jpg',1),(2,'B','{8}/B',1,'jpg',2)");
+            }
+        }
+        return source;
     }
 }

@@ -134,7 +134,7 @@ class ApplicationRestartServiceTest {
     @Test
     @DisplayName("真实进程退出及关闭钩子完成后才接管文件锁，等待超时不强杀旧进程")
     void replacementWaitsForActualProcessExit() throws Exception {
-        try (var owner = new acceptance.AcceptanceProcess("Restart parent", probe("parent", directory).start())) {
+        try (var owner = acceptance.AcceptanceProcess.start("Restart parent", probe("parent", directory))) {
             Process parent = owner.process();
             awaitFile(directory.resolve("waiting"));
             ProcessHandle replacement;

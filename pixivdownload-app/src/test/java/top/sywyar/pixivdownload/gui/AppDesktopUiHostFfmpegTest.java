@@ -43,7 +43,11 @@ public class AppDesktopUiHostFfmpegTest {
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectErrorStream(true)
                 .start();
-        Assumptions.assumeTrue(mklink.waitFor() == 0 && Files.isDirectory(linkedTools));
+        try (var stdin = mklink.getOutputStream()) {
+            Assumptions.assumeTrue(mklink.waitFor() == 0 && Files.isDirectory(linkedTools));
+        } finally {
+            if (mklink.isAlive()) mklink.destroyForcibly();
+        }
         String oldDirectory = System.getProperty("user.dir");
         try {
             System.setProperty("user.dir", installationRoot.toString());

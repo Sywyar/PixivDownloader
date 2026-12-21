@@ -22,6 +22,7 @@ import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
 
 /**
  * {@link PluginBootstrapSession} 单元 / 端到端探针测试：恢复事务早于 start、manager/start 只执行一次、status 正确保存、
@@ -46,7 +47,7 @@ class PluginBootstrapSessionRecoveryGateTest extends PluginBootstrapSessionTestS
                 pluginsDir, PluginPackageLimits.defaults(),
                 ignored -> new PluginSupplyChainVerifier(), new PluginDirectorySessionLock(pluginsDir), () -> true)) {
             assertThat(installer.recoverPendingTransactions().safeToScan()).isTrue();
-            installFully(installer, oldPackage);
+            installInitial(installer, oldPackage);
             prepared = installer.prepareTransaction(
                     newPackage, false, PluginPackageOrigin.localUpload());
             installer.commitTransaction(prepared); // NEW_PLACED：启动恢复必须回滚到旧版本

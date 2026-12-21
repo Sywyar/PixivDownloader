@@ -564,7 +564,7 @@ public class OpenApiResponseAcceptance {
                 message(repo, "app", "http/common", "operation.details"),
                 message(repo, "app", "http/common_en", "operation.details"))
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT);
-        try (var browser = new AcceptanceProcess("OpenAPI details page", command.start())) {
+        try (var browser = AcceptanceProcess.start("OpenAPI details page", command)) {
             try (var input = browser.process().getOutputStream()) {
                 input.write(session.getBytes(StandardCharsets.UTF_8));
             }

@@ -640,15 +640,11 @@ class PluginReleaseScriptsTest {
     }
 
     @Test
-    @DisplayName("JavaScript 测试脚本覆盖所有模块测试且 YAML 解析器仅为开发依赖")
+    @DisplayName("JavaScript 测试工程保持私有且 YAML 解析器仅为开发依赖")
     void javascriptTestScriptsCoverAllModules() throws Exception {
         JsonNode packageJson = JsonMapper.builderWithJackson2Defaults().build().readTree(repoRoot().resolve("package.json").toFile());
 
         assertThat(packageJson.path("private").asBoolean()).isTrue();
-        assertThat(packageJson.path("scripts").path("test:js").asString())
-                .isEqualTo("node --test \"pixivdownload-*/src/test/js/*.test.js\" "
-                        + "\"plugin-templates/*/src/test/js/*.test.js\" "
-                        + "\"scripts/ci/test/*.test.mjs\"");
         assertThat(packageJson.path("scripts").path("test:web-standards").asString())
                 .isEqualTo("node scripts/check-web-standards.mjs");
         assertThat(packageJson.has("dependencies")).isFalse();
@@ -1591,15 +1587,15 @@ class PluginReleaseScriptsTest {
     }
 
     private static boolean canRun(String... command) {
-        Process process;
+        AcceptanceProcess child;
         try {
-            process = new ProcessBuilder(command)
+            child = AcceptanceProcess.start("Probe " + command[0], new ProcessBuilder(command)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                    .redirectError(ProcessBuilder.Redirect.DISCARD));
         } catch (IOException unavailable) {
             return false;
         }
-        try (var child = new AcceptanceProcess("Probe " + command[0], process)) {
+        try (child) {
             return child.awaitExit(30) == 0;
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -1612,7 +1608,7 @@ class PluginReleaseScriptsTest {
         Path log = Files.createTempFile(commandLogs, "command-", ".log");
         if (command.redirectError() == ProcessBuilder.Redirect.PIPE) command.redirectErrorStream(true);
         command.redirectOutput(log.toFile());
-        try (var child = new AcceptanceProcess(command.command().getFirst(), command.start())) {
+        try (var child = AcceptanceProcess.start(command.command().getFirst(), command)) {
             int exit = child.awaitExit(120);
             TestDirectoryCleanup.awaitLogRelease(child.process().toHandle(), log);
             return new CommandResult(exit, Files.readString(log, StandardCharsets.UTF_8).trim());

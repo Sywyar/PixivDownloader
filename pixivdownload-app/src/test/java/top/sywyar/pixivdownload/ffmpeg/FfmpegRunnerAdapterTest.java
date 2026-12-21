@@ -9,6 +9,8 @@ import top.sywyar.pixivdownload.core.ffmpeg.ResolvedFfmpegCommand;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.*;
 
 @org.junit.jupiter.api.Tag("process")
 class FfmpegRunnerAdapterTest {
@@ -92,6 +95,46 @@ class FfmpegRunnerAdapterTest {
         } finally {
             worker.shutdownNow();
             assertTrue(worker.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @DisplayName("运行通知失败时关闭媒体管道，原始进程退出前保留额度")
+    void callbackFailureClosesPipesAndWaitsForExit() throws Exception {
+        var alive = new AtomicBoolean(true);
+        var released = new CompletableFuture<Boolean>();
+        var runner = new FfmpegRunnerAdapter(() -> new ResolvedFfmpegCommand(
+                "fixture", ResolvedFfmpegCommand.Source.CUSTOM), cancel -> () -> released.complete(alive.get()));
+        var child = mock(Process.class);
+        var handle = mock(ProcessHandle.class);
+        when(child.toHandle()).thenReturn(handle);
+        // Windows 强制终止时，PID 的退出通知可能早于原生句柄就绪。
+        when(handle.onExit()).thenReturn(CompletableFuture.completedFuture(handle));
+        when(child.onExit()).thenReturn(CompletableFuture.completedFuture(child));
+        when(child.isAlive()).thenAnswer(call -> alive.get());
+        when(child.waitFor()).thenAnswer(call -> {
+            alive.set(false);
+            return 1;
+        });
+
+        var failure = new IllegalStateException("notification failed");
+        var empty = Files.createFile(directory.resolve("empty")).toFile();
+        try (var stdin = new FileOutputStream(directory.resolve("stdin").toFile());
+             var stdout = new FileInputStream(empty);
+             var stderr = new FileInputStream(empty);
+             var ignored = mockConstruction(ProcessBuilder.class, withSettings().defaultAnswer(RETURNS_SELF),
+                     (builder, context) -> when(builder.start()).thenReturn(child))) {
+            when(child.getOutputStream()).thenReturn(stdin);
+            when(child.getInputStream()).thenReturn(stdout);
+            when(child.getErrorStream()).thenReturn(stderr);
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> runner.run(
+                    FfmpegRunner.Tool.FFMPEG, List.of(), null, null, 0, Duration.ofSeconds(10), () -> false, phase -> {
+                        if (phase == FfmpegRunner.Phase.RUNNING) throw failure;
+                    }, line -> {})));
+            assertAll(() -> assertEquals(false, released.getNow(null)),
+                    () -> assertFalse(stdin.getFD().valid()),
+                    () -> assertFalse(stdout.getFD().valid()),
+                    () -> assertFalse(stderr.getFD().valid()));
         }
     }
 

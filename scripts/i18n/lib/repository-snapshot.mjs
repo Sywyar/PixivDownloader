@@ -41,7 +41,9 @@ function git(args, cwd, env = {}, input) {
     // 不做工作树换行转换（否则 CRLF 化文件与生成器输出 LF 比较时永远 stale）。
     return execFileSync('git', ['-c', 'core.autocrlf=false', ...args],
         { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env }, input });
-}function assertSafeTempDir(dir) {
+}
+
+function assertSafeTempDir(dir) {
     const resolved = path.resolve(dir);
     const tmpResolved = path.resolve(os.tmpdir());
     if (!resolved.startsWith(tmpResolved + path.sep) && resolved !== tmpResolved) {
@@ -178,11 +180,16 @@ function materializePaths(repoRoot, ref, paths) {
  * 从 ls-tree 枚举匹配给定路径前缀 / 精确路径的条目名（确定性排序）。
  */
 function selectPaths(repoRoot, ref, paths) {
-    const wanted = paths.map((p) => p.split(path.sep).join('/'));
-    const prefixes = wanted.map((p) => p.endsWith('/') ? p : p + '/');
-    const listed = git(['ls-tree', '-r', '--name-only', ref], repoRoot).split('\n').filter(Boolean);
-    return listed.filter((name) =>
-        wanted.includes(name) || prefixes.some((prefix) => name.startsWith(prefix)));
+    const args = ref === null ? ['ls-files', '--cached', '-z'] : ['ls-tree', '-rz', '--name-only', ref];
+    const matches = pathSelector(paths);
+    return git(args, repoRoot).split('\0').filter(name => name && matches(name));
+}
+
+function pathSelector(paths) {
+    if (paths == null) return () => true;
+    const wanted = paths.map(p => p.split(path.sep).join('/'));
+    const prefixes = wanted.map(p => p.endsWith('/') ? p : p + '/');
+    return name => wanted.includes(name) || prefixes.some(prefix => name.startsWith(prefix));
 }
 
 /**
@@ -195,14 +202,14 @@ function checkoutIndexTo(repoRoot, outputDir, { indexFile, paths } = {}) {
     const prefix = outputDir.endsWith(path.sep) ? outputDir : outputDir + path.sep;
     const args = ['-c', 'core.autocrlf=false', '-c', 'core.symlinks=true', 'checkout-index', '-f'];
     if (paths) {
-        args.push('--stdin');
+        args.push('-z', '--stdin');
     } else {
         args.push('--all');
     }
     args.push('--prefix=' + prefix);
     const env = indexFile ? { GIT_INDEX_FILE: indexFile } : {};
     if (paths) {
-        git(args, repoRoot, env, paths.join('\n') + '\n');
+        git(args, repoRoot, env, paths.join('\0') + '\0');
     } else {
         git(args, repoRoot, env);
     }
@@ -248,17 +255,7 @@ function materializePathsTo(repoRoot, ref, paths, outputDir) {
 
 /** 真实 index 中的指定路径子集直接物化到用户指定输出目录（ls-files 精确枚举）。 */
 function materializeIndexPathsTo(repoRoot, paths, outputDir) {
-    const wanted = paths.map((p) => p.split(path.sep).join('/'));
-    const prefixes = wanted.map((p) => p.endsWith('/') ? p : p + '/');
-    let listed = [];
-    try {
-        listed = git(['ls-files', '--cached', '--stage'], repoRoot)
-            .split('\n').filter(Boolean).map((line) => line.split('\t').pop());
-    } catch (e) {
-        throw new Error('cannot enumerate the git index: ' + e.message);
-    }
-    const selected = listed.filter((name) =>
-        wanted.includes(name) || prefixes.some((prefix) => name.startsWith(prefix)));
+    const selected = selectPaths(repoRoot, null, paths);
     if (selected.length > 0) {
         checkoutIndexTo(repoRoot, outputDir, { paths: selected });
         verifyMaterializedIndex(repoRoot, outputDir, paths);
@@ -268,38 +265,13 @@ function materializeIndexPathsTo(repoRoot, paths, outputDir) {
 
 /** 树中是否存在 symlink 条目（mode 120000）。 */
 function hasSymlinksInTree(repoRoot, ref) {
-    try {
-        const entries = git(['ls-tree', '-r', ref], repoRoot);
-        return entries.split('\n').some((line) => line.startsWith('120000'));
-    } catch (e) {
-        return false;
-    }
+    return git(['ls-tree', '-rz', ref], repoRoot).split('\0').some(entry => entry.startsWith('120000 '));
 }
 
 // ---------------------------------------------------------------------------
 // 精确物化验证：Git mode / blob hash / symlink 类型与内容 / executable bit /
 // 不多文件 / 不缺文件（git ls-tree / git ls-files --stage / git hash-object）
 // ---------------------------------------------------------------------------
-
-function parseLsTreeLine(line) {
-    const match = /^(\d{6}) (blob|tree|commit) ([0-9a-f]{40})\t(.+)$/.exec(line);
-    if (!match) {
-        return null;
-    }
-    return { mode: match[1], type: match[2], sha: match[3], name: match[4] };
-}
-
-function parseLsFilesLine(line) {
-    const tab = line.indexOf('\t');
-    if (tab < 0) {
-        return null;
-    }
-    const meta = line.slice(0, tab).split(' ');
-    if (meta.length < 2) {
-        return null;
-    }
-    return { mode: meta[0], sha: meta[1], name: line.slice(tab + 1) };
-}
 
 function* walkDir(root, relPrefix) {
     const entries = fs.readdirSync(relPrefix ? path.join(root, ...relPrefix.split('/')) : root, { withFileTypes: true });
@@ -314,19 +286,20 @@ function* walkDir(root, relPrefix) {
 }
 
 function collectExpected(repoRoot, ref, paths) {
-    const wanted = (paths || []).map((p) => p.split(path.sep).join('/'));
-    const prefixes = wanted.map((p) => p.endsWith('/') ? p : p + '/');
-    const listed = git(['ls-tree', '-r', ref], repoRoot).split('\n').filter(Boolean);
+    const index = ref === null;
+    const args = index ? ['ls-files', '--cached', '--stage', '-z'] : ['ls-tree', '-rz', ref];
+    const matches = pathSelector(paths);
     const expected = new Map();
-    for (const line of listed) {
-        const entry = parseLsTreeLine(line);
-        if (!entry || entry.type === 'tree') {
-            continue;
-        }
-        if (paths === null || paths === undefined
-            || wanted.includes(entry.name) || prefixes.some((prefix) => entry.name.startsWith(prefix))) {
-            expected.set(entry.name, entry);
-        }
+    for (const record of git(args, repoRoot).split('\0')) {
+        if (!record) continue;
+        const tab = record.indexOf('\t');
+        if (tab < 0) throw new Error('snapshot verification: malformed Git entry');
+        const name = record.slice(tab + 1);
+        if (!matches(name)) continue;
+        // index 为 mode oid stage，tree 为 mode type oid。不能把合并冲突折叠成一个文件。
+        const [mode, second, third] = record.slice(0, tab).split(' ');
+        if (index && third !== '0') throw new Error('snapshot verification: unmerged index path: ' + name);
+        expected.set(name, { mode, sha: index ? second : third });
     }
     return expected;
 }
@@ -337,30 +310,23 @@ function verifySymlinkEntry(repoRoot, outputDir, rel, expectedSha) {
     if (!st.isSymbolicLink()) {
         throw new Error('snapshot verification: expected symlink but got a regular entry: ' + rel);
     }
-    const target = fs.readlinkSync(full);
-    const targetHash = git(['hash-object', '--stdin'], repoRoot, {}, Buffer.from(target, 'utf8')).trim();
+    const target = fs.readlinkSync(full, { encoding: 'buffer' });
+    const targetHash = git(['hash-object', '--stdin'], repoRoot, {}, target).trim();
     if (targetHash !== expectedSha) {
         throw new Error('snapshot verification: symlink content hash mismatch for ' + rel
             + ' (expected ' + expectedSha + ', got ' + targetHash + ')');
     }
 }
 
-function verifyBlobEntry(repoRoot, outputDir, rel, expectedSha, expectedMode) {
-    const full = path.join(outputDir, ...rel.split('/'));
-    if (!fs.existsSync(full)) {
-        throw new Error('snapshot verification: missing file: ' + rel);
-    }
-    const st = fs.lstatSync(full);
+function regularFile(outputDir, rel, expectedMode) {
+    const full = path.resolve(path.join(outputDir, ...rel.split('/')));
+    const st = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (!st) throw new Error('snapshot verification: missing file: ' + rel);
     if (st.isSymbolicLink()) {
         throw new Error('snapshot verification: expected a regular file but got a symlink: ' + rel);
     }
     if (!st.isFile()) {
         throw new Error('snapshot verification: expected a regular file but got ' + st.mode + ': ' + rel);
-    }
-    const actualHash = git(['hash-object', '--stdin'], repoRoot, {}, fs.readFileSync(full)).trim();
-    if (actualHash !== expectedSha) {
-        throw new Error('snapshot verification: blob hash mismatch for ' + rel
-            + ' (expected ' + expectedSha + ', got ' + actualHash + ')');
     }
     if (process.platform !== 'win32') {
         const hasExec = (st.mode & 0o111) !== 0;
@@ -368,6 +334,25 @@ function verifyBlobEntry(repoRoot, outputDir, rel, expectedSha, expectedMode) {
         if (hasExec !== wantExec) {
             throw new Error('snapshot verification: executable bit mismatch for ' + rel
                 + ' (expected ' + expectedMode + ', fs mode ' + st.mode.toString(8) + ')');
+        }
+    }
+    return { full, st };
+}
+
+function verifyBlobs(repoRoot, files) {
+    if (!files.length) return;
+    // --stdin-paths 按行读取带引号的路径。禁用 attributes 和换行转换，仍逐个比较原始 blob。
+    const paths = files.map(file => JSON.stringify(file.full)).join('\n') + '\n';
+    const hashes = git(['hash-object', '--no-filters', '--stdin-paths'], repoRoot, {}, paths).trimEnd().split('\n');
+    if (hashes.length !== files.length) throw new Error('snapshot verification: incomplete Git hash results');
+    for (const [i, { full, rel, sha, st }] of files.entries()) {
+        const after = fs.lstatSync(full);
+        if (['dev', 'ino', 'mode', 'size', 'mtimeMs', 'ctimeMs'].some(key => st[key] !== after[key])) {
+            throw new Error('snapshot verification: file changed during verification: ' + rel);
+        }
+        if (hashes[i] !== sha) {
+            throw new Error('snapshot verification: blob hash mismatch for ' + rel
+                + ' (expected ' + sha + ', got ' + hashes[i] + ')');
         }
     }
 }
@@ -382,6 +367,15 @@ function verifyBlobEntry(repoRoot, outputDir, rel, expectedSha, expectedMode) {
  * 任何不一致抛 Error（fail closed）。
  */
 function verifyMaterializedTree(repoRoot, ref, outputDir, paths) {
+    if (!ref) throw new Error('snapshot verification: tree reference required');
+    verifySnapshot(repoRoot, ref, outputDir, paths);
+}
+
+function verifyMaterializedIndex(repoRoot, outputDir, paths) {
+    verifySnapshot(repoRoot, null, outputDir, paths);
+}
+
+function verifySnapshot(repoRoot, ref, outputDir, paths) {
     assertSnapshotDestination(repoRoot, outputDir);
     const expected = collectExpected(repoRoot, ref, paths);
     for (const rel of walkDir(outputDir, '')) {
@@ -389,53 +383,17 @@ function verifyMaterializedTree(repoRoot, ref, outputDir, paths) {
             throw new Error('snapshot verification: extra file not in the requested paths: ' + rel);
         }
     }
-    for (const [rel, entry] of expected) {
-        if (entry.mode === '120000') {
-            verifySymlinkEntry(repoRoot, outputDir, rel, entry.sha);
-        } else {
-            verifyBlobEntry(repoRoot, outputDir, rel, entry.sha, entry.mode);
-        }
+    const files = [];
+    for (const [rel, { mode, sha }] of expected) {
+        if (mode === '120000') verifySymlinkEntry(repoRoot, outputDir, rel, sha);
+        else files.push({ rel, sha, ...regularFile(outputDir, rel, mode) });
     }
-}
-
-/** index 版本：与 verifyMaterializedTree 相同语义，但期望来自 git ls-files --stage。 */
-function verifyMaterializedIndex(repoRoot, outputDir, paths) {
-    assertSnapshotDestination(repoRoot, outputDir);
-    const wanted = (paths || []).map((p) => p.split(path.sep).join('/'));
-    const prefixes = wanted.map((p) => p.endsWith('/') ? p : p + '/');
-    const expected = new Map();
-    for (const line of git(['ls-files', '--cached', '--stage'], repoRoot).split('\n').filter(Boolean)) {
-        const entry = parseLsFilesLine(line);
-        if (!entry) {
-            continue;
-        }
-        if (paths === null || paths === undefined
-            || wanted.includes(entry.name) || prefixes.some((prefix) => entry.name.startsWith(prefix))) {
-            expected.set(entry.name, entry);
-        }
-    }
-    for (const rel of walkDir(outputDir, '')) {
-        if (!expected.has(rel)) {
-            throw new Error('snapshot verification: extra file not in the requested paths: ' + rel);
-        }
-    }
-    for (const [rel, entry] of expected) {
-        if (entry.mode === '120000') {
-            verifySymlinkEntry(repoRoot, outputDir, rel, entry.sha);
-        } else {
-            verifyBlobEntry(repoRoot, outputDir, rel, entry.sha, entry.mode);
-        }
-    }
+    verifyBlobs(repoRoot, files);
 }
 
 /** index 中是否存在 symlink 条目（mode 120000）。 */
 function hasSymlinksInIndex(repoRoot) {
-    try {
-        const entries = git(['ls-files', '--stage'], repoRoot);
-        return entries.split('\n').some((line) => line.startsWith('120000'));
-    } catch (e) {
-        return false;
-    }
+    return git(['ls-files', '--stage', '-z'], repoRoot).split('\0').some(entry => entry.startsWith('120000 '));
 }
 
 /** worktree 模式：直接使用仓库根（不做复制）；cleanup 为 no-op。 */

@@ -7,8 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$fixture = Join-Path $repo ('build/installation-relocation-' + [Guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $utf8 = [Text.UTF8Encoding]::new($true)
 Copy-Item -LiteralPath (Join-Path $repo 'packaging/windows/inno/PixivDownload-relocation.iss.inc') -Destination $fixture
 Copy-Item -LiteralPath (Join-Path $repo 'packaging/windows/inno/PixivDownload-relocation-messages.iss.inc') -Destination $fixture
@@ -74,12 +75,17 @@ if ($CompileOnly) { $compilerArgs += '/O-' }
 & $CompilerPath @compilerArgs $sourcePath
 if ($LASTEXITCODE -ne 0) { throw "Relocation fixture compilation failed: $LASTEXITCODE" }
 if ($CompileOnly) {
+    $passed = $true
     Write-Output 'Compilation passed; no executable was produced or run.'
-    exit 0
+    return
 }
 
+$logs = Join-Path $repo ('build/installation-relocation-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($logs) | Out-Null
+Write-Output "Relocation fixture logs: $logs"
+
 function Invoke-Fixture([string]$Executable, [string[]]$ExtraArgs, [string]$LogName, [switch]$ExpectFailure) {
-    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $fixture $LogName) + '"')) + $ExtraArgs
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs $LogName) + '"')) + $ExtraArgs
     # Inno's uninstaller returns before its temporary copy has finished exiting.
     $temp = Join-Path $fixture ($LogName + '.tmp')
     [IO.Directory]::CreateDirectory($temp) | Out-Null
@@ -159,4 +165,8 @@ foreach ($scenario in @('relocated', 'interrupted')) {
         (Test-Path -LiteralPath (Join-Path $newDirectory 'payload.txt')) -or
         -not (Test-Path -LiteralPath $userFile)) { throw 'Uninstall affected the wrong folder or user data' }
 }
-Write-Output "Relocation and interrupted-repair checks passed. Logs: $fixture"
+$passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
+}
+Write-Output 'Relocation and interrupted-repair checks passed.'

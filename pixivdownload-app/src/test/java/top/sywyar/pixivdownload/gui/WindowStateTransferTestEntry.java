@@ -3,7 +3,9 @@ package top.sywyar.pixivdownload.gui;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.gui.bootstrap.ApplicationRestartService;
 import top.sywyar.pixivdownload.plugin.api.gui.*;
+import top.sywyar.pixivdownload.transfer.DatabaseTransferTestEntry;
 import top.sywyar.pixivdownload.transfer.EnvironmentTransferService;
+import top.sywyar.pixivdownload.transfer.EnvironmentTransferTestEntry;
 import top.sywyar.pixivdownload.transfer.archive.TransferArchive;
 
 import java.io.ByteArrayInputStream;
@@ -14,7 +16,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.*;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
 
 /** 用生产重启协调器及退出线程验证关闭写入和替代进程恢复。 */
 public final class WindowStateTransferTestEntry {
@@ -56,8 +57,8 @@ public final class WindowStateTransferTestEntry {
             var constructor = ApplicationRestartService.class.getDeclaredConstructor(
                     top.sywyar.pixivdownload.i18n.AppMessages.class, Supplier.class, Consumer.class, Runnable.class);
             constructor.setAccessible(true);
-            Supplier<ProcessBuilder> factory = () -> command(root, "replacement")
-                    .redirectErrorStream(true).redirectOutput(root.resolve("replacement.log").toFile());
+            var replacement = command(root, "replacement").redirectOutput(root.resolve("replacement.log").toFile());
+            Supplier<ProcessBuilder> factory = () -> replacement;
             var restart = constructor.newInstance(null, factory, (Consumer<Runnable>) Runnable::run, exit);
             BooleanSupplier request = () -> {
                 if (scenario.equals("restart-fails")) return false;
@@ -69,9 +70,7 @@ public final class WindowStateTransferTestEntry {
                 }
                 return restart.requestRestart();
             };
-            var host = mock(DesktopUiHost.class);
-            when(host.coreConfigFields()).thenReturn(List.of(new GuiConfigFieldContribution(
-                    "server.port", "server", "fixture", GuiConfigFieldType.PORT, "", 1)));
+            var host = DatabaseTransferTestEntry.configurationHost();
             var transfer = new EnvironmentTransferService(host, List::of, request);
             var preview = transfer.previewConfiguration(bundle, password);
             try {
@@ -89,13 +88,8 @@ public final class WindowStateTransferTestEntry {
         }
     }
 
-    static ProcessBuilder command(Path root, String action) {
-        List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Dfile.encoding=UTF-8"));
-        for (String name : List.of("config", "state", "data", "instance", "plugins"))
-            command.add("-Dpixivdownload." + name + "-dir=" + root.resolve(name));
-        command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                WindowStateTransferTestEntry.class.getName(), action, root.toString()));
-        return new ProcessBuilder(command).directory(root.toFile());
+    static ProcessBuilder command(Path root, String action) throws java.io.IOException {
+        return EnvironmentTransferTestEntry.command(root, WindowStateTransferTestEntry.class, action, root.toString());
     }
 
     private static TransferArchive.Source source(TransferArchive.Category category, String path, String content) {

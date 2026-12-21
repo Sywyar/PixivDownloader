@@ -6,6 +6,17 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+
+def check_test_environment():
+    # 常见误配在构建前报错。参数文件展开后的实际选择另从报告核对。
+    for key in ('MAVEN_ARGS', 'MAVEN_OPTS', 'JDK_JAVA_OPTIONS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS'):
+        options = os.environ.get(key, '').replace('"', '').replace("'", '')
+        if re.search(r'(?:^|\s)(?:-D\s*|--define(?:\s+|=))'
+                     r'(?:test|groups|excludedGroups|surefire\.(?:includes|excludes)(?:File)?|packet\.capacity\.sample)'
+                     r'(?:=|\s|$)', options):
+            sys.exit(f'External test selection in {key}. Remove it before running regression checks.')
+
+
 # 标签和测试发现共用一次词法匹配，跳过注释、字符串和文本块中的注解示例。
 SOURCE_TOKEN = re.compile(
     r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"|'
@@ -73,11 +84,20 @@ def skip_reason(case):
     return reason.splitlines()[0] if reason else 'unspecified'
 
 
-def cases_in(report, *, gradle=False, check_skips=False, full=False):
+def cases_in(report, *, gradle=False, check_skips=False, full=False, focused=False):
     root = ET.parse(report).getroot()
     name = report.stem[5:]
     if root.tag != 'testsuite' or not root.get('name') or (not gradle and root.get('name') != name):
         raise ValueError(f'Unexpected suite in {report}')
+    if check_skips and not gradle:
+        for prop in root.iterfind('properties/property'):
+            key = prop.get('name')
+            if key == 'packet.capacity.sample':
+                raise ValueError(f'Unexpected packet capacity sample in {report}')
+            file_filter = key in ('regression.includesFile', 'regression.excludesFile') and prop.get('value')
+            test_filter = key == 'test' or (key == 'regression.test' and prop.get('value'))
+            if file_filter or (not focused and test_filter):
+                raise ValueError(f'Unexpected Surefire test filter in {report}')
     cases = root.findall('testcase')
     skipped = sum(case.find('skipped') is not None for case in cases)
     system = root.find("./properties/property[@name='os.name']") if skipped else None
@@ -141,6 +161,7 @@ if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--gradle':
         require_module(Path(sys.argv[2]).resolve(), gradle=True)
     elif len(sys.argv) == 2 and sys.argv[1] == '--libraries':
+        check_test_environment()
         total = 0
         for node in ET.parse('pom.xml').findall('./{*}modules/{*}module'):
             if node.text != 'pixivdownload-app':

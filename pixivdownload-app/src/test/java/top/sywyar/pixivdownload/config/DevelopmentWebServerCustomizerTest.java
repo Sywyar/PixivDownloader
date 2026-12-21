@@ -147,12 +147,12 @@ class DevelopmentWebServerCustomizerTest {
         Path keyStoreFile = tempDir.resolve("localhost.p12");
         Path keytool = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool");
-        Process certificate = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "localhost",
+        var certificate = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "localhost",
                 "-keyalg", "RSA", "-keystore", keyStoreFile.toString(), "-storetype", "PKCS12",
                 "-storepass", "test-only-password", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost",
                 "-validity", "1", "-noprompt").redirectErrorStream(true)
-                .redirectOutput(tempDir.resolve("keytool.log").toFile()).start();
-        try (var child = new AcceptanceProcess("TLS keytool", certificate)) {
+                .redirectOutput(tempDir.resolve("keytool.log").toFile());
+        try (var child = AcceptanceProcess.start("TLS keytool", certificate)) {
             assertThat(child.awaitExit(30)).isZero();
         }
         try (ServerSocket occupied = new ServerSocket(0);

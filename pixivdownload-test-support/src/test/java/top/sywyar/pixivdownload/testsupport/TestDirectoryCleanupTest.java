@@ -230,8 +230,12 @@ class TestDirectoryCleanupTest {
         Path junction = root.resolve("link");
         var process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J",
                 junction.toString(), outside.toString()).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        assertThat(process.waitFor()).as(output).isZero();
+        try (var stdin = process.getOutputStream(); var stdout = process.getInputStream()) {
+            String output = new String(stdout.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(process.waitFor()).as(output).isZero();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
         try {
             assertThatThrownBy(() -> TestDirectoryCleanup.delete(root)).isInstanceOf(java.io.IOException.class);
             assertThat(outside.resolve("retained")).hasContent("fixture");

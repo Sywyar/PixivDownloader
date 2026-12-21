@@ -2,7 +2,9 @@ param([Parameter(Mandatory = $true)][string]$CompilerPath, [string]$AppImageDire
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo 'target/installer-preview-startup'
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $source = Join-Path $fixture 'source'
 [IO.Directory]::CreateDirectory($source) | Out-Null
 $utf8 = New-Object Text.UTF8Encoding($true)
@@ -183,17 +185,7 @@ foreach ($scenario in @('fresh', 'upgrade', 'retry', 'silent')) {
         $isolation.Dispose()
     }
 }
-$outputs = @('source', 'app-image', 'upgrade-install', 'signature.jar', 'PixivDownload-0.0.1-local-win-x64-setup.exe')
-foreach ($output in $outputs) {
-    $path = [IO.Path]::GetFullPath((Join-Path $fixture $output))
-    if (-not $path.StartsWith($fixture + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Unsafe startup fixture cleanup path.'
-    }
-    if (Test-Path -LiteralPath $path) {
-        if (((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            @(Get-ChildItem -LiteralPath $path -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) {
-            throw 'Startup fixture cleanup contains a reparse point.'
-        }
-        Remove-Item -LiteralPath $path -Recurse -Force
-    }
+    $passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
 }

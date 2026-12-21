@@ -3,6 +3,8 @@ package top.sywyar.pixivdownload.plugin.runtime.isolation;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,9 +25,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -253,8 +257,8 @@ class IsolatedPluginSessionTest {
     void retriesUnconfirmedTerminationBeforeReleasingSnapshot(boolean rootSurvives) throws Exception {
         System.setProperty(IsolatedPluginSession.SHUTDOWN_TIMEOUT_PROPERTY, "1");
         Process process = mock(Process.class);
-        ProcessHandle root = mock(ProcessHandle.class);
-        ProcessHandle child = mock(ProcessHandle.class);
+        ProcessHandle root = handle(101, null, 1);
+        ProcessHandle child = handle(102, root, 2);
         AtomicBoolean rootAlive = new AtomicBoolean(true);
         AtomicBoolean childAlive = new AtomicBoolean(!rootSurvives);
         when(process.isAlive()).thenAnswer(ignored -> rootAlive.get());
@@ -286,6 +290,70 @@ class IsolatedPluginSessionTest {
         verify(snapshot).close();
     }
 
+    @Test
+    @DisplayName("系统查不到 PID 但原始进程尚未退出时不可释放快照或替换 worker")
+    void waitsForTheOriginalProcessAfterItsPidDisappears() throws Exception {
+        System.setProperty(IsolatedPluginSession.SHUTDOWN_TIMEOUT_PROPERTY, "1");
+        var process = mock(Process.class);
+        var root = handle(101, null, 1);
+        when(process.toHandle()).thenReturn(root);
+        when(process.isAlive()).thenReturn(true);
+        when(root.isAlive()).thenReturn(false);
+        var snapshot = mock(PluginArtifactSnapshot.class);
+        var session = sessionWithProcess(process, snapshot);
+
+        assertThat(session.close()).isFalse();
+        assertThatThrownBy(session::initialize).isInstanceOf(PluginRuntimeOperationException.class);
+        verify(snapshot, never()).createWorkerDirectory();
+        verify(snapshot, never()).close();
+
+        when(process.isAlive()).thenReturn(false);
+        assertThat(session.close()).isTrue();
+        verify(snapshot).close();
+    }
+
+    @Test
+    @DisplayName("清退隔离进程时保留混入快照的旁支和父 PID 复用前遗留的进程")
+    void leavesUnrelatedProcessesAliveDuringShutdown() throws Exception {
+        System.setProperty(IsolatedPluginSession.SHUTDOWN_TIMEOUT_PROPERTY, "1");
+        var process = mock(Process.class);
+        var root = handle(101, null, 10);
+        var console = handle(102, root, 11);
+        var sibling = handle(103, null, 12);
+        var older = handle(104, root, 9);
+        var orphan = handle(105, null, 1);
+        when(process.toHandle()).thenReturn(root);
+        when(process.isAlive()).thenAnswer(ignored -> root.isAlive());
+        when(root.descendants()).thenAnswer(ignored -> Stream.of(console, sibling, older));
+        when(console.descendants()).thenAnswer(ignored -> Stream.of(orphan));
+        for (var owned : List.of(root, console)) {
+            when(owned.destroy()).thenAnswer(ignored -> {
+                when(owned.isAlive()).thenReturn(false);
+                return true;
+            });
+        }
+
+        boolean closed = sessionWithProcess(process, mock(PluginArtifactSnapshot.class)).close();
+
+        for (var other : List.of(orphan, older, sibling)) {
+            verify(other, never()).destroy();
+            verify(other, never()).destroyForcibly();
+        }
+        verify(console).destroy();
+        assertThat(closed).isTrue();
+    }
+
+    private static ProcessHandle handle(long pid, ProcessHandle parent, long created) {
+        var handle = mock(ProcessHandle.class);
+        var info = mock(ProcessHandle.Info.class);
+        when(info.startInstant()).thenReturn(Optional.of(Instant.ofEpochMilli(created)));
+        when(handle.info()).thenReturn(info);
+        when(handle.parent()).thenReturn(Optional.ofNullable(parent));
+        when(handle.pid()).thenReturn(pid);
+        when(handle.isAlive()).thenReturn(true);
+        return handle;
+    }
+
     private IsolatedPluginSession sessionWithProcess(Process process, PluginArtifactSnapshot snapshot)
             throws Exception {
         PluginDescriptor descriptor = mock(PluginDescriptor.class);
@@ -301,6 +369,17 @@ class IsolatedPluginSessionTest {
     @Test
     @DisplayName("强制清退 worker 时同时终止其后代进程")
     void terminatesWholeProcessTree() throws Exception {
+        verifyProcessCleanup(false);
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @DisplayName("Windows 上 worker 已退出时仍回收其退出前派生的子进程")
+    void terminatesChildAfterWorkerExit() throws Exception {
+        verifyProcessCleanup(true);
+    }
+
+    private void verifyProcessCleanup(boolean exitFirst) throws Exception {
         Process root = new ProcessBuilder(
                 javaExecutable(),
                 "-cp",
@@ -308,16 +387,20 @@ class IsolatedPluginSessionTest {
                 ProcessTreeRoot.class.getName())
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();
-        long childPid;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                root.getInputStream(), StandardCharsets.UTF_8))) {
-            childPid = Long.parseLong(reader.readLine());
+        ProcessHandle child = null;
+        try (var stdin = root.getOutputStream();
+             var reader = new BufferedReader(new InputStreamReader(root.getInputStream(), StandardCharsets.UTF_8))) {
+            child = ProcessHandle.of(Long.parseLong(reader.readLine()))
+                    .filter(handle -> handle.parent().filter(root.toHandle()::equals).isPresent()).orElseThrow();
+            if (exitFirst) root.destroyForcibly().waitFor();
+            assertThat(child.isAlive()).isTrue();
+            assertThat(sessionWithProcess(root, mock(PluginArtifactSnapshot.class)).close()).isTrue();
+            assertThat(root.isAlive()).isFalse();
+            assertThat(child.isAlive()).isFalse();
+        } finally {
+            if (child != null && child.isAlive()) child.destroyForcibly();
+            if (root.isAlive()) root.destroyForcibly().waitFor();
         }
-
-        assertThat(ProcessHandle.of(childPid)).hasValueSatisfying(handle -> assertThat(handle.isAlive()).isTrue());
-        assertThat(sessionWithProcess(root, mock(PluginArtifactSnapshot.class)).close()).isTrue();
-        assertThat(root.isAlive()).isFalse();
-        assertThat(ProcessHandle.of(childPid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
     }
 
     private static String javaExecutable() {

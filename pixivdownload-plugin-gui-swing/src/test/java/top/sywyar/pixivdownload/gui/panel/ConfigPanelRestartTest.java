@@ -248,6 +248,7 @@ class ConfigPanelRestartTest {
     }
 
     @Test
+    @DisplayName("只剩一个选项时仍可修复并保存失效的配置值")
     void soleChoiceRemainsAvailableToRepairStoredValue() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             var config = installHost(Map.of("fixture.mode", "retired"));
@@ -290,6 +291,7 @@ class ConfigPanelRestartTest {
     }
 
     @Test
+    @DisplayName("保存时被禁用的字段校验失败，应重新显示该字段")
     void disabledFieldWithValidationErrorReappears() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             installHost(Map.of());

@@ -156,23 +156,17 @@ test('snapshot-cli：output 是 symlink → 拒绝；parent 链中 symlink → �
         const realDir = path.join(base, 'real');
         fs.mkdirSync(realDir);
         const link = path.join(base, 'link');
-        let made = true;
-        try {
-            fs.symlinkSync(realDir, link, 'junction');
-        } catch (e) {
-            made = false;
-        }
-        if (made) {
-            const run = materializeRef(root, 'HEAD', path.join(link, 'out'));
-            assert.notEqual(run.status, 0, 'parent 链 symlink 必须拒绝');
-            assert.match(run.stderr, /symlink/);
+        fs.symlinkSync(realDir, link, 'junction');
+        const run = materializeRef(root, 'HEAD', path.join(link, 'out'));
+        assert.notEqual(run.status, 0, 'parent 链 symlink 必须拒绝');
+        assert.match(run.stderr, /symlink/);
 
-            const outLink = path.join(base, 'out-link');
-            fs.symlinkSync(realDir, outLink, 'junction');
-            const run2 = materializeRef(root, 'HEAD', outLink);
-            assert.notEqual(run2.status, 0, 'output 本身是 symlink 必须拒绝');
-            assert.match(run2.stderr, /already exists|symlink/);
-        }
+        const outLink = path.join(base, 'out-link');
+        fs.symlinkSync(realDir, outLink, 'junction');
+        const run2 = materializeRef(root, 'HEAD', outLink);
+        assert.notEqual(run2.status, 0, 'output 本身是 symlink 必须拒绝');
+        assert.match(run2.stderr, /already exists|symlink/);
+        assert.deepEqual(fs.readdirSync(realDir), []);
     } finally {
         cleanRepo(root);
         fs.rmSync(base, { recursive: true, force: true });

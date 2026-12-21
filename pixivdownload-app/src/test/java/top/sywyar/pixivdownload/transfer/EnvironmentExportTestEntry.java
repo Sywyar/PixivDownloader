@@ -174,6 +174,7 @@ public final class EnvironmentExportTestEntry {
         }
         if (args[1].equals("context")) checkConcurrentDownloads(service, controller, mvc, accepted.id(), destination);
         }
+        System.out.println("Transfer verified " + args[1] + " pid=" + ProcessHandle.current().pid());
     }
 
     private static void checkConcurrentDownloads(EnvironmentExportService service, EnvironmentTransferController controller,

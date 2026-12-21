@@ -1,7 +1,11 @@
 package acceptance;
 
 import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
+import java.io.File;
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -23,6 +27,38 @@ import static org.mockito.Mockito.mock;
 @Tag("process")
 class AcceptanceProcessTest {
     private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
+    private static final boolean LATE_CHILD = WINDOWS || System.getProperty("os.name").equals("Linux");
+
+    @Test
+    @DisplayName("子进程类路径保留同名资源的顺序、目录查找及清单边界")
+    void preservesClasspathResources(@TempDir Path repo) throws Exception {
+        Path first = repo.resolve("first/target/test-classes");
+        Path second = repo.resolve("second/target/classes");
+        for (var path : new Path[]{first, second}) {
+            Files.createDirectories(path.resolve("service"));
+            Files.writeString(path.resolve("service/name"), path.getFileName().toString(), StandardCharsets.UTF_8);
+        }
+        Files.createDirectory(first.resolve("empty"));
+        Files.createDirectories(second.resolve("META-INF"));
+        Files.writeString(second.resolve("META-INF/MANIFEST.MF"), "Class-Path: extra.jar\n", StandardCharsets.UTF_8);
+        String cp = ProcessClasspath.pack(first + File.pathSeparator + second, repo, Files.createDirectory(repo.resolve("work")));
+        String[] paths = cp.split(File.pathSeparator);
+        assertThat(Path.of(paths[0])).isRegularFile();
+        assertThat(Path.of(paths[1])).isEqualTo(second);
+        try (var loader = new URLClassLoader(new URL[]{Path.of(paths[0]).toUri().toURL(), second.toUri().toURL()}, null)) {
+            assertThat(loader.resources("service/")).hasSize(2);
+            assertThat(loader.resources("empty/")).hasSize(1);
+            var names = new ArrayList<String>();
+            for (var resource : loader.resources("service/name").toList()) {
+                var connection = resource.openConnection();
+                connection.setUseCaches(false);
+                try (var input = connection.getInputStream()) {
+                    names.add(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+            assertThat(names).containsExactly("test-classes", "classes");
+        }
+    }
 
     @Test
     @DisplayName("命令失败保留阶段和退出码，不泄露传入参数")
@@ -40,7 +76,8 @@ class AcceptanceProcessTest {
         var owned = command.start();
         try {
             var sibling = command.start();
-            try {
+            try (var stdin = sibling.getOutputStream(); var stdout = sibling.getInputStream();
+                 var stderr = sibling.getErrorStream()) {
                 var snapshot = mock(Process.class, delegatesTo(owned));
                 doReturn(Stream.of(sibling.toHandle(), ProcessHandle.current())).when(snapshot).descendants();
                 if (WINDOWS) {
@@ -50,7 +87,7 @@ class AcceptanceProcessTest {
                     doReturn(Stream.of(sibling.toHandle(), orphan(sibling, Instant.EPOCH), orphan(sibling, Instant.MAX)))
                             .when(root).children();
                 }
-                new AcceptanceProcess("ownership", snapshot).close();
+                new AcceptanceProcess("ownership", snapshot, null).close();
                 assertThat(owned.isAlive()).isFalse();
                 assertThat(sibling.isAlive()).isTrue();
             } finally {
@@ -74,7 +111,7 @@ class AcceptanceProcessTest {
         public static void main(String[] args) throws Exception {
             spawn("ready");
             System.in.read();
-            if (WINDOWS) spawn("late");
+            if (LATE_CHILD) spawn("late");
             System.exit(17);
         }
 
@@ -87,14 +124,27 @@ class AcceptanceProcessTest {
     }
 
     @Test
-    @DisplayName("父进程提前退出后回收已观察后代，Windows 也回收最后一次观察后创建的子进程")
+    @DisplayName("父进程提前退出后回收已观察后代，Windows 和 Linux 也回收最后一次观察后创建的子进程")
     void cleansUpAfterParentExit(@TempDir Path root) throws Exception {
-        var parent = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        verifyCleanup(root, false);
+    }
+
+    @Test
+    @DisplayName("关闭线程已中断时仍回收提前退出进程的后代，保留中断信号")
+    void interruptedShutdownReclaimsChildren(@TempDir Path root) throws Exception {
+        verifyCleanup(root, true);
+    }
+
+    private void verifyCleanup(Path root, boolean cancel) throws Exception {
+        var command = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp", Path.of(Parent.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),
-                Parent.class.getName()).directory(root.toFile()).start();
+                Parent.class.getName()).directory(root.toFile());
         var children = new ArrayList<ProcessHandle>();
+        var probe = AcceptanceProcess.start("early exit", command);
+        var parent = probe.process();
+        boolean interrupted = false;
         try {
-            try (var probe = new AcceptanceProcess("early exit", parent)) {
+            try (probe) {
                 probe.awaitSignal(root.resolve("ready"));
                 children.add(readChild(root.resolve("ready")));
                 parent.getOutputStream().write(1);
@@ -102,13 +152,20 @@ class AcceptanceProcessTest {
                 // 直接等待，确保创建第二个子进程到父进程退出之间没有任何采样。
                 assertThat(parent.waitFor(10, TimeUnit.SECONDS)).isTrue();
                 assertThat(parent.exitValue()).isEqualTo(17);
-                if (WINDOWS) children.add(readChild(root.resolve("late")));
+                if (LATE_CHILD) children.add(readChild(root.resolve("late")));
+                assertThat(probe.awaitExit(1)).isEqualTo(17);
                 assertThat(children).allMatch(ProcessHandle::isAlive);
+                if (cancel) Thread.currentThread().interrupt();
+            } catch (InterruptedException stop) {
+                if (!cancel) throw stop;
+                interrupted = Thread.interrupted();
             }
             assertThat(children).noneMatch(ProcessHandle::isAlive);
+            assertThat(interrupted).isEqualTo(cancel);
             assertThatThrownBy(() -> parent.getInputStream().read()).isInstanceOf(IOException.class);
             assertThatThrownBy(() -> parent.getErrorStream().read()).isInstanceOf(IOException.class);
         } finally {
+            if (cancel) Thread.interrupted();
             for (var child : children) if (child.isAlive()) {
                 child.destroyForcibly();
                 child.onExit().get(10, TimeUnit.SECONDS);
@@ -138,7 +195,7 @@ class AcceptanceProcessTest {
         var command = new ProcessBuilder("node", "parent.cjs").directory(root.toFile())
                 .redirectErrorStream(true).redirectOutput(root.resolve("child.log").toFile());
         ProcessHandle descendant;
-        var child = new AcceptanceProcess("timeout", command.start());
+        var child = AcceptanceProcess.start("timeout", command);
         try (child) {
             child.awaitSignal(root.resolve("ready"));
             descendant = readChild(root.resolve("ready"));

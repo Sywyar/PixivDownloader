@@ -81,9 +81,13 @@ class DevelopmentBuildInfoTest {
         var command = new ArrayList<>(List.of("git", "-C", root.toString()));
         command.addAll(List.of(arguments));
         var process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertThat(process.exitValue()).describedAs(output).isZero();
-        return output;
+        try (var stdin = process.getOutputStream(); var stdout = process.getInputStream()) {
+            assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            String output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(process.exitValue()).describedAs(output).isZero();
+            return output;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
     }
 }

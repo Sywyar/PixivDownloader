@@ -99,7 +99,7 @@ class FfmpegInstallerTest {
                 "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 FfmpegInstallerTest.class.getName(), mode).directory(root.toFile())
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try {
+        try (var stdin = child.getOutputStream()) {
             assertThat(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             assertThat(child.exitValue()).as(Files.readString(log)).isEqualTo(expectedExit);
         } finally { if (child.isAlive()) child.destroyForcibly().waitFor(); }
@@ -548,7 +548,11 @@ class FfmpegInstallerTest {
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectErrorStream(true)
                 .start();
-        return process.waitFor() == 0;
+        try (var stdin = process.getOutputStream()) {
+            return process.waitFor() == 0;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
     }
 
     private static void assertAsset(String osName, String osArch, String asset) {

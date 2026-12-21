@@ -9,7 +9,10 @@ import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionSettings;
 import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget;
 import top.sywyar.pixivdownload.plugin.api.database.DatabasePrivateStorageSettings;
+import top.sywyar.pixivdownload.plugin.api.database.migration.MigrationSchema;
 import top.sywyar.pixivdownload.plugin.api.schema.ColumnSpec;
+import top.sywyar.pixivdownload.plugin.api.schema.IndexOrigin;
+import top.sywyar.pixivdownload.plugin.api.schema.IndexSpec;
 import top.sywyar.pixivdownload.plugin.api.schema.SchemaContribution;
 import top.sywyar.pixivdownload.plugin.api.schema.TableSpec;
 
@@ -54,6 +57,50 @@ class PostgresProviderIntegrationTest {
                 statement.execute("DROP ROLE IF EXISTS " + privateSchema);
             }
             statement.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
+    }
+
+    @Test
+    @DisplayName("同名列按表保留主键顺序和物理属性，忽略形似的邻接 schema 和视图")
+    void readsPhysicalColumnsAndIndexesInTheirOwnTable() throws Exception {
+        // 未转义的表名模式 fact_pairs 会同时匹配 factxpairs。
+        var facts = new TableSpec("factxpairs", List.of(
+                new ColumnSpec("id", "INTEGER", true, null, 1),
+                new ColumnSpec("label", "TEXT", true, null, 0)), List.of());
+        var pairs = new TableSpec("fact_pairs", List.of(
+                new ColumnSpec("id", "INTEGER", true, "7", 2),
+                new ColumnSpec("label", "TEXT", true, null, 1)),
+                List.of(new IndexSpec("by_pair", IndexOrigin.CREATE_INDEX, true, List.of("id", "label"))));
+        var declared = new MigrationSchema(1, List.of(facts, pairs), List.of(), List.of());
+        administration.setAutoCommit(false);
+        try (var sql = administration.createStatement()) {
+            String adjacent = schema.replace('_', 'x');
+            sql.execute("CREATE SCHEMA " + adjacent);
+            sql.execute("CREATE TABLE " + adjacent + ".factxpairs (extra BIGINT PRIMARY KEY)");
+            administration.setSchema(schema);
+            target.applySchema(administration, declared, true);
+            sql.execute("CREATE VIEW joined AS SELECT * FROM fact_pairs");
+            sql.execute("CREATE MATERIALIZED VIEW summary AS SELECT * FROM fact_pairs");
+            sql.execute("CREATE UNIQUE INDEX by_summary ON summary (id, label)");
+            sql.execute("CREATE TABLE regions(id BIGINT PRIMARY KEY) PARTITION BY RANGE (id)");
+            var actual = target.readSchema(administration);
+            assertThat(actual).containsOnlyKeys("factxpairs", "fact_pairs");
+            assertThat(actual.values()).allSatisfy(table ->
+                    assertThat(table.columns()).extracting(column -> column.name()).containsExactly("id", "label"));
+            for (String change : List.of(
+                    "ALTER TABLE factxpairs ALTER id SET GENERATED ALWAYS",
+                    "ALTER TABLE factxpairs ALTER label TYPE TEXT COLLATE \"default\"",
+                    "DROP INDEX by_pair; CREATE UNIQUE INDEX by_pair ON fact_pairs (id DESC, label)")) {
+                var original = administration.setSavepoint();
+                sql.execute(change);
+                assertThatThrownBy(() -> target.applySchema(administration, declared, true))
+                        .as(change).isInstanceOf(SQLException.class).hasMessageContaining("STORAGE_SCHEMA_MISMATCH");
+                administration.rollback(original);
+            }
+            target.applySchema(administration, declared, true);
+        } finally {
+            administration.rollback();
+            administration.setAutoCommit(true);
         }
     }
 

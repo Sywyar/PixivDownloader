@@ -60,7 +60,7 @@ class StartupCacheTrainingTest {
 
     private int run(ProcessBuilder builder, String log) throws Exception {
         builder.directory(directory.toFile()).redirectErrorStream(true).redirectOutput(directory.resolve(log).toFile());
-        try (var child = new AcceptanceProcess("Desktop training", builder.start())) {
+        try (var child = AcceptanceProcess.start("Desktop training", builder)) {
             return child.awaitExit(60);
         }
     }

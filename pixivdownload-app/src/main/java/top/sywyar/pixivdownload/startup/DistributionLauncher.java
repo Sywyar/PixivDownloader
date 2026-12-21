@@ -4,6 +4,7 @@ import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
 import top.sywyar.pixivdownload.common.PlainFilePathGuard;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.cli.CliSetupCommand;
+import top.sywyar.pixivdownload.plugin.runtime.process.OwnedProcessTree;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -83,9 +84,9 @@ public final class DistributionLauncher {
                 !key.matches("(?i)PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|LANG|LC_ALL"));
         Process child = builder.start();
         Thread shutdown = new Thread(() -> {
-            if (isolated) child.descendants().forEach(ProcessHandle::destroy);
+            if (isolated) OwnedProcessTree.descendants(child).forEach(ProcessHandle::destroy);
             child.destroy();
-            child.onExit().join();
+            OwnedProcessTree.awaitExit(child);
         }, "distribution-child-shutdown");
         Runtime.getRuntime().addShutdownHook(shutdown);
         try { return child.waitFor(); }

@@ -115,8 +115,8 @@ final class DatabaseTransfer {
         String installation = InstallIdentity.readExisting().orElse("");
         var catalog = DatabaseMigration.declarations(session, null);
         var metadata = metadata(archive, contents, catalog.manifest());
-        requireNoPendingFiles(metadata.get("host").verification());
-        PathPrefixTransfer.validate(metadata.get("host").verification(), paths(archive, contents));
+        var paths = paths(archive, contents);
+        PathPrefixTransfer.validate(metadata.get("host").verification(), paths);
         var target = endpoint(session, arguments);
         List<StorePlan> stores = new ArrayList<>();
         for (var entry : metadata.entrySet()) {
@@ -138,7 +138,7 @@ final class DatabaseTransfer {
         }
         if (!configDigest.equals(MigrationFiles.digest(RuntimeFiles.peekConfigYamlPath()))
                 || !installation.equals(InstallIdentity.readExisting().orElse(""))) throw new IOException("transfer.target-changed");
-        return new Plan(catalog.manifest(), configDigest, installation, stores, paths(archive, contents), Map.of());
+        return new Plan(catalog.manifest(), configDigest, installation, stores, paths, Map.of());
     }
 
     private static PathPrefixTransfer.Paths paths(TransferArchive.Preview archive, TransferArchive.SelectedContents contents) throws IOException {

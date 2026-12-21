@@ -1,4 +1,5 @@
 # Execute orchestration with local fixtures; publishing and application processes are replaced at their boundaries.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression

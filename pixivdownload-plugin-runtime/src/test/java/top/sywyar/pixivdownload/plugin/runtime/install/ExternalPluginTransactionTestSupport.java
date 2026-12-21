@@ -18,7 +18,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallResult;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginRecoveryGateState;
@@ -129,24 +128,6 @@ abstract class ExternalPluginTransactionTestSupport {
                 .isEqualTo(CommittedPluginTransaction.DurableState.RETIRED);
         assertThat(prepared.transactionDirectory()).doesNotExist();
         assertThat(prepared.target()).exists();
-    }
-
-    protected static PluginInstallResult installFully(ExternalPluginInstaller installer, Path packagePath) {
-        return installFully(installer, packagePath, PluginPackageOrigin.localUpload());
-    }
-
-    protected static PluginInstallResult installFully(
-            ExternalPluginInstaller installer, Path packagePath, PluginPackageOrigin origin) {
-        PreparedPluginTransaction prepared = installer.prepareTransaction(
-                packagePath, false, origin);
-        if (!prepared.readyToCommit()) {
-            return prepared.result();
-        }
-        CommittedPluginTransaction committed = installer.commitTransaction(prepared);
-        installer.verifyCommittedTarget(committed);
-        installer.markActivated(committed);
-        installer.completeTransaction(committed);
-        return prepared.result();
     }
 
     protected Path packageFile(String name, String version) {

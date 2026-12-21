@@ -1,5 +1,12 @@
-param([string]$ProbeFile, [switch]$Nested)
+param([string]$ProbeFile, [switch]$Nested, [switch]$LeaveChild)
 $ErrorActionPreference = 'Stop'
+if ($LeaveChild) {
+    $child = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -ArgumentList @(
+        '-NoProfile', '-NonInteractive', '-Command', '"Start-Sleep -Seconds 20; exit 71"')
+    try { [IO.File]::WriteAllText($ProbeFile, "$($child.Id) $($child.StartTime.ToFileTimeUtc())") }
+    finally { $child.Dispose() }
+    exit 17
+}
 if ($ProbeFile) {
     Add-Type -TypeDefinition @'
 using System;
@@ -45,4 +52,26 @@ try {
         }
         Write-Host 'Installer process and child inherited the private desktop.'
     } finally { $test.Dispose() }
+
+    $hostExe = if ($PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+    $test = Start-InstallerTestProcess -FilePath (Join-Path $PSHOME $hostExe) -ArgumentList ($arguments + '-LeaveChild')
+    $child = $null
+    $owned = $false
+    try {
+        try {
+            if (-not $test.Child.WaitForExit(30000) -or $test.Child.ExitCode -ne 17) { throw 'Launcher did not exit as expected.' }
+            $id, $started = [IO.File]::ReadAllText($probe).Split(' ')
+            $child = [Diagnostics.Process]::GetProcessById([int]$id)
+            $owned = $child.StartTime.ToFileTimeUtc() -eq [long]$started -and -not $child.HasExited
+            if (-not $owned) { throw 'Missing live child at job close.' }
+        } finally { $test.Dispose() }
+        if (-not $child.WaitForExit(3500) -or $child.ExitCode -eq 71) { throw 'Child survived installer job close.' }
+        Write-Host 'Closing the job terminated the surviving child.'
+    } finally {
+        if ($child) {
+            try {
+                if ($owned -and -not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
+            } finally { $child.Dispose() }
+        }
+    }
 } finally { [IO.File]::Delete($probe) }

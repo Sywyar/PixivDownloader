@@ -2,7 +2,9 @@ param([Parameter(Mandatory = $true)][string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo ('target/installer-setup-mode-' + [Guid]::NewGuid().ToString('N'))
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $source = Join-Path $fixture 'source'
 $image = Join-Path $fixture 'image'
 $encoding = New-Object Text.UTF8Encoding($true)
@@ -174,3 +176,7 @@ Test-SetupMode en 'state' 'LegacyMultiWarning' 'no' $true '0'
 Test-SetupMode en 'state' 'LegacyMultiWarning' 'no' $true '1'
 Test-SetupMode en 'broken' 'SetupModeUnknown' 'no' $true
 Test-SetupMode en 'broken' 'SetupModeUnknown' 'no' $true '1'
+    $passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
+}

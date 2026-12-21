@@ -73,6 +73,7 @@ internal fun HomeOverview(
     text: (DesktopUiNode.TextToken) -> String,
     emit: (DesktopUiNode.Event) -> Unit,
     modifier: Modifier = Modifier,
+    nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     val palette = LocalExperiencePalette.current
     val scroll = rememberScrollState()
@@ -121,7 +122,7 @@ internal fun HomeOverview(
                                     color = palette.text,
                                 )
                             }
-                            if (!narrow) BackendStatus(node, text, Modifier.width(240.dp))
+                            if (!narrow) BackendStatus(node, text, nowMillis, Modifier.width(240.dp))
                         }
                         tip?.let { key ->
                             Crossfade(
@@ -140,7 +141,7 @@ internal fun HomeOverview(
                                 )
                             }
                         }
-                        if (narrow) BackendStatus(node, text, Modifier.fillMaxWidth())
+                        if (narrow) BackendStatus(node, text, nowMillis, Modifier.fillMaxWidth())
                     }
                 }
                 HomeEntrance(entered, 35) {
@@ -267,14 +268,15 @@ private fun SectionTitle(title: String, modifier: Modifier = Modifier) {
 private fun BackendStatus(
     node: DesktopUiNode.HomeOverview,
     text: (DesktopUiNode.TextToken) -> String,
+    nowMillis: () -> Long,
     modifier: Modifier,
 ) {
     val backend = node.backend()
     val startedAt = node.backendStartingAt()
     var elapsed by remember(startedAt) { mutableLongStateOf(0L) }
-    LaunchedEffect(startedAt) {
+    LaunchedEffect(startedAt, nowMillis) {
         while (startedAt > 0L) {
-            elapsed = ((System.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
+            elapsed = ((nowMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
             delay(1_000L)
         }
     }

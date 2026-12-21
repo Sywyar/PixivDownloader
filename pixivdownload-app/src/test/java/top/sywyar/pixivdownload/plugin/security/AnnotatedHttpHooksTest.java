@@ -178,7 +178,7 @@ class AnnotatedHttpHooksTest {
             var output = root.resolve("management-browser.log");
             var command = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).redirectOutput(output.toFile());
             command.environment().put("HOOK_STATIC_ROOT", java.nio.file.Path.of("src/main/resources/static").toAbsolutePath().toString());
-            try (var browser = new AcceptanceProcess("Declared hooks browser", command.start())) {
+            try (var browser = AcceptanceProcess.start("Declared hooks browser", command)) {
                 int status = browser.awaitExit(120);
                 TestDirectoryCleanup.awaitLogRelease(browser.process().toHandle(), output);
                 String log = java.nio.file.Files.readString(output);

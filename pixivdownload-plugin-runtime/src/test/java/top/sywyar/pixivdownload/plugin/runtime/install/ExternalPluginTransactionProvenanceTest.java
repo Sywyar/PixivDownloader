@@ -12,6 +12,8 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.tryInstall;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallOutcome;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallResult;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageLimits;
@@ -29,7 +31,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void legacyArtifactNameIsRestoredVerbatimAfterRollback() throws IOException {
         Path plugins = temp.resolve("plugins-legacy-name-rollback");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("legacy-name-v1.zip", "1.0.0"));
+        installInitial(installer, packageFile("legacy-name-v1.zip", "1.0.0"));
         Path canonical = plugins.resolve("demo-1.0.0.zip");
         Path legacy = plugins.resolve("my-plugin.zip");
         Files.move(canonical, legacy);
@@ -52,7 +54,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void legacyArtifactNameCanBeRemoved() throws IOException {
         Path plugins = temp.resolve("plugins-legacy-name-remove");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("legacy-name-remove.zip", "1.0.0"));
+        installInitial(installer, packageFile("legacy-name-remove.zip", "1.0.0"));
         Path canonical = plugins.resolve("demo-1.0.0.zip");
         Path legacy = plugins.resolve("copied-plugin.jar");
         Files.move(canonical, legacy);
@@ -69,7 +71,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void stalePreparedTransactionIsRejectedBeforeCommit() throws IOException {
         Path plugins = temp.resolve("plugins-stale");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("stale-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("stale-old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("stale-next.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         Path current = plugins.resolve("demo-1.0.0.zip");
@@ -88,7 +90,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void removalUsesRecoverableTransaction() {
         Path plugins = temp.resolve("plugins-remove");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("remove.zip", "1.0.0"));
+        installInitial(installer, packageFile("remove.zip", "1.0.0"));
 
         assertThat(installer.removeInstalled("demo")).isTrue();
         assertThat(installer.listInstalled()).isEmpty();
@@ -101,7 +103,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void malformedOldProvenanceRejectsReplacement() throws IOException {
         Path plugins = temp.resolve("plugins-repair-malformed-provenance");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("repair-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("repair-old.zip", "1.0.0"));
         Path oldArtifact = plugins.resolve("demo-1.0.0.zip");
         Path oldSidecar = sidecar(plugins, oldArtifact);
         String malformed = "formatVersion=broken\n";
@@ -125,7 +127,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
         PluginSigningTestSupport signing = PluginSigningTestSupport.create();
         ExternalPluginInstaller installer = signedInstaller(plugins, signing.verifier());
         Path oldPackage = packageFile("catalog-owner-old.zip", "1.0.0");
-        installFully(installer, oldPackage,
+        installInitial(installer, oldPackage,
                 signing.confirmed(signing.originFor("repository-a", oldPackage, "demo", "1.0.0")));
         Path candidate = packageFile("catalog-owner-new.zip", "2.0.0");
 
@@ -137,7 +139,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
         assertThat(plugins.resolve("demo-1.0.0.zip")).exists();
         assertThat(plugins.resolve(".staging")).doesNotExist();
 
-        PluginInstallResult upgraded = installFully(installer, candidate,
+        PluginInstallResult upgraded = tryInstall(installer, candidate, false,
                 signing.originFor("repository-a", candidate, "demo", "2.0.0"));
         assertThat(upgraded.outcome()).isEqualTo(PluginInstallOutcome.UPGRADED);
     }
@@ -153,7 +155,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
         ExternalPluginInstaller installer = signedInstaller(
                 plugins, PluginSigningTestSupport.verifierFor(oldSigner, newSigner));
         Path oldPackage = packageFile("key-old.zip", "1.0.0");
-        installFully(installer, oldPackage,
+        installInitial(installer, oldPackage,
                 oldSigner.confirmed(oldSigner.originFor("repository", oldPackage, "demo", "1.0.0")));
         Path candidate = packageFile("key-new.zip", "2.0.0");
 
@@ -177,7 +179,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
         ExternalPluginInstaller installer = signedInstaller(
                 plugins, PluginSigningTestSupport.verifierFor(oldSigner, newSigner));
         Path oldPackage = packageFile("migration-old.zip", "douyin", "1.0.0", null);
-        installFully(installer, oldPackage,
+        installInitial(installer, oldPackage,
                 oldSigner.confirmed(oldSigner.originFor(
                         "official", true, oldPackage, "douyin", "1.0.0")));
         Path candidate = packageFile("migration-new.zip", "douyin", "2.0.0", null);
@@ -188,12 +190,12 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
         PluginPackageOrigin migrationOrigin = newSigner.originFor(
                 "custom", candidate, "douyin", "2.0.0", Map.of("douyin", authorization));
 
-        PluginInstallResult pending = installFully(installer, candidate, migrationOrigin);
+        PluginInstallResult pending = tryInstall(installer, candidate, false, migrationOrigin);
         assertThat(pending.outcome()).isEqualTo(PluginInstallOutcome.TRUST_CONFIRMATION_REQUIRED);
         assertThat(plugins.resolve("douyin-1.0.0.zip")).exists();
 
-        PluginInstallResult upgraded = installFully(
-                installer, candidate, newSigner.confirmed(migrationOrigin));
+        PluginInstallResult upgraded = tryInstall(
+                installer, candidate, false, newSigner.confirmed(migrationOrigin));
 
         assertThat(upgraded.outcome()).isEqualTo(PluginInstallOutcome.UPGRADED);
         assertThat(plugins.resolve("douyin-1.0.0.zip")).doesNotExist();
@@ -211,7 +213,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void unsignedDevelopmentPackageCannotReplaceAnotherIdentity() {
         Path plugins = temp.resolve("plugins-unsigned-replacement");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("retired.zip", "retired", "1.0.0", null));
+        installInitial(installer, packageFile("retired.zip", "retired", "1.0.0", null));
 
         PreparedPluginTransaction rejected = installer.prepareTransaction(
                 packageFile("replacement.zip", "replacement", "1.0.0", "retired"),
@@ -228,7 +230,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void malformedProvenanceDoesNotBlockTransactionalRemoval() throws IOException {
         Path plugins = temp.resolve("plugins-remove-malformed-provenance");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("remove-malformed-provenance.zip", "1.0.0"));
+        installInitial(installer, packageFile("remove-malformed-provenance.zip", "1.0.0"));
         Path artifact = plugins.resolve("demo-1.0.0.zip");
         Files.writeString(sidecar(plugins, artifact), "formatVersion=broken\n", StandardCharsets.UTF_8);
 
@@ -244,7 +246,7 @@ class ExternalPluginTransactionProvenanceTest extends ExternalPluginTransactionT
     void provenanceLivesUnderProvenanceDirectoryAndMigratesLegacySidecar() throws IOException {
         Path plugins = temp.resolve("plugins-provenance");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("provenance.zip", "1.0.0"));
+        installInitial(installer, packageFile("provenance.zip", "1.0.0"));
         Path artifact = plugins.resolve("demo-1.0.0.zip");
         PluginProvenanceStore store = new PluginProvenanceStore(plugins);
         Path central = store.sidecarPath(artifact);

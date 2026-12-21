@@ -227,8 +227,12 @@ class HistoryRecordsTest {
         if (java.io.File.separatorChar == '\\') {
             var junction = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", "link", "original")
                     .directory(temporary.toFile()).redirectErrorStream(true).start();
-            String output = new String(junction.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(0, junction.waitFor(), output);
+            try (var stdin = junction.getOutputStream(); var stdout = junction.getInputStream()) {
+                String output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals(0, junction.waitFor(), output);
+            } finally {
+                if (junction.isAlive()) junction.destroyForcibly();
+            }
         } else {
             Files.createSymbolicLink(link, original);
         }

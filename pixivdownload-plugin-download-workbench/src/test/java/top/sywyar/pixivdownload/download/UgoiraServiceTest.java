@@ -72,7 +72,23 @@ class UgoiraServiceTest {
         Path executable = Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java");
         Process process = new ProcessBuilder(executable.toString(), "-version").directory(working.toFile())
                 .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        awaitSuccess(process);
+    }
+
+    private static void requireFfmpeg() throws Exception {
+        Process ffmpeg;
         try {
+            ffmpeg = new ProcessBuilder("ffmpeg", "-version").redirectError(ProcessBuilder.Redirect.INHERIT)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        } catch (IOException absent) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "FFmpeg required");
+            return;
+        }
+        awaitSuccess(ffmpeg);
+    }
+
+    private static void awaitSuccess(Process process) throws Exception {
+        try (var stdin = process.getOutputStream()) {
             assertThat(process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             assertThat(process.exitValue()).isZero();
         } finally {
@@ -423,15 +439,7 @@ class UgoiraServiceTest {
     @Test
     @DisplayName("真实编码生成全部选定动画、保留原 ZIP 时序并写出 JPEG 缩略图")
     void realMultiFormatOutputsPreserveTimingAndZip() throws Exception {
-        Process availability;
-        try {
-            availability = new ProcessBuilder("ffmpeg", "-version")
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-        } catch (IOException absent) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false, "FFmpeg required");
-            return;
-        }
-        assertThat(availability.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        requireFfmpeg();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream archive = new ZipOutputStream(bytes)) {
             for (int i = 0; i < 2; i++) {
@@ -480,9 +488,14 @@ class UgoiraServiceTest {
             Process probe = new ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "packet=duration_time",
                     "-of", "csv=p=0", tempDir.resolve("p0_thumb." + format).toString())
                     .redirectErrorStream(true).start();
-            String result = new String(probe.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            assertThat(probe.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            assertThat(probe.exitValue()).as(result).isZero();
+            String result;
+            try (var stdin = probe.getOutputStream(); var stdout = probe.getInputStream()) {
+                result = new String(stdout.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                assertThat(probe.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(probe.exitValue()).as(result).isZero();
+            } finally {
+                if (probe.isAlive()) probe.destroyForcibly();
+            }
             double duration = result.lines().filter(line -> !line.isBlank()).mapToDouble(Double::parseDouble).sum();
             assertThat(duration).as(format + " timing").isBetween(0.23, 0.27);
         }
@@ -595,13 +608,7 @@ class UgoiraServiceTest {
     @org.junit.jupiter.params.provider.ValueSource(ints = {1, 4, 6})
     @DisplayName("真实 WebP 分片保持异尺寸透明帧、作品缩放和精确末帧时序")
     void realWebpPartitionsPreservePixelsAndCanvas(int count) throws Exception {
-        try {
-            Process available = new ProcessBuilder("ffmpeg", "-version")
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-            assertThat(available.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        } catch (IOException absent) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false, "FFmpeg required");
-        }
+        requireFfmpeg();
         int[] colors = {0xffff0000, 0, 0xff00ff00, count == 6 ? 0x8000ff00 : 0xff0000ff, 0, 0xffffff00};
         List<Integer> delays = List.of(1, 34, 83, 170, 5, 251).subList(0, count);
         ByteArrayOutputStream zip = new ByteArrayOutputStream();
@@ -641,10 +648,7 @@ class UgoiraServiceTest {
                 Files.write(input, still.array());
                 Process decode = new ProcessBuilder("ffmpeg", "-y", "-v", "error", "-i", input.toString(), decoded.toString())
                         .redirectError(ProcessBuilder.Redirect.INHERIT).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-                try {
-                    assertThat(decode.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-                    assertThat(decode.exitValue()).isZero();
-                } finally { if (decode.isAlive()) decode.destroyForcibly(); }
+                awaitSuccess(decode);
                 BufferedImage actual = ImageIO.read(decoded.toFile());
                 assertThat(actual.getWidth()).isEqualTo(count == 6 ? 17 : 9);
                 assertThat(actual.getHeight()).isEqualTo(count == 6 ? 13 : 7);
@@ -753,8 +757,9 @@ class UgoiraServiceTest {
             try {
                 if (phases != null) phases.accept(FfmpegRunner.Phase.WAITING);
                 process = new ProcessBuilder(command).directory(cwd.toFile()).redirectError(diagnostics.toFile()).start();
-                if (phases != null) phases.accept(FfmpegRunner.Phase.RUNNING);
-                try (var reader = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)) {
+                try (var stdin = process.getOutputStream();
+                     var reader = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)) {
+                    if (phases != null) phases.accept(FfmpegRunner.Phase.RUNNING);
                     String line;
                     while ((line = reader.readLine()) != null) if (lines != null) lines.accept(line);
                 }

@@ -32,6 +32,7 @@ class PluginManagementBootTest extends PluginBootHarness {
     }
 
     @Test
+    @DisplayName("在管理页停用热更新插件后，重启提示与重启后的实际状态一致")
     void disabledHotPackagesAndRestartHintsThroughManagementPage() throws Exception {
         stageBootGraph();
         var input = root.resolve("input");
@@ -43,6 +44,7 @@ class PluginManagementBootTest extends PluginBootHarness {
     }
 
     @Test
+    @DisplayName("管理操作区分仍在使用和等待重启的插件版本")
     void managementActionsRespectResidentAndPendingGenerations() throws Exception {
         stageBootGraph();
         runProcesses("management", "management-restart");

@@ -2,7 +2,9 @@ param([Parameter(Mandatory = $true)][string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo ('target/installer-location-' + [Guid]::NewGuid().ToString('N'))
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $source = Join-Path $fixture 'source'
 $image = Join-Path $fixture 'image'
 $utf8 = New-Object Text.UTF8Encoding($true)
@@ -200,4 +202,8 @@ end;
 } finally {
     $registry.DeleteSubKeyTree($registryPath, $false)
     $registry.Dispose()
+}
+    $passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
 }

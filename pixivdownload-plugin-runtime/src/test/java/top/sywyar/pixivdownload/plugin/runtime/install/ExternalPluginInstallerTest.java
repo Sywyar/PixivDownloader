@@ -31,6 +31,8 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.tryInstall;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.InstalledPlugin;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallOutcome;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallResult;
@@ -41,7 +43,6 @@ import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin
 import top.sywyar.pixivdownload.plugin.runtime.install.provenance.InstalledPluginInventorySnapshot;
 import top.sywyar.pixivdownload.plugin.runtime.install.provenance.InstalledPluginSnapshot;
 import top.sywyar.pixivdownload.plugin.runtime.install.provenance.ProvenanceSnapshotState;
-import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginDirectorySessionLock;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PreparedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.provenance.PluginProvenanceStore;
@@ -254,7 +255,7 @@ class ExternalPluginInstallerTest {
     @DisplayName("同 id 同版本重复安装：DUPLICATE，幂等，不产生第二个副本")
     void duplicateSameVersionIsIdempotent() {
         Path artifact = exploded("ext", "1.0.0");
-        installFully(artifact);
+        installInitial(installer, artifact);
         PluginInstallResult again = installFully(artifact);
 
         assertThat(again.outcome()).isEqualTo(PluginInstallOutcome.DUPLICATE);
@@ -264,7 +265,7 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("高版本覆盖低版本：UPGRADED，旧版本被移除，仅留新版本")
     void higherVersionUpgrades() {
-        installFully(exploded("ext", "1.0.0"));
+        installInitial(installer, exploded("ext", "1.0.0"));
         PluginInstallResult upgrade = installFully(exploded("ext", "1.1.0"));
 
         assertThat(upgrade.outcome()).isEqualTo(PluginInstallOutcome.UPGRADED);
@@ -275,7 +276,7 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("低版本覆盖高版本：默认 DOWNGRADE_REJECTED，安装目录不变")
     void lowerVersionRejectedByDefault() {
-        installFully(exploded("ext", "2.0.0"));
+        installInitial(installer, exploded("ext", "2.0.0"));
         PluginInstallResult downgrade = installFully(exploded("ext", "1.0.0"));
 
         assertThat(downgrade.outcome()).isEqualTo(PluginInstallOutcome.DOWNGRADE_REJECTED);
@@ -286,7 +287,7 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("低版本覆盖高版本 + 显式允许降级（force）：DOWNGRADED，高版本被移除")
     void lowerVersionAllowedWithForce() {
-        installFully(exploded("ext", "2.0.0"));
+        installInitial(installer, exploded("ext", "2.0.0"));
         PluginInstallResult downgrade = installFully(exploded("ext", "1.0.0"), true,
                 PluginPackageOrigin.localUpload());
 
@@ -298,7 +299,7 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("同 id/version 存在多个副本时失败关闭且不静默删除")
     void duplicateDoesNotMutateNonCanonicalCopies() throws IOException {
-        installFully(exploded("ext", "1.0.0")); // 规范 ext-1.0.0.zip
+        installInitial(installer, exploded("ext", "1.0.0")); // 规范 ext-1.0.0.zip
         // 安装目录里塞入一个 id/version 相同、但命名非规范的副本
         Files.copy(pluginsDir.resolve("ext-1.0.0.zip"), pluginsDir.resolve("ext-copy.zip"));
         assertThat(pluginFiles()).containsExactly("ext-1.0.0.zip", "ext-copy.zip");
@@ -314,8 +315,8 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("不同 id 各自独立安装、互不影响")
     void differentIdsCoexist() {
-        installFully(exploded("ext-a", "1.0.0"));
-        installFully(singleJar("ext-b", "1.0.0"));
+        installInitial(installer, exploded("ext-a", "1.0.0"));
+        installInitial(installer, singleJar("ext-b", "1.0.0"));
 
         assertThat(pluginFiles()).containsExactlyInAnyOrder("ext-a-1.0.0.zip", "ext-b-1.0.0.jar");
     }
@@ -416,13 +417,6 @@ class ExternalPluginInstallerTest {
         assertZipSlipRejected(zipWithEvilEntry("nested/../../evil.jar"));
     }
 
-    @Test
-    @DisplayName("Zip Slip 被拒后不留暂存：安装目录内无 .staging 残留")
-    void noStagingLeftoverAfterRejection() {
-        installFully(zipWithEvilEntry("../evil.jar"));
-        assertThat(Files.exists(pluginsDir.resolve(ExternalPluginInstaller.STAGING_DIR))).isFalse();
-    }
-
     // ---------- 失败不留半成品 ----------
 
     @Test
@@ -442,7 +436,7 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("被取代旧包的隔离路径不可用时提交失败并保留旧版本")
     void supersededIsolationFailureAbortsInstall() {
-        installFully(exploded("ext", "1.0.0")); // 既有规范 ext-1.0.0.zip
+        installInitial(installer, exploded("ext", "1.0.0")); // 既有规范 ext-1.0.0.zip
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 exploded("ext", "1.1.0"), false, PluginPackageOrigin.localUpload());
         Path backupDirectory = prepared.transactionDirectory().resolve("removed");
@@ -469,7 +463,7 @@ class ExternalPluginInstallerTest {
         try (ExternalPluginInstaller limited = new ExternalPluginInstaller(pluginsDir,
                 limits(64 << 20, 1, 256L << 20, 64 << 20, 1 << 20, Long.MAX_VALUE))) {
             assertThat(limited.recoverPendingTransactions().safeToScan()).isTrue();
-            PluginInstallResult result = installFully(limited, exploded("ext", "1.0.0"), false,
+            PluginInstallResult result = tryInstall(limited, exploded("ext", "1.0.0"), false,
                     PluginPackageOrigin.localUpload());
 
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_TOO_LARGE);
@@ -487,7 +481,7 @@ class ExternalPluginInstallerTest {
         try (ExternalPluginInstaller limited = new ExternalPluginInstaller(pluginsDir,
                 limits(64 << 20, 20000, 256L << 20, 64 << 20, 8, Long.MAX_VALUE))) {
             assertThat(limited.recoverPendingTransactions().safeToScan()).isTrue();
-            PluginInstallResult result = installFully(limited, exploded("ext", "1.0.0"), false,
+            PluginInstallResult result = tryInstall(limited, exploded("ext", "1.0.0"), false,
                     PluginPackageOrigin.localUpload());
 
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_TOO_LARGE);
@@ -508,7 +502,7 @@ class ExternalPluginInstallerTest {
             assertThat(signedInstaller.recoverPendingTransactions().safeToScan()).isTrue();
             PluginPackageOrigin origin = signing.originFor("test-repository", src, "ext", "1.0.0");
 
-            PluginInstallResult pending = installFully(signedInstaller, src, false, origin);
+            PluginInstallResult pending = tryInstall(signedInstaller, src, false, origin);
 
             assertThat(pending.outcome()).isEqualTo(PluginInstallOutcome.TRUST_CONFIRMATION_REQUIRED);
             assertThat(pending.trustRequirement()).isNotNull();
@@ -518,7 +512,7 @@ class ExternalPluginInstallerTest {
                     origin.repositoryId(), origin.officialRepository(), origin.expectedSizeBytes(),
                     origin.expectedSha256(), origin.signature(), origin.identityMigrationSignatures(),
                     pending.trustRequirement().artifactSha256());
-            PluginInstallResult result = installFully(signedInstaller, src, false, confirmed);
+            PluginInstallResult result = tryInstall(signedInstaller, src, false, confirmed);
 
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.INSTALLED);
             assertThat(signedInstaller.listInstalled())
@@ -538,13 +532,13 @@ class ExternalPluginInstallerTest {
                 pluginsDir, PluginPackageLimits.defaults(), signing.verifier())) {
             assertThat(signedInstaller.recoverPendingTransactions().safeToScan()).isTrue();
 
-            PluginInstallResult pending = installFully(
+            PluginInstallResult pending = tryInstall(
                     signedInstaller, src, false, PluginPackageOrigin.localUpload(signature));
 
             assertThat(pending.outcome()).isEqualTo(PluginInstallOutcome.TRUST_CONFIRMATION_REQUIRED);
             assertThat(signedInstaller.listInstalled()).isEmpty();
 
-            PluginInstallResult result = installFully(
+            PluginInstallResult result = tryInstall(
                     signedInstaller, src, false, PluginPackageOrigin.localUpload(
                             signature, pending.trustRequirement().artifactSha256()));
 
@@ -604,7 +598,7 @@ class ExternalPluginInstallerTest {
                 pluginsDir, PluginPackageLimits.defaults(), signing.verifier())) {
             assertThat(signedInstaller.recoverPendingTransactions().safeToScan()).isTrue();
 
-            PluginInstallResult result = installFully(
+            PluginInstallResult result = tryInstall(
                     signedInstaller, src, false, PluginPackageOrigin.localUpload(signature));
 
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_INTEGRITY);
@@ -654,7 +648,7 @@ class ExternalPluginInstallerTest {
                 pluginsDir, PluginPackageLimits.defaults(), signing.verifier())) {
             assertThat(signedInstaller.recoverPendingTransactions().safeToScan()).isTrue();
 
-            PluginInstallResult result = installFully(signedInstaller, src, false, bound);
+            PluginInstallResult result = tryInstall(signedInstaller, src, false, bound);
 
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_INTEGRITY);
             assertThat(result.messages()).containsExactly(
@@ -682,7 +676,7 @@ class ExternalPluginInstallerTest {
         try (ExternalPluginInstaller signedInstaller = new ExternalPluginInstaller(
                 pluginsDir, PluginPackageLimits.defaults(), signing.verifier())) {
             assertThat(signedInstaller.recoverPendingTransactions().safeToScan()).isTrue();
-            PluginInstallResult result = installFully(signedInstaller, src, false, bound);
+            PluginInstallResult result = tryInstall(signedInstaller, src, false, bound);
             assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_INTEGRITY);
             assertThat(result.messages()).containsExactly(
                     "catalog SDK requirement does not match the frozen package descriptor");
@@ -713,7 +707,7 @@ class ExternalPluginInstallerTest {
             }
         }) {
             assertThat(snapshotInstaller.recoverPendingTransactions().safeToScan()).isTrue();
-            PluginInstallResult installed = installFully(snapshotInstaller,
+            PluginInstallResult installed = tryInstall(snapshotInstaller,
                     exploded("atomic-snapshot", "1.0.0"), false, PluginPackageOrigin.localUpload());
             ExecutorService pool = Executors.newFixedThreadPool(2);
             Future<InstalledPluginInventorySnapshot> snapshot = null;
@@ -747,8 +741,8 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("损坏 provenance 的实际字节计入累计预算且后续记录不再读取")
     void malformedProvenanceConsumesManagementSnapshotBudget() throws Exception {
-        PluginInstallResult first = installFully(exploded("a-invalid", "1.0.0"));
-        installFully(exploded("b-after-invalid", "1.0.0"));
+        PluginInstallResult first = installInitial(installer, exploded("a-invalid", "1.0.0"));
+        installInitial(installer, exploded("b-after-invalid", "1.0.0"));
         PluginProvenanceStore store = new PluginProvenanceStore(pluginsDir);
         byte[] malformed = ("formatVersion=1\nunknown=" + "x".repeat(256) + "\n")
                 .getBytes(StandardCharsets.UTF_8);
@@ -767,8 +761,8 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("单条严格 provenance 状态不确定时只拒绝当前条目并继续投影后续插件")
     void ambiguousProvenanceDoesNotExhaustLaterManagementSnapshots() throws Exception {
-        PluginInstallResult first = installFully(exploded("a-ambiguous", "1.0.0"));
-        installFully(exploded("b-valid", "1.0.0"));
+        PluginInstallResult first = installInitial(installer, exploded("a-ambiguous", "1.0.0"));
+        installInitial(installer, exploded("b-valid", "1.0.0"));
         PluginProvenanceStore store = new PluginProvenanceStore(pluginsDir);
         Path current = store.sidecarPath(first.installedPath());
         Path legacy = store.managedSidecarPaths(first.installedPath()).stream()
@@ -790,8 +784,8 @@ class ExternalPluginInstallerTest {
     @Test
     @DisplayName("单个 provenance 超过硬上限后预算熔断并跳过后续记录")
     void oversizedProvenanceExhaustsManagementSnapshotBudget() throws Exception {
-        PluginInstallResult first = installFully(exploded("a-oversized", "1.0.0"));
-        installFully(exploded("b-after-oversized", "1.0.0"));
+        PluginInstallResult first = installInitial(installer, exploded("a-oversized", "1.0.0"));
+        installInitial(installer, exploded("b-after-oversized", "1.0.0"));
         PluginProvenanceStore store = new PluginProvenanceStore(pluginsDir);
         Files.write(store.sidecarPath(first.installedPath()), new byte[(1 << 20) + 1]);
 
@@ -866,6 +860,7 @@ class ExternalPluginInstallerTest {
 
         assertThat(result.outcome()).isEqualTo(PluginInstallOutcome.REJECTED_UNSAFE);
         assertThat(pluginFiles()).isEmpty();
+        assertThat(pluginsDir.resolve(ExternalPluginInstaller.STAGING_DIR)).doesNotExist();
         // 目录会话锁是正式运行时文件；除它之外不得因越界 entry 新增任何文件。
         assertThat(countRegularFilesUnder(home)).isEqualTo(filesBefore);
     }
@@ -902,21 +897,7 @@ class ExternalPluginInstallerTest {
 
     private PluginInstallResult installFully(Path packagePath, boolean allowDowngrade,
                                              PluginPackageOrigin origin) {
-        return installFully(installer, packagePath, allowDowngrade, origin);
-    }
-
-    private static PluginInstallResult installFully(ExternalPluginInstaller targetInstaller, Path packagePath,
-                                                    boolean allowDowngrade, PluginPackageOrigin origin) {
-        PreparedPluginTransaction prepared = targetInstaller.prepareTransaction(
-                packagePath, allowDowngrade, origin);
-        if (!prepared.readyToCommit()) {
-            return prepared.result();
-        }
-        CommittedPluginTransaction committed = targetInstaller.commitTransaction(prepared);
-        targetInstaller.verifyCommittedTarget(committed);
-        targetInstaller.markActivated(committed);
-        targetInstaller.completeTransaction(committed);
-        return prepared.result();
+        return tryInstall(installer, packagePath, allowDowngrade, origin);
     }
 
     private List<String> pluginFiles() {

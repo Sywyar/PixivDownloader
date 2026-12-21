@@ -11,6 +11,7 @@ import java.util.Properties;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.InstalledPlugin;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallOutcome;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageLimits;
@@ -29,7 +30,7 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
     void rollbackRestoresPreviousArtifact() {
         Path plugins = temp.resolve("plugins");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("v1.zip", "1.0.0"));
+        installInitial(installer, packageFile("v1.zip", "1.0.0"));
         Path old = plugins.resolve("demo-1.0.0.zip");
         assertThat(sidecar(plugins, old)).exists();
 
@@ -69,10 +70,10 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
         assertThat(installer.recoverPendingTransactions().safeToScan()).isTrue();
         Path retiredPackage = packageFile("retired.zip", "novel-gallery", "1.0.0", null);
         var retiredSignature = signing.artifactSignature(retiredPackage, "novel-gallery", "1.0.0");
-        installFully(installer, retiredPackage,
+        installInitial(installer, retiredPackage,
                 PluginPackageOrigin.localUpload(
                         retiredSignature, PluginPackageIntegrity.sha256Hex(retiredPackage)));
-        installFully(installer, packageFile("third-party.zip", "novel-gallery-plus", "1.0.0", null));
+        installInitial(installer, packageFile("third-party.zip", "novel-gallery-plus", "1.0.0", null));
         Path retired = plugins.resolve("novel-gallery-1.0.0.zip");
         Path unrelated = plugins.resolve("novel-gallery-plus-1.0.0.zip");
         Path replacement = packageFile("novel.zip", "novel", "1.0.0", "novel-gallery");
@@ -105,7 +106,7 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
     void rejectedReplacementLeavesRetiredArtifactUntouched() {
         Path plugins = temp.resolve("plugins-replacement-rejected");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("retired-invalid.zip", "novel-gallery", "1.0.0", null));
+        installInitial(installer, packageFile("retired-invalid.zip", "novel-gallery", "1.0.0", null));
         Path retired = plugins.resolve("novel-gallery-1.0.0.zip");
 
         PreparedPluginTransaction prepared = installer.prepareTransaction(
@@ -123,7 +124,7 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
     void recoverNewPlacedRestoresOld() {
         Path plugins = temp.resolve("plugins-recover-old");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("old.zip", "1.0.0"));
+        installInitial(installer, packageFile("old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("new.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         installer.commitTransaction(prepared);
@@ -145,7 +146,7 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
     void recoverActivatedCommitsNew() {
         Path plugins = temp.resolve("plugins-recover-new");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("old-a.zip", "1.0.0"));
+        installInitial(installer, packageFile("old-a.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("new-a.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         CommittedPluginTransaction committed = installer.commitTransaction(prepared);
@@ -169,7 +170,7 @@ class ExternalPluginTransactionTest extends ExternalPluginTransactionTestSupport
     void invalidTransactionBlocksAllRecoveryBeforeMutation() throws IOException {
         Path plugins = temp.resolve("plugins-isolated-recovery");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("isolated-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("isolated-old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("isolated-new.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         CommittedPluginTransaction committed = installer.commitTransaction(prepared);

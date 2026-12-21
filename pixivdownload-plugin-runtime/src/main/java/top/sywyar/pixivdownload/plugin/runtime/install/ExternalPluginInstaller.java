@@ -20,6 +20,7 @@ import top.sywyar.pixivdownload.plugin.signature.PluginSupplyChainVerifier;
 import top.sywyar.pixivdownload.plugin.signature.VerificationResult;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -482,13 +483,13 @@ public class ExternalPluginInstaller implements AutoCloseable {
 
     private PreparedPluginTransaction prepareTransaction(Path packagePath, boolean allowDowngrade,
                                                          PluginPackageOrigin origin, boolean newOnly) {
+        String transactionId = UUID.randomUUID().toString();
         installLock.lock();
         Path unpublishedTransaction = null;
         Path publishedTransaction = null;
         try {
             acquireDirectorySessionLockForMutation();
             requireRecoverySafe("prepare transaction");
-            String transactionId = UUID.randomUUID().toString();
             Path pluginsRoot = pluginsDir.toAbsolutePath().normalize();
             Path transaction = pluginsRoot.resolve(STAGING_DIR).resolve(transactionId);
             publishedTransaction = transaction;
@@ -666,7 +667,7 @@ public class ExternalPluginInstaller implements AutoCloseable {
                     && !publishedFailure.publishedOrUncertain()) {
                 throw runtimeFailure;
             }
-            return new PreparedPluginTransaction(UUID.randomUUID().toString(),
+            return new PreparedPluginTransaction(transactionId,
                     new PluginInstallResult(PluginInstallOutcome.FAILED, null, null, null,
                             List.of("failed to stage plugin transaction: "
                                     + describeRecoveryFailure(terminalFailure))),
@@ -2370,6 +2371,8 @@ public class ExternalPluginInstaller implements AutoCloseable {
             Files.move(unpublishedTransaction, transaction, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {
             throw new IOException("filesystem does not support atomic transaction publication", e);
+        } catch (AccessDeniedException e) {
+            throw new IOException("access denied while publishing plugin transaction", e);
         }
         requirePlainManagedDirectory(pluginsRoot, transaction, "published transaction directory");
         deletePreparationRootIfEmpty();

@@ -13,8 +13,11 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("数据库归档的逐页文件映射")
 @Tag("process")
 class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
+    @org.junit.jupiter.api.io.TempDir static Path archives;
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"pair", "shared", "single", "outside", "split", "nested", "alias", "long"})
+    @DisplayName("恢复时按目标目录核验每页路径与文件的对应关系")
     void checksPageMappingsAgainstTheDestinationDirectory(String scenario) throws Exception {
         Path archive = root.resolve("pages.pdbackup");
         exportPageNames(archive, scenario);
@@ -22,7 +25,9 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
         restorePageNames(archive, scenario);
     }
 
-    @Test void restoresSharedReferencesFromAnArchiveWithoutPageIdentities() throws Exception {
+    @Test
+    @DisplayName("旧归档缺少逐页文件标识时仍能恢复共享引用")
+    void restoresSharedReferencesFromAnArchiveWithoutPageIdentities() throws Exception {
         Path original = root.resolve("original.pdbackup"), legacy = root.resolve("legacy.pdbackup");
         exportPageNames(original, "shared");
         var archives = new top.sywyar.pixivdownload.transfer.archive.TransferArchive();
@@ -45,7 +50,21 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
     }
 
     private void exportPageNames(Path archive, String scenario) throws Exception {
-        Path source = setup("source", "source", 8111);
+        // 仅恢复布局或是否保留页身份不同的用例复用原始导出，源文件留到本类执行结束。
+        String group = switch (scenario) {
+            case "shared" -> "shared";
+            case "nested", "split" -> "library";
+            default -> null;
+        };
+        if (group == null) {
+            assertRun(pageSource(root.resolve("source"), scenario), "export", archive);
+        } else {
+            exportOnce(archives, group, archive, () -> pageSource(archives.resolve(group), scenario));
+        }
+    }
+
+    private Path pageSource(Path directory, String scenario) throws Exception {
+        Path source = setup(directory, "source", 8111);
         Path library = Files.createDirectory(source.resolve("library"));
         Path pictures = Files.createDirectory((scenario.equals("outside") ? source : library).resolve("pictures"));
         Files.writeString(source.resolve("config/config.yaml"), "download.root-folder: " + json.writeValueAsString(library + "/{artwork_id}") + "\n",
@@ -111,7 +130,7 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
                 sql.update("UPDATE artworks SET count=2 WHERE artwork_id=42");
             }
         } finally { data.destroy(); }
-        assertRun(source, "export", archive);
+        return source;
     }
 
     private void restorePageNames(Path archive, String scenario) throws Exception {

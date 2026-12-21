@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -35,7 +36,7 @@ final class ApiReferenceCache implements AutoCloseable {
     private final Supplier<Inputs> inputs;
     private final Renderer renderer;
     private final Map<Locale, CompletableFuture<ApiReferenceDocument>> results = new HashMap<>();
-    private Inputs current;
+    private volatile Inputs current;
     private Thread worker;
     private volatile boolean closed;
 
@@ -45,10 +46,12 @@ final class ApiReferenceCache implements AutoCloseable {
         this.renderer = renderer;
     }
 
-    // springdoc 可能在一次渲染内处理数百个路由。停止时在路由之间退出，不发布部分文档。
+    // springdoc 会处理数百个路由。停止或读者发现输入已变时在路由之间退出。
     static void checkRendering() {
-        if (RENDERING.isBound() && RENDERING.get().closed) {
-            throw new java.util.concurrent.CancellationException("OpenAPI catalog is closing");
+        if (!RENDERING.isBound()) return;
+        var cache = RENDERING.get();
+        if (cache.closed || cache.current == null) {
+            throw new CancellationException("OpenAPI catalog rendering cancelled");
         }
     }
 
@@ -66,7 +69,9 @@ final class ApiReferenceCache implements AutoCloseable {
             if (worker != null && inputs.get().matches(current)) {
                 var result = results.get(locale);
                 if (result != null) return result.join();
-            } else if (firstCheck) {
+            } else if (firstCheck || current != null) {
+                current = null;
+                results.clear();
                 notifyAll();
             }
             firstCheck = false;
@@ -83,7 +88,7 @@ final class ApiReferenceCache implements AutoCloseable {
                     prepare(observed);
                     synchronized (this) {
                         notifyAll();
-                        if (!closed && observed.matches(inputs.get())) wait(RECHECK.toMillis());
+                        if (!closed && current != null && observed.matches(inputs.get())) wait(RECHECK.toMillis());
                     }
                 } catch (RuntimeException failure) {
                     LOG.warn("Could not refresh OpenAPI catalog inputs", failure);
@@ -116,7 +121,7 @@ final class ApiReferenceCache implements AutoCloseable {
         long started = System.nanoTime();
         int prepared = 0;
         for (Locale locale : locales) {
-            if (closed) return;
+            if (closed || current == null) return;
             synchronized (this) {
                 var previous = results.get(locale);
                 if (previous != null && !previous.isCompletedExceptionally()) continue;
@@ -128,12 +133,12 @@ final class ApiReferenceCache implements AutoCloseable {
                         .call(() -> renderer.render(locale, observed.access())));
                 prepared++;
             } catch (Exception error) {
-                if (closed) return;
+                if (closed || (current == null && error instanceof CancellationException)) return;
                 LOG.warn("OpenAPI catalog generation failed for {}", locale, error);
                 result = CompletableFuture.failedFuture(error);
             }
             synchronized (this) {
-                if (!observed.matches(inputs.get())) return;
+                if (closed || current == null || !observed.matches(inputs.get())) return;
                 results.put(locale, result);
                 notifyAll();
             }

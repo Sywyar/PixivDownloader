@@ -15,21 +15,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from surefire_reports import cases_in, expected, skip_reason
+from surefire_reports import cases_in, check_test_environment, expected, skip_reason
 
 ROOT = Path(__file__).resolve().parents[2]
-WINDOWS_SCENARIOS = {
-    'scripts/ci/test/verify-compose-tests.test.mjs': 'compose-launchers',
-    'scripts/ci/test/generate-maintainers-proxy.test.mjs': 'windows-proxy',
-    'scripts/ci/test/regression.test.mjs': 'regression-launcher',
-}
-POSIX_SCENARIOS = {
-    'test-js': {'scripts/ci/test/maven-wrapper.test.mjs': 'posix-wrapper'},
-    'test-i18n': {'scripts/i18n/test/snapshot-cli.test.mjs': 'posix-tree-link',
-                  'scripts/i18n/test/snapshot-hardening.test.mjs': 'posix-link-mode'},
-}
+# 带平台后缀的文件仍参加跨平台完整组，Windows CI 另选有 Windows 验收职责的文件。
+WINDOWS_FILES = 'scripts/ci/test/*.windows.test.mjs'
+WINDOWS_SCENARIOS = {'compose-launchers', 'windows-proxy', 'regression-launcher'}
+POSIX_SCENARIOS = {'test-js': {'posix-wrapper'}, 'test-i18n': {'posix-tree-link', 'posix-link-mode'}}
 NODE_TESTS = {
-    'windows-node': ('node', '--test', *WINDOWS_SCENARIOS),
+    'windows-node': ('node', 'scripts/ci/node-tests.mjs', WINDOWS_FILES),
     'test-js': ('npm', 'run', 'test:js'),
     'test-i18n': ('npm', 'run', 'test:i18n'),
     'worker': ('npm', '--prefix', 'cloudflare/worker', 'test'),
@@ -58,7 +52,8 @@ def verify(before, output, modules, selector, full):
             module = report.relative_to(ROOT).parts[0]
             name = report.stem[5:]
             try:
-                cases, _, seconds = cases_in(report, gradle=report.parent.name == 'test', check_skips=True, full=full)
+                cases, _, seconds = cases_in(report, gradle=report.parent.name == 'test', check_skips=True,
+                                             full=full, focused=bool(selector))
             except (ET.ParseError, ValueError, KeyError, OSError) as error:
                 invalid.append(f'{report.name}: {error}')
                 continue
@@ -96,10 +91,10 @@ def run(output, name, *args, env=None, cwd=ROOT):
     print(f'[{name}] {subprocess.list2cmdline(command)}\n{path}', flush=True)
     if name in NODE_TESTS:
         results = output / (name + '.jsonl')
-        reporter = Path(__file__).with_name('node-results.mjs').as_uri()
-        options = (f'--test-reporter=spec --test-reporter-destination=stdout --test-reporter={reporter} '
-                   f'--test-reporter-destination="{results.as_posix()}"')
-        env = dict(os.environ, NODE_OPTIONS=os.environ.get('NODE_OPTIONS', '') + ' ' + options)
+        env = dict(os.environ if env is None else env, PIXIV_NODE_REPORT=str(results))
+        for key in ('NODE_OPTIONS', 'NODE_TEST_CONTEXT', 'npm_config_node_options', 'NPM_CONFIG_NODE_OPTIONS'):
+            env.pop(key, None)
+        files = node_files(name)
     else:
         results = None
     if os.name == 'nt' and args[0] == 'mvn':
@@ -117,22 +112,37 @@ def run(output, name, *args, env=None, cwd=ROOT):
             print(log.read().decode('utf8', errors='replace'), file=sys.stderr)
         raise SystemExit(rc)
     if results is not None:
-        verify_node(name, results)
+        verify_node(name, results, files)
 
 
-def verify_node(name, results):
-    expected, scenarios = {}, {}
-    if name == 'windows-node':
-        scenarios = dict(WINDOWS_SCENARIOS)
-    elif os.name == 'nt':
-        expected = dict(POSIX_SCENARIOS.get(name, {}))
-        if name == 'test-js':
-            scenarios = dict(WINDOWS_SCENARIOS)
+def node_files(name):
+    # 独立于 npm 脚本的 glob，漏掉整个目录也必须失败。
+    paths = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others',
+                                     '--exclude-standard', '--', '*.test.js', '*.test.mjs', '*.test.cjs'])
+    files = set()
+    for file in paths.decode('utf8').split('\0'):
+        if not file or not (ROOT / file).is_file():
+            continue
+        group = ('worker' if file.startswith('cloudflare/worker/') else
+                 'test-i18n' if file.startswith('scripts/i18n/') else 'test-js')
+        if name == group or (name == 'windows-node' and Path(file).match(WINDOWS_FILES)):
+            files.add(file)
+    return files
+
+
+def verify_node(name, results, files):
+    windows = os.name == 'nt' or name == 'windows-node'
+    posix = POSIX_SCENARIOS.get(name, set())
+    if windows:
+        expected = posix.copy()
+        scenarios = WINDOWS_SCENARIOS.copy() if name in ('test-js', 'windows-node') else set()
     else:
-        scenarios = dict(POSIX_SCENARIOS.get(name, {}))
-        if name == 'test-js':
-            expected = {'scripts/ci/test/generate-maintainers-proxy.test.mjs': 'windows-proxy'}
-    missing = set(scenarios)
+        expected = {'windows-proxy'} if name == 'test-js' else set()
+        scenarios = posix.copy()
+    # 平台职责以信号识别。每个有此职责的文件须独立交付，不能由同组其它文件代报。
+    signals = {file for file in files if file.endswith('.windows.test.mjs' if windows else '.posix.test.mjs')}
+    conditions = {file for file in files if file.endswith('.posix.test.mjs' if windows else '.windows.test.mjs')}
+    reported = set()
     counts = None
     passed = skipped = 0
     with results.open(encoding='utf8') as stream:
@@ -145,20 +155,31 @@ def verify_node(name, results):
                 continue
             file = Path(event['file']).relative_to(ROOT).as_posix()
             if 'verified' in event:
-                if scenarios.pop(file, None) != event['verified']:
-                    raise ValueError(f'Unexpected Node scenario in {file}: {event["verified"]}')
-            elif event.get('skip'):
-                if expected.pop(file, None) != event['skip']:
-                    raise ValueError(f'Unexpected Node test skip in {file}: {event["skip"]}')
+                marker = event['verified']
+                if marker not in scenarios or file not in signals:
+                    raise ValueError(f'Unexpected Node scenario in {file}: {marker}')
+                signals.remove(file)
+                scenarios.remove(marker)
+                continue
+            if event.get('skip'):
+                reason = event['skip']
+                if reason not in expected or file not in conditions:
+                    raise ValueError(f'Unexpected Node test skip in {file}: {reason}')
+                conditions.remove(file)
+                expected.remove(reason)
                 skipped += 1
             else:
-                missing.discard(file)
                 passed += 1
+            # 整个文件可以只含一个已登记的平台条件，诊断标记本身不算用例。
+            reported.add(file)
     if not counts or not passed or counts.get('passed') != passed or counts.get('skipped') != skipped or (
             counts.get('tests') != passed + skipped or any(counts.get(k) != 0 for k in ('failed', 'cancelled', 'todo'))):
         raise ValueError(f'Invalid Node summary in {results}: {counts}')
-    if missing or expected or scenarios:
-        raise ValueError(f'Incomplete Node platform results in {results}: {missing or expected or scenarios}')
+    if reported != files:
+        raise ValueError(f'Node file mismatch in {results}: missing={sorted(files - reported)}, '
+                         f'unexpected={sorted(reported - files)}')
+    if expected or scenarios or signals or (windows and conditions):
+        raise ValueError(f'Incomplete Node platform results in {results}: {expected or scenarios or signals or conditions}')
     print(f'{name}: {counts}')
 
 
@@ -228,7 +249,7 @@ def browser_contracts(output, paths, java):
     tests = app / 'target/test-classes'
     resources = app / 'src/test/resources'
     env = java_environment(java)
-    with tempfile.TemporaryDirectory(prefix='browser-') as directory:
+    with tempfile.TemporaryDirectory(prefix='browser-', dir=ROOT / 'target') as directory:
         work = Path(directory)
         cp = work / 'classpath.txt'
         cp.write_text(os.pathsep.join(map(str, paths)), encoding='utf8')
@@ -251,7 +272,6 @@ def integration_checks(output, paths, java):
     history_contract(output)
     browser_contracts(output, paths, java)
     if os.name == 'nt':
-        run(output, 'runtime', 'pwsh', '-NoProfile', '-File', 'scripts/release-e2e/runtime.test.ps1', env=java_environment(java))
         run(output, 'workflow-orchestration', 'pwsh', '-NoProfile', '-File',
             'scripts/ci/test/workflow-orchestration.test.ps1')
 
@@ -317,6 +337,8 @@ def main():
     commands.add_parser('node', help='Run and verify one Node group').add_argument('group', choices=NODE_TESTS)
     commands.add_parser('browser', help='CI cookie, OpenAPI and recovery checks using this job’s fresh classes')
     args = parser.parse_args()
+    if args.mode in ('focus', 'dev', 'full', 'browser'):
+        check_test_environment()
     modules = [ROOT / node.text for node in ET.parse(ROOT / 'pom.xml').findall('./{*}modules/{*}module')]
     selector = getattr(args, 'test', '')
     mvn = ['mvn', '-B', '-ntp', '--fail-at-end', '-Dexec.skip=true', '-Duser.language=en', '-Duser.country=US']
@@ -402,7 +424,13 @@ def execute(args, modules, selector, mvn, output):
         elif app:
             run(output, 'fixtures', *mvn, '-T', '2', '-pl', 'pixivdownload-official-plugins', '-am', 'process-classes')
         if app or full:
-            desktop = ['-Dpixivdownload.test.nativeSplash=true', '-Dpixivdownload.test.nativeRecovery=true'] if full and os.name == 'nt' else []
+            app_options = []
+            if full and os.name == 'nt':
+                app_options = ['-Dpixivdownload.test.nativeSplash=true', '-Dpixivdownload.test.nativeRecovery=true',
+                               '-Dregression.process.tmp=' + os.environ['TEMP']]
+                if args.app_forks > 1:
+                    # 让 javac 在两个测试 JVM 启动前归还编译内存。
+                    app_options.append('-Dmaven.compiler.fork=true')
             env = None
             if full and args.app_forks > 1:
                 # 多 fork 时 Maven 自身也会加载测试类，使用本轮库测试实际选中的工具链。
@@ -414,7 +442,7 @@ def execute(args, modules, selector, mvn, output):
                 env = java_environment(java)
             run(output, 'app', *mvn, '-pl', 'pixivdownload-app', '-am', '-Pci-app-tests', 'process-test-classes',
                 '-Dhttp.api.official-integration=true', f'-Dhttp.api.official-root={ROOT}',
-                f'-DforkCount={args.app_forks if full else 1}', *desktop,
+                f'-DforkCount={args.app_forks if full else 1}', *app_options,
                 *(['-Dhooks.browser=true'] if full else []), *filters, env=env)
         else:
             run(output, 'java', *mvn, '-pl', args.module, '-am', 'test', '-Dhistory.scale=true', *filters)
@@ -426,12 +454,15 @@ def execute(args, modules, selector, mvn, output):
         raise
     verify(before, output, modules, selector, full)
     if full:
-        # 浏览器和 Windows 夹具按序执行，只与独立的 Node 检查并行。恢复模式和安装器独占工作树。
+        # 浏览器和工作流按序执行。独立的运行时检查接在 Node 之后，恢复模式和重定位仍独占工作树。
         paths, java = app_runtime(ROOT / 'pixivdownload-app/target/surefire-reports' / output.name)
         with ThreadPoolExecutor(max_workers=1) as pool:
             integration = pool.submit(integration_checks, output, paths, java)
             try:
                 node_checks(output)
+                if os.name == 'nt':
+                    run(output, 'runtime', 'pwsh', '-NoProfile', '-File',
+                        'scripts/release-e2e/runtime.test.ps1', env=java_environment(java))
             except (Exception, SystemExit):
                 if (error := integration.exception()) is not None:
                     print(f'Integration checks also failed: {error}', file=sys.stderr)

@@ -27,9 +27,12 @@ class WindowsInstallerLauncherTest {
     void preservesResultsAndBoundsTheWait() throws Exception {
         for (int code : new int[]{0, 1, WindowsInstallerLauncher.CANCELLED}) {
             Process helper = mock(Process.class);
+            var stdin = java.io.OutputStream.nullOutputStream();
+            when(helper.getOutputStream()).thenReturn(stdin);
             when(helper.waitFor(anyLong(), eq(TimeUnit.SECONDS))).thenReturn(true);
             when(helper.exitValue()).thenReturn(code);
             assertThat(WindowsInstallerLauncher.awaitLaunch(helper)).isEqualTo(code);
+            assertThatIOException().isThrownBy(() -> stdin.write(1));
             verify(helper, never()).destroyForcibly();
         }
         Process timeout = mock(Process.class);
@@ -82,7 +85,7 @@ class WindowsInstallerLauncherTest {
                 "/win32manifest:" + manifest, "/out:" + executable, source.toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        try {
+        try (var stdin = compile.getOutputStream()) {
             assertThat(compile.waitFor(30, TimeUnit.SECONDS)).isTrue();
             assertThat(compile.exitValue()).isZero();
         } finally {

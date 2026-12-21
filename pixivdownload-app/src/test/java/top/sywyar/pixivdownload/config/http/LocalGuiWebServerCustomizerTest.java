@@ -77,12 +77,12 @@ class LocalGuiWebServerCustomizerTest {
         keyStoreFile = temp.resolve("localhost.p12");
         Path keytool = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool");
-        Process process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "localhost",
+        var process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "localhost",
                 "-keyalg", "RSA", "-keystore", keyStoreFile.toString(), "-storetype", "PKCS12",
                 "-storepass", "test-only-password", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost",
                 "-validity", "1", "-noprompt").redirectErrorStream(true)
-                .redirectOutput(temp.resolve("keytool.log").toFile()).start();
-        try (var child = new AcceptanceProcess("TLS keytool", process)) {
+                .redirectOutput(temp.resolve("keytool.log").toFile());
+        try (var child = AcceptanceProcess.start("TLS keytool", process)) {
             assertThat(child.awaitExit(30)).isZero();
         }
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());

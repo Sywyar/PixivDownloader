@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node ../../scripts/ci/node-tests.mjs \"test/*.test.js\"",
     "bundle": "node scripts/bundle.mjs",
     "dry-run": "node scripts/dry-run.mjs",
     "e2e": "node scripts/workerd-e2e.mjs"

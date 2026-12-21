@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.plugin;
 
 import acceptance.AcceptanceProcess;
+import acceptance.ProcessClasspath;
 import com.sun.management.HotSpotDiagnosticMXBean;
 import org.junit.jupiter.api.extension.AnnotatedElementContext;
 import org.junit.jupiter.api.extension.ExtensionContext;
@@ -140,7 +141,11 @@ abstract class PluginBootHarness {
             for (var artifact : artifacts) {
                 var prepared = installer.prepareTransaction(artifact, false,
                         PluginPackageOrigin.localUnsignedUpload(PluginPackageIntegrity.sha256Hex(artifact)));
-                assertThat(prepared.readyToCommit()).isTrue();
+                var result = prepared.result();
+                assertThat(prepared.readyToCommit())
+                        .as("Prepare %s in transaction %s (%s) %s", artifact.getFileName(),
+                                prepared.transactionId(), result.outcome(), result.messages())
+                        .isTrue();
                 var committed = installer.commitTransaction(prepared);
                 installer.verifyCommittedTarget(committed);
                 installer.markActivated(committed);
@@ -161,7 +166,7 @@ abstract class PluginBootHarness {
 
     void runProcesses(String... phases) throws Exception {
         for (String phase : phases) {
-            var classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+            var classpath = ProcessClasspath.current();
             var args = root.resolve("java.args");
             Files.writeString(args, "-cp\n\"" + classpath.replace('\\', '/') + "\"\n" + PluginBootHarness.class.getName()
                     + "\n" + phase, StandardCharsets.UTF_8);
@@ -185,7 +190,7 @@ abstract class PluginBootHarness {
                 Files.delete(marker);
                 active = null;
             }) {
-                active = new AcceptanceProcess("Plugin boot " + phase, child.start());
+                active = AcceptanceProcess.start("Plugin boot " + phase, child);
                 int exit = active.awaitExit(180);
                 if (exit != 0 || phase.equals("graph-broken-restart")) {
                     TestDirectoryCleanup.awaitLogRelease(active.process().toHandle(), log);
@@ -676,7 +681,14 @@ abstract class PluginBootHarness {
     }
 
     private static PluginBootstrapSession restartWithPublisherKey() throws Exception {
-        return PluginBootstrapSession.createContext(Path.of("plugins"), PluginEnabledSnapshot.empty(), publisherVerifier()).start();
+        return startForHandoff(PluginBootstrapSession.createContext(
+                Path.of("plugins"), PluginEnabledSnapshot.empty(), publisherVerifier()));
+    }
+
+    private static PluginBootstrapSession startForHandoff(PluginBootstrapSession session) {
+        session.start();
+        session.releaseStartupSnapshot();
+        return session;
     }
 
     private static PluginSupplyChainVerifier publisherVerifier() throws Exception {
@@ -890,7 +902,8 @@ abstract class PluginBootHarness {
         };
         var releaseTask = new CompletableFuture<Void>();
         String fault = "test.stop.failures.writer-leaf";
-        try (var session = PluginBootstrapSession.createProcess(Path.of("plugins"), PluginEnabledSnapshot.empty(), publisherVerifier()).start();
+        try (var session = startForHandoff(PluginBootstrapSession.createProcess(
+                     Path.of("plugins"), PluginEnabledSnapshot.empty(), publisherVerifier()));
              var registration = BackendLifecycleManager.configure(options, failed::complete, args -> {
                  starts.incrementAndGet();
                  var app = PixivDownloadApplication.start(args, session);

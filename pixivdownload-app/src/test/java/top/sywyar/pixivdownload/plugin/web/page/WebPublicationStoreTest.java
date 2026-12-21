@@ -48,11 +48,11 @@ class WebPublicationStoreTest {
         Files.writeString(arguments, "-cp\n" + quote(classpath) + "\n" + CrashWriter.class.getName() + "\n"
                 + quote(root.toString()) + "\n" + point, StandardCharsets.UTF_8);
         Path log = root.resolve("child.log");
-        Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try (var probe = new acceptance.AcceptanceProcess("WebPublicationStoreTest", child)) {
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile());
+        try (var probe = acceptance.AcceptanceProcess.start("WebPublicationStoreTest", child)) {
             int status = probe.awaitExit(45);
-            TestDirectoryCleanup.awaitLogRelease(child.toHandle(), log);
+            TestDirectoryCleanup.awaitLogRelease(probe.process().toHandle(), log);
             assertThat(status).withFailMessage(Files.readString(log, StandardCharsets.UTF_8)).isEqualTo(25);
         }
         var recovered = new WebPublicationStore(directory(), enrollment()).snapshot();

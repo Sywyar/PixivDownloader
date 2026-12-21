@@ -218,6 +218,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("批量入队后按组分页，核验容量限制和程序间可见范围")
     void queueGroupsAndCapacity() throws Exception {
         exerciseQueueGroups(300);
     }
@@ -4479,6 +4480,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 100})
+    @DisplayName("恢复时读取明细失败应保留原批次，修复后只重试失败项")
     void failedLedgerHydrationLeavesIdlePacketIntact(int ordinal) throws Exception {
         // 缺列在首次查询就失败；坏 JSON 位于第二页首行，必须保留完整第一页。
         int failureIndex = ordinal == 0 ? 1 : ordinal;

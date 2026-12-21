@@ -9,11 +9,10 @@ import top.sywyar.pixivdownload.plugin.api.web.*;
 import top.sywyar.pixivdownload.plugin.lifecycle.*;
 import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.*;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
+import top.sywyar.pixivdownload.plugin.web.remote.RemoteLeaseContract.Value;
 import top.sywyar.pixivdownload.setup.CsrfProtectionFilter;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -22,13 +21,8 @@ import static org.mockito.Mockito.*;
 
 @DisplayName("生成远程入口保持请求开始时的精确服务代理")
 class GeneratedRemoteOperationsTest {
-    public interface Api {
-        Value execute(Value value);
-        default Value execute(String localOnly) { throw new AssertionError("内部重载不得经远程分派"); }
-        default Value localOnly(Value value) { throw new AssertionError("未声明方法不得经远程分派"); }
-    }
-    public record Value(String text) { }
-    private static final ServiceKey<Api> KEY = new ServiceKey<>("remote-test-contract", Api.class);
+    private static final ServiceKey<RemoteLeaseContract> KEY =
+            new ServiceKey<>("remote-test-contract", RemoteLeaseContract.class);
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
@@ -53,21 +47,12 @@ class GeneratedRemoteOperationsTest {
         var messages = mock(AppMessages.class); var locales = mock(AppLocaleResolver.class);
         var remote = new GeneratedRemoteOperations(identities, routes, csrf, messages, locales).create("consumer", services);
 
-        var schema = RemoteValues.JSON.createObjectNode();
-        String type = Value.class.getCanonicalName();
-        schema.put("$ref", "#/$defs/" + type);
-        var value = schema.putObject("$defs").putObject(type); value.put("type", "object");
-        value.putObject("properties").putObject("text").put("type", "string");
-        value.putArray("required").add("text"); value.put("additionalProperties", false);
-        var contract = RemoteValues.JSON.createObjectNode().put("format", 1).put("service", Api.class.getName()).put("owner", KEY.contractId());
-        var operation = contract.putObject("operations").putObject("execute");
-        operation.put("path", "/api/remote-test").put("method", "POST").put("access", "ADMIN");
-        operation.set("request", schema); operation.set("response", schema);
-        String identity = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(RemoteValues.JSON.writeValueAsBytes(contract)));
-        contract.put("identity", identity);
-        Path resource = Path.of(getClass().getProtectionDomain().getCodeSource().getLocation().toURI())
-                .resolve("META-INF/pixivdownload/schema/" + Api.class.getName() + ".remote.json");
-        Files.createDirectories(resource.getParent()); Files.writeString(resource, contract.toString(), StandardCharsets.UTF_8);
+        String identity;
+        String resource = "/META-INF/pixivdownload/schema/" + KEY.type().getName() + ".remote.json";
+        try (var input = KEY.type().getResourceAsStream(resource)) {
+            assertThat(input).as(resource).isNotNull();
+            identity = RemoteValues.JSON.readTree(input).path("identity").asString();
+        }
         var request = new MockHttpServletRequest("POST", "/api/remote-test") {
             @Override public jakarta.servlet.ServletInputStream getInputStream() {
                 var drain = registry.withdraw(publication).orElseThrow();
@@ -91,6 +76,7 @@ class GeneratedRemoteOperationsTest {
             }
             org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
                     new org.springframework.web.context.request.ServletRequestAttributes(valid));
+            assertThat(remote.invoke(KEY, "execute", "0".repeat(64)).status()).isEqualTo(409);
             var result = remote.invoke(KEY, "execute", identity);
             assertThat(result.status()).isEqualTo(200);
             assertThat(result.json()).isEqualTo("{\"text\":\"safe\"}");
@@ -117,7 +103,6 @@ class GeneratedRemoteOperationsTest {
             assertThat(newCalls).hasValue(1);
         } finally {
             org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
-            Files.deleteIfExists(resource);
         }
     }
 }

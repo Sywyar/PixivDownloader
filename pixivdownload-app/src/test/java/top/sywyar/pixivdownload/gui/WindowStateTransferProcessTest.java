@@ -20,12 +20,12 @@ class WindowStateTransferProcessTest {
     @ValueSource(strings = {"first-save", "resized", "external-change", "unselected", "restart-fails"})
     @DisplayName("正常关闭保留待恢复基线，未选中或重启失败继续保存，外部修改仍拒绝")
     void handsOffWithoutOverwritingWindowBaseline(String scenario) throws Exception {
-        Process source = WindowStateTransferTestEntry.command(root, scenario)
-                .redirectErrorStream(true).redirectOutput(root.resolve("source.log").toFile()).start();
+        var source = WindowStateTransferTestEntry.command(root, scenario)
+                .redirectErrorStream(true).redirectOutput(root.resolve("source.log").toFile());
         ProcessHandle replacement = null;
-        try (var process = new acceptance.AcceptanceProcess("Window state handoff " + scenario, source)) {
+        try (var process = acceptance.AcceptanceProcess.start("Window state handoff " + scenario, source)) {
             int exit = process.awaitExit(60);
-            top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(source.toHandle(), root.resolve("source.log"));
+            top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(process.process().toHandle(), root.resolve("source.log"));
             assertThat(exit).as(Files.readString(root.resolve("source.log"))).isZero();
             if (!scenario.equals("restart-fails")) {
                 Path pid = root.resolve("replacement.pid");

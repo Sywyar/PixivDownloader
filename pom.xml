@@ -262,6 +262,11 @@
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
+                    <!-- 独立 javac 在 Windows 管道中仍可能按本地代码页输出诊断。 -->
+                    <compilerArgs>
+                        <arg>-J-Dstdout.encoding=UTF-8</arg>
+                        <arg>-J-Dstderr.encoding=UTF-8</arg>
+                    </compilerArgs>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>
@@ -374,6 +379,12 @@ obfuscate=false
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <reportsDirectory>${project.build.directory}/${regression.reports}</reportsDirectory>
+                    <!-- Maven JVM 的选择条件可能来自参数文件，未必作为 test 传给测试进程。 -->
+                    <systemPropertyVariables>
+                        <regression.test>${test}</regression.test>
+                        <regression.includesFile>${surefire.includesFile}</regression.includesFile>
+                        <regression.excludesFile>${surefire.excludesFile}</regression.excludesFile>
+                    </systemPropertyVariables>
                     <argLine>@{argLine} -Dfile.encoding=UTF-8</argLine>
                 </configuration>
             </plugin>

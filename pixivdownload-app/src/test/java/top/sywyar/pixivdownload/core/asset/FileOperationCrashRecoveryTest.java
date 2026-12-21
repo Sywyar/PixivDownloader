@@ -36,14 +36,18 @@ class FileOperationCrashRecoveryTest {
             var jdbc = new JdbcTemplate(source);
             var journal = FileOperationTestSupport.journal(source);
             assertThat(journal.operations()).hasSize(1);
-            new StagedFileDeletion(TestI18nBeans.appMessages(), journal).recoverPending();
-            assertThat(jdbc.queryForObject("SELECT value FROM business", String.class)).isEqualTo(committed ? "new" : "old");
-            if (committed && action.equals("delete")) assertThat(file).doesNotExist();
-            else assertThat(Files.readString(file)).isEqualTo(committed ? "new body" : "old body");
-            assertThat(Files.exists(outside.resolve("new-image.png"))).isEqualTo(committed && action.equals("replace"));
-            assertThat(journal.operations()).isEmpty();
-            // 再次启动必须幂等，不复活已提交删除，也不删除已提交替换。
-            new StagedFileDeletion(TestI18nBeans.appMessages(), journal).recoverPending();
+            Path image = outside.resolve("new-image.png");
+            // 两次恢复都要留下相同的文件和业务记录。
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                new StagedFileDeletion(TestI18nBeans.appMessages(), journal).recoverPending();
+                assertThat(jdbc.queryForObject("SELECT value FROM business", String.class)).isEqualTo(committed ? "new" : "old");
+                if (committed && action.equals("delete")) assertThat(file).doesNotExist();
+                else assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(committed ? "new body" : "old body");
+                if (committed && action.equals("replace")) {
+                    assertThat(Files.readString(image, StandardCharsets.UTF_8)).isEqualTo("new image");
+                } else assertThat(image).doesNotExist();
+                assertThat(journal.operations()).isEmpty();
+            }
         } finally {
             if (previous == null) System.clearProperty(property); else System.setProperty(property, previous);
         }
@@ -100,16 +104,16 @@ class FileOperationCrashRecoveryTest {
     }
 
     private void haltChild(String action, boolean committed, int expectedExit) throws Exception {
-        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        String classpath = acceptance.ProcessClasspath.current();
         Path arguments = directory.resolve("child.args");
         Files.writeString(arguments, "-cp\n" + quote(classpath) + "\n" + Child.class.getName() + "\n"
                 + quote(directory.toString()) + "\n" + action + "\n" + committed, StandardCharsets.UTF_8);
         Path log = directory.resolve("child.log");
-        Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try (var probe = new acceptance.AcceptanceProcess("FileOperationCrashRecoveryTest", child)) {
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile());
+        try (var probe = acceptance.AcceptanceProcess.start("FileOperationCrashRecoveryTest", child)) {
             int status = probe.awaitExit(45);
-            TestDirectoryCleanup.awaitLogRelease(child.toHandle(), log);
+            TestDirectoryCleanup.awaitLogRelease(probe.process().toHandle(), log);
             assertThat(status).withFailMessage(Files.readString(log, StandardCharsets.UTF_8)).isEqualTo(expectedExit);
         }
     }

@@ -1,10 +1,12 @@
 param([Parameter(Mandatory = $true)][string]$CompilerPath, [switch]$CaptureImages,
+    [ValidateNotNullOrEmpty()][ValidatePattern('\A[A-Za-z][A-Za-z0-9_-]*\z')]
     [string[]]$Languages = @('en', 'zhcn', 'zhhant', 'ja', 'ko'))
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo 'target/installer-preview-native'
-[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $utf8 = New-Object Text.UTF8Encoding($true)
 foreach ($file in @('PixivDownload-preview.iss.inc', 'PixivDownload-preview-table.iss.inc', 'PixivDownload-preview-messages.iss.inc')) {
     Copy-Item -LiteralPath (Join-Path $repo "packaging/windows/inno/$file") -Destination $fixture
@@ -218,11 +220,9 @@ $source = Join-Path $fixture 'preview-test.iss'
 if ($LASTEXITCODE -ne 0) { throw 'Native preview fixture compilation failed.' }
 foreach ($locale in $Languages) {
     $log = Join-Path $fixture "$locale.log"
-    Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$locale", ('/LOG="' + $log + '"'))
     $captureSignal = Join-Path $fixture "$locale.capture-done"
     if ($CaptureImages) {
-        Remove-Item -LiteralPath $captureSignal -Force -ErrorAction SilentlyContinue
         $arguments += '/CAPTURE="' + $captureSignal + '"'
     }
     $isolation = Start-InstallerTestProcess -FilePath (Join-Path $fixture 'preview-test.exe') -ArgumentList $arguments
@@ -288,7 +288,9 @@ public static class PreviewCapture {
                     try { $null = [PreviewCapture]::Read($isolation.Desktop, $window, $dc) }
                     finally { $graphics.ReleaseHdc($dc) }
                 } finally { $graphics.Dispose() }
-                $bitmap.Save((Join-Path $fixture "$locale.png"))
+                $images = Join-Path $repo 'target/installer-preview-native'
+                [IO.Directory]::CreateDirectory($images) | Out-Null
+                $bitmap.Save((Join-Path $images "$locale.png"))
             } finally { $bitmap.Dispose() }
             [IO.File]::WriteAllText($captureSignal, 'done')
         }
@@ -297,4 +299,8 @@ public static class PreviewCapture {
         if ($process.ExitCode -ne 3 -or $result -notmatch "PREVIEW_NATIVE_PASSED:$locale" -or $result -match 'PREVIEW_NATIVE_FAILED:') { throw $result }
         Write-Host "Native plugin preview passed: $locale"
     } finally { $isolation.Dispose() }
+}
+    $passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
 }

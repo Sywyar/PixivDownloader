@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 sys.dont_write_bytecode = True
-from surefire_reports import SOURCE_TOKEN, cases_in, expected
+from surefire_reports import SOURCE_TOKEN, cases_in, check_test_environment, expected
 
 
 def require_release(directory, selectors):
@@ -89,6 +89,7 @@ if __name__ == '__main__':
     if len(sys.argv) == 2:
         summarize(Path(sys.argv[1]))
     elif len(sys.argv) == 4 and sys.argv[2] == '--shard':
+        check_test_environment()
         summarize(Path(sys.argv[1]), sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[2] == '--require':
         require_release(Path(sys.argv[1]), sys.argv[3])

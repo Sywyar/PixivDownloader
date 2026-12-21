@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.sdk.community.format.ContractException;
 
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DisplayName("Git 工程定位与真实路径边界")
 class PluginProjectLocatorTest {
@@ -37,16 +39,18 @@ class PluginProjectLocatorTest {
         assertThat(PluginProjectLocator.discover(root)).extracting(PluginProjectLocator.Project::projectDir)
                 .containsExactly(".", "examples/download-type-plugin", "examples/gradle-plugin", "examples/sbt-plugin");
         String profileId = "maven-java" + System.getProperty("sdk.test.java-version") + "-v1";
-        assertThatThrownBy(() -> PluginProjectLocator.select(root, null, profileId, null, List.of("output/plugin.jar")))
-                .isInstanceOf(ContractException.class);
+        assertRejected("/buildProfile/projectDir", "PROJECT_SELECTION_REQUIRED",
+                () -> PluginProjectLocator.select(root, null, profileId, null, List.of("output/plugin.jar")));
         for (var project : PluginProjectLocator.discover(root)) {
             var result = PluginProjectLocator.select(root, project.projectDir(), project.profiles().get(0), null, List.of("output/plugin.jar"));
             assertThat(result.artifact()).isEqualTo(root.resolve(project.projectDir()).normalize().resolve("output/plugin.jar"));
         }
-        assertThatThrownBy(() -> PluginProjectLocator.select(root, ".", profileId, null,
-                List.of("output/plugin.jar", "output/another.jar"))).isInstanceOf(ContractException.class);
-        assertThatThrownBy(() -> PluginProjectLocator.select(root, ".", profileId, "other.jar",
-                List.of("output/plugin.jar"))).isInstanceOf(ContractException.class);
+        assertRejected("/buildProfile/artifactPath", "ARTIFACT_SELECTION_REQUIRED",
+                () -> PluginProjectLocator.select(root, ".", profileId, null,
+                        List.of("output/plugin.jar", "output/another.jar")));
+        assertRejected("/buildProfile/artifactPath", "BUILD_OUTPUT_MISMATCH",
+                () -> PluginProjectLocator.select(root, ".", profileId, "other.jar",
+                        List.of("output/plugin.jar")));
         assertThat(PluginProjectLocator.select(root, ".", profileId, "output/plugin.jar",
                 List.of("output/plugin.jar", "output/another.jar")).artifact()).endsWith(Path.of("output/plugin.jar"));
     }
@@ -94,18 +98,33 @@ class PluginProjectLocatorTest {
         Path junction = root.resolve("junction");
         Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", junction.toString(), target.toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        assertThat(process.waitFor()).isZero();
+        try (var stdin = process.getOutputStream()) {
+            assertThat(process.waitFor()).isZero();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
         try {
             assertThatThrownBy(() -> CommunityPaths.resolve(root, "junction/file", false, false)).isInstanceOf(ContractException.class);
             assertThatThrownBy(() -> CommunityPaths.resolve(junction, "file", false, false)).isInstanceOf(ContractException.class);
         } finally { Files.delete(junction); }
     }
 
+    private static void assertRejected(String field, String reason, Executable selection) {
+        var failure = assertThrows(ContractException.class, selection);
+        assertThat(failure.code()).isEqualTo("SCHEMA_INVALID");
+        assertThat(failure.field()).isEqualTo(field);
+        assertThat(failure.details()).containsEntry("reason", reason);
+    }
+
     private void git(String... arguments) throws Exception {
         var command = new ArrayList<>(List.of("git", "-C", root.toString()));
         command.addAll(List.of(arguments));
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertThat(process.waitFor()).as(output).isZero();
+        try (var stdin = process.getOutputStream(); var stdout = process.getInputStream()) {
+            String output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(process.waitFor()).as(output).isZero();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
     }
 }

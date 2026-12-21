@@ -128,7 +128,8 @@ public final class WindowsInstallation {
         command.environment().put("PIXIVDOWNLOAD_REGISTRY_ROOT", software);
         Process process = command.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        try (var input = process.getInputStream(); var output = new ByteArrayOutputStream()) {
+        try (var stdin = process.getOutputStream(); var input = process.getInputStream();
+             var output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             while (true) {
                 if (System.nanoTime() >= deadline) throw new IOException("INSTALLATION_REGISTRY_TIMEOUT");

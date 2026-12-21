@@ -14,6 +14,7 @@ import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginInstallOutcome;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
@@ -130,7 +131,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
         Path plugins = temp.resolve("plugins-excessive-backups");
         ExternalPluginInstaller installer = newInstaller(plugins);
         Path source = packageFile("backup-template.zip", "1.0.0");
-        installFully(installer, source);
+        installInitial(installer, source);
         Path template = plugins.resolve("demo-1.0.0.zip");
         for (int index = 0; index < 256; index++) {
             Path copy = plugins.resolve("old-copy-" + index + ".zip");
@@ -161,7 +162,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
     void activatedTargetDigestMismatchPreservesRecoveryEvidence() throws IOException {
         Path plugins = temp.resolve("plugins-activated-corrupt");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("activated-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("activated-old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("activated-new.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         CommittedPluginTransaction committed = installer.commitTransaction(prepared);
@@ -182,7 +183,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
     void activatedMissingProvenancePreservesRecoveryEvidence() throws IOException {
         Path plugins = temp.resolve("plugins-activated-no-provenance");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("activated-sidecar-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("activated-sidecar-old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("activated-sidecar-new.zip", "2.0.0"), false,
                 PluginPackageOrigin.localUpload());
@@ -207,7 +208,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("retarget-new.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         Path victimPackage = packageFile("victim-source.zip", "victim", "1.0.0", null);
-        installFully(installer, victimPackage);
+        installInitial(installer, victimPackage);
         Path victim = plugins.resolve("victim-1.0.0.zip");
         Properties properties = readManifest(prepared.transactionDirectory());
         properties.setProperty("target", victim.toAbsolutePath().normalize().toString());
@@ -226,7 +227,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
     void partialBackupSidecarMoveIsRecovered() throws IOException {
         Path plugins = temp.resolve("plugins-partial-backup");
         ExternalPluginInstaller installer = newInstaller(plugins);
-        installFully(installer, packageFile("partial-old.zip", "1.0.0"));
+        installInitial(installer, packageFile("partial-old.zip", "1.0.0"));
         PreparedPluginTransaction prepared = installer.prepareTransaction(
                 packageFile("partial-new.zip", "2.0.0"), false, PluginPackageOrigin.localUpload());
         CommittedPluginTransaction committed = installer.commitTransaction(prepared);

@@ -172,7 +172,7 @@ class StartupSplashTest {
                 "-cp", System.getProperty("java.class.path"), Probe.class.getName(), mode));
         Path log = directory.resolve("splash.log");
         var probe = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile());
-        try (var child = new AcceptanceProcess("Native splash " + mode, probe.start())) {
+        try (var child = AcceptanceProcess.start("Native splash " + mode, probe)) {
             int exit = child.awaitExit(30);
             top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(child.process().toHandle(), log);
             String output = Files.readString(log, StandardCharsets.UTF_8);

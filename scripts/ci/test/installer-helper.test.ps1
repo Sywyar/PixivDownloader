@@ -6,10 +6,9 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 . (Join-Path $repo 'scripts/plugin-distribution-common.ps1')
 $sdkVersion = Get-PixivDownloadSdkVersion -ProjectRoot $repo
-$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$fixture = Join-Path $tempRoot ('pixiv-installer-helper-' + [Guid]::NewGuid().ToString('N'))
 $encoding = [Text.UTF8Encoding]::new($true)
-[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$fixture = New-InstallerTestFixture
+$passed = $false
 try {
     Copy-Item -LiteralPath (Join-Path $repo 'packaging/windows/inno/PixivDownload-process.iss.inc') -Destination $fixture
     Copy-Item -LiteralPath (Join-Path $repo 'packaging/windows/inno/installer-progress.ps1') -Destination $fixture
@@ -368,7 +367,7 @@ begin
   SawPartial := False;
   SawComplete := False;
   BeforeClose := CloseCount;
-  ProgressPath := ExpandConstant('{src}\' + Name + '.progress');
+  ProgressPath := ExpandConstant('{src}\' + ActiveLanguage + '-' + Name + '.progress');
   ProgramPath := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
   if Name = 'missing' then ProgramPath := ExpandConstant('{src}\missing.exe');
   MessageText := '';
@@ -441,25 +440,35 @@ end;
         $isolation = Start-InstallerTestProcess -FilePath (Join-Path $fixture 'helper-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$language", ('/LOG="' + $log + '"'))
         $process = $isolation.Child
         try {
-            if (-not $process.WaitForExit(60000)) {
-                throw 'Installer helper verification did not terminate.'
+            $exited = $process.WaitForExit(60000)
+            $signals = @(if (Test-Path -LiteralPath $log) {
+                Select-String -LiteralPath $log -Encoding UTF8 -CaseSensitive -Pattern '\s((?:CASE_OK|FFMPEG_OK|CATALOG_OK):\S+|PROGRESS_\w+_OK|ALL_CASES_PASSED|TEST_FAILED:.*)$'
+            })
+            $signals | ForEach-Object Line
+            if (-not $exited) {
+                throw "Installer helper verification did not terminate (language=$language, pid=$($process.Id))."
             }
-            $desktops = [IO.File]::ReadAllLines((Join-Path $fixture 'helper.desktop'))
-            if ($desktops[-1] -cne $isolation.DesktopName) { throw 'Inno helper escaped the private test desktop.' }
-            $lines = Get-Content -LiteralPath $log -Encoding UTF8
-            $lines | Where-Object { $_ -match 'CASE_OK:|TEST_FAILED:|ALL_CASES_PASSED|PROGRESS_.*_OK|CATALOG_OK:|FFMPEG_OK:' } | Write-Output
-            if ($process.ExitCode -ne 3 -or @($lines | Where-Object { $_ -match 'CASE_OK:' }).Count -ne $cases.Count + 1 -or
-                ($language -eq 'en' -and @($lines -match 'FFMPEG_OK:').Count -ne 3) -or
-                -not ($lines -match "CATALOG_OK:$language") -or -not ($lines -match 'ALL_CASES_PASSED') -or ($lines -match 'TEST_FAILED:')) {
-                throw "Installer helper verification failed (exit $($process.ExitCode))."
+            $expected = @(
+                "CATALOG_OK:$language"; 'PROGRESS_COMPLETE_RECORDS_OK'; 'PROGRESS_CONTROLS_OK'
+                if ($language -eq 'en') { 'FFMPEG_OK:offline'; 'FFMPEG_OK:corrupt'; 'FFMPEG_OK:verified' }
+                foreach ($name in $cases.Keys) { "CASE_OK:$name" }
+                'CASE_OK:missing'; 'ALL_CASES_PASSED'
+            )
+            $events = @($signals | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            $difference = @(Compare-Object $expected $events -CaseSensitive | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+            if ($process.ExitCode -ne 3 -or $difference) {
+                throw "Installer helper verification failed (language=$language, exit=$($process.ExitCode)): $($difference -join ', ')"
             }
+            $probe = Join-Path $fixture 'helper.desktop'
+            if (-not [IO.File]::Exists($probe)) { throw "Missing Inno helper desktop report (language=$language)." }
+            $desktops = [IO.File]::ReadAllLines($probe)
+            if ($desktops.Count -ne 1 -or $desktops[0] -cne $isolation.DesktopName) {
+                throw "Unexpected Inno helper desktop report (language=$language)."
+            }
+            [IO.File]::Delete($probe)
         } finally { $isolation.Dispose() }
     }
+    $passed = $true
 } finally {
-    $resolvedFixture = [IO.Path]::GetFullPath($fixture)
-    if (-not $resolvedFixture.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        (Get-Item -LiteralPath $resolvedFixture).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Unsafe fixture cleanup path.'
-    }
-    Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    Remove-InstallerTestFixture $fixture $passed
 }
