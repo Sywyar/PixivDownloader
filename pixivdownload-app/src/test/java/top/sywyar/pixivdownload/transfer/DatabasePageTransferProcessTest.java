@@ -11,10 +11,12 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("数据库归档的逐页文件映射")
+@org.junit.jupiter.api.Tag("archive")
 @Tag("process")
 class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
     @org.junit.jupiter.api.io.TempDir static Path archives;
 
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"pair", "shared", "single", "outside", "split", "nested", "alias", "long"})
     @DisplayName("恢复时按目标目录核验每页路径与文件的对应关系")

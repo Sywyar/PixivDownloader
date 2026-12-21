@@ -157,6 +157,7 @@ class StartupSplashTest {
         assertThat(tiny.contains(StartupSplash.centeredBounds(tiny, new Dimension(440, 280)))).isTrue();
     }
 
+    @org.junit.jupiter.api.Tag("windows")
     @ParameterizedTest
     @ValueSource(strings = {"headless", "disabled", "close", "window"})
     @DisplayName("真实进程验证启动窗口身份、无头静默、不抢焦点、主窗交接与资源回收")

@@ -37,8 +37,10 @@ def check_shard(module, actual, shard):
         tags = {m['tag'] for m in SOURCE_TOKEN.finditer(source) if m['tag']}
         if 'plugin-boot' in tags:
             owner = 'plugin-boot-lifecycle' if 'boot-lifecycle' in tags else 'plugin-boot'
+        elif 'process' in tags:
+            owner = 'archive' if 'archive' in tags else 'process'
         else:
-            owner = 'process' if 'process' in tags else 'general'
+            owner = 'general'
         if owner == shard:
             wanted.add(name)
     if wanted != actual:

@@ -28,6 +28,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.Operator.*;
 
 @DisplayName("真实 PostgreSQL provider 与私有角色隔离")
+@org.junit.jupiter.api.Tag("postgres")
 class PostgresProviderIntegrationTest {
     @TempDir Path directory;
     private Connection administration;

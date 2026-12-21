@@ -262,11 +262,6 @@
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
-                    <!-- 独立 javac 在 Windows 管道中仍可能按本地代码页输出诊断。 -->
-                    <compilerArgs>
-                        <arg>-J-Dstdout.encoding=UTF-8</arg>
-                        <arg>-J-Dstderr.encoding=UTF-8</arg>
-                    </compilerArgs>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>
@@ -392,6 +387,24 @@ obfuscate=false
     </build>
 
     <profiles>
+        <!-- 仅显式双 JVM 回归使用独立 javac，在测试启动前释放编译内存。 -->
+        <profile>
+            <id>ci-fork-compiler</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <fork>true</fork>
+                            <compilerArgs>
+                                <arg>-J-Dstdout.encoding=UTF-8</arg>
+                                <arg>-J-Dstderr.encoding=UTF-8</arg>
+                            </compilerArgs>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <profile>
             <id>aot</id>
             <properties>

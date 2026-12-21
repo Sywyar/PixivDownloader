@@ -61,6 +61,7 @@ class UgoiraTemporaryCleanupTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("子项删除尚未可见时等待并只重试目录删除")
     void retriesPendingDirectoryOnly() throws Exception {
@@ -90,6 +91,7 @@ class UgoiraTemporaryCleanupTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("等待中断后保留中断标记并结束重试")
     void preservesInterruption() throws Exception {

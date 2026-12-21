@@ -87,6 +87,7 @@ class PluginProjectLocatorTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("真实 Windows 组件长度与父级目录联接错误不能当成文件缺失")
     void rejectsWindowsPaths() throws Exception {

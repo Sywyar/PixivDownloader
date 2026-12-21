@@ -18,6 +18,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.Operator.*;
 
 @DisplayName("站内信数据库 Mapper")
+@org.junit.jupiter.api.Tag("postgres")
 class NotificationInboxMapperTest {
 
     @TempDir

@@ -16,6 +16,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.Operator.*;
 
 @DisplayName("提供者派生索引与原子关联清理")
+@org.junit.jupiter.api.Tag("postgres")
 class StorageFeaturesTest {
     @TempDir Path directory;
     private static final StorageFeatures.TextIndex INDEX =

@@ -21,6 +21,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.*;
 import static top.sywyar.pixivdownload.core.db.schema.SchemaSpecs.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 PostgreSQL 连接与 schema")
 class PostgresInfrastructureTest {

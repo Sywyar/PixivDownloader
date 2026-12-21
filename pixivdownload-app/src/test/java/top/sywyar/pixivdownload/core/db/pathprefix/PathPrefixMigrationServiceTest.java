@@ -241,6 +241,7 @@ class PathPrefixMigrationServiceTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     void equivalentRegistrationsShareTheIdUsedByArtworkEncoding() throws Exception {
         String forward = dirD.toString().replace('\\', '/');

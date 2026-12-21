@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("windows")
 @EnabledOnOs(OS.WINDOWS)
 @DisplayName("Windows 主题监听的原生资源释放")
 class WindowsThemeRegistryMonitorTest {

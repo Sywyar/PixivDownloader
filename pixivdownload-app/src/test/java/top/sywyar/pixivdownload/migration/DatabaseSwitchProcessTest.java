@@ -110,6 +110,7 @@ class DatabaseSwitchProcessTest {
     }
 
     @Test @DisplayName("主私库迁入真实 PostgreSQL，运行期增量与清理规则可迁回旧 SQLite，旧数据保留备份")
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void switchesMainAndPrivateStoresToPostgres() throws Exception {
         String owner = "pixiv-batch-downloader-import";
@@ -201,6 +202,7 @@ class DatabaseSwitchProcessTest {
     }
 
     @Test @DisplayName("源凭据失效时允许更正同一数据库连接，不迁移或初始化数据")
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void repairsCredentialsWithoutUsingBrokenSourceConnection() throws Exception {
         try (var database = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {

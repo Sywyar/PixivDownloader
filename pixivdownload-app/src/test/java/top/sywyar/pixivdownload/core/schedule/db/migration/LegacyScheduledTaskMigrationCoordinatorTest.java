@@ -409,6 +409,7 @@ class LegacyScheduledTaskMigrationCoordinatorTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("postgres")
     @ParameterizedTest
     @CsvSource({
             "sqlite, none", "sqlite, payload", "sqlite, missing", "sqlite, extra",

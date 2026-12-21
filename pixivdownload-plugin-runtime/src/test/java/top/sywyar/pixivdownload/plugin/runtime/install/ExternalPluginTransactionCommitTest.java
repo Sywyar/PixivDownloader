@@ -28,6 +28,7 @@ import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PreparedPlugi
 class ExternalPluginTransactionCommitTest extends ExternalPluginTransactionTestSupport {
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("Windows 上打开的事务清单阻止发布时，保留事务 ID 并隐藏本地路径")
     void deniedPublicationKeepsIdentityWithoutExposingPaths() throws IOException {

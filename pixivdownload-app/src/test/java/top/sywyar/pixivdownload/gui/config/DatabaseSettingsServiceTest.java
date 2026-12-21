@@ -311,6 +311,7 @@ class DatabaseSettingsServiceTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("真实 PostgreSQL 检查释放连接，不建表、不修改运行池，无效身份拒绝")
     void checksPostgresWithoutInitializingOrReplacingPool() throws Exception {

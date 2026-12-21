@@ -54,6 +54,7 @@ class WindowsInstallationTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("windows")
     @Test @EnabledOnOs(OS.WINDOWS) @DisplayName("只读查询未登记的隔离路径，完整返回三个空值")
     void readsRegistryWithoutChangingIt() throws Exception {
         String software = "SOFTWARE\\PixivDownload-Test-" + java.util.UUID.randomUUID();

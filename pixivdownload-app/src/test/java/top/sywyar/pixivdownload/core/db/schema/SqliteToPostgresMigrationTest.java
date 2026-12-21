@@ -18,6 +18,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 SQLite 到 PostgreSQL 停机迁移")
 class SqliteToPostgresMigrationTest {

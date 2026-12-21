@@ -424,13 +424,14 @@ def execute(args, modules, selector, mvn, output):
         elif app:
             run(output, 'fixtures', *mvn, '-T', '2', '-pl', 'pixivdownload-official-plugins', '-am', 'process-classes')
         if app or full:
+            profiles = 'ci-app-tests'
             app_options = []
             if full and os.name == 'nt':
                 app_options = ['-Dpixivdownload.test.nativeSplash=true', '-Dpixivdownload.test.nativeRecovery=true',
                                '-Dregression.process.tmp=' + os.environ['TEMP']]
                 if args.app_forks > 1:
                     # 让 javac 在两个测试 JVM 启动前归还编译内存。
-                    app_options.append('-Dmaven.compiler.fork=true')
+                    profiles += ',ci-fork-compiler'
             env = None
             if full and args.app_forks > 1:
                 # 多 fork 时 Maven 自身也会加载测试类，使用本轮库测试实际选中的工具链。
@@ -440,7 +441,7 @@ def execute(args, modules, selector, mvn, output):
                     raise ValueError(f'No current library report for app JDK selection in {output}')
                 _, java = test_runtime(library)
                 env = java_environment(java)
-            run(output, 'app', *mvn, '-pl', 'pixivdownload-app', '-am', '-Pci-app-tests', 'process-test-classes',
+            run(output, 'app', *mvn, '-pl', 'pixivdownload-app', '-am', '-P' + profiles, 'process-test-classes',
                 '-Dhttp.api.official-integration=true', f'-Dhttp.api.official-root={ROOT}',
                 f'-DforkCount={args.app_forks if full else 1}', *app_options,
                 *(['-Dhooks.browser=true'] if full else []), *filters, env=env)

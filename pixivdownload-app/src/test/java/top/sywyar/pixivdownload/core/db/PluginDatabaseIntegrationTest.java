@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @DisplayName("官方插件在真实宿主结构上的双数据库行为")
+@org.junit.jupiter.api.Tag("postgres")
 class PluginDatabaseIntegrationTest {
     @TempDir Path directory;
     private PostgresTestDatabase postgres;

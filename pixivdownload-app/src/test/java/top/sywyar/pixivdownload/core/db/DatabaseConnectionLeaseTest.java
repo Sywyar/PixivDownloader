@@ -126,6 +126,7 @@ class DatabaseConnectionLeaseTest {
         verify(raw).close();
     }
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("真实 PostgreSQL 数组可以通过受控租约正常绑定与读取")
     void postgresArraysRoundTrip() throws Exception {
@@ -144,6 +145,7 @@ class DatabaseConnectionLeaseTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("真实 PostgreSQL LOB 缓冲写入在失效后关闭时不落库")
     void postgresLobCloseDoesNotFlushAfterFailure() throws Exception {

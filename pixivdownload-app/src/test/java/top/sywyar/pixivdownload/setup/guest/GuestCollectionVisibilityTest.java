@@ -41,6 +41,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @DisplayName("访客收藏夹持久化与真实数据库查询")
+@org.junit.jupiter.api.Tag("postgres")
 class GuestCollectionVisibilityTest {
     private DataSource source;
     private SingleConnectionDataSource sqlite;

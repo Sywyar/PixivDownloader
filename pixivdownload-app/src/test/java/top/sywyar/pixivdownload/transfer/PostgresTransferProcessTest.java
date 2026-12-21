@@ -13,6 +13,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("环境归档在真实 PostgreSQL 主私库间跨进程恢复")
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @org.junit.jupiter.api.Tag("process")
 class PostgresTransferProcessTest extends DatabaseTransferFixture {

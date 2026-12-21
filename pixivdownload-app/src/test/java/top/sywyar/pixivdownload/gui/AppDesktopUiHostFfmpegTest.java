@@ -31,6 +31,7 @@ public class AppDesktopUiHostFfmpegTest {
         assertThat(nextEvent.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     }
 
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("未安装 FFmpeg 时打开目录不沿 Junction 祖先创建文件夹")

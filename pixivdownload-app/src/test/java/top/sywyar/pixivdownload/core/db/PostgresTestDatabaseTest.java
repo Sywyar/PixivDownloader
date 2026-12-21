@@ -20,6 +20,7 @@ import static org.mockito.Mockito.*;
 @DisplayName("PostgreSQL 测试夹具的资源释放")
 class PostgresTestDatabaseTest {
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("连接池关闭失败后仍删除本次 schema 并释放管理连接")
     void closesAdminWhenPoolCloseFails() throws Exception {

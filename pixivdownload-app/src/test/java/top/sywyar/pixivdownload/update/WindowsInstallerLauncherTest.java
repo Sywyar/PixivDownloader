@@ -57,6 +57,7 @@ class WindowsInstallerLauncherTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("真实系统壳启动含中文与特殊字符路径的无提权夹具，缺失文件失败")
     void launchesNativeFixtureWithoutInterpretingItsPath() throws Exception {

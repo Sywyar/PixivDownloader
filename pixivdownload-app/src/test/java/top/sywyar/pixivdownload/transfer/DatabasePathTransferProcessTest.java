@@ -14,6 +14,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("数据库归档的路径映射与画廊恢复")
+@org.junit.jupiter.api.Tag("archive")
 @Tag("process")
 class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
     @org.junit.jupiter.api.io.TempDir static Path archives;
@@ -39,6 +40,7 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     void rejectsArchivedPosixNameBeforeReplacingWindowsDatabase() throws Exception {
         Path source = setup("historical-posix", "gallery", 8111);

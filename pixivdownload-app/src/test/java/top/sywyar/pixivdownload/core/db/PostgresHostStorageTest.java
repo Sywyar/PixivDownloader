@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 PostgreSQL 宿主存储行为")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)

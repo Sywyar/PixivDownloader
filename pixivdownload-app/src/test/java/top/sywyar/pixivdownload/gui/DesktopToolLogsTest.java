@@ -57,6 +57,7 @@ class DesktopToolLogsTest {
         assertTrue(logs.find(file.getFileName().toString()).isEmpty());
     }
 
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("宿主按文件引用读取未知工具日志，拒绝沿目录联接读取外部证据")

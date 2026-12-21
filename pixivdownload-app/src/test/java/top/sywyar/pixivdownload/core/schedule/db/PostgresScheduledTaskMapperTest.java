@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import top.sywyar.pixivdownload.core.db.PostgresTestDatabase;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 PostgreSQL 计划任务持久化")
 class PostgresScheduledTaskMapperTest extends ScheduledTaskMapperTest {

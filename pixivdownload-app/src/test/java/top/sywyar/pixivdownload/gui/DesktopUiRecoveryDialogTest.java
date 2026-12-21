@@ -32,6 +32,7 @@ class DesktopUiRecoveryDialogTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledIfSystemProperty(named = "pixivdownload.test.nativeRecovery", matches = "true")
     @DisplayName("真实 AWT 窗口保留市场入口，重启失败可重试并可正常退出")
     void nativeWindowRemainsAvailable() throws Exception {

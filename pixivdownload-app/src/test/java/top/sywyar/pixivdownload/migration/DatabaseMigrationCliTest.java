@@ -26,6 +26,7 @@ class DatabaseMigrationCliTest {
 
     @Test
     @DisplayName("独立进程导出声明、迁移旧库并写入可核对的最终报告，重试不覆盖目标")
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void migratesAndRejectsNonemptyTargetInRealProcess() throws Exception {
         Path source = directory.resolve("old.db");
@@ -59,6 +60,7 @@ class DatabaseMigrationCliTest {
 
     @Test
     @DisplayName("真实 CLI 迁移已适配插件的私库，记录分 owner 核验结果并保留源数据")
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void migratesDeclaredPrivateStorage() throws Exception {
         String owner = "pixiv-batch-downloader-import";
@@ -155,6 +157,7 @@ class DatabaseMigrationCliTest {
 
     @Test
     @DisplayName("没有私有 schema 声明时先拒绝，主库和配置均不改动")
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void rejectsUnsupportedPrivateOwnerBeforeMainCopy() throws Exception {
         Path privateSource = Files.createDirectories(directory.resolve("data/unsupported-owner")).resolve("plugin.db");

@@ -526,6 +526,7 @@ class ArtworksBackFillSourcesTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void scopedPostgresRunFillsTagsAndSeriesOnlyForSelectedArtwork() throws Exception {
         try (var db = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import top.sywyar.pixivdownload.core.db.PostgresTestDatabase;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class PostgresManualPacketTest extends ManualBatchServiceTest {
     private PostgresTestDatabase database;

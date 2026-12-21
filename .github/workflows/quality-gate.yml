@@ -41,11 +41,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Confirm Java verification completed
-        run: echo "Java tests, SDK contract and release artifact verification succeeded."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cases-*
+          path: ${{ runner.temp }}/cases
+      - name: Reconcile JUnit, Gradle and platform results
+        run: python3 scripts/ci/regression_coverage.py verify "$RUNNER_TEMP/cases"
 
   java-unit-tests:
-    needs: [java-app-tests, java-library-tests]
+    needs: [java-app-tests, java-library-tests, platform-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -63,7 +70,9 @@ jobs:
           - shard: plugin-boot-lifecycle
             filter: '-Dgroups=plugin-boot & boot-lifecycle'
           - shard: process
-            filter: '-Dgroups=process & !plugin-boot'
+            filter: '-Dgroups=process & !plugin-boot & !archive'
+          - shard: archive
+            filter: '-Dgroups=process & !plugin-boot & archive'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -88,10 +97,10 @@ jobs:
         if: matrix.shard == 'general'
         run: ffmpeg -version && ffprobe -version
       - name: Install browser test dependencies
-        if: matrix.shard == 'general' || matrix.shard == 'process'
+        if: matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
         run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/setup-chromium
-        if: matrix.shard == 'general' || matrix.shard == 'process'
+        if: matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
       - name: Compile external plugin test fixtures
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -108,8 +117,11 @@ jobs:
           TEST_SHARD: ${{ matrix.shard }}
         run: python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"
       - name: Check cookie isolation, OpenAPI responses and recovery launch
-        if: matrix.shard == 'general'
+        if: matrix.shard == 'archive'
         run: python3 scripts/ci/regression.py browser
+      - uses: ./.github/actions/record-tests
+        with:
+          group: ${{ matrix.shard }}
 
   java-library-tests:
     runs-on: ubuntu-latest
@@ -131,18 +143,70 @@ jobs:
       - uses: ./.github/actions/setup-build-cache
       - name: Check media tools
         run: ffmpeg -version && ffprobe -version
+      - name: Check unprivileged filesystem access and clean the reactor
+        run: |
+          test "$(id -u)" != 0
+          mvn -B -ntp clean -Dexec.skip=true
       - name: Run library and plugin tests
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl '!pixivdownload-app' test -Dhistory.scale=true -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
+        run: xvfb-run -a mvn -B -ntp -T 2 -pl '!pixivdownload-app' test -Dhistory.scale=true -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
       - name: Check library and plugin test reports
         run: python3 scripts/ci/surefire_reports.py --libraries
+      - uses: ./.github/actions/record-tests
+        with:
+          group: libraries
+
+  platform-tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: pg17, target: '17', os: ubuntu-latest, forks: 2 }
+          - { group: pg18, target: '18', os: ubuntu-latest, forks: 2 }
+          - { group: windows, target: windows, os: windows-latest, forks: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          distribution: temurin
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/setup-build-cache
+      - name: Run database and native platform checks
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          FORKS: ${{ matrix.forks }}
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" = Windows ]]; then python=python; fi
+          "$python" scripts/ci/platform_tests.py "$TARGET" --app-forks "$FORKS"
+      - uses: ./.github/actions/record-tests
+        with:
+          group: ${{ matrix.group }}
+      - name: Check the installer wizard, relocation and uninstall
+        if: matrix.group == 'windows'
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          ./scripts/ci/test/installation-relocation.test.ps1 -CompilerPath (Get-Item -LiteralPath $compiler).FullName
 
   sdk-build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      SDK_PUBLICATION_MODE: ${{ github.event_name == 'pull_request' && 'latest' || inputs.sdk_publication_mode || 'none' }}
+      SDK_PUBLICATION_MODE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != github.event.repository.default_branch && !inputs.sdk_publication_mode)) && 'latest' || inputs.sdk_publication_mode || 'none' }}
     outputs:
       candidate_id: ${{ steps.sdk-candidate.outputs.artifact-id }}
       verification_id: ${{ steps.sdk-verification.outputs.artifact-id }}
@@ -167,7 +231,7 @@ jobs:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
         with:
-          read-only: 'false'
+          read-only: ${{ github.ref_name != github.event.repository.default_branch }}
       - name: Resolve SDK contract predecessor
         env:
           EVENT_BEFORE: ${{ github.event.before }}
@@ -185,7 +249,7 @@ jobs:
           node scripts/ci/resolve-trusted-base.mjs --repo-root . --event-name "$GITHUB_EVENT_NAME" --candidate "$GITHUB_SHA" --before "$EVENT_BEFORE" --ref "$GITHUB_REF" --pr-head "$EVENT_PR_HEAD_SHA" --pr-base "$EVENT_PR_BASE_SHA" --merge-group-base "$EVENT_MERGE_GROUP_BASE_SHA" --input-base "$INPUT_TRUSTED_BASE_SHA" --default-branch "$DEFAULT_BRANCH" --mode > "$RUNNER_TEMP/sdk-gate-base.json"
           node -e 'const j=require(process.argv[1]); console.log(`SDK_BASE_SHA=${j.base}`)' "$RUNNER_TEMP/sdk-gate-base.json" >> "$GITHUB_ENV"
       - name: Verify official plugin version changes
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && env.SDK_PUBLICATION_MODE == 'latest')
         env:
           GH_TOKEN: ${{ github.token }}
         run: pwsh -NoProfile -File scripts/ci/verify-plugin-versions.ps1 -BaseRef "$SDK_BASE_SHA"
@@ -408,7 +472,7 @@ jobs:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
         with:
-          read-only: 'false'
+          read-only: ${{ github.ref_name != github.event.repository.default_branch }}
       - name: Build release artifacts with ProGuard
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -418,6 +482,9 @@ jobs:
         with:
           verify_compose_tests: 'true'
           additional_tests: AcceptanceProcessTest,StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging,WorkDeletionFileRollbackTest#novelJunctionAbortsFilesAndSoftDelete,DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery,PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail
+      - uses: ./.github/actions/record-tests
+        with:
+          group: release
 
       - name: Stage unsigned release candidates
         if: inputs.export_release_candidates == true
@@ -451,10 +518,20 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check Windows cleanup and handle release
         run: python scripts/ci/regression.py dev pixivdownload-test-support
       - name: Verify Windows script launchers
         run: python scripts/ci/regression.py node windows-node
+      - uses: ./.github/actions/record-tests
+        with:
+          group: windows-runtime
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-${{ github.run_attempt }}-windows
+          path: build/regression/*/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
       - name: Verify Gradle classpath cache invalidation
         shell: pwsh
         run: ./scripts/ci/test/gradle-classpath.test.ps1
@@ -487,10 +564,26 @@ jobs:
         run: python3 scripts/ci/regression.py node test-js
       - name: Test the issue automation worker
         run: python3 scripts/ci/regression.py node worker
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-${{ github.run_attempt }}-scripts
+          path: build/regression/*/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
       - name: Bundle the issue automation worker
         run: |
           npm --prefix cloudflare/worker run bundle
           node --check cloudflare/worker/dist/worker.js
+      - name: Test the bundled worker in workerd
+        run: |
+          archive="$RUNNER_TEMP/workerd.tgz"
+          curl --fail --silent --show-error --location 'https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261201.1.tgz' -o "$archive"
+          echo "63e38dd4f77b1051d95eef369121c2fbcffeb5c06e4b118f116d23194e980b4c64e226378a278770361ef6f4030ff36e94164336a37878e2891e3f12551e6995  $archive" | sha512sum --check --strict
+          export WORKERD="$RUNNER_TEMP/workerd"
+          tar -xzOf "$archive" package/bin/workerd > "$WORKERD"
+          chmod +x "$WORKERD"
+          node cloudflare/worker/scripts/workerd-e2e.mjs true
+          node cloudflare/worker/scripts/workerd-e2e.mjs false
       - name: Run web standards guard
         run: npm run test:web-standards
 
@@ -649,6 +742,12 @@ jobs:
         run: npm ci
       - name: Run i18n tests
         run: python3 scripts/ci/regression.py node test-i18n
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-${{ github.run_attempt }}-i18n
+          path: build/regression/*/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
       - name: Run i18n checks
         run: npm run i18n:check
       - name: Verify generated static resources

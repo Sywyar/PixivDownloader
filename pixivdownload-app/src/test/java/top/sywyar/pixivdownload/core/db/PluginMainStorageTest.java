@@ -14,6 +14,7 @@ import static org.assertj.core.api.Assertions.*;
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.*;
 
 @DisplayName("插件主库存储域授权与真实事务")
+@org.junit.jupiter.api.Tag("postgres")
 class PluginMainStorageTest {
     @TempDir Path directory;
 

@@ -373,6 +373,7 @@ class IsolatedPluginSessionTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("Windows 上 worker 已退出时仍回收其退出前派生的子进程")
     void terminatesChildAfterWorkerExit() throws Exception {

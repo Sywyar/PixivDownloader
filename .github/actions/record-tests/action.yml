@@ -1,0 +1,22 @@
+name: Record JVM test cases
+description: Save identities and platform requirements without logs or system properties
+inputs:
+  group:
+    required: true
+    description: Execution group
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: |
+        python=python3
+        if [[ "$RUNNER_OS" = Windows ]]; then python=python; fi
+        "$python" scripts/ci/regression_coverage.py "$GROUP" "$RUNNER_TEMP"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: cases-${{ github.run_attempt }}-${{ inputs.group }}
+        path: ${{ runner.temp }}/${{ inputs.group }}.json
+        if-no-files-found: error
+        retention-days: 1

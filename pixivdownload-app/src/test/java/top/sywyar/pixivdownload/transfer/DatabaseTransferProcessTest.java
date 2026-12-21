@@ -8,6 +8,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("数据库归档的真实导出、预览与停机替换")
+@org.junit.jupiter.api.Tag("archive")
 @Tag("process")
 class DatabaseTransferProcessTest extends DatabaseTransferFixture {
     @org.junit.jupiter.api.io.TempDir static Path archives;

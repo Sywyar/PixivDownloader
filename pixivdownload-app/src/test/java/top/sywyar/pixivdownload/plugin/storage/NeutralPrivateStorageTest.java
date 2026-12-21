@@ -76,6 +76,7 @@ class NeutralPrivateStorageTest {
             }
         }
     }
+    @org.junit.jupiter.api.Tag("postgres")
     @Test @DisplayName("PostgreSQL 声明建表、关联查询、冲突合并及事务隔离")
     void postgres() throws Exception {
         String url = System.getenv("PIXIV_TEST_POSTGRES_URL");

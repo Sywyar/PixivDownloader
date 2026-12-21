@@ -295,7 +295,8 @@ test('Java tests and ProGuard run independently and both gate the required Java 
         { shard: 'general', filter: '-DexcludedGroups=plugin-boot | process' },
         { shard: 'plugin-boot', filter: '-Dgroups=plugin-boot & !boot-lifecycle' },
         { shard: 'plugin-boot-lifecycle', filter: '-Dgroups=plugin-boot & boot-lifecycle' },
-        { shard: 'process', filter: '-Dgroups=process & !plugin-boot' },
+        { shard: 'process', filter: '-Dgroups=process & !plugin-boot & !archive' },
+        { shard: 'archive', filter: '-Dgroups=process & !plugin-boot & archive' },
     ]);
     const testStep = app.steps.find(step => step.run === appCommand);
     assert.equal(testStep.env.JUNIT_FILTER, '${{ matrix.filter }}');
@@ -315,16 +316,21 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"'
         && step.env.TEST_SHARD === '${{ matrix.shard }}'));
     assert.ok(app.steps.some(step => step.run?.includes('pixivdownload-official-plugins -am process-classes')));
-    const prepare = app.steps.slice(0, app.steps.indexOf(testStep)).filter(step =>
-        step.if === "matrix.shard == 'general' || matrix.shard == 'process'");
-    assert.ok(prepare.some(step => step.run?.startsWith('npm ci ')));
-    assert.ok(prepare.some(step => step.uses === './.github/actions/setup-chromium'));
-    assert.ok(app.steps.some(step => step.if === "matrix.shard == 'general'"
-        && step.run === 'python3 scripts/ci/regression.py browser'));
+    const browser = app.steps.find(step => step.run === 'python3 scripts/ci/regression.py browser');
+    assert.ok(app.steps.indexOf(browser) > app.steps.indexOf(testStep));
+    for (const matrix of app.strategy.matrix.include) {
+        const enabled = step => !step.if || vm.runInNewContext(step.if, {matrix});
+        assert.equal(enabled(browser), matrix.shard === 'archive');
+        if (enabled(browser) || ['general', 'process'].includes(matrix.shard)) {
+            const prepare = app.steps.slice(0, app.steps.indexOf(testStep)).filter(enabled);
+            assert.ok(prepare.some(step => step.run?.startsWith('npm ci ')));
+            assert.ok(prepare.some(step => step.uses === './.github/actions/setup-chromium'));
+        }
+    }
     assert.ok(libraryCommand.includes('-Dhistory.scale=true'));
     assert.ok(jobs['java-library-tests'].steps.some(step =>
         step.run === 'python3 scripts/ci/surefire_reports.py --libraries'));
-    assert.deepEqual(jobs['java-unit-tests'].needs, ['java-app-tests', 'java-library-tests']);
+    assert.deepEqual(jobs['java-unit-tests'].needs, ['java-app-tests', 'java-library-tests', 'platform-tests']);
     assert.match(libraryCommand, /-pl '!pixivdownload-app' test/u);
     assert.match(appCommand, /-DforkCount=2(?:\s|$)/u);
     assert.match(libraryCommand, /-DforkCount=1(?:\s|$)/u);
@@ -376,6 +382,44 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     }
 });
 
+test('Each PostgreSQL and Windows run gates Java with an independent case report', () => {
+    const {jobs} = load('.github/workflows/quality-gate.yml');
+    const platform = jobs['platform-tests'];
+    assert.equal(platform.strategy['fail-fast'], false);
+    assert.equal(platform['runs-on'], '${{ matrix.os }}');
+    const execute = platform.steps.find(step => step.run?.includes('platform_tests.py'));
+    assert.equal(execute.env.TARGET, '${{ matrix.target }}');
+    assert.equal(execute.env.FORKS, '${{ matrix.forks }}');
+    assert.equal(execute.if, undefined);
+    const installer = platform.steps.find(step => step.run?.includes('installation-relocation.test.ps1'));
+    assert.equal(installer.shell, 'pwsh');
+    assert.ok(!installer['continue-on-error']);
+    const selected = platform.strategy.matrix.include.map(matrix => {
+        const windows = matrix.os.startsWith('windows-');
+        assert.equal(vm.runInNewContext(installer.if, {matrix}), windows);
+        const args = execFileSync('bash', ['-eu', '-c', [
+            'python() { printf "%s\\n" python "$@"; }',
+            'python3() { printf "%s\\n" python3 "$@"; }', execute.run,
+        ].join('\n')], {encoding: 'utf8', env: {...process.env, RUNNER_OS: windows ? 'Windows' : 'Linux',
+            TARGET: matrix.target, FORKS: String(matrix.forks)}}).trim().split('\n');
+        return [matrix.group, ...args];
+    });
+    assert.deepEqual(selected, [
+        ['pg17', 'python3', 'scripts/ci/platform_tests.py', '17', '--app-forks', '2'],
+        ['pg18', 'python3', 'scripts/ci/platform_tests.py', '18', '--app-forks', '2'],
+        ['windows', 'python', 'scripts/ci/platform_tests.py', 'windows', '--app-forks', '1'],
+    ]);
+    const java = jobs['java-tests'].steps;
+    assert.ok(requiredIndex(java, step => step.run?.includes('regression_coverage.py verify')) >
+        requiredIndex(java, step => step.uses?.startsWith('actions/download-artifact@') && step.with.pattern === 'cases-*'));
+    for (const owner of ['java-app-tests', 'java-library-tests', 'platform-tests', 'release-artifacts', 'windows-runtime-tests']) {
+        const record = jobs[owner].steps.find(step => step.uses === './.github/actions/record-tests');
+        assert.equal(record.if, undefined);
+        assert.ok(!record['continue-on-error']);
+        assert.ok(ancestors(jobs, 'java-tests').has(owner));
+    }
+});
+
 test('app shard summaries reject missing and skipped-only reports, and warn without failing', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-shard-summary-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -414,7 +458,7 @@ test('宿主和 SDK 验收使用交付运行时并准备 ProGuard 模块', () =>
     const runtime = javaSetup(load('.github/actions/package-windows-installer/action.yml').runs.steps);
     const minimum = fs.readFileSync(path.join(ROOT, 'pom.xml'), 'utf8').match(/<java.version>(\d+)<\/java.version>/u)[1];
     assert.ok(Number(runtime['java-version']) >= Number(minimum));
-    for (const job of ['java-app-tests', 'java-library-tests', 'sdk-build', 'sdk-consumers', 'sdk-services', 'sdk-pages',
+    for (const job of ['java-app-tests', 'platform-tests', 'java-library-tests', 'sdk-build', 'sdk-consumers', 'sdk-services', 'sdk-pages',
         'release-artifacts', 'windows-runtime-tests']) {
         assert.equal(javaSetup(jobs[job].steps)['java-version'], runtime['java-version'], job);
         assert.equal(javaSetup(jobs[job].steps)['check-latest'], true, job);
@@ -474,7 +518,12 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
     const { jobs } = load('.github/workflows/quality-gate.yml');
     const cache = job => jobs[job].steps.find(step => step.uses === './.github/actions/setup-build-cache');
     for (const id of Object.keys(jobs).filter(id => cache(id))) {
-        assert.equal(cache(id).with?.['read-only'] === 'false', ['sdk-build', 'release-artifacts'].includes(id));
+        const input = cache(id).with?.['read-only'] ?? action.inputs['read-only'].default;
+        for (const ref_name of ['master', '123/merge', 'perf/branch']) {
+            const github = {ref_name, event: {repository: {default_branch: 'master'}}};
+            assert.equal(vm.runInNewContext(input.replace(/^\$\{\{|\}\}$/gu, ''), {github}),
+                ref_name !== 'master' || !['sdk-build', 'release-artifacts'].includes(id));
+        }
     }
     const warm = load('.github/workflows/build-cache.yml').jobs['warm-dependencies'];
     assert.deepEqual(warm.strategy.matrix.os, [jobs['sdk-build']['runs-on'], jobs['release-artifacts']['runs-on']]);
@@ -1125,17 +1174,19 @@ test('PR 使用真实已发布 SDK 严格校验，Nightly 保留独立构建合�
     assert.equal(qualityGate.on.workflow_call.inputs.sdk_publication_mode.default, 'none');
     const evaluate = (expression, context) => vm.runInNewContext(
         expression.replace(/^\$\{\{\s*|\s*\}\}$/gu, ''), context);
-    for (const [event, requested, expected] of [
-        ['pull_request', undefined, 'latest'], ['pull_request', 'none', 'latest'],
+    for (const [event, requested, expected, ref = 'master', plugins = false] of [
+        ['pull_request', undefined, 'latest', 'merge', true], ['pull_request', 'none', 'latest', 'merge', true],
         ['schedule', undefined, 'none'], ['workflow_dispatch', undefined, 'none'],
+        ['workflow_dispatch', undefined, 'latest', 'feature', true], ['workflow_dispatch', 'current', 'current', 'feature'],
         ['push', 'current', 'current'], ['push', 'latest', 'latest']
     ]) {
+        const github = {event_name: event, ref_type: 'branch', ref_name: ref, event: {repository: {default_branch: 'master'}}};
         const env = { SDK_PUBLICATION_MODE: evaluate(qualityGate.jobs['sdk-build'].env.SDK_PUBLICATION_MODE,
-            { github: { event_name: event }, inputs: { sdk_publication_mode: requested } }) };
+            { github, inputs: { sdk_publication_mode: requested } }) };
         assert.equal(env.SDK_PUBLICATION_MODE, expected);
         assert.equal(evaluate(published.if, { env }), expected !== 'none');
         assert.equal(evaluate(contract.env.SDK_RELEASE_IDENTITY_REQUIRED, { env }), expected !== 'none');
-        assert.equal(evaluate(pluginVersions.if, { github: { event_name: event } }), event === 'pull_request');
+        assert.equal(evaluate(pluginVersions.if, { github, env }), plugins);
     }
     assert.match(pluginVersions.run, /verify-plugin-versions\.ps1 -BaseRef "\$SDK_BASE_SHA"/u);
     assert.ok(sdkSteps.indexOf(pluginVersions) < sdkSteps.indexOf(published));

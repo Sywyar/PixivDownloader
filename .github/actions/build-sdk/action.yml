@@ -23,7 +23,7 @@ runs:
         staging_url="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; console.log(pathToFileURL(process.argv[1]).href)' "$staging")"
         sdk_modules="$(node scripts/ci/sdk-version.mjs --modules)"
         mvn -B -ntp -pl "$sdk_modules" deploy \
-          -DskipTests -Dexec.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA" \
+          -Dmaven.test.skip=true -Dexec.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA" \
           "-DaltDeploymentRepository=sdk-staging::$staging_url"
 
     - name: Prepare verified sbt launcher
@@ -52,8 +52,9 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        # The deploy above already staged sources and Javadocs. Test jobs compile and run the test suites.
         mvn -B -ntp -T 2 -pl pixivdownload-app,pixivdownload-official-plugins,pixivdownload-sdk-tools -am verify \
-          -DskipTests "-Dpixivdownload.source.sha=$SOURCE_SHA"
+          -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA"
 
     - name: Verify complete candidate runtime with ephemeral custom signatures
       shell: bash
