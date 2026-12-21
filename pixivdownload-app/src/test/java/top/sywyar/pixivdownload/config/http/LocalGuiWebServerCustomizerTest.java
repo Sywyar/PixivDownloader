@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.config.http;
 
+import acceptance.AcceptanceProcess;
+import acceptance.TomcatTestProperties;
+import org.junit.jupiter.api.AutoClose;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -50,7 +53,6 @@ import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -61,9 +63,13 @@ import static org.mockito.Mockito.when;
 @DisplayName("GUI 本机监听与公开 HTTPS 入口隔离")
 @org.junit.jupiter.api.Tag("process")
 class LocalGuiWebServerCustomizerTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
     @TempDir
     static Path temp;
     private static Path keyStoreFile;
+    @AutoClose
     private static HttpClient client;
 
     @BeforeAll
@@ -76,11 +82,8 @@ class LocalGuiWebServerCustomizerTest {
                 "-storepass", "test-only-password", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost",
                 "-validity", "1", "-noprompt").redirectErrorStream(true)
                 .redirectOutput(temp.resolve("keytool.log").toFile()).start();
-        try {
-            assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
-            assertThat(process.exitValue()).isZero();
-        } finally {
-            if (process.isAlive()) process.destroyForcibly();
+        try (var child = new AcceptanceProcess("TLS keytool", process)) {
+            assertThat(child.awaitExit(30)).isZero();
         }
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init(KeyStore.getInstance(keyStoreFile.toFile(), "test-only-password".toCharArray()));
@@ -200,8 +203,7 @@ class LocalGuiWebServerCustomizerTest {
                 }
                 oldToken = tokens.getToken();
             } finally {
-                server.stop();
-                server.destroy();
+                TomcatTestProperties.shutdown(server);
             }
             assertThatThrownBy(local::connection).isInstanceOf(IllegalStateException.class);
         }

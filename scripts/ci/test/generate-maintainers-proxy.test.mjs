@@ -20,7 +20,8 @@ before(async () => {
   certificate = join(directory, 'certificate.pem');
   const store = join(directory, 'server.p12');
   for (const args of [
-    ['-genkeypair', '-alias', 'fixture', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '2',
+    // 将测试时刻放在两天有效期中间，容器校时回拨时仍走正常的 TLS 校验。
+    ['-genkeypair', '-alias', 'fixture', '-keyalg', 'RSA', '-keysize', '2048', '-startdate', '-1d', '-validity', '2',
       '-dname', 'CN=api.github.com', '-ext', 'SAN=dns:api.github.com,dns:avatars.githubusercontent.com,dns:localhost',
       '-keystore', store, '-storetype', 'PKCS12', '-storepass', 'fixture-password'],
     ['-exportcert', '-rfc', '-alias', 'fixture', '-keystore', store, '-storepass', 'fixture-password', '-file', certificate],
@@ -113,7 +114,7 @@ try {
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', (value) => { stdout += value; });
   child.stderr.setEncoding('utf8').on('data', (value) => { stderr += value; });
-  const [status] = await once(child, 'exit');
+  const [status] = await once(child, 'close');
   return { status, stdout, stderr };
 }
 
@@ -278,7 +279,7 @@ await import(${JSON.stringify(pathToFileURL(generator).href)});
   assert.equal(network.requests.length, requestsBefore);
 });
 
-test('PowerShell 支持入口将明确代理传递到真实 Node 子进程', { skip: process.platform !== 'win32' }, async (t) => {
+test('PowerShell 支持入口将明确代理传递到真实 Node 子进程', { skip: process.platform !== 'win32' && 'windows-proxy' }, async (t) => {
   const network = await fixture(t);
   for (const shell of ['powershell.exe', 'pwsh.exe']) {
     const result = await run({ shell, env: { HTTPS_PROXY: network.proxyUrl } });
@@ -287,6 +288,7 @@ test('PowerShell 支持入口将明确代理传递到真实 Node 子进程', { s
   }
   assert.equal(network.tunnels.length, 2);
   assert.equal(network.requests.length, 2);
+  t.diagnostic('verified:windows-proxy');
 });
 
 test('正文等待被取消时释放实际代理连接', async (t) => {

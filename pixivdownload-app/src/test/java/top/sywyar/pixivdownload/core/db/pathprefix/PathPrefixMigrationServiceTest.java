@@ -1,12 +1,16 @@
 package top.sywyar.pixivdownload.core.db.pathprefix;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.support.TransactionOperations;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixMigrationService.PathPrefixMigrationResult;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixMigrationService.PathPrefixUpdate;
@@ -21,11 +25,13 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("PathPrefixMigrationService 批量改写测试")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class PathPrefixMigrationServiceTest {
 
     private static final PathPrefixColumns PATH_COLUMNS =
             DatabaseSchemaRegistry.forBuiltInPlugins().pathPrefixColumns();
 
+    @AutoClose private InstallationFixture installation;
     private SingleConnectionDataSource dataSource;
     private PathPrefixMapper mapper;
     private PathPrefixCodec codec;
@@ -42,6 +48,7 @@ class PathPrefixMigrationServiceTest {
 
     @BeforeEach
     void setUp(@TempDir Path tempDir) throws IOException {
+        installation = new InstallationFixture(tempDir.resolve("data"));
         dataSource = new SingleConnectionDataSource();
         dataSource.setDriverClassName("org.sqlite.JDBC");
         dataSource.setUrl("jdbc:sqlite::memory:");

@@ -1,17 +1,22 @@
 package top.sywyar.pixivdownload.gui.config;
 
+import org.junit.jupiter.api.AutoClose;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import top.sywyar.pixivdownload.config.InstallationFixture;
+import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.db.DatabaseTarget;
 import top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures;
 import top.sywyar.pixivdownload.core.db.PostgresTestDatabase;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
-import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -23,10 +28,15 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("桌面主数据库草稿与运行目标")
 class DatabaseSettingsServiceTest {
     @TempDir Path directory;
+    @AutoClose private InstallationFixture installation;
 
-    @AfterEach
-    void cleanupDirectory() throws java.io.IOException {
-        TestDirectoryCleanup.delete(directory);
+    @BeforeEach
+    void isolateDataDirectory() {
+        installation = new InstallationFixture(directory.resolve("data"));
+    }
+
+    private static ServerSocket openLocalServer() throws IOException {
+        return new ServerSocket(0, 1, InetAddress.ofLiteral("127.0.0.1"));
     }
 
     private DesktopUiHost.ConfigFile file() { return new ConfigFileEditor(directory.resolve("config.yaml")).asConfigFile(); }
@@ -44,23 +54,18 @@ class DatabaseSettingsServiceTest {
     @Test
     @DisplayName("未核验旧私库阻止保存但仍能检查草稿连接，原配置保留")
     void pendingPrivateMigrationDoesNotBlockDraftCheck() throws Exception {
-        String key = top.sywyar.pixivdownload.config.RuntimeFiles.DATA_DIR_PROPERTY;
-        String previous = System.getProperty(key);
-        try {
-            Path data = Files.createDirectories(directory.resolve("data"));
-            System.setProperty(key, data.toString());
-            Files.writeString(Files.createDirectories(data.resolve("fixture-owner")).resolve("plugin.db"), "existing");
-            file().writeAll(Map.of("database.provider", "fixture-file", "database.engine", "sqlite"));
-            byte[] before = Files.readAllBytes(directory.resolve("config.yaml"));
-            var changes = new java.util.HashMap<>(postgres());
-            changes.put("database.provider", "fixture-server");
-            assertThat(service(null).check(changes).outcome()).isEqualTo(DesktopDatabaseSettings.Outcome.FAILED);
-            assertThatThrownBy(() -> service(null).prepare(changes)).isInstanceOf(java.io.IOException.class);
-            assertThat(Files.readAllBytes(directory.resolve("config.yaml"))).isEqualTo(before);
-            assertThat(data.resolve("fixture-owner/plugin.db")).hasContent("existing");
-        } finally {
-            if (previous == null) System.clearProperty(key); else System.setProperty(key, previous);
-        }
+        Path data = directory.resolve("data");
+        Files.writeString(Files.createDirectories(data.resolve("fixture-owner")).resolve("plugin.db"), "existing");
+        file().writeAll(Map.of("database.provider", "fixture-file", "database.engine", "sqlite"));
+        byte[] before = Files.readAllBytes(directory.resolve("config.yaml"));
+        var changes = new java.util.HashMap<>(postgres());
+        changes.put("database.provider", "fixture-server");
+        assertThat(service(null).check(changes).outcome()).isEqualTo(DesktopDatabaseSettings.Outcome.FAILED);
+        assertThatThrownBy(() -> service(null).prepareForApi(changes))
+                .isInstanceOf(IOException.class).hasMessage("DATABASE_PRIVATE_MIGRATION_REQUIRED");
+        assertThatThrownBy(() -> service(null).prepare(changes)).isInstanceOf(IOException.class);
+        assertThat(Files.readAllBytes(directory.resolve("config.yaml"))).isEqualTo(before);
+        assertThat(data.resolve("fixture-owner/plugin.db")).hasContent("existing");
     }
 
     @Test
@@ -68,6 +73,7 @@ class DatabaseSettingsServiceTest {
     void pinsSavedOwnerAndRejectsMissingProvider() throws Exception {
         file().writeAll(postgres());
         var prepared = service(null).prepare(Map.of("database.provider", "fixture-file"));
+        assertThat(directory.resolve("data").resolve(RuntimeFiles.INSTALL_IDENTITY_FILE)).isRegularFile();
         assertThat(prepared).containsEntry("database.provider", "fixture-file").containsEntry("database.engine", "sqlite")
                 .containsEntry("database.password", "").containsEntry("database.username", "");
         file().writeAll(prepared);
@@ -162,7 +168,7 @@ class DatabaseSettingsServiceTest {
     @DisplayName("服务器认证拒绝经真实驱动投影为账号密码提示，驱动秘密不外泄")
     void authenticationFailureHasActionableReason(String state, String reason) throws Exception {
         file().writeAll(postgres());
-        try (var server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+        try (var server = openLocalServer()) {
             server.setSoTimeout(5000);
             var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
             try {
@@ -221,7 +227,7 @@ class DatabaseSettingsServiceTest {
     void boundsWaitingAndDuplicateChecks() throws Exception {
         file().writeAll(postgres());
         var settings = service(null);
-        try (var server = new java.net.ServerSocket(0)) {
+        try (var server = openLocalServer()) {
             server.setSoTimeout(3000);
             var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
             try {
@@ -276,7 +282,7 @@ class DatabaseSettingsServiceTest {
     @Test
     @DisplayName("不可达目标失败而不回落 SQLite")
     void failsUnreachableTarget() throws Exception {
-        try (var socket = new java.net.ServerSocket(0)) {
+        try (var socket = openLocalServer()) {
             int port = socket.getLocalPort();
             socket.close();
             file().writeAll(postgres());

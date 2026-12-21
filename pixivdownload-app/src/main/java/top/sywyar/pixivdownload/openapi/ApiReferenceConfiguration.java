@@ -25,7 +25,10 @@ import top.sywyar.pixivdownload.plugin.api.web.HttpApiNullable;
 import io.swagger.v3.core.converter.AnnotatedType;
 import io.swagger.v3.core.converter.ModelConverter;
 import io.swagger.v3.oas.models.*;
-import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.annotations.OpenAPIDefinition;
+import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+import io.swagger.v3.oas.annotations.info.Info;
+import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import io.swagger.v3.oas.models.media.ComposedSchema;
 import io.swagger.v3.oas.models.media.ObjectSchema;
 import io.swagger.v3.oas.models.media.Schema;
@@ -54,7 +57,10 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import java.util.*;
 import java.lang.annotation.Annotation;
 
+// 在受管 Bean 上声明固定元数据，避免 springdoc 为每种语言分别扫描整个类路径。
 @Configuration(proxyBeanMethods = false)
+@OpenAPIDefinition(info = @Info(version = "1"))
+@SecurityScheme(name = "programKey", type = SecuritySchemeType.HTTP, scheme = "bearer")
 class ApiReferenceConfiguration {
     static {
         SpringDocUtils.getConfig().addRequestWrapperToIgnore(WorkVisibilityScope.class);
@@ -172,7 +178,7 @@ class ApiReferenceConfiguration {
         return api -> {
             var text = i18n.loadBundle("openapi", LocaleContextHolder.getLocale()).getMessages();
             // Sections follow a reader's order: get access, check grants, poll and write, handle errors, then compare fields.
-            api.setInfo(new Info().title(text.get("title")).version("1")
+            api.getInfo().title(text.get("title"))
                     .description("## " + text.get("heading.access") + "\n\n" + text.get("intro")
                             + "\n\n" + text.get("example") + "\n\n```sh\ncurl -H \"Authorization: Bearer ${PROGRAM_KEY}\" "
                             + "https://your-server/api/settings\n```\n" + text.get("example.scope")
@@ -201,7 +207,7 @@ class ApiReferenceConfiguration {
                                     "download": {"bookmark": false, "mediaQuality": 80, "mediaWebpLossless": false}
                                   }
                                 }
-                                ```"""));
+                                ```""");
             api.setExternalDocs(new io.swagger.v3.oas.models.ExternalDocumentation().url(text.get("guide.url")));
             api.setServers(List.of(new Server().url("/")));
             if (api.getComponents() == null) api.setComponents(new Components());

@@ -1,7 +1,11 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterEach;
+import acceptance.AcceptanceProcess;
+import com.sun.management.HotSpotDiagnosticMXBean;
+import org.junit.jupiter.api.extension.AnnotatedElementContext;
+import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.io.TempDirDeletionStrategy;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.JsonNode;
@@ -47,9 +51,13 @@ import top.sywyar.pixivdownload.plugin.runtime.artifact.PluginArtifactSnapshot;
 import top.sywyar.pixivdownload.plugin.runtime.install.ExternalPluginInstaller;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
 import top.sywyar.pixivdownload.plugin.runtime.install.verify.PluginPackageIntegrity;
+import top.sywyar.pixivdownload.plugin.runtime.install.verify.cache.PluginScanCache;
 import top.sywyar.pixivdownload.repairprobe.StartupRepairProbePlugin;
 import top.sywyar.pixivdownload.setup.SetupService;
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
+import top.sywyar.pixivdownload.testsupport.TestDirectoryDeletionStrategy;
 
+import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -57,6 +65,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -72,26 +82,60 @@ abstract class PluginBootHarness {
     static final String DESKTOP = "pixiv.desktop-only=true";
     private static final String RESTART = "pixiv.lifecycle-policy=process-restart";
 
-    @TempDir Path root;
+    @TempDir(deletionStrategy = FixtureCleanup.class) Path root;
+    private AcceptanceProcess active;
 
-    @AfterEach
-    void removePrivatePreparationCache() {
-        assertThat(PluginArtifactSnapshot.deleteWorkspaceQuietly(root.resolve("state/plugin-preparation-cache"))).isTrue();
+    static final class FixtureCleanup implements TempDirDeletionStrategy {
+        @Override
+        public DeletionResult delete(Path path, AnnotatedElementContext element,
+                                     ExtensionContext context) throws IOException {
+            var fixture = (PluginBootHarness) context.getRequiredTestInstance();
+            if (fixture.active != null) throw new IOException("Plugin process cleanup incomplete");
+            if (context.getExecutionException().isPresent()) fixture.deletePrivateDirectory("plugins", "runtime");
+            fixture.deletePrivateDirectory("state", "plugin-preparation-cache");
+            return new TestDirectoryDeletionStrategy().delete(path, element, context);
+        }
+    }
+
+    private void deletePrivateDirectory(String parent, String name) throws IOException {
+        Path directory = root.resolve(parent);
+        for (Path ancestor : List.of(root, directory)) {
+            if (Files.notExists(ancestor, LinkOption.NOFOLLOW_LINKS)) return;
+            var attributes = Files.readAttributes(ancestor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()) {
+                throw new IOException("Unsafe plugin fixture directory: " + ancestor);
+            }
+        }
+        Path target = directory.resolve(name);
+        assertThat(PluginArtifactSnapshot.deleteWorkspaceQuietly(target)).as("Remove sealed fixture %s", target).isTrue();
+    }
+
+    private Path stageBootInput() throws Exception {
+        var input = Files.createDirectories(root.resolve("input"));
+        PluginTestProvenance.stageSqliteProvider(input);
+        return input;
     }
 
     void stageBootPackages() throws Exception {
-        var input = Files.createDirectories(root.resolve("input"));
-        PluginTestProvenance.stageSqliteProvider(input);
-        stageApproved(List.of(input.resolve("database-sqlite-plugin.jar"),
-                    probe(input, "updates", "1.0.0", ""), probe(input, "backend", "1.0.0", ""),
+        var input = stageBootInput();
+        // 每个场景保留一个无关的常驻插件，与本场景实际安装的依赖链共存。
+        stageApproved(List.of(probe(input, "healthy", "1.0.0", ""), input.resolve("database-sqlite-plugin.jar")));
+    }
+
+    void stageBootGraph() throws Exception {
+        var input = stageBootInput();
+        // 安装事务重验所有已安装包。最后安装包含私有驱动的大包。
+        stageApproved(List.of(probe(input, "updates", "1.0.0", ""), probe(input, "backend", "1.0.0", ""),
                     probe(input, "bridge", "1.0.0", requires("backend@1.0")),
                     probe(input, "desktop", "1.0.0", DESKTOP + "\n" + requires("updates@1.0")),
                     probe(input, "rollback", "1.0.0", ""), probe(input, "healthy", "1.0.0", ""),
-                    probe(input, "provider", "1.0.0", RESTART)));
+                    probe(input, "provider", "1.0.0", RESTART), input.resolve("database-sqlite-plugin.jar")));
     }
 
     void stageApproved(List<Path> artifacts) throws Exception {
         try (var installer = new ExternalPluginInstaller(root.resolve("plugins"))) {
+            // 预安装的扫描缓存与子进程隔离，保留首次启动时的冷发现。
+            installer.useScanCache(new PluginScanCache(root.resolve("fixture-scan-cache")));
             installer.recoverPendingTransactions();
             for (var artifact : artifacts) {
                 var prepared = installer.prepareTransaction(artifact, false,
@@ -105,6 +149,16 @@ abstract class PluginBootHarness {
         }
     }
 
+    // 只限制同一 JDK 短命冷启动进程的编译线程，保留分层编译和应用线程。
+    private static boolean limitCompilerThreads() {
+        try {
+            var vm = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+            return vm != null && Integer.parseInt(vm.getVMOption("CICompilerCount").getValue()) > 2;
+        } catch (IllegalArgumentException unsupported) {
+            return false;
+        }
+    }
+
     void runProcesses(String... phases) throws Exception {
         for (String phase : phases) {
             var classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
@@ -112,22 +166,39 @@ abstract class PluginBootHarness {
             Files.writeString(args, "-cp\n\"" + classpath.replace('\\', '/') + "\"\n" + PluginBootHarness.class.getName()
                     + "\n" + phase, StandardCharsets.UTF_8);
             var log = root.resolve(phase + ".log");
+            // Keep native libraries and server files in the fixture even if shutdown hooks never run.
+            String temp = Files.createTempDirectory(root, "jvm-").toString();
             var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "@" + args).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+                    "-Djava.io.tmpdir=" + temp, "@" + args)
+                    .directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+            if (limitCompilerThreads()) child.command().add(1, "-XX:CICompilerCount=2");
+            for (String key : List.of("TMP", "TEMP", "TMPDIR")) child.environment().put(key, temp);
             if (phase.startsWith("toggles")) child.environment().put("PLUGIN_MANAGE_PAGE_TEST",
                     Path.of("src/test/js/plugin-manage-lifecycle.test.js").toAbsolutePath().toString());
-            var process = child.start();
-            try {
-                assertThat(process.waitFor(3, TimeUnit.MINUTES)).as(phase).isTrue();
-                assertThat(process.exitValue()).withFailMessage(() -> readLog(log)).isZero();
+            // 在进程启动前通知外层运行器。进程树和继承的日志句柄均释放后才撤销标记。
+            var marker = Files.createTempFile(root.getParent(), "plugin-", ".process-active");
+            try (AutoCloseable stop = () -> {
+                if (active != null) {
+                    active.close();
+                    TestDirectoryCleanup.awaitLogRelease(active.process().toHandle(), log);
+                }
+                Files.delete(marker);
+                active = null;
+            }) {
+                active = new AcceptanceProcess("Plugin boot " + phase, child.start());
+                int exit = active.awaitExit(180);
+                if (exit != 0 || phase.equals("graph-broken-restart")) {
+                    TestDirectoryCleanup.awaitLogRelease(active.process().toHandle(), log);
+                }
+                assertThat(exit).withFailMessage(() -> "Plugin boot " + phase + " exited with status " + exit + "\n" + readLog(log)).isZero();
+                assertThat(root.resolve(phase + ".completed")).as("Plugin boot %s completion", phase)
+                        .hasContent(Long.toString(active.process().pid()));
                 if (phase.equals("graph-broken-restart")) {
                     try (var lines = Files.lines(log, StandardCharsets.UTF_8)) {
                         assertThat(lines.filter(line -> line.contains("DesktopUiDialogs") && line.contains("graph-")))
                                 .singleElement().asString().contains("graph-base").doesNotContain("graph-mid", "graph-leaf");
                     }
                 }
-            } finally {
-                if (process.isAlive()) process.destroyForcibly().waitFor();
             }
         }
     }
@@ -145,6 +216,16 @@ abstract class PluginBootHarness {
 
     public static void main(String[] args) throws Exception {
         Utf8ConsoleStreams.install();
+        verifyPhase(args);
+        completed(args[0]);
+    }
+
+    private static void completed(String phase) throws java.io.IOException {
+        Files.writeString(Path.of(phase + ".completed"), Long.toString(ProcessHandle.current().pid()),
+                java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
+
+    private static void verifyPhase(String[] args) throws Exception {
         for (var dir : List.of("config", "state", "data", "plugins", "instance")) {
             System.setProperty("pixivdownload." + dir + "-dir", Files.createDirectories(Path.of(dir)).toAbsolutePath().toString());
         }
@@ -174,11 +255,12 @@ abstract class PluginBootHarness {
                 assertThat(runtime.status().orElseThrow().startedPluginIds()).doesNotContain("needs-core", "replacement", "reload-bad");
                 assertThat(app.getBean(ExternalPluginInstaller.class).listInstalled())
                         .noneMatch(p -> p.id().equals("needs-core") || p.id().equals("replacement"));
+                var report = app.getBean(PluginManagementService.class).list();
                 for (String id : List.of("backend", "bridge", "desktop", "updates", "healthy", "rollback",
                         "provider", "desktop-consumer", "both-consumer", "consumer-root", "original", "reload-good", "desktop-control",
                         "cold-retry", "cold-new")) {
                     assertThat(runtime.status().orElseThrow().startedPluginIds()).contains(id);
-                    assertThat(entry(app, id).effectiveAfterRestart()).as(id).isFalse();
+                    assertThat(entry(report, id).effectiveAfterRestart()).as(id).isFalse();
                 }
                 for (String id : List.of("backend", "rollback", "healthy", "original", "reload-good"))
                     assertThat(runtime.loadedDescriptor(id).orElseThrow().version()).isEqualTo("1.1.0");
@@ -237,6 +319,7 @@ abstract class PluginBootHarness {
                     System.setProperty("test.stop.buffered-only", "true");
                     if (!args[0].equals("hook-normal"))
                         System.setProperty("test.stop.failures.writer-leaf", args[0].equals("hook-once") ? "1" : "-1");
+                    completed(args[0]);
                     System.exit(0); // 触发无图形 Spring JVM 的关闭钩子，由父进程核对已写入的文件。
                 }
                 uploads.action("writer-hot", "stop", 200);
@@ -258,9 +341,10 @@ abstract class PluginBootHarness {
             }
             if (args[0].equals("management-restart")) {
                 assertThat(runtime.status().orElseThrow().failures()).isEmpty();
+                var report = app.getBean(PluginManagementService.class).list();
                 for (String id : List.of("library-client", "idle-original", "load-desktop", "before-load", "after-load", "load-only-hot")) {
-                    assertThat(entry(app, id).runtimePhase().name()).as(id).isEqualTo("STARTED");
-                    assertThat(entry(app, id).effectiveAfterRestart()).as(id).isFalse();
+                    assertThat(entry(report, id).runtimePhase().name()).as(id).isEqualTo("STARTED");
+                    assertThat(entry(report, id).effectiveAfterRestart()).as(id).isFalse();
                 }
                 assertThat(runtime.loadedDescriptor("library-client").orElseThrow().version()).isEqualTo("1.1.0");
                 assertThat(runtime.loadedDescriptor("idle-original").orElseThrow().version()).isEqualTo("1.1.0");
@@ -277,6 +361,7 @@ abstract class PluginBootHarness {
                 reloadWithChangedDependencies(uploads);
                 return;
             }
+            assertThat(args[0]).isEqualTo("install");
             rejectHotUpdateThatClosesDiskCycle(app, runtime, uploads);
             restoreServingVersionAfterFailedUpdate(app, runtime, uploads);
             checkProcessRestartProviderVersions(app, uploads);
@@ -314,17 +399,20 @@ abstract class PluginBootHarness {
                     }
                 }
             } else {
-                assertThat(entry(app, provider).configuredEnabled()).isTrue();
-                assertThat(entry(app, provider).runtimePhase() != null).isEqualTo(needed);
+                var report = app.getBean(PluginManagementService.class).list();
+                var providerEntry = entry(report, provider);
+                var consumerEntry = entry(report, consumer);
+                assertThat(providerEntry.configuredEnabled()).isTrue();
+                assertThat(providerEntry.runtimePhase() != null).isEqualTo(needed);
                 if (needed) {
                     assertThat(uploads.probeVersion(provider, 200)).isEqualTo("1.0.0");
                     assertThat(uploads.probeVersion("second-consumer", 200)).isEqualTo("1.0.0");
                 } else uploads.probeVersion(provider, 404);
-                assertThat(entry(app, consumer).runtimePhase()).isNull();
-                if (scenario.equals("disabled")) assertThat(entry(app, consumer).status().name()).isEqualTo("DISABLED");
+                assertThat(consumerEntry.runtimePhase()).isNull();
+                if (scenario.equals("disabled")) assertThat(consumerEntry.status().name()).isEqualTo("DISABLED");
                 else assertThat(app.getBean(PluginRuntimeManager.class).status().orElseThrow().failures())
                         .anyMatch(f -> f.source().contains(consumer) && f.reason().contains("revoked"));
-                assertThat(entry(app, provider).effectiveAfterRestart()).isFalse();
+                assertThat(providerEntry.effectiveAfterRestart()).isFalse();
             }
         }
     }
@@ -362,8 +450,9 @@ abstract class PluginBootHarness {
         assertThat(card.path("runtimePhase").isNull()).isTrue();
         assertThat(card.path("effectiveAfterRestart").asBoolean()).isFalse();
         if (phase.equals("toggles-restart")) {
-            assertThat(entry(app, "rollback").status().name()).isEqualTo("DISABLED");
-            assertThat(entry(app, "rollback").availableActions()).containsExactly("remove");
+            var rollback = entry(app, "rollback");
+            assertThat(rollback.status().name()).isEqualTo("DISABLED");
+            assertThat(rollback.availableActions()).containsExactly("remove");
             uploads.action("rollback", "remove", 200);
             assertThat(app.getBean(ExternalPluginInstaller.class).listInstalled()).noneMatch(p -> p.id().equals("rollback"));
             assertThat(entry(app, "backend-remove").availableActions()).containsExactly("remove");
@@ -375,10 +464,12 @@ abstract class PluginBootHarness {
             assertThat(restored.runtimePhase()).isNull();
             assertThat(restored.version()).isEqualTo("1.1.0");
             uploads.probeVersion("healthy", 404);
-            for (String id : List.of("waiting-middle", "waiting-leaf")) assertThat(entry(app, id).effectiveAfterRestart()).isFalse();
+            var disabled = app.getBean(PluginManagementService.class).list();
+            for (String id : List.of("waiting-middle", "waiting-leaf")) assertThat(entry(disabled, id).effectiveAfterRestart()).isFalse();
             uploads.writeJson("PUT", "/api/plugins/provider/enabled", java.util.Map.of("enabled", true), 200);
+            var enabled = app.getBean(PluginManagementService.class).list();
             for (String id : List.of("provider", "waiting-middle", "waiting-leaf")) {
-                var waiting = entry(app, id);
+                var waiting = entry(enabled, id);
                 assertThat(waiting.effectiveAfterRestart()).as(id).isTrue();
                 assertThat(waiting.runtimePhase()).as(id).isNull();
                 assertThat(waiting.loadedVersion()).as(id).isEqualTo(id.equals("provider") ? "2.0.0" : null);
@@ -394,9 +485,11 @@ abstract class PluginBootHarness {
         }
         checkManagementPage(uploads, phase);
         assertThat(uploads.probeVersion("healthy", 200)).isEqualTo("1.1.0");
+        var report = app.getBean(PluginManagementService.class).list();
         for (String id : List.of("cancel-enable", "fail-load", "fail-start")) {
-            assertThat(entry(app, id).configuredEnabled()).as(id).isFalse();
-            assertThat(entry(app, id).runtimePhase()).as(id).isIn(null, PluginRuntimePhase.UNLOADED);
+            var disabled = entry(report, id);
+            assertThat(disabled.configuredEnabled()).as(id).isFalse();
+            assertThat(disabled.runtimePhase()).as(id).isIn(null, PluginRuntimePhase.UNLOADED);
             assertThat(app.getBean(PluginRuntimeManager.class).loadedDescriptor(id).isPresent())
                     .as(id).isEqualTo(id.equals("cancel-enable") || phase.equals("toggles-again-restart"));
             uploads.probeVersion(id, 404);
@@ -406,18 +499,16 @@ abstract class PluginBootHarness {
     }
 
     private static void checkManagementPage(Uploads uploads, String phase) throws Exception {
-        var browser = new ProcessBuilder("node", "--test", "--test-name-pattern", "live management HTTP",
-                System.getenv("PLUGIN_MANAGE_PAGE_TEST")).redirectErrorStream(true).inheritIO();
+        var browser = new ProcessBuilder("node", System.getenv("PLUGIN_MANAGE_PAGE_TEST"), "--live")
+                .redirectErrorStream(true);
         browser.environment().put("PLUGIN_MANAGE_TEST_PORT", Integer.toString(uploads.port()));
         browser.environment().put("PLUGIN_MANAGE_TEST_SESSION", uploads.session());
         browser.environment().put("PLUGIN_MANAGE_TEST_PHASE", phase);
-        var child = browser.start();
-        try {
-            assertThat(child.waitFor(60, TimeUnit.SECONDS)).isTrue();
-            assertThat(child.exitValue()).isZero();
-        } finally {
-            if (child.isAlive()) child.destroyForcibly().waitFor();
-        }
+        Path receipt = Path.of(phase + ".page-ok");
+        assertThat(receipt).doesNotExist();
+        AcceptanceProcess.run("Plugin management page " + phase, browser, 60);
+        // 进程正常退出不能单独证明当前阶段的页面断言执行完毕。
+        assertThat(receipt).hasContent(phase);
     }
 
     private static void checkDuplicateAdmission(ConfigurableApplicationContext app, Uploads uploads, boolean restart) throws Exception {
@@ -672,14 +763,15 @@ abstract class PluginBootHarness {
             }
             assertThat(runtime.generation(base)).contains(baseGeneration);
             assertThat(runtime.generation(child)).contains(childGeneration);
+            var report = app.getBean(PluginManagementService.class).list();
             for (String old : List.of(base, child)) {
-                var state = entry(app, old);
+                var state = entry(report, old);
                 assertThat(state.runtimePhase().name()).isEqualTo("STARTED");
                 assertThat(state.loadedVersion()).isEqualTo("1.0.0");
                 assertThat(state.version()).isNull();
                 assertThat(state.effectiveAfterRestart()).isTrue();
             }
-            assertThat(entry(app, bundle).availableActions()).containsExactly("remove");
+            assertThat(entry(report, bundle).availableActions()).containsExactly("remove");
             assertThat(uploads.action(bundle, "load", 409).path("code").asString()).isEqualTo("RESTART_REQUIRED_PLUGIN");
             if (i == 3) {
                 uploads.action(bundle, "remove", 200);
@@ -1123,9 +1215,10 @@ abstract class PluginBootHarness {
             assertThat(runtime.status().orElseThrow().failures()).noneMatch(f -> f.phase().equals("plugin-execution"));
         }
         if (!phase.equals("graph")) {
+            var started = app.getBean(PluginManagementService.class).list();
             for (String id : List.of(base, mid, leaf, optional, peer)) {
                 assertThat(Integer.getInteger("test.starts." + id, 0)).as(id).isOne();
-                assertThat(entry(app, id).status().name()).as(id).isEqualTo("STARTED");
+                assertThat(entry(started, id).status().name()).as(id).isEqualTo("STARTED");
             }
             assertThat(Boolean.getBoolean("test.graph.used")).isTrue();
         }
@@ -1146,9 +1239,11 @@ abstract class PluginBootHarness {
                         signed, "1.1.0", Files.size(fixed), PluginPackageIntegrity.sha256Hex(fixed))));
             }
             case "init-load-restart" -> {
+                var report = app.getBean(PluginManagementService.class).list();
                 for (String id : List.of(local, signed)) {
-                    assertThat(entry(app, id).runtimePhase()).isNull();
-                    assertThat(entry(app, id).effectiveAfterRestart()).isFalse();
+                    var initial = entry(report, id);
+                    assertThat(initial.runtimePhase()).isNull();
+                    assertThat(initial.effectiveAfterRestart()).isFalse();
                 }
                 Path retry = probe(input, consumer, "1.0.0", RESTART + "\n" + requires(signed));
                 assertThat(uploads.upload(retry, null, 200).path("outcome").asString()).isEqualTo("INSTALLED");
@@ -1203,6 +1298,7 @@ abstract class PluginBootHarness {
                 assertThat(uploads.probeVersion(consumer, 200)).isEqualTo("1.0.0");
                 assertThat(uploads.probeVersion("init-signed-new", 200)).isEqualTo("1.0.0");
             }
+            default -> throw new AssertionError("Unknown initialization phase: " + phase);
         }
     }
 
@@ -1376,8 +1472,9 @@ abstract class PluginBootHarness {
         checkDeferredStartRetry(app, uploads);
         uploads.action("reload-good", "reload", 200);
         assertThat(app.getBean(PluginRuntimeManager.class).loadedDescriptor("reload-good").orElseThrow().version()).isEqualTo("1.1.0");
-        assertThat(entry(app, "reload-good").runtimePhase().name()).isEqualTo("STARTED");
-        assertThat(entry(app, "reload-good").effectiveAfterRestart()).isFalse();
+        var reloaded = entry(app, "reload-good");
+        assertThat(reloaded.runtimePhase().name()).isEqualTo("STARTED");
+        assertThat(reloaded.effectiveAfterRestart()).isFalse();
     }
 
     private static void startColdSkippedDependency(ConfigurableApplicationContext app, Uploads uploads) throws Exception {
@@ -1446,8 +1543,9 @@ abstract class PluginBootHarness {
         uploads.stored("bad-desktop", "7.0.0", DESKTOP, false);
         uploads.action("bad-desktop", "load", 200);
         uploads.action("bad-desktop", "start", 500);
-        assertThat(entry(app, "bad-desktop").runtimePhase().name()).isEqualTo("LOADED");
-        assertThat(entry(app, "bad-desktop").effectiveAfterRestart()).isFalse();
+        var failedStart = entry(app, "bad-desktop");
+        assertThat(failedStart.runtimePhase().name()).isEqualTo("LOADED");
+        assertThat(failedStart.effectiveAfterRestart()).isFalse();
         assertFailedProviderRejected(uploads, "bad-desktop", "7.0");
         uploads.deferred("bad-desktop", "8.0.0", DESKTOP + "\n" + RESTART);
         uploads.deferred("repaired-client", "1.0.0", requires("bad-desktop@8.0"));
@@ -1487,8 +1585,12 @@ abstract class PluginBootHarness {
     }
 
     private static PluginManagementService.PluginManagementEntry entry(ConfigurableApplicationContext app, String id) {
-        return app.getBean(PluginManagementService.class).list().plugins().stream()
-                .filter(p -> id.equals(p.id())).findFirst().orElseThrow();
+        return entry(app.getBean(PluginManagementService.class).list(), id);
+    }
+
+    private static PluginManagementService.PluginManagementEntry entry(PluginManagementService.PluginManagementReport report, String id) {
+        return report.plugins().stream().filter(p -> id.equals(p.id())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing plugin in management report: " + id));
     }
 
     private record Uploads(HttpClient client, int port, String session) {

@@ -60,7 +60,7 @@ final class CaptchaAcceptance {
             var proxy = context.getBean(ProxyConfig.class);
             boolean enabled = proxy.isEnabled(); String host = proxy.getHost(); int port = proxy.getPort();
             var denied = new AtomicInteger();
-            try (var server = new ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())) {
+            try (var server = new ServerSocket(0, 8, java.net.InetAddress.ofLiteral("127.0.0.1"))) {
                 var thread = new Thread(() -> {
                     while (!server.isClosed()) {
                         try (var socket = server.accept()) {

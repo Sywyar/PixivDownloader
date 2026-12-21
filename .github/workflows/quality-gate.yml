@@ -84,18 +84,32 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
+      - name: Check media tools
+        if: matrix.shard == 'general'
+        run: ffmpeg -version && ffprobe -version
+      - name: Install browser test dependencies
+        if: matrix.shard == 'general' || matrix.shard == 'process'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/setup-chromium
+        if: matrix.shard == 'general' || matrix.shard == 'process'
       - name: Compile external plugin test fixtures
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl pixivdownload-official-plugins -am compile -Dexec.skip=true
+        run: mvn -B -ntp -T 2 -pl pixivdownload-official-plugins -am process-classes -Dexec.skip=true
       - name: Run Java tests
         env:
           JUNIT_FILTER: ${{ matrix.filter }}
+          APP_MODULES: ${{ matrix.shard == 'general' && 'pixivdownload-app,pixivdownload-plugin-download-workbench' || 'pixivdownload-app' }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl pixivdownload-app -am -Pci-app-tests process-test-classes "$JUNIT_FILTER" -DfailIfNoTests=true -DforkCount=2 -Dexec.skip=true -Duser.language=en -Duser.country=US
+        run: mvn -B -ntp -T 2 -pl "$APP_MODULES" -am -Pci-app-tests process-test-classes "$JUNIT_FILTER" -DfailIfNoTests=true -Dhooks.browser=true -Dhttp.api.official-integration=true "-Dhttp.api.official-root=$GITHUB_WORKSPACE" -DforkCount=2 -Dexec.skip=true -Duser.language=en -Duser.country=US
       - name: Summarize app test results
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"
+      - name: Check cookie isolation, OpenAPI responses and recovery launch
+        if: matrix.shard == 'general'
+        run: python3 scripts/ci/regression.py browser
 
   java-library-tests:
     runs-on: ubuntu-latest
@@ -115,14 +129,14 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
-      - name: Compile external plugin test fixtures
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl pixivdownload-official-plugins -am compile -Dexec.skip=true
+      - name: Check media tools
+        run: ffmpeg -version && ffprobe -version
       - name: Run library and plugin tests
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 -pl '!pixivdownload-app' test -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
+        run: mvn -B -ntp -T 2 -pl '!pixivdownload-app' test -Dhistory.scale=true -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
+      - name: Check library and plugin test reports
+        run: python3 scripts/ci/surefire_reports.py --libraries
 
   sdk-build:
     runs-on: ubuntu-latest
@@ -367,7 +381,7 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/setup-chromium
-      - run: node scripts/ci/page-bfcache-acceptance.mjs
+      - run: python3 scripts/ci/regression.py history
 
   release-artifacts:
     outputs:
@@ -403,7 +417,7 @@ jobs:
         uses: ./.github/actions/verify-release-boundaries
         with:
           verify_compose_tests: 'true'
-          additional_tests: StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging,WorkDeletionFileRollbackTest#novelJunctionAbortsFilesAndSoftDelete,DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery,PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail
+          additional_tests: AcceptanceProcessTest,StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging,WorkDeletionFileRollbackTest#novelJunctionAbortsFilesAndSoftDelete,DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery,PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail
 
       - name: Stage unsigned release candidates
         if: inputs.export_release_candidates == true
@@ -437,6 +451,10 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
+      - name: Check Windows cleanup and handle release
+        run: python scripts/ci/regression.py dev pixivdownload-test-support
+      - name: Verify Windows script launchers
+        run: python scripts/ci/regression.py node windows-node
       - name: Verify Gradle classpath cache invalidation
         shell: pwsh
         run: ./scripts/ci/test/gradle-classpath.test.ps1
@@ -466,7 +484,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run JavaScript tests
-        run: npm run test:js
+        run: python3 scripts/ci/regression.py node test-js
+      - name: Test the issue automation worker
+        run: python3 scripts/ci/regression.py node worker
+      - name: Bundle the issue automation worker
+        run: |
+          npm --prefix cloudflare/worker run bundle
+          node --check cloudflare/worker/dist/worker.js
       - name: Run web standards guard
         run: npm run test:web-standards
 
@@ -624,7 +648,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run i18n tests
-        run: npm run test:i18n
+        run: python3 scripts/ci/regression.py node test-i18n
       - name: Run i18n checks
         run: npm run i18n:check
       - name: Verify generated static resources

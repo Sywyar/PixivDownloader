@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.core.asset.storage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
@@ -28,7 +29,8 @@ class WorkStorageInventoryTest {
 
     @Test
     void pagesPersistedIdentitiesAndSwitchesAllLocationsOrNone() throws Exception {
-        try (var ds = DatabaseProviderTestFixtures.openPool(root.resolve("works.db"), 2)) {
+        try (var installation = new InstallationFixture(root.resolve("data"));
+             var ds = DatabaseProviderTestFixtures.openPool(root.resolve("works.db"), 2)) {
             var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
             var main = DatabaseProviderTestFixtures.main(ds, registry);
             var sql = new JdbcTemplate(ds);

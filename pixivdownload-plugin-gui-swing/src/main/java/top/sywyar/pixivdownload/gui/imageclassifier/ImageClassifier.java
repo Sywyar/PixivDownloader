@@ -9,6 +9,7 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 import javax.swing.*;
 import javax.swing.Timer;
 import java.awt.*;
+import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.*;
 import java.io.File;
@@ -91,8 +92,8 @@ public class ImageClassifier extends JFrame {
     private final ClassifierTask<Optional<DesktopUiHost.ImageClassifierArtwork>> artworkLoader = new ClassifierTask<>();
     private final ClassifierTask<DesktopUiHost.ImageClassifierServer> serverChecker = new ClassifierTask<>();
     private String copiedStatus;
-    private final Timer copyFeedbackTimer = new Timer(1500, event -> {
-        statusLabel.setText(copiedStatus);
+    final Timer copyFeedbackTimer = new Timer(1500, event -> {
+        if (copiedStatus != null) statusLabel.setText(copiedStatus);
         copiedStatus = null;
     });
 
@@ -479,8 +480,8 @@ public class ImageClassifier extends JFrame {
             public void mouseClicked(MouseEvent e) {
                 if (currentArtworkId == null) return;
                 StringSelection selection = new StringSelection(String.valueOf(currentArtworkId));
-                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(selection, null);
-                if (!copyFeedbackTimer.isRunning()) copiedStatus = statusLabel.getText();
+                clipboard().setContents(selection, null);
+                if (copiedStatus == null) copiedStatus = statusLabel.getText();
                 statusLabel.setText(message("gui.image-classifier.status.artwork-id.copied", currentArtworkId));
                 copyFeedbackTimer.restart();
             }
@@ -492,6 +493,10 @@ public class ImageClassifier extends JFrame {
             @Override public void removeUpdate(javax.swing.event.DocumentEvent e)  { updateRemarkLabel(); }
             @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { updateRemarkLabel(); }
         });
+    }
+
+    Clipboard clipboard() {
+        return Toolkit.getDefaultToolkit().getSystemClipboard();
     }
 
     private void cancelCopyFeedback() {

@@ -50,10 +50,15 @@ class EnvironmentTransferProcessTest {
         assertThat(run("prepare")).isZero();
         Files.writeString(config, "server.port: 7333\n");
         assertThat(run("run")).isZero();
-        assertThat(status()).isEqualTo("FAILED");
+        var conflict = json.readTree(journal().toFile());
+        assertThat(conflict.required("status").asString()).isEqualTo("FAILED");
         assertThat(Files.readString(config)).contains("7333");
+        assertThat(conflict.required("failureCode").asString()).isEqualTo("transfer.target-changed");
         assertThat(run("restart-fails")).isNotZero();
-        assertThat(status()).isEqualTo("FAILED");
+        var cancelled = json.readTree(journal().toFile());
+        assertThat(cancelled.required("id").asString()).isNotEqualTo(conflict.required("id").asString());
+        assertThat(cancelled.required("failureCode").asString()).isEqualTo("transfer.restart-failed");
+        assertThat(cancelled.required("status").asString()).isEqualTo("FAILED");
         assertThat(run("run")).isZero();
         assertThat(Files.readString(config)).contains("7333");
     }

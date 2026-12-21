@@ -49,6 +49,7 @@ run(process.platform === 'win32' ? 'python' : 'python3', [path.join(repo, 'pixiv
 const classes = path.join(destination, 'acceptance-classes'); fs.mkdirSync(classes);
 const classpath = [host, path.join(host, 'BOOT-INF/classes'), path.join(host, 'BOOT-INF/lib/*')].join(path.delimiter);
 run('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', classpath, '-d', classes,
+  path.join(repo, 'pixivdownload-app/src/test/java/acceptance/AcceptanceProcess.java'),
   path.join(repo, 'pixivdownload-app/src/test/java/acceptance/TypedServicesAcceptance.java'),
   path.join(repo, 'pixivdownload-app/src/test/java/acceptance/PlatformServicesAcceptance.java')]);
 const temporary = path.join(destination, 'runtime'); fs.mkdirSync(temporary);

@@ -77,6 +77,7 @@ class PluginRuntimeDependencyGuardTest {
             dependency("org.springframework.boot", "spring-boot", "compile"),
             dependency("org.pf4j", "pf4j", "compile"),
             dependency("org.slf4j", "slf4j-api", "compile"),
+            dependency("top.sywyar.lovepopup", "pixivdownload-test-support", "test"),
             dependency("org.junit.jupiter", "junit-jupiter", "test"),
             dependency("org.assertj", "assertj-core", "test"),
             dependency("org.springframework.boot", "spring-boot-test", "test"),

@@ -152,12 +152,6 @@
                         <id>gradle-compile</id>
                         <phase>compile</phase>
                         <goals><goal>exec</goal></goals>
-                        <configuration><arguments combine.children="append"><argument>compilePlugin</argument></arguments></configuration>
-                    </execution>
-                    <execution>
-                        <id>gradle-process-classes</id>
-                        <phase>process-classes</phase>
-                        <goals><goal>exec</goal></goals>
                         <configuration><arguments combine.children="append"><argument>stagePluginDevelopment</argument></arguments></configuration>
                     </execution>
                     <execution>

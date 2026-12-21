@@ -79,7 +79,7 @@ class NeutralPrivateStorageTest {
     @Test @DisplayName("PostgreSQL 声明建表、关联查询、冲突合并及事务隔离")
     void postgres() throws Exception {
         String url = System.getenv("PIXIV_TEST_POSTGRES_URL");
-        Assumptions.assumeTrue(url != null && !url.isBlank(), "需要隔离 PostgreSQL 服务");
+        Assumptions.assumeTrue(url != null && !url.isBlank(), "requires:postgres 需要隔离 PostgreSQL 服务");
         String base = url.split("\\?", 2)[0];
         String namespace = "neutral_" + UUID.randomUUID().toString().replace("-", "");
         var properties = new Properties();

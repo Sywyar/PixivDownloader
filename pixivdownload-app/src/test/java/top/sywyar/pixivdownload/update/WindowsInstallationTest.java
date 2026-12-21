@@ -54,8 +54,9 @@ class WindowsInstallationTest {
         }
     }
 
-    @Test @EnabledOnOs(OS.WINDOWS) @DisplayName("真实只读注册表查询完整返回三个字符串")
+    @Test @EnabledOnOs(OS.WINDOWS) @DisplayName("只读查询未登记的隔离路径，完整返回三个空值")
     void readsRegistryWithoutChangingIt() throws Exception {
-        assertThat(WindowsInstallation.queryRegistry()).hasSize(3).doesNotContainNull();
+        String software = "SOFTWARE\\PixivDownload-Test-" + java.util.UUID.randomUUID();
+        assertThat(WindowsInstallation.queryRegistry(software)).containsExactly("", "", "");
     }
 }

@@ -1,9 +1,9 @@
 package top.sywyar.pixivdownload.migration;
 
+import acceptance.AcceptanceProcess;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
 
 /** 隔离进程复用当前编译插件；不读取开发工作树中的运行数据。 */
@@ -11,10 +11,11 @@ public final class MigrationProcessHarness {
     private MigrationProcessHarness() {}
     public static int run(Path directory, Class<?> entry, String label, String... arguments) throws Exception {
         String bootJar = System.getProperty("database.migration.test.boot-jar", "");
+        // surefire:test may resolve the database plugin from the local Maven repository after install.
+        Path testClasses = Path.of(MigrationProcessHarness.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         Path development = directory.resolve("development");
         if (!Files.exists(development)) {
-            Path repository = Path.of(top.sywyar.pixivdownload.databasesqlite.SqliteDatabasePlugin.class
-                    .getProtectionDomain().getCodeSource().getLocation().toURI()).getParent().getParent().getParent();
+            Path repository = testClasses.getParent().getParent().getParent();
             for (String module : List.of("pixivdownload-plugin-database-sqlite", "pixivdownload-plugin-database-postgresql",
                     "pixivdownload-plugin-pixiv-batch-downloader-import")) {
                 Path compiled = repository.resolve(module).resolve("target/classes");
@@ -38,9 +39,8 @@ public final class MigrationProcessHarness {
         }
         Path fixtureClasses = development.resolve("neutral-fixture/target/classes");
         if (!Files.exists(fixtureClasses)) {
-            Path compiledTests = Path.of(migrationfixture.NeutralMigrationPlugin.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             Path packageDirectory = Files.createDirectories(fixtureClasses.resolve("migrationfixture"));
-            try (var files = Files.newDirectoryStream(compiledTests.resolve("migrationfixture"), "NeutralMigrationPlugin*.class")) {
+            try (var files = Files.newDirectoryStream(testClasses.resolve("migrationfixture"), "NeutralMigrationPlugin*.class")) {
                 for (Path file : files) Files.copy(file, packageDirectory.resolve(file.getFileName()));
             }
             Files.writeString(fixtureClasses.resolve("plugin.properties"), """
@@ -70,7 +70,6 @@ public final class MigrationProcessHarness {
                     entry.getName()));
         } else {
             assertThat(Path.of(bootJar)).isRegularFile();
-            Path testClasses = Path.of(MigrationProcessHarness.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             String entryPath = entry.getName().replace('.', '/');
             if (Files.isRegularFile(testClasses.resolve(entryPath + ".class"))) {
                 // 只增加测试入口，避免 classes 目录遮蔽发行 JAR 中的生产实现。
@@ -86,13 +85,13 @@ public final class MigrationProcessHarness {
                     "org.springframework.boot.loader.launch.PropertiesLauncher"));
         }
         command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
-                .redirectOutput(directory.resolve(label + ".log").toFile()).start();
-        try {
-            assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("CLI should finish").isTrue();
-            return process.exitValue();
-        } finally {
-            if (process.isAlive()) process.destroyForcibly().waitFor();
+        var builder = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
+                .redirectOutput(directory.resolve(label + ".log").toFile());
+        try (var child = new AcceptanceProcess("CLI " + label + " (" + entry.getSimpleName() + ")", builder.start())) {
+            int exit = child.awaitExit(60);
+            top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(
+                    child.process().toHandle(), directory.resolve(label + ".log"));
+            return exit;
         }
     }
 

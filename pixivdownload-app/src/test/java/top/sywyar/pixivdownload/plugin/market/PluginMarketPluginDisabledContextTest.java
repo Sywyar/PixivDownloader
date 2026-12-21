@@ -1,12 +1,15 @@
 package top.sywyar.pixivdownload.plugin.market;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import org.springframework.test.annotation.DirtiesContext;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.NavigationRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
@@ -25,28 +28,16 @@ import top.sywyar.pixivdownload.plugin.management.PluginManagementController;
  * （disabledPlugins）、其它插件不受影响——以此实证市场后端 / 页面 / 路由 / 静态 / i18n / 导航均<b>由 plugin-market 插件拥有</b>、
  * 随其生命周期撤销。
  */
+@DirtiesContext
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
         "setup.browser.auto-open=false",
         "plugins.plugin-market.enabled=false"
 })
 @DisplayName("禁用 plugin-market 插件的真实上下文语义")
 class PluginMarketPluginDisabledContextTest {
-
-    static {
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-    }
-
-    @AfterAll
-    static void tearDownRuntimeDirs() {
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-    }
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
     @Autowired
     private ApplicationContext context;

@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.gui.bootstrap;
 
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -133,9 +134,26 @@ class ApplicationRestartServiceTest {
     @Test
     @DisplayName("真实进程退出及关闭钩子完成后才接管文件锁，等待超时不强杀旧进程")
     void replacementWaitsForActualProcessExit() throws Exception {
-        Process parent = probe("parent", directory).start();
-        try {
+        try (var owner = new acceptance.AcceptanceProcess("Restart parent", probe("parent", directory).start())) {
+            Process parent = owner.process();
             awaitFile(directory.resolve("waiting"));
+            ProcessHandle replacement;
+            try (var children = parent.children()) {
+                var running = children.filter(handle -> handle.info().command().equals(parent.info().command())).toList();
+                assertThat(running).hasSize(1);
+                replacement = running.getFirst();
+            }
+            verifyHandoff(parent, replacement);
+        }
+    }
+
+    private void verifyHandoff(Process parent, ProcessHandle replacement) throws Exception {
+        try (AutoCloseable cleanup = () -> {
+            if (replacement.isAlive()) {
+                replacement.destroyForcibly();
+                replacement.onExit().get(10, TimeUnit.SECONDS);
+            }
+        }) {
             assertThatThrownBy(() -> ApplicationRestartService.awaitPreviousProcess(
                     Long.toString(parent.pid()), Duration.ofMillis(30))).isInstanceOf(TimeoutException.class);
             assertThat(parent.isAlive()).isTrue();
@@ -147,16 +165,18 @@ class ApplicationRestartServiceTest {
             Files.writeString(directory.resolve("allow-close"), "", StandardCharsets.UTF_8);
             assertThat(parent.waitFor(15, TimeUnit.SECONDS)).isTrue();
             assertThat(parent.exitValue()).isZero();
-            awaitFile(directory.resolve("ready"));
+            replacement.onExit().get(15, TimeUnit.SECONDS);
+            assertThat(directory.resolve("hook-complete"))
+                    .withFailMessage(() -> probeFailure("Shutdown hook did not finish", "parent.log")).exists();
+            TestDirectoryCleanup.awaitLogRelease(replacement, directory.resolve("child.log"));
+            assertThat(directory.resolve("ready")).withFailMessage(() -> probeFailure("Restart child did not acquire the lock", "child.log")).exists();
             ApplicationRestartService.awaitPreviousProcess(Long.toString(parent.pid()), Duration.ofSeconds(1));
-        } finally {
-            Files.writeString(directory.resolve("allow-close"), "", StandardCharsets.UTF_8);
-            if (parent.isAlive()) parent.destroyForcibly();
-            Path childPid = directory.resolve("child-pid");
-            if (Files.exists(childPid)) {
-                ProcessHandle.of(Long.parseLong(Files.readString(childPid))).ifPresent(ProcessHandle::destroyForcibly);
-            }
         }
+    }
+
+    private String probeFailure(String reason, String log) {
+        try { return reason + ". " + Files.readString(directory.resolve(log)); }
+        catch (IOException failure) { return reason + ". " + failure; }
     }
 
     private static ProcessBuilder probe(String mode, Path directory) {
@@ -187,6 +207,7 @@ class ApplicationRestartServiceTest {
                         awaitFile(directory.resolve("allow-close"));
                         lock.release();
                         channel.close();
+                        Files.createFile(directory.resolve("hook-complete"));
                     } catch (Exception failure) {
                         throw new AssertionError(failure);
                     }
@@ -194,8 +215,7 @@ class ApplicationRestartServiceTest {
                 ProcessBuilder builder = probe("child", directory);
                 builder.environment().put(ApplicationRestartService.PREVIOUS_PID_ENV,
                         Long.toString(ProcessHandle.current().pid()));
-                Process child = builder.start();
-                Files.writeString(directory.resolve("child-pid"), Long.toString(child.pid()), StandardCharsets.UTF_8);
+                builder.start();
                 System.in.read();
                 System.exit(0);
             } else {

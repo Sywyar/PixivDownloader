@@ -56,7 +56,7 @@ class PluginArtifactScannerTest {
         try {
             Files.createSymbolicLink(link, target);
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            Assumptions.assumeTrue(false, "当前文件系统不允许创建符号链接：" + e.getMessage());
+            Assumptions.assumeTrue(false, "requires:symlink 当前文件系统不允许创建符号链接：" + e.getMessage());
             return;
         }
         PluginArtifactScanner.ScanResult linkScan = PluginArtifactScanner.scan(plugins);
@@ -82,7 +82,7 @@ class PluginArtifactScannerTest {
         try {
             Files.createSymbolicLink(link, target);
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            Assumptions.assumeTrue(false, "当前文件系统不允许创建符号链接：" + e.getMessage());
+            Assumptions.assumeTrue(false, "requires:symlink 当前文件系统不允许创建符号链接：" + e.getMessage());
             return;
         }
 

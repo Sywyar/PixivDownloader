@@ -27,6 +27,29 @@ class PluginArtifactSnapshotTest {
     Path tempDir;
 
     @Test
+    @DisplayName("满额加载树与快照文件独立计数，两侧任一超限时都不部分删除")
+    void cleanupKeepsTheEntireSnapshotUntilBothBudgetsPass() throws IOException {
+        Path plugins = Files.createDirectory(tempDir.resolve("plugins"));
+        Path artifact = Files.writeString(plugins.resolve("probe.jar"), "plugin", StandardCharsets.UTF_8);
+        try (var snapshot = PluginArtifactSnapshot.create(new PluginRuntimeLayout(plugins), artifact, 1024L)) {
+            Path workspace = snapshot.snapshotArtifact().getParent();
+            Path load = snapshot.createLoadDirectory();
+            for (int i = 1; i <= 4; i++) Files.createFile(load.resolve("entry-" + i));
+            Path worker = snapshot.createWorkerDirectory();
+            assertThat(PluginArtifactSnapshot.deleteSnapshotWorkspace(workspace, 4)).isFalse();
+            assertThat(worker).isDirectory();
+            Files.delete(load.resolve("entry-4"));
+            Path log = Files.createFile(worker.resolve("stderr.log"));
+            assertThat(PluginArtifactSnapshot.deleteSnapshotWorkspace(workspace, 4)).isFalse();
+            assertThat(load.resolve("entry-1")).isRegularFile();
+            Files.delete(log);
+            assertThat(PluginArtifactSnapshot.deleteSnapshotWorkspace(workspace, 4)).isTrue();
+            assertThat(workspace).doesNotExist();
+        }
+        assertThat(artifact).isRegularFile();
+    }
+
+    @Test
     @DisplayName("原路径改写不影响已冻结字节且每次冻结只清理自己的 workspace")
     void snapshotKeepsFrozenBytesInUniqueOwnedWorkspace() throws IOException {
         Path plugins = tempDir.resolve("plugins");
@@ -77,7 +100,7 @@ class PluginArtifactSnapshotTest {
     }
 
     @Test
-    @DisplayName("冻结插件时不改写 plugins 根目录或原始 artifact 权限")
+    @DisplayName("冻结和清理插件时不改写 plugins 根目录或工作区外硬链接的权限")
     void snapshotLeavesInstalledPathPermissionsUntouched() throws IOException {
         Path plugins = Files.createDirectory(tempDir.resolve("plugins-permissions"));
         Path artifact = plugins.resolve("probe.jar");
@@ -91,7 +114,12 @@ class PluginArtifactSnapshotTest {
 
         assertThat(permissionsOf(plugins)).isEqualTo(pluginsPermissions);
         assertThat(permissionsOf(artifact)).isEqualTo(artifactPermissions);
+        Path workspace = snapshot.snapshotArtifact().getParent();
+        Files.createLink(snapshot.createWorkerDirectory().resolve("shared.jar"), artifact);
         snapshot.close();
+        assertThat(workspace).doesNotExist();
+        assertThat(artifact).hasContent("probe");
+        assertThat(permissionsOf(artifact)).isEqualTo(artifactPermissions);
     }
 
     @Test
@@ -144,7 +172,7 @@ class PluginArtifactSnapshotTest {
             Files.createSymbolicLink(workspace.resolve("escape.jar"), canary);
         } catch (UnsupportedOperationException | IOException | SecurityException e) {
             snapshot.close();
-            Assumptions.abort("当前文件系统不能创建符号链接: " + e.getMessage());
+            Assumptions.abort("requires:symlink 当前文件系统不能创建符号链接: " + e.getMessage());
         }
 
         PluginArtifactSnapshot.cleanupAbandonedWorkspaces(layout);

@@ -1,21 +1,59 @@
 set -euo pipefail
 
+tests="DistributionPackagingBoundaryTest${ADDITIONAL_TESTS:+,$ADDITIONAL_TESTS}"
+selector='[a-zA-Z0-9_]+(#[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*)?'
+if ! [[ "$tests" =~ ^$selector(,$selector)*$ ]]; then
+  echo 'Invalid release test selector' >&2
+  exit 2
+fi
+required=$tests
+args=()
 if [ "${VERIFY_COMPOSE_TESTS:-false}" = true ]; then
-  pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1
-  pwsh -NoProfile -File scripts/ci/verify-plugin-sdk.ps1
+  # Test both packaged variants from this installation, including both repair paths.
+  shopt -s nullglob
+  dir=pixivdownload-plugin-gui-compose/target
+  windows=("$dir"/windows-x64/pixivdownload-plugin-gui-compose-*-windows-x64.jar)
+  if (( ${#windows[@]} != 1 )); then
+    echo "Expected one Compose installer artifact in $dir/windows-x64" >&2
+    exit 1
+  fi
+  base=${windows[0]##*/}
+  universal=$dir/${base%-windows-x64.jar}.jar
+  if [[ ! -f "$universal" || ! -f "${windows[0]}" ]]; then
+    echo "Missing Compose artifact pair for $base" >&2
+    exit 1
+  fi
+  root=$PWD
+  if [[ "$OSTYPE" == msys* ]]; then root=$(pwd -W); fi
+  args+=("-Dtest.compose.universal=$root/$universal" "-Dtest.compose.artifact=$root/${windows[0]}")
+  tests+=',HeadlessDependencyInstallationTest#installAndRestartWithPackagedCompose+restartPredictionReusesTheCurrentInventoryDigest'
+  tests+=',PluginCatalogAcquisitionServiceTest#repairPackagedCompose'
+  required="${tests}[1]+repairPackagedCompose[2]"
+
+  # Both read the completed install. Join both before opening the packaged host.
+  pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1 &
+  compose=$!
+  sdk_status=0
+  pwsh -NoProfile -File scripts/ci/verify-plugin-sdk.ps1 || sdk_status=$?
+  compose_status=0
+  wait "$compose" || compose_status=$?
+  if (( compose_status || sdk_status )); then
+    echo "Release prerequisites failed: Compose=$compose_status SDK=$sdk_status" >&2
+    if (( compose_status )); then exit "$compose_status"; fi
+    exit "$sdk_status"
+  fi
 fi
 
-tests="DistributionPackagingBoundaryTest${ADDITIONAL_TESTS:+,$ADDITIONAL_TESTS}"
 IFS=',' read -r -a selectors <<< "$tests"
-mkdir -p pixivdownload-app/target/surefire-reports
+reports=pixivdownload-app/target/surefire-reports
+mkdir -p "$reports"
 for selector in "${selectors[@]}"; do
   class=${selector%%#*}
-  find pixivdownload-app/target/surefire-reports -name "*$class.txt" -delete
+  find "$reports" -maxdepth 1 ! -type d \( -name "*.$class.txt" -o -name "TEST-*.$class.xml" \) -delete
 done
-mvn -B -ntp -pl pixivdownload-app -am surefire:test "-Dtest=$tests" -Dsurefire.failIfNoSpecifiedTests=false -Ddistribution.packaging.require-artifacts=true "-Ddistribution.packaging.require-production-credential-key=$REQUIRE_PRODUCTION_CREDENTIAL_KEY" -Dexec.skip=true
-for selector in "${selectors[@]}"; do
-  class=${selector%%#*}
-  report=$(find pixivdownload-app/target/surefire-reports -name "*$class.txt" -print -quit)
-  test -n "$report"
-  grep -Eq 'Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0' "$report"
-done
+mvn -B -ntp -pl pixivdownload-app -am surefire:test "-Dtest=$tests" "${args[@]}" \
+  -Dsurefire.failIfNoSpecifiedTests=false -Ddistribution.packaging.require-artifacts=true \
+  "-Ddistribution.packaging.require-production-credential-key=$REQUIRE_PRODUCTION_CREDENTIAL_KEY" -Dexec.skip=true
+python=python3
+if [[ "$OSTYPE" == msys* ]]; then python=python; fi
+"$python" scripts/ci/summarize-surefire.py "$reports" --require "$required"

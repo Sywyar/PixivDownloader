@@ -1,10 +1,11 @@
 package top.sywyar.pixivdownload.openapi;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
@@ -13,13 +14,11 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialResolver;
 import top.sywyar.pixivdownload.core.web.AcquisitionCredentialsFilter;
 import top.sywyar.pixivdownload.plugin.PluginTestProvenance;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.install.verify.PluginPackageReader;
-import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -42,57 +41,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 校验随源码发布的 Agent skill 中写明的接口与权限仍然存在。
  * <p>
  * 需要装入的插件由 skill 自身推出：权限 ID 的 owner 即插件 ID，再补齐其必需依赖。owner 不是 app 测试登记的
- * 官方插件时直接失败；插件已登记但 classes 尚未构建时，与其它外置插件启动测试一样跳过。
+ * 官方插件、缺失构建产物或签名失败时，明确报告准备失败。
  */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
         "database.provider=database-sqlite",
-        "database.jdbc-url=jdbc:sqlite:target/test-runtime/data/agent-skill.db",
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-agent-skill",
+        "database.jdbc-url=jdbc:sqlite:${pixivdownload.data-dir}/agent-skill.db",
         "setup.browser.auto-open=false",
         "update.auto-check=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("pluginsStaged")
 @DisplayName("Agent skill 与完整接口目录")
 class AgentSkillCatalogTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stagePlugins(root.resolve("plugins")));
 
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-agent-skill");
-    private static final boolean STAGED = stagePlugins();
     private static final List<String> LANGUAGES = List.of("zh-CN", "en-US", "zh-Hant", "ja-JP", "ko-KR");
-
-    static {
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @Autowired
     private WebApplicationContext context;
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
-
-    @SuppressWarnings("unused")
-    static boolean pluginsStaged() {
-        return STAGED;
-    }
-
-    @AfterAll
-    void releasePlugins() throws IOException {
-        pluginRuntimeManager.shutdown();
-        TestDirectoryCleanup.delete(PLUGINS_DIR);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
 
     @Test
     @DisplayName("skill 引用的操作、路径、接口组与权限都能在装入相关插件后的目录中找到")
@@ -446,34 +416,28 @@ class AgentSkillCatalogTest {
         }
     }
 
-    private static boolean stagePlugins() {
-        try {
-            Set<String> owners = new TreeSet<>();
-            for (String permission : AgentSkillDocument.load().permissions()) {
-                owners.add(permission.substring(0, permission.indexOf(':')));
-            }
-            owners.remove("core");
-            for (String owner : owners) {
-                if (System.getProperty(owner + ".plugin.classes") == null) {
-                    throw new IllegalStateException("Agent skill references permissions of plugin '" + owner
-                            + "', which is not registered as an official plugin for app tests");
-                }
-            }
-            TestDirectoryCleanup.delete(PLUGINS_DIR);
-            Deque<String> pending = new ArrayDeque<>(owners);
-            Set<String> staged = new HashSet<>();
-            while (!pending.isEmpty()) {
-                String pluginId = pending.pop();
-                if (!staged.add(pluginId)) continue;
-                Path artifact = PluginTestProvenance.stageOfficialPlugin(PLUGINS_DIR, pluginId);
-                PluginPackageReader.inspect(artifact).descriptor().dependencies().stream()
-                        .filter(dependency -> !dependency.optional())
-                        .forEach(dependency -> pending.push(dependency.pluginId()));
-            }
-            PluginTestProvenance.stageSqliteProvider(PLUGINS_DIR);
-            return true;
-        } catch (IOException unbuilt) {
-            return false;
+    private static void stagePlugins(Path plugins) throws IOException {
+        Set<String> owners = new TreeSet<>();
+        for (String permission : AgentSkillDocument.load().permissions()) {
+            owners.add(permission.substring(0, permission.indexOf(':')));
         }
+        owners.remove("core");
+        for (String owner : owners) {
+            if (System.getProperty(owner + ".plugin.classes") == null) {
+                throw new IllegalStateException("Agent skill references permissions of plugin '" + owner
+                        + "', which is not registered as an official plugin for app tests");
+            }
+        }
+        Deque<String> pending = new ArrayDeque<>(owners);
+        Set<String> staged = new HashSet<>();
+        while (!pending.isEmpty()) {
+            String pluginId = pending.pop();
+            if (!staged.add(pluginId)) continue;
+            Path artifact = PluginTestProvenance.stageOfficialPlugin(plugins, pluginId);
+            PluginPackageReader.inspect(artifact).descriptor().dependencies().stream()
+                    .filter(dependency -> !dependency.optional())
+                    .forEach(dependency -> pending.push(dependency.pluginId()));
+        }
+        PluginTestProvenance.stageSqliteProvider(plugins);
     }
 }

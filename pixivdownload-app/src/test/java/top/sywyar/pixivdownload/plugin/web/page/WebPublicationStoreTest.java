@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.plugin.web.page;
 
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -10,7 +11,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.TimeUnit;
 import top.sywyar.pixivdownload.plugin.api.security.OperationVerification;
 import top.sywyar.pixivdownload.plugin.api.web.page.PagePublications;
 import top.sywyar.pixivdownload.plugin.api.web.page.PageResourceProfile;
@@ -50,10 +50,11 @@ class WebPublicationStoreTest {
         Path log = root.resolve("child.log");
         Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try {
-            assertThat(child.waitFor(45, TimeUnit.SECONDS)).isTrue();
-            assertThat(child.exitValue()).withFailMessage(Files.readString(log, StandardCharsets.UTF_8)).isEqualTo(25);
-        } finally { if (child.isAlive()) child.destroyForcibly().waitFor(); }
+        try (var probe = new acceptance.AcceptanceProcess("WebPublicationStoreTest", child)) {
+            int status = probe.awaitExit(45);
+            TestDirectoryCleanup.awaitLogRelease(child.toHandle(), log);
+            assertThat(status).withFailMessage(Files.readString(log, StandardCharsets.UTF_8)).isEqualTo(25);
+        }
         var recovered = new WebPublicationStore(directory(), enrollment()).snapshot();
         boolean committed = List.of("committed", "activate", "returned").contains(point);
         assertThat(recovered).isEqualTo(committed ? snapshot(2, previous.epoch()) : previous);

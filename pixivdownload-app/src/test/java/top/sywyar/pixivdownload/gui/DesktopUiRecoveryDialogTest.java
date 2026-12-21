@@ -8,14 +8,11 @@ import top.sywyar.pixivdownload.i18n.MessageBundles;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.image.BufferedImage;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.imageio.ImageIO;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("无 GUI 的原生恢复窗口")
@@ -85,10 +82,8 @@ class DesktopUiRecoveryDialogTest {
             assertThat(activate.get()).isNotNull();
             activate.get().run();
             new Robot().waitForIdle();
-            Path output = Path.of("target/native-recovery.png");
-            Files.createDirectories(output.getParent());
-            ImageIO.write(new Robot().createScreenCapture(dialog.getBounds()), "png", output.toFile());
             EventQueue.invokeAndWait(() -> {
+                assertThat(dialog.isShowing()).isTrue();
                 click(dialog, "重启软件");
                 assertThat(button(dialog, "重启软件").isEnabled()).isFalse();
                 assertThat(button(dialog, "打开日志目录").isEnabled()).isFalse();

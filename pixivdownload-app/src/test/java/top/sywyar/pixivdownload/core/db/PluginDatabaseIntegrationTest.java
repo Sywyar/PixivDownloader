@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.core.db;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -16,6 +17,9 @@ import top.sywyar.pixivdownload.core.db.pathprefix.StoredPathCodec;
 import top.sywyar.pixivdownload.core.db.schema.DatabaseInitializer;
 
 import top.sywyar.pixivdownload.core.database.DatabaseAvailability;
+import top.sywyar.pixivdownload.core.metadata.novel.NovelMetadataRepository;
+import top.sywyar.pixivdownload.core.metadata.sidecar.WorkMetaCurator;
+import top.sywyar.pixivdownload.core.pixiv.filename.PixivWorkFileNameFormatter;
 import top.sywyar.pixivdownload.core.schedule.db.ScheduledTaskMapper;
 import top.sywyar.pixivdownload.core.work.service.WorkTagCatalog;
 import top.sywyar.pixivdownload.i18n.TestI18nBeans;
@@ -28,6 +32,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -38,7 +43,6 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
-@EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("官方插件在真实宿主结构上的双数据库行为")
 class PluginDatabaseIntegrationTest {
     @TempDir Path directory;
@@ -58,6 +62,9 @@ class PluginDatabaseIntegrationTest {
     private boolean isolatedFileOperations;
 
     private void initialize(String engine) throws Exception {
+        if ("postgresql".equals(engine)) {
+            Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null, "requires:postgres 需要显式隔离 PostgreSQL 环境");
+        }
         Path root = Path.of("").toAbsolutePath();
         if (!Files.isDirectory(root.resolve("pixivdownload-app"))) root = root.getParent();
         Path novel = root.resolve("pixivdownload-plugin-novel/target/classes");
@@ -149,6 +156,7 @@ class PluginDatabaseIntegrationTest {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("全部宿主业务表迁移后保留历史、文件引用和私有库，搜索与后续条件写入正常")
     void migratesEveryManagedBusinessTableAndContinuesUsingProductionMappers() throws Exception {
         initialize("sqlite");
@@ -164,9 +172,10 @@ class PluginDatabaseIntegrationTest {
         java.util.Map<String, Long> sourceCounts = new java.util.TreeMap<>();
         for (String table : registry.mergedSchema().tables().keySet()) {
             long count = jdbc.queryForObject("SELECT count(*) FROM " + table, Long.class);
-            assertThat(count).as("夹具必须覆盖受管表 %s", table).isPositive();
             sourceCounts.put(table, count);
         }
+        assertThat(sourceCounts).as("夹具必须覆盖每一张受管表")
+                .allSatisfy((table, count) -> assertThat(count).as(table).isPositive());
         Path privateDb = directory.resolve("owner/plugin.db");
         Files.createDirectories(privateDb.getParent());
         try (var connection = top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.openConnection(privateDb); var statement = connection.createStatement()) {
@@ -229,6 +238,16 @@ class PluginDatabaseIntegrationTest {
                 .isEqualTo("{\"title\":\"作品 🌸\"}");
         assertThat(jdbc.queryForObject("SELECT file_path FROM external_work_files", String.class))
                 .isEqualTo("{77}/插画/原始文件名 🌸.png");
+        assertThat(jdbc.queryForList("SELECT repair_id FROM startup_repairs", String.class)).contains("fixture-repair");
+        assertThat(jdbc.queryForList("SELECT relative_path FROM novel_storage_files WHERE novel_id=5000000001",
+                String.class)).containsExactlyInAnyOrder("既有正文.txt", "cover.jpg");
+        assertThat(jdbc.queryForList("""
+                SELECT c.logical_path, c.source_key FROM work_storage_cleanup c JOIN work_storage_locations l
+                  ON c.target_key=l.object_key AND c.target_uri=l.location_uri AND c.logical_path=l.target_path
+                WHERE c.work_kind='NOVEL' AND c.work_id=5000000001
+                """)).containsExactlyInAnyOrder(
+                Map.of("logical_path", "{77}/小说/既有正文.txt", "source_key", "source/novel.txt"),
+                Map.of("logical_path", "{77}/小说/cover.jpg", "source_key", "cover.jpg"));
         var transaction = new TransactionTemplate(postgres.transactionManager());
         transaction.executeWithoutResult(status -> jdbc.update("UPDATE novels SET deleted=1 WHERE novel_id=5000000001"));
         assertThat((Set<Long>) call(novel, "searchNovelContentIds", "冒险旅程")).isEmpty();
@@ -481,11 +500,22 @@ class PluginDatabaseIntegrationTest {
         call(mapper, "upsertGlossaryEntry", 1L, "勇者", "en", "Champion", 1_700_000_000_002L);
         assertThat(jdbc.queryForObject("SELECT target FROM novel_glossary_entries", String.class)).isEqualTo("Champion");
         call(mapper, "upsertNarrationScript", 10L, "", 1L, 100, 1_700_000_000_000L, "{}");
-        jdbc.update("UPDATE novels SET file_base_name='old', metadata_json='{}', upload_time=1700000000000,"
-                + " file_name_max_length=40 WHERE novel_id=10");
+        String metadataSql = "SELECT metadata_json FROM novels WHERE novel_id=10";
+        assertThat(jdbc.queryForObject(metadataSql, String.class)).isNull();
+        var json = tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build();
+        String snapshot = new WorkMetaCurator(json).curateNovel(10, json.readTree("""
+                {"id":10,"description":"原始简介","uploadDate":"2023-11-14T22:13:20Z"}
+                """), "forward").document().toString();
+        jdbc.update("UPDATE novels SET file_base_name='old', metadata_json=?, upload_time=1700000000123,"
+                + " source_upload_time=1700000000000, file_name_max_length=40 WHERE novel_id=10", snapshot);
         insert(database, 10, 1_700_000_000_110L, 2L, "更新后的正文");
-        assertThat(jdbc.queryForObject("SELECT file_name_max_length FROM novels WHERE novel_id=10", Integer.class)).isEqualTo(180);
-        assertThat(jdbc.queryForObject("SELECT metadata_json FROM novels WHERE novel_id=10", String.class)).isEqualTo("{}");
+        assertThat(jdbc.queryForObject("SELECT file_name_max_length FROM novels WHERE novel_id=10", Integer.class))
+                .isEqualTo(PixivWorkFileNameFormatter.MAX_BASENAME_LENGTH);
+        assertThat(jdbc.queryForObject(metadataSql, String.class)).isEqualTo(snapshot);
+        assertThat(jdbc.queryForObject("SELECT source_upload_time FROM novels WHERE novel_id=10", Long.class))
+                .isEqualTo(1_700_000_000_000L);
+        assertThat((Set<Long>) call(database, "searchNovelContentIds", "更新后")).containsExactly(10L);
+        assertThat((Set<Long>) call(database, "searchNovelContentIds", "冒险旅程")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT file_base_name FROM novels WHERE novel_id=10", String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM novel_narration_scripts", Long.class)).isZero();
         insert(database, 14, 1_700_000_000_112L, null, "时间冲突替换");
@@ -498,13 +528,19 @@ class PluginDatabaseIntegrationTest {
         jdbc.update("INSERT INTO novel_collections(collection_id,novel_id,added_time) VALUES(1,10,1700000000000)");
         call(mapper, "insertOrReplaceTranslation", 10L, "en", "translated", null, null, 1_700_000_000_000L);
         call(mapper, "upsertNarrationScript", 10L, "", 1L, 100, 1_700_000_000_000L, "{}");
+        var repository = new NovelMetadataRepository(main, mock(top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec.class));
+        jdbc.update("INSERT INTO novel_storage_files VALUES(10,'章节.txt')");
         assertConstraint(() -> transaction.executeWithoutResult(status -> {
-            jdbc.update("UPDATE novels SET deleted = 1 WHERE novel_id = 10");
+            repository.markNovelDeleted(10);
             jdbc.update("INSERT INTO tags(name) VALUES (NULL)");
         }), engine, "23502");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM novel_tags", Long.class)).isOne();
-        jdbc.update("UPDATE novels SET deleted = 1 WHERE novel_id = 10");
-        for (String table : List.of("novel_tags", "novel_collections", "novel_images",
+        assertThat(jdbc.queryForObject(metadataSql, String.class)).isEqualTo(snapshot);
+        assertThat(jdbc.queryForObject("SELECT relative_path FROM novel_storage_files WHERE novel_id=10", String.class))
+                .isEqualTo("章节.txt");
+        repository.markNovelDeleted(10);
+        assertThat(jdbc.queryForObject(metadataSql, String.class)).isNull();
+        for (String table : List.of("novel_storage_files", "novel_tags", "novel_collections", "novel_images",
                 "novel_translations", "novel_narration_scripts")) {
             assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE novel_id = 10", Long.class))
                     .as(table).isZero();

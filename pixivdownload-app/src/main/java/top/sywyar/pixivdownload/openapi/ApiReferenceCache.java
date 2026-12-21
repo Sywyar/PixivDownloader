@@ -15,6 +15,7 @@ import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry.Regist
 /** One renderer per application. A reader arriving during warmup waits only for its own language. */
 final class ApiReferenceCache implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(ApiReferenceCache.class);
+    private static final ScopedValue<ApiReferenceCache> RENDERING = ScopedValue.newInstance();
     private static final Duration RECHECK = Duration.ofSeconds(5);
 
     record Inputs(long mappings, List<RegisteredRoute> routes, Map<String, SubmissionType> submissions,
@@ -42,6 +43,13 @@ final class ApiReferenceCache implements AutoCloseable {
         this.locales = locales;
         this.inputs = inputs;
         this.renderer = renderer;
+    }
+
+    // springdoc 可能在一次渲染内处理数百个路由。停止时在路由之间退出，不发布部分文档。
+    static void checkRendering() {
+        if (RENDERING.isBound() && RENDERING.get().closed) {
+            throw new java.util.concurrent.CancellationException("OpenAPI catalog is closing");
+        }
     }
 
     synchronized void start() {
@@ -116,7 +124,8 @@ final class ApiReferenceCache implements AutoCloseable {
             if (!observed.matches(inputs.get())) return;
             CompletableFuture<ApiReferenceDocument> result;
             try {
-                result = CompletableFuture.completedFuture(renderer.render(locale, observed.access()));
+                result = CompletableFuture.completedFuture(ScopedValue.where(RENDERING, this)
+                        .call(() -> renderer.render(locale, observed.access())));
                 prepared++;
             } catch (Exception error) {
                 if (closed) return;

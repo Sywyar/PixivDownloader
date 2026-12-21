@@ -53,9 +53,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     assert.equal(hosts.length, 1, 'Expected exactly one boot JAR');
     assert.ok(process.env.JAVA_HOME, 'JAVA_HOME is required');
     const work = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'release-checks-'));
-    await runReleaseChecks([
-        { name: 'packaged boundaries', command: 'bash', args: ['scripts/ci/verify-release-boundaries.sh'] },
-        { name: 'JDK AOT cache', command: process.execPath, args: ['scripts/ci/aot-cache-acceptance.mjs',
-            path.resolve('pixivdownload-app/target', hosts[0]), process.env.JAVA_HOME, path.join(work, 'runtime')] },
-    ]);
+    const failures = [];
+    try {
+        await runReleaseChecks([
+            { name: 'packaged boundaries', command: 'bash', args: ['scripts/ci/verify-release-boundaries.sh'] },
+            { name: 'JDK AOT cache', command: process.execPath, args: ['scripts/ci/aot-cache-acceptance.mjs',
+                path.resolve('pixivdownload-app/target', hosts[0]), process.env.JAVA_HOME, path.join(work, 'runtime')] },
+        ]);
+    } catch (error) {
+        failures.push(error);
+    }
+    try {
+        fs.rmSync(work, { recursive: true });
+    } catch (error) {
+        failures.push(error);
+    }
+    if (failures.length) throw new AggregateError(failures, 'Release verification or cleanup failed');
 }

@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 class SequentialPluginInstallBootTest extends PluginBootHarness {
     @Test
     void sequentialUploadsPreserveServingAndRestartGraphs() throws Exception {
-        stageBootPackages();
+        stageBootGraph();
         runProcesses("install", "restart");
     }
 
@@ -25,7 +25,7 @@ class SequentialPluginInstallBootTest extends PluginBootHarness {
 
     @Test
     void headlessExportRetriesWithTheLiveWriter() throws Exception {
-        stageBootPackages();
+        stageBootGraph();
         runProcesses("export");
     }
 }

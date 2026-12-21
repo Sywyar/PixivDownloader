@@ -44,6 +44,7 @@ public final class PageEditorAcceptance {
         System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, root.resolve("config").toString());
         System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, root.resolve("state").toString());
         System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, root.resolve("data").toString());
+        System.setProperty(RuntimeFiles.INSTANCE_DIR_PROPERTY, root.resolve("instance").toString());
         System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, plugins.toString());
         System.setProperty("pixivdownload.plugin-dev.enabled", "false");
         PluginSignatureTool.main(new String[]{"keygen", "--directory", root.resolve("keys").toString()});
@@ -70,7 +71,7 @@ public final class PageEditorAcceptance {
                         && refreshed.getApplicationContext() == context) session.updateVerifierResolver(ignored -> verifier);
             });
         });
-        try (ConfigurableApplicationContext context = app.run("--server.port=0", "--server.address=127.0.0.1",
+        try (HTTP; ConfigurableApplicationContext context = app.run("--server.port=0", "--server.address=127.0.0.1",
                 "--setup.browser.auto-open=false", "--update.auto-check=false", "--plugin-catalog.enabled=false",
                 "--spring.main.banner-mode=off")) {
             context.getBean(SetupService.class).init("acceptance", "Isolated-page-password-2026", "solo");
@@ -121,7 +122,7 @@ public final class PageEditorAcceptance {
             var crossSite = HttpRequest.newBuilder(URI.create(origin + cssPath)).header("Cookie", cookie)
                     .header("Origin", "https://example.test").header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(declarations)).build();
-            check(HttpClient.newHttpClient().send(crossSite, HttpResponse.BodyHandlers.ofString()).statusCode() == 403, "CSS validation enforces CSRF");
+            check(HTTP.send(crossSite, HttpResponse.BodyHandlers.ofString()).statusCode() == 403, "CSS validation enforces CSRF");
             check(request(origin, "/api/web/page-publications/core:login", null, null).statusCode() == 404, "no publication");
             if (group.equals("all")) OperationFormsAcceptance.verify(context, origin, cookie,
                     Path.of(args[1]).resolveSibling("operation-browser.mjs").toString(), fixed);
@@ -142,40 +143,43 @@ public final class PageEditorAcceptance {
             var catalog = context.getBean(PageCatalog.class);
             check(fixtureComponents(catalog).isEmpty(), "fixed editor has no knowledge of fixture");
             var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
-            Process live = startBrowser(args[1], origin, cookie, "live", fixed);
-            awaitFile(fixed.resolve("live-ready"), live);
-            installChecklist(coordinator, fixed);
-            check(fixtureComponents(catalog).size() == 1, "component discovered");
-            awaitFile(fixed.resolve("live-discovered"), live);
-            coordinator.stop("page-checklist");
-            awaitFile(fixed.resolve("live-withdrawn"), live);
-            coordinator.start("page-checklist");
-            check(live.waitFor() == 0, "live discovery and withdrawal");
-            if (group.equals("all")) OperationFormsAcceptance.verifyPresentationWithdrawal(context, origin, cookie);
-            Process slots = startBrowser(Path.of(args[1]).resolveSibling("ui-slot-browser.mjs").toString(), origin, cookie, "slots", fixed);
-            awaitFile(fixed.resolve("slots-ready"), slots);
-            coordinator.stop("page-checklist");
-            awaitFile(fixed.resolve("slots-withdrawn"), slots);
-            coordinator.start("page-checklist");
-            check(slots.waitFor() == 0, "ordinary UiSlot browser lifecycle");
-            Process officialSlots = startBrowser(Path.of(args[1]).resolveSibling("official-slot-browser.mjs").toString(),
-                    origin, cookie, "official", fixed);
-            awaitFile(fixed.resolve("official-slots-loading"), officialSlots);
-            var processRestartProviders = List.of("translation", "tts");
-            for (String id : processRestartProviders) {
-                try {
-                    coordinator.stop(id);
-                    throw new AssertionError("Hot stop accepted for " + id);
-                } catch (ClassifiedPluginLifecycleException refused) {
-                    check(refused.code() == PluginManagementErrorCode.RESTART_REQUIRED_PLUGIN, "process restart required for " + id);
-                }
+            try (var live = startBrowser(args[1], origin, cookie, "live", fixed)) {
+                live.awaitSignal(fixed.resolve("live-ready"));
+                installChecklist(coordinator, fixed);
+                check(fixtureComponents(catalog).size() == 1, "component discovered");
+                live.awaitSignal(fixed.resolve("live-discovered"));
+                coordinator.stop("page-checklist");
+                live.awaitSignal(fixed.resolve("live-withdrawn"));
+                coordinator.start("page-checklist");
+                live.awaitSuccess(300);
             }
-            // 保持浏览器会话，直接模拟宿主撤回并恢复服务贡献。
-            var services = context.getBean(PluginLifecycleService.class);
-            processRestartProviders.forEach(services::stop);
-            awaitFile(fixed.resolve("official-slots-withdrawn"), officialSlots);
-            processRestartProviders.forEach(services::start);
-            check(officialSlots.waitFor() == 0, "real translation and TTS browser lifecycle");
+            if (group.equals("all")) OperationFormsAcceptance.verifyPresentationWithdrawal(context, origin, cookie);
+            try (var slots = startBrowser(Path.of(args[1]).resolveSibling("ui-slot-browser.mjs").toString(), origin, cookie, "slots", fixed)) {
+                slots.awaitSignal(fixed.resolve("slots-ready"));
+                coordinator.stop("page-checklist");
+                slots.awaitSignal(fixed.resolve("slots-withdrawn"));
+                coordinator.start("page-checklist");
+                slots.awaitSuccess(300);
+            }
+            try (var officialSlots = startBrowser(Path.of(args[1]).resolveSibling("official-slot-browser.mjs").toString(),
+                    origin, cookie, "official", fixed)) {
+                officialSlots.awaitSignal(fixed.resolve("official-slots-loading"));
+                var processRestartProviders = List.of("translation", "tts");
+                for (String id : processRestartProviders) {
+                    try {
+                        coordinator.stop(id);
+                        throw new AssertionError("Hot stop accepted for " + id);
+                    } catch (ClassifiedPluginLifecycleException refused) {
+                        check(refused.code() == PluginManagementErrorCode.RESTART_REQUIRED_PLUGIN, "process restart required for " + id);
+                    }
+                }
+                // 保持浏览器会话，直接模拟宿主撤回并恢复服务贡献。
+                var services = context.getBean(PluginLifecycleService.class);
+                processRestartProviders.forEach(services::stop);
+                officialSlots.awaitSignal(fixed.resolve("official-slots-withdrawn"));
+                processRestartProviders.forEach(services::start);
+                officialSlots.awaitSuccess(300);
+            }
             String oldPublication = fixtureComponents(catalog).get(0).publication();
             browser(args[1], origin, cookie, "active", fixed);
             var publicView = request(origin, "/api/web/page-publications/core:login", null, null);
@@ -185,7 +189,7 @@ public final class PageEditorAcceptance {
             check(!publicPorts.isEmpty() && publicPorts.stream().allMatch(ports -> ports.isArray()
                     && ports.path(0).path("contractId").isString() && ports.path(0).path("schema").isString()),
                     "public ports carry only their explicit value contracts");
-            var head = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(origin + "/api/web/page-publications/core:login"))
+            var head = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/api/web/page-publications/core:login"))
                     .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
             check(head.statusCode() == 200 && head.body().isEmpty(), "publication liveness does not download the document");
             var original = request(origin, "/api/page-editor/documents/core:login", null, cookie);
@@ -215,7 +219,7 @@ public final class PageEditorAcceptance {
             coordinator.load("page-checklist");
             coordinator.start("page-checklist");
             check(!fixtureComponents(catalog).get(0).publication().equals(oldPublication), "new publication after start");
-            var stale = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(origin + "/page-checklist/render/component.mjs?pagePublication=" + oldPublication))
+            var stale = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/page-checklist/render/component.mjs?pagePublication=" + oldPublication))
                     .header("Cookie", cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
             check(stale.statusCode() == 409, "old module publication rejected");
             browser(args[1], origin, cookie, "restored", fixed);
@@ -231,8 +235,10 @@ public final class PageEditorAcceptance {
                 Files.writeString(commit, "{broken", java.nio.charset.StandardCharsets.UTF_8);
                 check(request(origin, "/api/web/page-publications/core:login", null, null).statusCode() == 503, "corrupt formal publication rejected");
                 browser(args[1], origin, cookie, "corrupt", fixed);
-                check(request(origin, "/api/auth/login", "{\"username\":\"acceptance\",\"password\":\"Isolated-page-password-2026\"}", null).statusCode() != 200,
-                        "unknown publication cannot create a session");
+                var refused = request(origin, "/api/auth/login", "{\"username\":\"acceptance\",\"password\":\"Isolated-page-password-2026\"}", null);
+                check(refused.statusCode() == 503, "corrupt publication must reject login with 503, got " + refused.statusCode());
+                check(refused.headers().allValues("Set-Cookie").stream().noneMatch(value -> value.startsWith("pixiv_session=")),
+                        "corrupt publication must not issue a session cookie");
             } finally { Files.write(commit, savedCommit); }
             verifyDrain(context, coordinator, origin, cookie);
             coordinator.start("page-checklist");
@@ -286,17 +292,17 @@ public final class PageEditorAcceptance {
             identity = JSON.readTree(input).path("identity").asText();
         }
         String publication = fixtureComponents(context.getBean(PageCatalog.class)).get(0).publication();
-        var failed = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(origin + "/api/page-checklist/verify"))
+        var failed = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/api/page-checklist/verify"))
                 .header("Origin", origin).header("Cookie", cookie).header("Content-Type", "application/json")
                 .header("X-Pixiv-Contract", identity).header("X-Pixiv-Page-Publication", publication)
                 .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"__fail\",\"items\":[]}")).build(), HttpResponse.BodyHandlers.ofString());
         check(failed.statusCode() >= 400, "ordinary business failure is not success");
-        var call = HttpClient.newHttpClient().sendAsync(HttpRequest.newBuilder(URI.create(origin + "/api/page-checklist/verify"))
+        var entered = (CountDownLatch) control.getField("entered").get(null);
+        var release = (CountDownLatch) control.getField("release").get(null);
+        var call = HTTP.sendAsync(HttpRequest.newBuilder(URI.create(origin + "/api/page-checklist/verify"))
                 .header("Origin", origin).header("Cookie", cookie).header("Content-Type", "application/json")
                 .header("X-Pixiv-Contract", identity).header("X-Pixiv-Page-Publication", publication)
                 .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"__block\",\"items\":[]}")).build(), HttpResponse.BodyHandlers.ofString());
-        var entered = (CountDownLatch) control.getField("entered").get(null);
-        var release = (CountDownLatch) control.getField("release").get(null);
         try {
             check(entered.await(5, TimeUnit.SECONDS), "business operation entered");
             try { coordinator.stop("page-checklist"); }
@@ -316,20 +322,17 @@ public final class PageEditorAcceptance {
         check(!child.isActive(), "owner closes after operation exits");
     }
     static void browser(String script, String origin, String cookie, String phase, Path fixed) throws Exception {
-        check(startBrowser(script, origin, cookie, phase, fixed).waitFor() == 0, "browser " + phase);
-    }
-    private static Process startBrowser(String script, String origin, String cookie, String phase, Path fixed) throws Exception {
-        var builder = new ProcessBuilder("node", script, phase, fixed.toString());
-        builder.environment().put("PAGE_ORIGIN", origin); builder.environment().put("PAGE_COOKIE", cookie);
-        return builder.inheritIO().start();
-    }
-    private static void awaitFile(Path file, Process process) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-        while (!Files.exists(file)) {
-            check(process.isAlive() && System.nanoTime() < deadline, "browser signal " + file.getFileName());
-            Thread.sleep(50);
+        try (var browser = startBrowser(script, origin, cookie, phase, fixed)) {
+            browser.awaitSuccess(300);
         }
     }
+
+    private static AcceptanceProcess startBrowser(String script, String origin, String cookie, String phase, Path fixed) throws Exception {
+        var builder = new ProcessBuilder("node", script, phase, fixed.toString());
+        builder.environment().put("PAGE_ORIGIN", origin); builder.environment().put("PAGE_COOKIE", cookie);
+        return new AcceptanceProcess("Browser " + phase, builder.inheritIO().start());
+    }
+
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     private static volatile String hookCookie = "";
     static HttpResponse<String> request(String origin, String path, String body, String cookie) throws Exception {

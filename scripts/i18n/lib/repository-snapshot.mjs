@@ -56,21 +56,7 @@ function git(args, cwd, env = {}, input) {
 function removeTempDir(dir) {
     const resolved = path.resolve(dir);
     assertSafeTempDir(resolved);
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-            fs.rmSync(resolved, { recursive: true, force: true });
-            return;
-        } catch (e) {
-            if (attempt === 5) {
-                throw e;
-            }
-            // 幂等重试：不能依赖 bash（本模块被 check.mjs 等纯 Node 进程使用）
-            const deadline = Date.now() + 300;
-            while (Date.now() < deadline) {
-                // busy-wait 短间隔
-            }
-        }
-    }
+    fs.rmSync(resolved, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 5 : 0, retryDelay: 100 });
 }
 
 /**
@@ -88,12 +74,28 @@ function assertNoSymlinkPath(dir) {
         try {
             st = fs.lstatSync(current);
         } catch (e) {
+            if (e.code !== 'ENOENT') throw e;
             break; // 组件不存在：后续组件尚未创建，无可检查节点
         }
         if (st.isSymbolicLink()) {
             throw new Error('refusing to materialize through a symlink path component: ' + current);
         }
     }
+}
+
+export function assertSnapshotDestination(repoRoot, outputDir) {
+    const dest = path.resolve(outputDir);
+    const repo = path.resolve(repoRoot);
+    if (dest === path.parse(dest).root) throw new Error('output must not be the filesystem root: ' + dest);
+    const relative = path.relative(dest, repo);
+    if (!relative) throw new Error('output must not be the repository root: ' + dest);
+    if (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..') {
+        throw new Error('output must not be an ancestor of the repository root: ' + dest);
+    }
+    if (path.relative(repo, dest).split(path.sep)[0].toLowerCase() === '.git') {
+        throw new Error('output must not be inside .git: ' + dest);
+    }
+    assertNoSymlinkPath(dest);
 }
 
 /** 检查 ref 在仓库中可解析，避免把任意字符串塞给 git read-tree。 */
@@ -188,7 +190,7 @@ function selectPaths(repoRoot, ref, paths) {
  * Windows 无法创建符号链接的场景由调用方预先检测并显式失败，绝不静默跳过）。
  */
 function checkoutIndexTo(repoRoot, outputDir, { indexFile, paths } = {}) {
-    assertNoSymlinkPath(outputDir);
+    assertSnapshotDestination(repoRoot, outputDir);
     fs.mkdirSync(outputDir, { recursive: true });
     const prefix = outputDir.endsWith(path.sep) ? outputDir : outputDir + path.sep;
     const args = ['-c', 'core.autocrlf=false', '-c', 'core.symlinks=true', 'checkout-index', '-f'];
@@ -208,7 +210,6 @@ function checkoutIndexTo(repoRoot, outputDir, { indexFile, paths } = {}) {
 
 /** Git index 内容直接物化到用户指定输出目录（不经过临时目录复制）。 */
 function materializeIndexTo(repoRoot, outputDir) {
-    assertNoSymlinkPath(outputDir);
     checkoutIndexTo(repoRoot, outputDir);
     verifyMaterializedIndex(repoRoot, outputDir, null);
     return outputDir;
@@ -217,7 +218,6 @@ function materializeIndexTo(repoRoot, outputDir) {
 /** 给定 ref 的 tree 直接物化到用户指定输出目录（独立临时 index，不改仓库 index）。 */
 function materializeRefTo(repoRoot, ref, outputDir) {
     assertRefExists(repoRoot, ref);
-    assertNoSymlinkPath(outputDir);
     const indexFile = path.join(tempRoot(), 'tmp-index-' + process.pid + '-' + Math.random().toString(36).slice(2));
     try {
         git(['read-tree', ref], repoRoot, { GIT_INDEX_FILE: indexFile });
@@ -302,12 +302,7 @@ function parseLsFilesLine(line) {
 }
 
 function* walkDir(root, relPrefix) {
-    let entries;
-    try {
-        entries = fs.readdirSync(relPrefix ? path.join(root, ...relPrefix.split('/')) : root, { withFileTypes: true });
-    } catch (e) {
-        return; // 不存在的目录没有条目
-    }
+    const entries = fs.readdirSync(relPrefix ? path.join(root, ...relPrefix.split('/')) : root, { withFileTypes: true });
     for (const entry of entries) {
         const rel = relPrefix ? relPrefix + '/' + entry.name : entry.name;
         if (entry.isDirectory()) {
@@ -336,28 +331,21 @@ function collectExpected(repoRoot, ref, paths) {
     return expected;
 }
 
-function verifySymlinkEntry(outputDir, rel, expectedSha) {
+function verifySymlinkEntry(repoRoot, outputDir, rel, expectedSha) {
     const full = path.join(outputDir, ...rel.split('/'));
     const st = fs.lstatSync(full);
     if (!st.isSymbolicLink()) {
         throw new Error('snapshot verification: expected symlink but got a regular entry: ' + rel);
     }
     const target = fs.readlinkSync(full);
-    const targetHash = gitHashBytes(Buffer.from(target, 'utf8'));
+    const targetHash = git(['hash-object', '--stdin'], repoRoot, {}, Buffer.from(target, 'utf8')).trim();
     if (targetHash !== expectedSha) {
         throw new Error('snapshot verification: symlink content hash mismatch for ' + rel
             + ' (expected ' + expectedSha + ', got ' + targetHash + ')');
     }
 }
 
-function gitHashBytes(buf) {
-    const result = execFileSync('git', ['hash-object', '--stdin'], {
-        encoding: 'utf8', input: buf, stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    return result.trim();
-}
-
-function verifyBlobEntry(outputDir, rel, expectedSha, expectedMode) {
+function verifyBlobEntry(repoRoot, outputDir, rel, expectedSha, expectedMode) {
     const full = path.join(outputDir, ...rel.split('/'));
     if (!fs.existsSync(full)) {
         throw new Error('snapshot verification: missing file: ' + rel);
@@ -369,7 +357,7 @@ function verifyBlobEntry(outputDir, rel, expectedSha, expectedMode) {
     if (!st.isFile()) {
         throw new Error('snapshot verification: expected a regular file but got ' + st.mode + ': ' + rel);
     }
-    const actualHash = gitHashBytes(fs.readFileSync(full));
+    const actualHash = git(['hash-object', '--stdin'], repoRoot, {}, fs.readFileSync(full)).trim();
     if (actualHash !== expectedSha) {
         throw new Error('snapshot verification: blob hash mismatch for ' + rel
             + ' (expected ' + expectedSha + ', got ' + actualHash + ')');
@@ -394,6 +382,7 @@ function verifyBlobEntry(outputDir, rel, expectedSha, expectedMode) {
  * 任何不一致抛 Error（fail closed）。
  */
 function verifyMaterializedTree(repoRoot, ref, outputDir, paths) {
+    assertSnapshotDestination(repoRoot, outputDir);
     const expected = collectExpected(repoRoot, ref, paths);
     for (const rel of walkDir(outputDir, '')) {
         if (!expected.has(rel)) {
@@ -402,15 +391,16 @@ function verifyMaterializedTree(repoRoot, ref, outputDir, paths) {
     }
     for (const [rel, entry] of expected) {
         if (entry.mode === '120000') {
-            verifySymlinkEntry(outputDir, rel, entry.sha);
+            verifySymlinkEntry(repoRoot, outputDir, rel, entry.sha);
         } else {
-            verifyBlobEntry(outputDir, rel, entry.sha, entry.mode);
+            verifyBlobEntry(repoRoot, outputDir, rel, entry.sha, entry.mode);
         }
     }
 }
 
 /** index 版本：与 verifyMaterializedTree 相同语义，但期望来自 git ls-files --stage。 */
 function verifyMaterializedIndex(repoRoot, outputDir, paths) {
+    assertSnapshotDestination(repoRoot, outputDir);
     const wanted = (paths || []).map((p) => p.split(path.sep).join('/'));
     const prefixes = wanted.map((p) => p.endsWith('/') ? p : p + '/');
     const expected = new Map();
@@ -431,9 +421,9 @@ function verifyMaterializedIndex(repoRoot, outputDir, paths) {
     }
     for (const [rel, entry] of expected) {
         if (entry.mode === '120000') {
-            verifySymlinkEntry(outputDir, rel, entry.sha);
+            verifySymlinkEntry(repoRoot, outputDir, rel, entry.sha);
         } else {
-            verifyBlobEntry(outputDir, rel, entry.sha, entry.mode);
+            verifyBlobEntry(repoRoot, outputDir, rel, entry.sha, entry.mode);
         }
     }
 }

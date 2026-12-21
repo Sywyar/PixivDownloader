@@ -1,13 +1,17 @@
 package top.sywyar.pixivdownload.core.db.pathprefix;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.support.TransactionOperations;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.download.db.PathPrefixStartupMigration;
@@ -17,15 +21,18 @@ import top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("符号根 {0} 编解码与启动折叠测试")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class PathPrefixSymbolicRootTest {
 
     private static final PathPrefixColumns PATH_COLUMNS =
             DatabaseSchemaRegistry.forBuiltInPlugins().pathPrefixColumns();
 
+    @AutoClose private InstallationFixture installation;
     private SingleConnectionDataSource dataSource;
     private PathPrefixMapper mapper;
     private PathPrefixCodec codec;
@@ -36,9 +43,10 @@ class PathPrefixSymbolicRootTest {
 
     @BeforeEach
     void setUp() {
-        // 把运行期目录指到临时目录，避免测试在工作目录写 state/ / config/
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, tempDir.resolve("state").toString());
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, tempDir.resolve("config").toString());
+        installation = new InstallationFixture(Map.of(
+                RuntimeFiles.DATA_DIR_PROPERTY, tempDir.resolve("data").toString(),
+                RuntimeFiles.STATE_DIR_PROPERTY, tempDir.resolve("state").toString(),
+                RuntimeFiles.CONFIG_DIR_PROPERTY, tempDir.resolve("config").toString()));
 
         dataSource = new SingleConnectionDataSource();
         dataSource.setDriverClassName("org.sqlite.JDBC");
@@ -58,8 +66,6 @@ class PathPrefixSymbolicRootTest {
 
     @AfterEach
     void tearDown() {
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
         dataSource.destroy();
     }
 

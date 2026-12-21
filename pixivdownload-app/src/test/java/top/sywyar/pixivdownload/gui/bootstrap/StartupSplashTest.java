@@ -1,6 +1,8 @@
 package top.sywyar.pixivdownload.gui.bootstrap;
 
+import acceptance.AcceptanceProcess;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -158,28 +160,24 @@ class StartupSplashTest {
     @ParameterizedTest
     @ValueSource(strings = {"headless", "disabled", "close", "window"})
     @DisplayName("真实进程验证启动窗口身份、无头静默、不抢焦点、主窗交接与资源回收")
-    void nativeLifecycle(String mode) throws Exception {
-        if (!mode.equals("headless")) assumeTrue(Boolean.getBoolean("pixivdownload.test.nativeSplash"));
-        Path directory = Files.createTempDirectory("pixiv-splash-test-");
-        try {
-            Files.writeString(directory.resolve("config.yaml"), "app.theme: dark\napp.language: zh-CN\n", StandardCharsets.UTF_8);
-            String executable = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
-            List<String> command = new ArrayList<>(List.of(
-                    Path.of(System.getProperty("java.home"), "bin", executable).toString(),
-                    "-Dfile.encoding=UTF-8", "-Djava.awt.headless=" + mode.equals("headless"),
-                    "-Dpixivdownload.config-dir=" + directory,
-                    "-Dpixivdownload.state-dir=" + directory.resolve("state"),
-                    "-cp", System.getProperty("java.class.path"), Probe.class.getName(), mode));
-            var process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            try {
-                assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
-                String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                assertThat(process.exitValue()).as(output).isZero();
-                assertThat(output).contains("SPLASH_PROBE_OK");
-            } finally { if (process.isAlive()) process.destroyForcibly(); }
-        } finally {
-            Files.deleteIfExists(directory.resolve("config.yaml"));
-            Files.deleteIfExists(directory);
+    void nativeLifecycle(String mode, @TempDir Path directory) throws Exception {
+        if (!mode.equals("headless")) assumeTrue(Boolean.getBoolean("pixivdownload.test.nativeSplash"), "requires:native-splash");
+        Files.writeString(directory.resolve("config.yaml"), "app.theme: dark\napp.language: zh-CN\n", StandardCharsets.UTF_8);
+        String executable = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", executable).toString(),
+                "-Dfile.encoding=UTF-8", "-Djava.awt.headless=" + mode.equals("headless"),
+                "-Dpixivdownload.config-dir=" + directory,
+                "-Dpixivdownload.state-dir=" + directory.resolve("state"),
+                "-cp", System.getProperty("java.class.path"), Probe.class.getName(), mode));
+        Path log = directory.resolve("splash.log");
+        var probe = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        try (var child = new AcceptanceProcess("Native splash " + mode, probe.start())) {
+            int exit = child.awaitExit(30);
+            top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(child.process().toHandle(), log);
+            String output = Files.readString(log, StandardCharsets.UTF_8);
+            assertThat(exit).as(output).isZero();
+            assertThat(output).contains("SPLASH_PROBE_OK");
         }
     }
 

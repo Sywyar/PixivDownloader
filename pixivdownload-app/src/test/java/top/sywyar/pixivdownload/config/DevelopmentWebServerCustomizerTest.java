@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.config;
 
+import acceptance.AcceptanceProcess;
+import acceptance.TomcatTestProperties;
+import org.junit.jupiter.api.AutoClose;
 import tools.jackson.databind.json.JsonMapper;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,6 +39,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("开发模式实际绑定端口重试")
 @org.junit.jupiter.api.Tag("process")
 class DevelopmentWebServerCustomizerTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
     @TempDir Path tempDir;
     private final List<WebServer> servers = new ArrayList<>();
     private String previousMode;
@@ -48,12 +54,13 @@ class DevelopmentWebServerCustomizerTest {
 
     @AfterEach
     void cleanup() {
-        for (WebServer server : servers) {
-            server.stop();
-            server.destroy();
+        try {
+            org.junit.jupiter.api.Assertions.assertAll(servers.stream()
+                    .map(server -> () -> TomcatTestProperties.shutdown(server)));
+        } finally {
+            if (previousMode == null) System.clearProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY);
+            else System.setProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY, previousMode);
         }
-        if (previousMode == null) System.clearProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY);
-        else System.setProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY, previousMode);
     }
 
     @Test
@@ -145,11 +152,8 @@ class DevelopmentWebServerCustomizerTest {
                 "-storepass", "test-only-password", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost",
                 "-validity", "1", "-noprompt").redirectErrorStream(true)
                 .redirectOutput(tempDir.resolve("keytool.log").toFile()).start();
-        try {
-            assertThat(certificate.waitFor(30, TimeUnit.SECONDS)).isTrue();
-            assertThat(certificate.exitValue()).isZero();
-        } finally {
-            if (certificate.isAlive()) certificate.destroyForcibly();
+        try (var child = new AcceptanceProcess("TLS keytool", certificate)) {
+            assertThat(child.awaitExit(30)).isZero();
         }
         try (ServerSocket occupied = new ServerSocket(0);
              ServerSocket redirectOccupied = new ServerSocket(0)) {
@@ -173,10 +177,9 @@ class DevelopmentWebServerCustomizerTest {
             assertPublicAddresses(server, occupied.getLocalPort(), "https");
             int redirectPort = factory.getAdditionalConnectors().get(0).getLocalPort();
             assertThat(redirectPort).isGreaterThan(redirectOccupied.getLocalPort()).isNotEqualTo(server.getPort());
-            var response = HttpClient.newHttpClient().send(
+            var response = send(HttpClient.newHttpClient(),
                     HttpRequest.newBuilder(URI.create("http://localhost:" + redirectPort + "/"))
-                            .timeout(Duration.ofSeconds(5)).build(),
-                    HttpResponse.BodyHandlers.ofString());
+                            .timeout(Duration.ofSeconds(5)).build());
             assertThat(response.statusCode()).isBetween(300, 399);
             URI location = URI.create(response.headers().firstValue("location").orElseThrow());
             assertThat(location.getScheme()).isEqualTo("https");
@@ -186,9 +189,8 @@ class DevelopmentWebServerCustomizerTest {
             trust.init(keyStore);
             var tls = javax.net.ssl.SSLContext.getInstance("TLS");
             tls.init(null, trust.getTrustManagers(), null);
-            var secured = HttpClient.newBuilder().sslContext(tls).build().send(
-                    HttpRequest.newBuilder(location).timeout(Duration.ofSeconds(5)).build(),
-                    HttpResponse.BodyHandlers.ofString());
+            var secured = send(HttpClient.newBuilder().sslContext(tls).build(),
+                    HttpRequest.newBuilder(location).timeout(Duration.ofSeconds(5)).build());
             assertThat(secured.statusCode()).isEqualTo(200);
             assertThat(secured.body()).isEqualTo("ready");
         }
@@ -211,10 +213,16 @@ class DevelopmentWebServerCustomizerTest {
         return server;
     }
 
+    private static HttpResponse<String> send(HttpClient client, HttpRequest request) throws Exception {
+        try (client) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     private static void assertResponds(WebServer server) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + server.getPort() + "/"))
                 .timeout(Duration.ofSeconds(5)).build();
-        var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        var response = send(HttpClient.newHttpClient(), request);
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).isEqualTo("ready");
     }

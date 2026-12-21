@@ -61,6 +61,7 @@ if (captcha) fs.copyFileSync(captcha, path.join(destination, 'fixture/captcha.ja
 const classes = path.join(destination, 'acceptance-classes'); fs.mkdirSync(classes);
 const classpath = [host, path.join(host, 'BOOT-INF/classes'), path.join(host, 'BOOT-INF/lib/*')].join(path.delimiter);
 run('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', classpath, '-d', classes,
+    path.join(repo, 'pixivdownload-app/src/test/java/acceptance/AcceptanceProcess.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/PageEditorAcceptance.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/OperationFormsAcceptance.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/CaptchaAcceptance.java')]);

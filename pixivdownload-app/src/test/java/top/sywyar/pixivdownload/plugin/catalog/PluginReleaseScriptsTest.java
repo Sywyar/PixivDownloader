@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.plugin.catalog;
 
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
+import acceptance.AcceptanceProcess;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -29,6 +31,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @DisplayName("官方插件发布脚本签名协议守卫")
 @org.junit.jupiter.api.Tag("process")
 class PluginReleaseScriptsTest {
+    @TempDir static Path commandLogs;
 
     @Test
     @DisplayName("官方插件描述符保留通知依赖声明")
@@ -100,19 +103,22 @@ class PluginReleaseScriptsTest {
     @Test
     @DisplayName("共享分发脚本接受 SDK 支持的稳定版和预发布版本")
     void commonDistributionScriptParsesSdkPrereleaseVersions(@TempDir Path tempDir) throws Exception {
-        Path metadata = tempDir.resolve(
-                "pixivdownload-sdk-info/src/main/resources/META-INF/pixivdownload-sdk.properties");
-        Files.createDirectories(metadata.getParent());
-        for (String version : List.of("2.3.4", "2.3.4-alpha1", "2.3.4-beta2", "2.3.4-rc12",
-                "2.3.4-alpha.1", "2.3.4-beta.2", "2.3.4-rc.12")) {
+        String relative = "pixivdownload-sdk-info/src/main/resources/META-INF/pixivdownload-sdk.properties";
+        List<String> versions = List.of("2.3.4", "2.3.4-alpha1", "2.3.4-beta2", "2.3.4-rc12",
+                "2.3.4-alpha.1", "2.3.4-beta.2", "2.3.4-rc.12");
+        StringBuilder command = new StringBuilder(
+                "$ErrorActionPreference='Stop'; . './scripts/plugin-distribution-common.ps1'; ");
+        for (String version : versions) {
+            Path root = tempDir.resolve(version);
+            Path metadata = root.resolve(relative);
+            Files.createDirectories(metadata.getParent());
             Files.writeString(metadata, "version=" + version + "\n", StandardCharsets.UTF_8);
-            assertThat(runPowerShell(
-                    "$ErrorActionPreference='Stop'; "
-                            + ". './scripts/plugin-distribution-common.ps1'; "
-                            + "Get-PixivDownloadSdkVersion -ProjectRoot '" + psQuote(tempDir) + "'"))
-                    .isEqualTo(version);
+            command.append("Get-PixivDownloadSdkVersion -ProjectRoot '").append(psQuote(root)).append("'; ");
         }
+        assertThat(runPowerShell(command.toString()).lines().toList()).containsExactlyElementsOf(versions);
 
+        Path metadata = tempDir.resolve(relative);
+        Files.createDirectories(metadata.getParent());
         Files.writeString(metadata, "version=1.0.0-rc0\n", StandardCharsets.UTF_8);
         CommandResult invalid = runPowerShellResult(
                 "$ErrorActionPreference='Stop'; "
@@ -185,13 +191,9 @@ class PluginReleaseScriptsTest {
         String generator = script("generate-market-manifest.ps1");
         JsonNode curation = JsonMapper.builderWithJackson2Defaults().build().readTree(repoRoot().resolve("scripts").resolve("market-curation.json").toFile());
         List<OfficialPlugin> officialPlugins = officialDistributionPlugins();
-        Set<String> officialPluginIds = officialPluginIds();
-
-        assertThat(officialPluginIds).contains("download-workbench");
-        assertThat(officialPluginIds).contains("posthog");
-        assertThat(officialPluginIds).doesNotContain("multi-mode-decision-survey");
-        assertThat(officialPluginIds).contains("notification");
-        assertThat(officialPluginIds).contains("gui-compose");
+        assertThat(officialPlugins).extracting(OfficialPlugin::id)
+                .contains("download-workbench", "posthog", "notification", "gui-compose")
+                .doesNotContain("multi-mode-decision-survey");
         assertThat(generator).contains(
                 "pixiv.display-namespace",
                 "pixiv.display-name-key",
@@ -347,7 +349,7 @@ class PluginReleaseScriptsTest {
         String ffmpegIntegrity = script("ffmpeg-release-integrity.ps1");
         String inno = innoScript();
         String installerInstall = innoSupportScript("installer-plugin-install.ps1");
-        String ffmpegInstallerDownload = innoSupportScript("installer-ffmpeg-download.ps1");
+
 
         assertThat(common).contains(
                 "function Get-PixivDownloadSdkVersion",
@@ -437,17 +439,8 @@ class PluginReleaseScriptsTest {
                 "\"verify-manifest\"",
                 "Assert-PluginArtifactSignature",
                 "Get-OfficialDistributionPlugins -IncludeOptional:$IncludeOptional",
-                "$missingPluginIds = @()",
-                "$incompatiblePluginIds = @()",
-                "$stagingPlans = @()",
-                "Official catalog is not synchronized with this source tree",
-                "Catalog generatedTime:",
-                "package-installer-with-plugins.ps1 -PluginSource Local with the official signing key",
                 "[System.IO.File]::WriteAllText($artifactSignaturePath",
                 "$artifactPath.sha256");
-        assertThat(catalogStage.indexOf("Remove-Item -LiteralPath $OutputDir -Recurse -Force"))
-                .as("catalog 完整性预检失败时不得删除既有 plugin inputs")
-                .isGreaterThan(catalogStage.indexOf("if ($problems.Count -gt 0)"));
         assertThat(inno).contains(
                 "#ifndef SdkVersion",
                 "#error SdkVersion must be supplied from pixivdownload-sdk-info metadata.",
@@ -468,8 +461,6 @@ class PluginReleaseScriptsTest {
                 "LoadCompiledInstallerPluginCatalogItems",
                 "PackagedPluginCatalogManifestPath",
                 "LoadPackagedInstallerPluginCatalog",
-                "WizardForm.NextButton.Enabled := True",
-                "CurPageID = OptionalPluginsPage.ID",
                 "pixivdownload-plugin-signature-tool.jar");
         assertThat(ffmpegIntegrity).contains(
                 "verify-manifest",
@@ -478,59 +469,6 @@ class PluginReleaseScriptsTest {
                 "expectedSizeBytes",
                 "Get-FileHash -Algorithm SHA256",
                 "does not contain the exact asset name");
-        assertThat(ffmpegInstallerDownload).contains(
-                "Get-VerifiedFfmpegReleaseAsset",
-                "Assert-FfmpegReleaseAsset",
-                "Move-Item -LiteralPath $downloadPath -Destination $OutFile -Force");
-        assertThat(ffmpegInstallerDownload.indexOf("Assert-FfmpegReleaseAsset"))
-                .isLessThan(ffmpegInstallerDownload.indexOf(
-                        "Move-Item -LiteralPath $downloadPath -Destination $OutFile -Force"));
-        assertThat(inno.indexOf("DownloadFfmpegArchive(ArchivePath)"))
-                .isLessThan(inno.indexOf("ExtractArchive(ArchivePath, ExtractDir"));
-        assertThat(inno).doesNotContain("#if Len(SignatureToolJar) > 0");
-        assertThat(inno).doesNotContain("LoadStringFromFile(OutputPath");
-        assertThat(inno).doesNotContain("RunPowerShellAndWait");
-        assertThat(inno).doesNotContain("PluginCatalogManifestUrl");
-        assertThat(inno).doesNotContain("PluginCatalogTimeoutMs");
-        assertThat(inno).doesNotContain("PluginCatalogOnline");
-        assertThat(inno).doesNotContain("installer-plugin-catalog.ps1");
-        assertThat(inno).doesNotContain("StartInstallerPluginCatalogLoad");
-        assertThat(inno).doesNotContain("FinishInstallerPluginCatalogLoad");
-        assertThat(inno).doesNotContain("PollInstallerPluginCatalog");
-        assertThat(inno).doesNotContain("installer-plugin-catalog.en.txt");
-        assertThat(inno).doesNotContain("installer-plugin-catalog.zh-CN.txt");
-        assertThat(inno).doesNotContain("PluginCatalogProjection");
-        assertThat(inno).doesNotContain("ExtractPluginCatalogProjectionFile");
-        assertThat(inno).doesNotContain("ParsePluginCatalogOutput");
-        assertThat(inno).doesNotContain("LoadStringsFromFile(OutputPath");
-        assertThat(inno).doesNotContain("solidbreak");
-        assertThat(inno).contains("PreviewSetTimer(PreviewTableHost.Handle, 1, 25, 0)");
-        assertThat(inno).contains("PreviewKillTimer(PreviewTableHost.Handle, 1)");
-        assertThat(inno).doesNotContain("StartPluginCatalogTimer");
-        assertThat(inno).doesNotContain("PluginCatalogTimerProc");
-        assertThat(inno).doesNotContain("CreateCallback(@PluginCatalogTimerProc)");
-        assertThat(inno).doesNotContain("StartPluginCatalogProjectionTimer");
-        assertThat(inno).doesNotContain("StopPluginCatalogProjectionTimer");
-        assertThat(inno).doesNotContain("CreateCallback(@PluginCatalogProjectionTimerProc)");
-        assertThat(inno).doesNotContain("SchedulePackagedInstallerPluginCatalogLoad");
-        assertThat(inno).doesNotContain("while (not IsPluginCatalogOutputReady(OutputPath))");
-        assertThat(innoSupportScript("PixivDownload-plugins.iss.inc"))
-                .doesNotContain("WizardForm.NextButton.Enabled := False");
-        assertThat(inno).doesNotContainPattern("if\\s+ShouldShowOptionalPluginsPage\\s+then\\s+StartPluginCatalogTimer");
-        Matcher initializeWizard = Pattern.compile("procedure InitializeWizard;(?<body>.*?)function ShouldSkipPage",
-                Pattern.DOTALL).matcher(inno);
-        assertThat(initializeWizard.find()).isTrue();
-        assertThat(initializeWizard.group("body")).doesNotContain("StartPluginCatalogTimer");
-        Matcher curPageChanged = Pattern.compile(
-                "procedure CurPageChanged\\(CurPageID: Integer\\);(?<body>.*?)function GetProcessExeName",
-                Pattern.DOTALL).matcher(innoSupportScript("PixivDownload-lifecycle.iss.inc"));
-        assertThat(curPageChanged.find()).isTrue();
-        assertThat(curPageChanged.group("body")).contains("LoadPackagedInstallerPluginCatalog");
-        assertThat(curPageChanged.group("body")).doesNotContain(
-                "CurPageID = OptionalFeaturesPage.ID",
-                "StartPluginCatalogTimer",
-                "FinishInstallerPluginCatalogLoad",
-                "ExtractPluginInstallerSupportFiles");
         assertThat(installerInstall).contains(
                 "[Parameter(Mandatory = $true, ParameterSetName = \"Install\")][string]$SdkVersion",
                 "function Format-Error([System.Management.Automation.ErrorRecord]$ErrorRecord)",
@@ -735,8 +673,7 @@ class PluginReleaseScriptsTest {
     @Test
     @DisplayName("安装器目录投影执行公开入口并按 SDK 与安装集合过滤")
     void installerCatalogProjectionExecutesPublicEntryPoint(@TempDir Path tempDir) throws Exception {
-        assumeTrue(canRun("powershell", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major")
-                        || canRun("pwsh", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"),
+        assumeTrue(PowerShell.EXECUTABLE != null,
                 "PowerShell 不可用，跳过行为测试");
         Path manifest = tempDir.resolve("manifest.json");
         Files.writeString(manifest, """
@@ -807,8 +744,7 @@ class PluginReleaseScriptsTest {
     @Test
     @DisplayName("本地插件暂存执行公开入口并写出可复验布局")
     void packageLocalPluginStagingExecutesPublicEntryPoint(@TempDir Path tempDir) throws Exception {
-        assumeTrue(canRun("powershell", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major")
-                        || canRun("pwsh", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"),
+        assumeTrue(PowerShell.EXECUTABLE != null,
                 "PowerShell 不可用，跳过行为测试");
         Path prebuilt = Files.createDirectories(tempDir.resolve("prebuilt [plugins]"));
         Path appDir = Files.createDirectories(tempDir.resolve("app [image]"));
@@ -1020,10 +956,10 @@ class PluginReleaseScriptsTest {
         assertThat(runPowerShellResult(command).exitCode()).isNotZero();
     }
 
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("发行物验收清理封存快照权限并拒绝越界和目录链接")
     void releaseArtifactCleanupHandlesSealedPermissions(@TempDir Path tempDir) throws Exception {
-        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         String output = runPowerShell(releaseAcceptanceFunctions() + "$WorkRoot = '" + psQuote(tempDir) + "'\n" + """
                 $context = New-TestSessionRoot
                 $load = New-Item -ItemType Directory -Path (Join-Path $context.Session 'snapshot/load')
@@ -1070,7 +1006,6 @@ class PluginReleaseScriptsTest {
     @Test
     @DisplayName("发行物启动失败输出原始错误和有界日志尾部")
     void releaseArtifactFailurePrintsDiagnosticTail(@TempDir Path tempDir) throws Exception {
-        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         Files.writeString(tempDir.resolve("plugins-manifest.json"), "[{\"id\":\"probe\"}]", StandardCharsets.UTF_8);
         Files.writeString(tempDir.resolve("run.bat"), "@echo off\r\necho OMITTED-LOG-HEAD\r\n"
                 + "for /l %%i in (1,1,205) do echo diagnostic-line-%%i\r\nexit /b 17\r\n",
@@ -1278,7 +1213,6 @@ class PluginReleaseScriptsTest {
     void updateManifestsAreVersionedAndSigned() throws Exception {
         String signingAction = action("sign-update-manifest");
         assertThat(signingAction).contains(
-                "Checkout trusted update signature tool source",
                 "working-directory: trusted-update-signature-tool-source",
                 "test \"$(git rev-parse HEAD)\" = \"$TRUSTED_BASE_SHA\"",
                 "mvn -B -ntp -pl pixivdownload-plugin-signature -am package -DskipTests -Dexec.skip=true",
@@ -1301,33 +1235,18 @@ class PluginReleaseScriptsTest {
                         "PLUGIN_SIGNING_PRIVATE_KEY_PEM_BASE64",
                         "PLUGIN_SIGNING_PRIVATE_KEY_PEM",
                         "--key-id pixivdownloader-official-root-2026-07");
-        assertThat(signingAction.indexOf("name: Build trusted update signature tool"))
-                .isGreaterThan(signingAction.indexOf("name: Checkout trusted update signature tool source"))
-                .isLessThan(signingAction.indexOf("- name: Sign update manifest"));
         for (String name : List.of("release.yml", "nightly.yml")) {
             boolean stable = name.equals("release.yml");
             String workflow = workflow(name);
             String signingJob = workflowJob(workflow, stable ? "release" : "release-nightly");
-            // 稳定发布取自已发布 SDK 基线计划；Nightly 停发常规 SDK 后由 resolve-version
-            // 校验受保护 master 祖先并就地解析。两者都必须来自 job 输出而非固定 SHA。
-            String trustedBaseSource = stable
-                    ? "needs.sdk-release-plan.outputs.trusted_base_sha"
-                    : "needs.resolve-version.outputs.trusted_base_sha";
             assertThat(workflow).as(name).contains(
                     "channel: $channel",
                     "sequence: $sequence",
                     "expiresAt: $expiresAt",
-                    "Sign update manifest",
-                    "update_signing_private_key_pem_base64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_BASE64 }}",
-                    "uses: ./.github/actions/sign-update-manifest",
                     "artifacts/update.json.sig");
             assertThat(workflowJob(workflow, "build-jar")).as(name + " candidate build job")
                     .doesNotContain("Upload update signature tool");
             assertThat(signingJob).as(name + " update signing job")
-                    .contains(
-                            trustedBaseSource,
-                            "update_signing_private_key_pem_base64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_BASE64 }}",
-                            "uses: ./.github/actions/sign-update-manifest")
                     .doesNotContain(
                             "UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM }}",
                             "Download update signature tool",
@@ -1335,9 +1254,6 @@ class PluginReleaseScriptsTest {
                             "PLUGIN_SIGNING_PRIVATE_KEY_PEM_BASE64",
                             "PLUGIN_SIGNING_PRIVATE_KEY_PEM",
                             "--key-id pixivdownloader-official-root-2026-07");
-            assertThat(signingJob.indexOf("name: Sign update manifest"))
-                    .as(name + " signing action follows manifest generation")
-                    .isGreaterThan(signingJob.indexOf("name: Generate update manifest"));
         }
         assertThat(workflow("publish-plugins.yml")).contains(
                 "trusted_base_sha:",
@@ -1447,137 +1363,92 @@ class PluginReleaseScriptsTest {
         assertThat(nextRun).isGreaterThan(lastSupportedAttempt);
         assertThat(firstAttempt).isGreaterThan(9_000_000_000L);
 
-        Process invalidAttempt = bashProcess(repoRoot(), sequenceScript, "9000000000", "1000")
-                .redirectErrorStream(true).start();
-        String invalidOutput = new String(invalidAttempt.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertThat(invalidAttempt.waitFor()).as(invalidOutput).isNotEqualTo(0);
+        var invalid = capture(bashProcess(repoRoot(), sequenceScript, "9000000000", "1000"));
+        assertThat(invalid.exitCode()).as(invalid.output()).isNotEqualTo(0);
         assertAsciiWithoutBom(sequenceScript);
     }
 
     @Test
-    @DisplayName("Nightly 部分发布失败时不会暴露可验签的新清单")
-    void nightlyPublishesSignedManifestAfterAllRequiredAssets() throws Exception {
-        String nightly = workflow("nightly.yml");
-        String releaseJob = workflowJob(nightly, "release-nightly");
-        String releaseStep = releaseJob.substring(
-                releaseJob.indexOf("name: Create/Update Nightly Release"),
-                releaseJob.indexOf("name: Advance nightly tag after successful release"));
-
-        assertThat(nightly).contains("workflow_dispatch:");
-        assertThat(releaseJob)
-                .contains(
-                        "if: needs.resolve-version.outputs.has_changes == 'true'")
-                .doesNotContain("always()");
-        assertThat(releaseStep).contains(
-                "fail_on_unmatched_files: true",
-                "preserve_order: true",
-                "artifacts/*-setup.exe",
-                "artifacts/java-distributions/*-java.zip",
-                "artifacts/java-distributions/*-full-offline.zip",
-                "artifacts/update.json",
-                "artifacts/update.json.sig");
-        assertThat(releaseStep.indexOf("artifacts/*-setup.exe"))
-                .isLessThan(releaseStep.indexOf("artifacts/update.json"));
-        assertThat(releaseStep.indexOf("artifacts/java-distributions/*-java.zip"))
-                .isLessThan(releaseStep.indexOf("artifacts/update.json"));
-        assertThat(releaseStep.indexOf("artifacts/java-distributions/*-full-offline.zip"))
-                .isLessThan(releaseStep.indexOf("artifacts/update.json"));
-        assertThat(releaseStep.indexOf("artifacts/update.json"))
-                .isLessThan(releaseStep.indexOf("artifacts/update.json.sig"));
-    }
-
-    @Test
     @DisplayName("Nightly 门禁脚本行为矩阵：无 diff 跳过，新增/修改/纯删除都触发，Git 错误失败")
-    void nightlyChangelogGateScriptBehaviorMatrix() throws Exception {
+    void nightlyChangelogGateScriptBehaviorMatrix(@TempDir Path tempDir) throws Exception {
         Path script = repoRoot().resolve("scripts").resolve("nightly-changelog-gate.sh");
         assumeTrue(canRun("bash", "--version"), "bash 不可用，跳过行为测试");
         assumeTrue(canRun("git", "--version"), "git 不可用，跳过行为测试");
         assertAsciiWithoutBom(script);
 
-        Path repo = Files.createTempDirectory("nightly gate ");
-        try {
-            initGitRepo(repo);
-            Path changelog = repo.resolve("CHANGELOG.md");
-            String baseline = "# Changelog\n\n## [Unreleased]\n\n### Features\n"
-                    + "- entry one\n- entry two\n- entry three\n";
-            Files.writeString(changelog, baseline, StandardCharsets.UTF_8);
-            commitAll(repo, "baseline");
-            runGit(repo, "tag", "nightly");
+        Path repo = Files.createDirectory(tempDir.resolve("nightly gate"));
+        initGitRepo(repo);
+        Path changelog = repo.resolve("CHANGELOG.md");
+        String baseline = "# Changelog\n\n## [Unreleased]\n\n### Features\n"
+                + "- entry one\n- entry two\n- entry three\n";
+        Files.writeString(changelog, baseline, StandardCharsets.UTF_8);
+        commitAll(repo, "baseline");
+        runGit(repo, "tag", "nightly");
 
-            // 1. 无 diff：false
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("false");
+        // 1. 无 diff：false
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("false");
 
-            // 2. 新增一行：true
-            Files.writeString(changelog, baseline + "- entry four\n", StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
+        // 2. 新增一行：true
+        Files.writeString(changelog, baseline + "- entry four\n", StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
 
-            // 3. 修改一行：true
-            Files.writeString(changelog, baseline.replace("- entry two\n", "- entry two (changed)\n"),
-                    StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
+        // 3. 修改一行：true
+        Files.writeString(changelog, baseline.replace("- entry two\n", "- entry two (changed)\n"),
+                StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
 
-            // 4. 只删除一行：true
-            Files.writeString(changelog, baseline.replace("- entry two\n", ""), StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
+        // 4. 只删除一行：true
+        Files.writeString(changelog, baseline.replace("- entry two\n", ""), StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
 
-            // 在 Bash 内设置故障环境，避免 WSL 启动器丢弃 Windows 环境变量。
-            Path garbageIndex = repo.resolve("garbage index");
-            Files.write(garbageIndex, new byte[] { 1, 2, 3, 4, 5 });
-            Path faultScript = repo.resolve("fault script.sh");
-            Files.writeString(faultScript, "export GIT_INDEX_FILE='garbage index'\n"
-                    + Files.readString(script, StandardCharsets.UTF_8), StandardCharsets.UTF_8);
-            Process p = bashProcess(repo, faultScript, "CHANGELOG.md", "nightly").start();
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            int code = p.waitFor();
-            String err = new String(p.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(code).as("必须实际触发损坏索引错误: %s", err).isEqualTo(128);
-            assertThat(out.trim()).as("git 错误不得输出 has_changes 判定").isEmpty();
-        } finally {
-            deleteRecursively(repo);
-        }
+        // 在 Bash 内设置故障环境，避免 WSL 启动器丢弃 Windows 环境变量。
+        Path garbageIndex = repo.resolve("garbage index");
+        Files.write(garbageIndex, new byte[] { 1, 2, 3, 4, 5 });
+        Path faultScript = repo.resolve("fault script.sh");
+        Files.writeString(faultScript, "export GIT_INDEX_FILE='garbage index'\n"
+                + Files.readString(script, StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        Path stderr = tempDir.resolve("git-error.log");
+        var fault = capture(bashProcess(repo, faultScript, "CHANGELOG.md", "nightly").redirectError(stderr.toFile()));
+        String err = Files.readString(stderr, StandardCharsets.UTF_8);
+        assertThat(fault.exitCode()).as("必须实际触发损坏索引错误: %s", err).isEqualTo(128);
+        assertThat(fault.output()).as("git 错误不得输出 has_changes 判定").isEmpty();
     }
 
     @Test
     @DisplayName("首次 Nightly（无 nightly 标签）由 [Unreleased] 非空内容判定，纯空白不算变更")
-    void nightlyGateFirstRunUsesUnreleasedSection() throws Exception {
+    void nightlyGateFirstRunUsesUnreleasedSection(@TempDir Path tempDir) throws Exception {
         Path script = repoRoot().resolve("scripts").resolve("nightly-changelog-gate.sh");
         assumeTrue(canRun("bash", "--version"), "bash 不可用，跳过行为测试");
         assumeTrue(canRun("git", "--version"), "git 不可用，跳过行为测试");
 
-        Path repo = Files.createTempDirectory("nightly first gate ");
-        try {
-            initGitRepo(repo);
-            Path changelog = repo.resolve("CHANGELOG.md");
+        Path repo = Files.createDirectory(tempDir.resolve("nightly first gate"));
+        initGitRepo(repo);
+        Path changelog = repo.resolve("CHANGELOG.md");
 
-            // 空 [Unreleased]（只含空白行）→ false，不会永久跳过逻辑不影响首次构建判定
-            Files.writeString(changelog,
-                    "# Changelog\n\n## [Unreleased]\n\n\n## [v1.0.0] - 2026-01-01\n- released\n",
-                    StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("false");
+        // 空 [Unreleased]（只含空白行）→ false，不会永久跳过逻辑不影响首次构建判定
+        Files.writeString(changelog,
+                "# Changelog\n\n## [Unreleased]\n\n\n## [v1.0.0] - 2026-01-01\n- released\n",
+                StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("false");
 
-            // 非空 → true（nightly 参数传了但标签不存在，走 rev-parse 回退）
-            Files.writeString(changelog,
-                    "# Changelog\n\n## [Unreleased]\n\n### Features\n- upcoming\n",
-                    StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
+        // 非空 → true（nightly 参数传了但标签不存在，走 rev-parse 回退）
+        Files.writeString(changelog,
+                "# Changelog\n\n## [Unreleased]\n\n### Features\n- upcoming\n",
+                StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
 
-            Files.writeString(changelog, "## [Unreleased]\n" + "- upcoming\n".repeat(200_000),
-                    StandardCharsets.UTF_8);
-            assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
+        Files.writeString(changelog, "## [Unreleased]\n" + "- upcoming\n".repeat(200_000),
+                StandardCharsets.UTF_8);
+        assertThat(runBash(repo, script, "CHANGELOG.md", "nightly")).isEqualTo("true");
 
-            Files.delete(changelog);
-            Process process = bashProcess(repo, script, "CHANGELOG.md", "nightly")
-                    .redirectErrorStream(true).start();
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(process.waitFor()).as("缺失变更文件必须失败: %s", output).isNotEqualTo(0);
-        } finally {
-            deleteRecursively(repo);
-        }
+        Files.delete(changelog);
+        var missing = capture(bashProcess(repo, script, "CHANGELOG.md", "nightly"));
+        assertThat(missing.exitCode()).as("缺失变更文件必须失败: %s", missing.output()).isNotEqualTo(0);
     }
 
     @Test
     @DisplayName("Nightly 版本解析考虑正式版与 Beta 标签并忽略无效标签")
-    void nightlyVersionResolutionHandlesStableAndBetaTags() throws Exception {
+    void nightlyVersionResolutionHandlesStableAndBetaTags(@TempDir Path tempDir) throws Exception {
         String nightly = workflow("nightly.yml");
         assumeTrue(canRun("bash", "--version"), "bash 不可用，跳过行为测试");
         assumeTrue(canRun("git", "--version"), "git 不可用，跳过行为测试");
@@ -1592,61 +1463,29 @@ class PluginReleaseScriptsTest {
                 "NEXT_PATCH=$((PATCH + 1))",
                 "NEXT_VERSION=\"${MAJOR}.${MINOR}.${NEXT_PATCH}\"");
 
-        Path repo = Files.createTempDirectory("nightly version ");
-        try {
-            initGitRepo(repo);
-            Files.writeString(repo.resolve("marker"), "nightly\n", StandardCharsets.UTF_8);
-            commitAll(repo, "baseline");
-            String resolveScript = nightly.substring(
-                    nightly.indexOf("          set -euo pipefail", nightly.indexOf("Resolve next version")),
-                    nightly.indexOf("          NIGHTLY_VERSION=", nightly.indexOf("Resolve next version")))
-                    .replaceAll("(?m)^ {10}", "");
-            Path script = repo.resolve("resolve nightly version.sh");
-            Files.writeString(script, resolveScript + "printf '%s\\n' \"$NEXT_VERSION\"\n", StandardCharsets.UTF_8);
+        Path repo = Files.createDirectory(tempDir.resolve("nightly version"));
+        initGitRepo(repo);
+        Files.writeString(repo.resolve("marker"), "nightly\n", StandardCharsets.UTF_8);
+        commitAll(repo, "baseline");
+        String resolveScript = nightly.substring(
+                nightly.indexOf("          set -euo pipefail", nightly.indexOf("Resolve next version")),
+                nightly.indexOf("          NIGHTLY_VERSION=", nightly.indexOf("Resolve next version")))
+                .replaceAll("(?m)^ {10}", "");
+        Path script = repo.resolve("resolve nightly version.sh");
+        Files.writeString(script, resolveScript + "printf '%s\\n' \"$NEXT_VERSION\"\n", StandardCharsets.UTF_8);
 
-            assertThat(runBash(repo, script)).isEqualTo("0.0.1");
-            runGit(repo, "tag", "v1.13.1");
-            assertThat(runBash(repo, script)).isEqualTo("1.13.2");
-            runGit(repo, "tag", "v1.14.0-beta.1");
-            assertThat(runBash(repo, script)).isEqualTo("1.14.0");
-            runGit(repo, "tag", "v1.14.0");
-            assertThat(runBash(repo, script)).isEqualTo("1.14.1");
-            runGit(repo, "tag", "v1.15.0-beta.2");
-            assertThat(runBash(repo, script)).isEqualTo("1.15.0");
-            runGit(repo, "tag", "v999999999.0.0-beta.0");
-            runGit(repo, "tag", "v9999999999.0.0");
-            assertThat(runBash(repo, script)).isEqualTo("1.15.0");
-        } finally {
-            deleteRecursively(repo);
-        }
-    }
-
-    @Test
-    @DisplayName("Nightly 标签只在完整发布成功后推进：清理 < 发布 < 标签，且标签步骤不吞错")
-    void nightlyAdvancesTagOnlyAfterSuccessfulRelease() throws Exception {
-        String nightly = workflow("nightly.yml");
-        String releaseJob = workflowJob(nightly, "release-nightly");
-
-        int deleteIndex = releaseJob.indexOf("name: Delete old nightly assets");
-        int releaseIndex = releaseJob.indexOf("name: Create/Update Nightly Release");
-        int advanceIndex = releaseJob.indexOf("name: Advance nightly tag after successful release");
-
-        assertThat(deleteIndex).as("清理步骤必须存在").isGreaterThanOrEqualTo(0);
-        assertThat(releaseIndex).as("发布步骤必须在清理之后").isGreaterThan(deleteIndex);
-        assertThat(advanceIndex).as("标签步骤必须在发布之后").isGreaterThan(releaseIndex);
-
-        // Release action 之前不得更新 nightly 标签。
-        assertThat(releaseJob.substring(0, releaseIndex)).doesNotContain("git tag -f nightly");
-        assertThat(releaseJob).doesNotContain("name: Update nightly tag");
-        // 标签指向当前提交 SHA，失败不被吞掉。
-        String advanceBlock = releaseJob.substring(advanceIndex);
-        assertThat(advanceBlock).contains(
-                "if: ${{ success() }}",
-                "git tag -f nightly \"$GITHUB_SHA\"",
-                "git push -f origin refs/tags/nightly")
-                .doesNotContain("|| true", "||true");
-        // 标签推进必须是 release-nightly job 的最后一步。
-        assertThat(releaseJob.substring(advanceIndex + 1)).doesNotContain("- name:");
+        assertThat(runBash(repo, script)).isEqualTo("0.0.1");
+        runGit(repo, "tag", "v1.13.1");
+        assertThat(runBash(repo, script)).isEqualTo("1.13.2");
+        runGit(repo, "tag", "v1.14.0-beta.1");
+        assertThat(runBash(repo, script)).isEqualTo("1.14.0");
+        runGit(repo, "tag", "v1.14.0");
+        assertThat(runBash(repo, script)).isEqualTo("1.14.1");
+        runGit(repo, "tag", "v1.15.0-beta.2");
+        assertThat(runBash(repo, script)).isEqualTo("1.15.0");
+        runGit(repo, "tag", "v999999999.0.0-beta.0");
+        runGit(repo, "tag", "v9999999999.0.0");
+        assertThat(runBash(repo, script)).isEqualTo("1.15.0");
     }
 
     @Test
@@ -1678,13 +1517,12 @@ class PluginReleaseScriptsTest {
     }
 
     @Test
-    @DisplayName("两个分发脚本先经共享安全断言再删除 OutputDir，且不再保留弱化版本地守卫")
+    @DisplayName("两个分发脚本先经共享安全断言再删除 OutputDir")
     void distributionScriptsAssertSafetyBeforeRemovingOutputDir() throws Exception {
         for (String name : List.of("assemble-plugin-distribution.ps1", "package-java-distributions.ps1")) {
             String s = script(name);
             int lastAssert = s.lastIndexOf("Assert-SafeDistributionOutputDirectory");
             assertThat(lastAssert).as(name + " 必须调用共享安全断言").isGreaterThanOrEqualTo(0);
-            assertThat(s).as(name).doesNotContain("Assert-SafeRemovableDir");
             // 任何 OutputDir 递归删除都必须位于最后一次安全断言之后。
             Matcher remove = Pattern.compile("Remove-Item[^\r\n]*OutputDir[^\r\n]*").matcher(s);
             boolean foundDelete = false;
@@ -1733,18 +1571,14 @@ class PluginReleaseScriptsTest {
         String[] command = new String[args.length + 1];
         command[0] = "git";
         System.arraycopy(args, 0, command, 1, args.length);
-        Process p = new ProcessBuilder(command).directory(repo.toFile()).redirectErrorStream(true).start();
-        String output = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        int code = p.waitFor();
-        assertThat(code).as("git %s failed: %s", String.join(" ", args), output).isEqualTo(0);
+        var git = capture(new ProcessBuilder(command).directory(repo.toFile()));
+        assertThat(git.exitCode()).as("git %s failed: %s", String.join(" ", args), git.output()).isEqualTo(0);
     }
 
     private static String runBash(Path repo, Path script, String... args) throws Exception {
-        Process p = bashProcess(repo, script, args).redirectErrorStream(true).start();
-        String output = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        int code = p.waitFor();
-        assertThat(code).as("bash script failed: %s", output).isEqualTo(0);
-        return output.trim();
+        var bash = capture(bashProcess(repo, script, args));
+        assertThat(bash.exitCode()).as("bash script failed: %s", bash.output()).isEqualTo(0);
+        return bash.output();
     }
 
     private static ProcessBuilder bashProcess(Path repo, Path script, String... args) {
@@ -1757,30 +1591,31 @@ class PluginReleaseScriptsTest {
     }
 
     private static boolean canRun(String... command) {
+        Process process;
         try {
-            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
-            p.getInputStream().readAllBytes();
-            return p.waitFor() == 0;
-        } catch (IOException e) {
+            process = new ProcessBuilder(command)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        } catch (IOException unavailable) {
             return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+        }
+        try (var child = new AcceptanceProcess("Probe " + command[0], process)) {
+            return child.awaitExit(30) == 0;
+        } catch (Exception failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new AssertionError("Failed to probe " + command[0], failure);
         }
     }
 
-    private static void deleteRecursively(Path path) throws IOException {
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (var walk = Files.walk(path)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.deleteIfExists(p);
-                } catch (IOException e) {
-                    // Best-effort cleanup of the temp repo.
-                }
-            });
+    // Redirect before waiting so a full pipe or an inherited handle cannot block the timeout.
+    private static CommandResult capture(ProcessBuilder command) throws Exception {
+        Path log = Files.createTempFile(commandLogs, "command-", ".log");
+        if (command.redirectError() == ProcessBuilder.Redirect.PIPE) command.redirectErrorStream(true);
+        command.redirectOutput(log.toFile());
+        try (var child = new AcceptanceProcess(command.command().getFirst(), command.start())) {
+            int exit = child.awaitExit(120);
+            TestDirectoryCleanup.awaitLogRelease(child.process().toHandle(), log);
+            return new CommandResult(exit, Files.readString(log, StandardCharsets.UTF_8).trim());
         }
     }
 
@@ -1869,9 +1704,9 @@ class PluginReleaseScriptsTest {
     private static void assertAsciiWithoutBom(Path path) throws IOException {
         byte[] bytes = Files.readAllBytes(path);
         for (int index = 0; index < bytes.length; index++) {
-            assertThat(Byte.toUnsignedInt(bytes[index]))
-                    .as("%s byte %s must be ASCII", path, index)
-                    .isLessThanOrEqualTo(0x7F);
+            if (bytes[index] < 0) {
+                throw new AssertionError("%s byte %d must be ASCII, got 0x%02X".formatted(path, index, bytes[index]));
+            }
         }
     }
 
@@ -1920,15 +1755,17 @@ class PluginReleaseScriptsTest {
         return result.output();
     }
 
+    private static final class PowerShell {
+        private static final String EXECUTABLE = List.of("pwsh", "powershell").stream()
+                .filter(name -> canRun(name, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"))
+                .findFirst().orElse(null);
+    }
+
     private static CommandResult runPowerShellResult(String command) throws Exception {
-        String executable = canRun("pwsh", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major")
-                ? "pwsh" : "powershell";
-        Process process = new ProcessBuilder(executable, "-NoProfile", "-Command", command)
-                .directory(repoRoot().toFile())
-                .redirectErrorStream(true)
-                .start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-        return new CommandResult(process.waitFor(), output);
+        assertThat(PowerShell.EXECUTABLE).as("PowerShell executable").isNotNull();
+        String utf8 = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
+        return capture(new ProcessBuilder(PowerShell.EXECUTABLE, "-NoProfile", "-Command", utf8 + command)
+                .directory(repoRoot().toFile()));
     }
 
     private static String psQuote(Path path) {

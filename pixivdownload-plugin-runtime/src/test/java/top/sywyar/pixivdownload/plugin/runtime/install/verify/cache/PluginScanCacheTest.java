@@ -44,9 +44,15 @@ class PluginScanCacheTest {
                 .redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
             assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
-            assertThat(child.exitValue()).withFailMessage(Files.readString(output)).isZero();
-            assertThat(Files.readString(output)).contains("CACHE_HIT_OK");
-        } finally { if (child.isAlive()) child.destroyForcibly(); }
+            String log = Files.readString(output);
+            assertThat(child.exitValue()).as("%s", log).isZero();
+            assertThat(log).contains("CACHE_HIT_OK");
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                assertThat(child.waitFor(30, TimeUnit.SECONDS)).as("cache probe %s did not exit", child.pid()).isTrue();
+            }
+        }
     }
 
     public static final class Probe {

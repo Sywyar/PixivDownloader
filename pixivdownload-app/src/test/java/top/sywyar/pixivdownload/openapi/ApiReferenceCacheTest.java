@@ -97,6 +97,33 @@ class ApiReferenceCacheTest {
         }
     }
 
+    @Test
+    @org.junit.jupiter.api.DisplayName("关闭目录时在下一条路由前停止，即使渲染器已消费中断信号")
+    void closeStopsAnInFlightCatalogBetweenHandlers() throws Exception {
+        var docs = new ApiOperationDocumentation(new top.sywyar.pixivdownload.i18n.CatalogLocaleBundlePolicy(
+                new top.sywyar.pixivdownload.i18n.LocaleCatalogLoader(null).load()));
+        var handler = new org.springframework.web.method.HandlerMethod(new ApiOperationDocumentationTest.Reports(), "list");
+        var started = new CountDownLatch(1);
+        var stopped = new AtomicReference<Throwable>();
+        try (var cache = new ApiReferenceCache(List.of(Locale.ENGLISH), () -> inputs(false), (locale, access) -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException closing) {
+                try {
+                    docs.customize(new io.swagger.v3.oas.models.Operation(), handler);
+                } catch (java.util.concurrent.CancellationException expected) {
+                    stopped.set(expected);
+                }
+            }
+            return new ApiReferenceDocument(new byte[]{1});
+        })) {
+            cache.start();
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(stopped.get()).isInstanceOf(java.util.concurrent.CancellationException.class);
+    }
+
     private static ApiReferenceCache.Inputs inputs(boolean setupComplete) {
         return new ApiReferenceCache.Inputs(1, List.of(), Map.of(), 1,
                 new ApiReferenceSecurity.InstanceAccess(setupComplete));

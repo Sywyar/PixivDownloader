@@ -1,14 +1,18 @@
 package top.sywyar.pixivdownload.gui;
 
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.sqlite.SQLiteDataSource;
 import tools.jackson.databind.json.JsonMapper;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.asset.artwork.ArtworkFileLocator;
 import top.sywyar.pixivdownload.core.db.ArtworkRecord;
@@ -31,8 +35,10 @@ import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class DirectoryToolsControllerTest {
     @TempDir Path directory;
+    @AutoClose private InstallationFixture installation;
     private final SQLiteDataSource dataSource = new SQLiteDataSource();
     private final JdbcTemplate jdbc = new JdbcTemplate(dataSource);
     private final JsonMapper json = JsonMapper.shared();
@@ -40,6 +46,7 @@ class DirectoryToolsControllerTest {
     private PathPrefixCodec codec;
 
     @BeforeEach void setUp() throws Exception {
+        installation = new InstallationFixture(directory.resolve("data"));
         var database = directory.resolve("artworks.db");
         dataSource.setUrl("jdbc:sqlite:" + database);
         DatabaseProviderTestFixtures.initializePathPrefixStorage(dataSource);

@@ -1,17 +1,12 @@
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import parser from '../lib/properties-parser.mjs';
 
-const SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ORACLE_SRC = path.join(SCRIPTS_DIR, 'test', 'java', 'PropertiesOracle.java');
-const ORACLE_CLASS_DIR = path.join(SCRIPTS_DIR, '..', '..', 'build', 'classes', 'i18n-oracle');
+const ORACLE_SRC = fileURLToPath(new URL('./java/PropertiesOracle.java', import.meta.url));
 
 const FIXTURES = [
     ['a=1\n', [['a', '1']]],
@@ -63,78 +58,31 @@ function keys(text) {
     return parser.parse(text).entries.map((e) => [e.key, e.value]);
 }
 
-function javaAvailable() {
-    try {
-        execFileSync('javac', ['-version'], { stdio: 'ignore' });
-        execFileSync('java', ['-version'], { stdio: 'ignore' });
-        return true;
-    } catch (e) {
-        return false;
-    }
-}
-
-function ensureOracleCompiled() {
-    if (fs.existsSync(path.join(ORACLE_CLASS_DIR, 'PropertiesOracle.class'))) {
-        return;
-    }
-    fs.mkdirSync(ORACLE_CLASS_DIR, { recursive: true });
-    execFileSync('javac', ['-encoding', 'UTF-8', '-d', ORACLE_CLASS_DIR, ORACLE_SRC],
-        { stdio: ['ignore', 'pipe', 'pipe'] });
-}
-
-/** 运行 Java oracle 解析 fixture 文本，返回 { entries, error }。 */
-function runOracle(content) {
-    ensureOracleCompiled();
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'i18n-oracle-')), 'fixture.properties');
-    fs.writeFileSync(file, content, 'utf8');
-    try {
-        const result = spawnSync('java', ['-cp', ORACLE_CLASS_DIR, 'PropertiesOracle', file],
-            { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-        if (result.status !== 0) {
-            throw new Error('oracle exited with ' + result.status + ': ' + result.stderr);
-        }
-        return JSON.parse(result.stdout);
-    } finally {
-        fs.rmSync(path.dirname(file), { recursive: true, force: true });
-    }
-}
-
-function lastWins(entries) {
-    const map = new Map();
-    for (const [key, value] of entries) {
-        map.set(key, value);
-    }
-    return [...map.entries()];
+function runOracle(inputs) {
+    const args = inputs.map(text => Buffer.from(text, 'utf8').toString('base64'));
+    const output = execFileSync('java', ['-Dfile.encoding=UTF-8', ORACLE_SRC, ...args],
+        { encoding: 'utf8', windowsHide: true });
+    const results = output.trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+    assert.equal(results.length, inputs.length);
+    return results;
 }
 
 test('与 java.util.Properties 差分：全部 fixture 逐条一致（Node 解析器 vs Java oracle）', () => {
-    if (!javaAvailable()) {
-        test.skip('javac/java 不在 PATH，跳过 JVM 差分（CI 会安装 JDK）');
-        return;
-    }
-    let compared = 0;
-    for (const [content, expected] of FIXTURES) {
-        const nodeEntries = lastWins(keys(content));
-        const oracle = runOracle(content);
+    const results = runOracle(FIXTURES.map(([content]) => content));
+    for (const [index, [content, expected]] of FIXTURES.entries()) {
+        const nodeEntries = new Map(keys(content));
+        const oracle = results[index];
         assert.equal(oracle.error, null, 'oracle 不应报错: ' + JSON.stringify(content));
-        assert.deepEqual(nodeEntries, oracle.entries,
-            'Node 与 JVM 不一致 for fixture: ' + JSON.stringify(content)
-                + ' expected(JVM)=' + JSON.stringify(oracle.entries) + ' node=' + JSON.stringify(nodeEntries));
-        assert.deepEqual(nodeEntries, expected,
+        assert.deepEqual(nodeEntries, new Map(oracle.entries), 'Node 与 JVM 不一致: ' + JSON.stringify(content));
+        assert.deepEqual([...nodeEntries], expected,
             'Node 与手写期望不一致 for fixture: ' + JSON.stringify(content));
-        compared += 1;
     }
-    assert.equal(compared, FIXTURES.length);
 });
 
 test('非法 \\uXXXX fixture：Java oracle 报错，Node 同样失败', () => {
-    if (!javaAvailable()) {
-        test.skip('javac/java 不在 PATH，跳过 JVM 差分（CI 会安装 JDK）');
-        return;
-    }
-    for (const content of INVALID_UNICODE_FIXTURES) {
-        const oracle = runOracle(content);
-        assert.match(oracle.error || '', /Malformed \\uxxxx encoding/, 'oracle 必须报错: ' + JSON.stringify(content));
+    const results = runOracle(INVALID_UNICODE_FIXTURES);
+    for (const [index, content] of INVALID_UNICODE_FIXTURES.entries()) {
+        assert.equal(results[index].error, 'IllegalArgumentException', JSON.stringify(content));
         const result = parser.parse(content);
         assert.ok(result.errors.length > 0, 'Node 必须报错: ' + JSON.stringify(content));
         assert.match(result.errors[0].message, /Malformed \\uxxxx encoding/);

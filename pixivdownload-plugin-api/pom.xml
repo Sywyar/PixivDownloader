@@ -66,6 +66,23 @@
             </resource>
         </resources>
         <plugins>
+            <!-- SDK 单独部署时仍编译测试，但构建列表不包含内部测试模块。只将共享扫描器编入测试输出。 -->
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>compile-test-source-scanner</id>
+                        <phase>generate-test-sources</phase>
+                        <goals><goal>testCompile</goal></goals>
+                        <configuration>
+                            <compileSourceRoots>
+                                <compileSourceRoot>${project.basedir}/../pixivdownload-test-support/src/main/java</compileSourceRoot>
+                            </compileSourceRoots>
+                            <testIncludes><testInclude>**/JvmSource.java</testInclude></testIncludes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>flatten-maven-plugin</artifactId>

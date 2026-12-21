@@ -29,4 +29,22 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <!-- 测试时复用 JUnit 临时目录清理策略，独立打包签名工具时不依赖内部测试模块。 -->
+    <profiles>
+        <profile>
+            <id>signature-test-cleanup</id>
+            <activation>
+                <property><name>skipTests</name><value>!true</value></property>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>top.sywyar.lovepopup</groupId>
+                    <artifactId>pixivdownload-test-support</artifactId>
+                    <version>${project.parent.version}</version>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
 </project>

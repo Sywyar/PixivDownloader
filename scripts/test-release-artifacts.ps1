@@ -188,12 +188,21 @@ function Stop-ArtifactProcess {
     if ($Process.PSObject.Properties['EngineProcess']) {
         $targets += $Process.EngineProcess
     }
+    $remaining = @()
     foreach ($target in $targets) {
         $target.Refresh()
         if (-not $target.HasExited) {
             & taskkill.exe /PID $target.Id /T /F | Out-Null
-            $target.WaitForExit(30000) | Out-Null
+            $code = $LASTEXITCODE
+            if (-not $target.WaitForExit(30000)) {
+                $remaining += "PID $($target.Id) (taskkill exit $code)"
+            } elseif ($code -ne 0) {
+                Write-Warning "taskkill returned $code for PID $($target.Id), which has exited."
+            }
         }
+    }
+    if ($remaining.Count) {
+        throw "Release processes still running after termination: $($remaining -join ', ')"
     }
 }
 
@@ -314,6 +323,7 @@ function Assert-PackagedRuntime {
 
 . (Join-Path $PSScriptRoot 'plugin-distribution-common.ps1')
 . (Join-Path $PSScriptRoot 'release-e2e/runtime.ps1')
+. (Join-Path $PSScriptRoot 'installer-test-process.ps1')
 . (Join-Path $PSScriptRoot 'release-e2e/scenarios.ps1')
 
 $resolvedJavaZip = if ($Distribution -in @('all', 'java-standard')) {
@@ -369,14 +379,14 @@ try {
         Assert-NoInstalledCopy
         $installDir = Join-Path $context.Session "installed"
         $uninstaller = Join-Path $installDir "unins000.exe"
-        $installer = Start-Process -FilePath $resolvedInstaller -ArgumentList @(
+        $installer = Start-InstallerTestProcess -FilePath $resolvedInstaller -ArgumentList @(
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOICONS", "/LANG=en",
             "/DIR=`"$installDir`""
-        ) -WindowStyle Hidden -PassThru
+        )
         try {
-            Wait-ArtifactProcessExit -Process $installer -Label "Windows installer" -TimeoutSeconds 600
-            if ($installer.ExitCode -ne 0) {
-                throw "Windows installer failed with exit code $($installer.ExitCode)"
+            Wait-ArtifactProcessExit -Process $installer.Child -Label "Windows installer" -TimeoutSeconds 600
+            if ($installer.Child.ExitCode -ne 0) {
+                throw "Windows installer failed with exit code $($installer.Child.ExitCode)"
             }
         } finally {
             $installer.Dispose()
@@ -395,12 +405,12 @@ try {
         (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         $uninstall = $null
         try {
-            $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
+            $uninstall = Start-InstallerTestProcess -FilePath $uninstaller -ArgumentList @(
                 "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-            ) -WindowStyle Hidden -PassThru
-            Wait-ArtifactProcessExit -Process $uninstall -Label "Windows uninstaller" -TimeoutSeconds 300
-            if ($uninstall.ExitCode -ne 0) {
-                $uninstallFailure = "Windows uninstaller exited with code $($uninstall.ExitCode)"
+            )
+            Wait-ArtifactProcessExit -Process $uninstall.Child -Label "Windows uninstaller" -TimeoutSeconds 300
+            if ($uninstall.Child.ExitCode -ne 0) {
+                $uninstallFailure = "Windows uninstaller exited with code $($uninstall.Child.ExitCode)"
             }
         } catch {
             $uninstallFailure = "Windows uninstaller failed: $($_.Exception.Message)"

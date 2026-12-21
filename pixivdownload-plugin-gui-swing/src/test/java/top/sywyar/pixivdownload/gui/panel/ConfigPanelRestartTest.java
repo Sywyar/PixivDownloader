@@ -37,6 +37,7 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import javax.swing.JTabbedPane;
 import top.sywyar.pixivdownload.gui.config.ConfigGroupSpec;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroups;
@@ -175,7 +176,7 @@ class ConfigPanelRestartTest {
             var button = findButton(panel, "storage.migration.title");
             assertThat(button.isEnabled()).isTrue();
             assertThat(inspected.getCount()).isEqualTo(1);
-            button.doClick();
+            button.doClick(0);
         });
         assertThat(inspected.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     }
@@ -259,7 +260,7 @@ class ConfigPanelRestartTest {
             assertThat(panel.currentFieldValue(field.key())).isEqualTo("retired");
             panel.setFieldValue(field.key(), "only");
             assertThat(fieldRow(panel, field.key())).isNull();
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values.get(field.key())).isEqualTo("only");
         });
     }
@@ -298,7 +299,7 @@ class ConfigPanelRestartTest {
             var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
                     new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()), null, null, new LinkedHashMap<>());
             assertThat(fieldRow(panel, field.key())).isNull();
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
             assertThat(fieldRow((Container) tabs.getSelectedComponent(), field.key())).isNotNull();
         });
@@ -360,7 +361,7 @@ class ConfigPanelRestartTest {
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
             panel.setFieldValue("database.password", "");
             assertThat(save.getText()).isEqualTo(GuiMessages.get("gui.button.save"));
-            findButton(fieldRow(panel, "database.password"), GuiMessages.get("gui.button.clear-credential")).doClick();
+            findButton(fieldRow(panel, "database.password"), GuiMessages.get("gui.button.clear-credential")).doClick(0);
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
             panel.reloadFromDisk();
             assertThat(save.getText()).isEqualTo("gui.config.database.migrate");
@@ -406,8 +407,9 @@ class ConfigPanelRestartTest {
     void staleReloadNoticeIsIgnored(boolean removePanel) throws Exception {
         var started = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
-        var returned = new java.util.concurrent.CountDownLatch(1);
+        var finished = new java.util.concurrent.CountDownLatch(1);
         var overwritten = new java.util.concurrent.CountDownLatch(1);
+        var worker = new java.util.concurrent.atomic.AtomicReference<SwingWorker<Boolean, Void>>();
         var panel = new java.util.concurrent.atomic.AtomicReference<ConfigPanel>();
         var notice = new java.util.concurrent.atomic.AtomicReference<JLabel>();
         reloadResponse = () -> {
@@ -418,8 +420,6 @@ class ConfigPanelRestartTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AssertionError(e);
-            } finally {
-                returned.countDown();
             }
         };
         try {
@@ -431,23 +431,34 @@ class ConfigPanelRestartTest {
                         .effect(GuiConfigEffect.HOT_RELOAD).build();
                 panel.set(new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
                         new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()), null, null,
-                        () -> false, () -> false, () -> false, () -> false));
+                        () -> false, () -> false, () -> false, () -> false) {
+                    @Override
+                    SwingWorker<Boolean, Void> hotReloadTask(GuiConfigEffect effect, Set<String> keys) {
+                        var task = super.hotReloadTask(effect, keys);
+                        worker.set(task);
+                        task.addPropertyChangeListener(event -> {
+                            if (event.getNewValue() == SwingWorker.StateValue.DONE) finished.countDown();
+                        });
+                        return task;
+                    }
+                });
                 panel.get().setFieldValue("fixture.hot", "after");
-                findButton(panel.get(), GuiMessages.get("gui.button.save")).doClick();
+                findButton(panel.get(), GuiMessages.get("gui.button.save")).doClick(0);
                 notice.set(findLabel(panel.get(), "  " + GuiMessages.get("gui.config.notice.hot-reloading")));
                 assertThat(notice.get()).isNotNull();
             });
             assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             SwingUtilities.invokeAndWait(() -> {
-                panel.get().showNotice("Latest notice");
                 if (removePanel) panel.get().removeNotify();
+                else panel.get().showNotice("Latest notice");
                 notice.get().addPropertyChangeListener("text", event -> overwritten.countDown());
             });
             release.countDown();
-            assertThat(returned.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            assertThat(overwritten.await(1, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+            assertThat(finished.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(worker.get().get()).isTrue();
+            assertThat(overwritten.getCount()).isOne();
             SwingUtilities.invokeAndWait(() -> {
-                assertThat(notice.get().getText()).isEqualTo("  Latest notice");
+                if (!removePanel) assertThat(notice.get().getText()).isEqualTo("  Latest notice");
                 assertThat(notice.get().isVisible()).isEqualTo(!removePanel);
             });
         } finally {
@@ -506,7 +517,7 @@ class ConfigPanelRestartTest {
                 if (Boolean.TRUE.equals(change.getNewValue())) finished.countDown();
             });
             panel.get().setFieldValue("database.username", "first draft");
-            save.doClick();
+            save.doClick(0);
         });
         try {
             assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -526,7 +537,7 @@ class ConfigPanelRestartTest {
             save.addPropertyChangeListener("enabled", change -> {
                 if (Boolean.TRUE.equals(change.getNewValue())) saved.countDown();
             });
-            save.doClick();
+            save.doClick(0);
         });
         assertThat(saved.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         SwingUtilities.invokeAndWait(() -> assertThat(file.get().values)
@@ -574,7 +585,7 @@ class ConfigPanelRestartTest {
             save.addPropertyChangeListener("enabled", change -> {
                 if (Boolean.TRUE.equals(change.getNewValue())) saved.countDown();
             });
-            save.doClick();
+            save.doClick(0);
         });
         try {
             assertThat(prepared.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -604,20 +615,20 @@ class ConfigPanelRestartTest {
                     () -> { processRestarts.incrementAndGet(); return false; }, () -> false);
             assertThat(panel.currentFieldValue("database.password")).isEmpty();
             panel.setFieldValue("database.username", "after");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("database.password", "stored-secret");
             panel.setFieldValue("database.password", " spaced secret ");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("database.password", " spaced secret ");
             assertThat(panel.currentFieldValue("database.password")).isEmpty();
             panel.setFieldValue("database.password", "spaced secret");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(processRestarts).hasValue(3);
             panel.setFieldValue("database.password", "   ");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             panel.requestCredentialClear("database.password");
             assertThat(config.values).containsEntry("database.password", "   ");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("database.password", "");
             assertThat(processRestarts).hasValue(5);
             assertThat(backendRestarts).hasValue(0);
@@ -643,7 +654,7 @@ class ConfigPanelRestartTest {
             assertThat(panel.currentFieldValue("fixture.proxy")).isEqualTo("wizard-proxy");
             assertThat(panel.currentFieldValue("fixture.other")).isEqualTo("draft");
             config.values.put("fixture.proxy", "external-proxy");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("fixture.proxy", "external-proxy")
                     .containsEntry("fixture.other", "draft");
             assertThat(panel.currentFieldValue("fixture.proxy")).isEqualTo("external-proxy");
@@ -676,29 +687,29 @@ class ConfigPanelRestartTest {
             panel.setFieldValue("demo.enabled", "true");
             for (String blank : List.of("", " \t")) {
                 panel.setFieldValue("demo.secret", blank);
-                findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
                 assertThat(plugin.writes).isZero();
                 assertThat(config.writes).isZero();
                 assertThat(credentials).isEmpty();
             }
             panel.setFieldValue("demo.secret", "fixture-secret");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(plugin.values).containsEntry("demo.enabled", "true").doesNotContainKey("demo.secret");
             assertThat(credentials).containsEntry("demo.secret", "fixture-secret");
             assertThat(panel.currentFieldValue("demo.secret")).isEmpty();
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(credentials).containsEntry("demo.secret", "fixture-secret");
             int writes = plugin.writes;
             credentials.clear();
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(plugin.writes).isEqualTo(writes);
             credentials.put("demo.secret", "fixture-secret");
             panel.requestCredentialClear("demo.secret");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(plugin.writes).isEqualTo(writes);
             assertThat(credentials).containsEntry("demo.secret", "fixture-secret");
             panel.setFieldValue("demo.enabled", "false");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(plugin.values).containsEntry("demo.enabled", "false");
             assertThat(credentials).isEmpty();
         });
@@ -762,7 +773,7 @@ class ConfigPanelRestartTest {
                 SwingUtilities.invokeAndWait(() -> {
                     input.get().setFieldValue("demo.url", row.get(0));
                     input.get().setFieldValue("demo.key", row.get(1));
-                    button.get().doClick();
+                    button.get().doClick(0);
                 });
                 assertThat(sent.poll(5, java.util.concurrent.TimeUnit.SECONDS))
                         .isEqualTo(Map.of("baseUrl", row.get(0), "apiKey", row.get(2)));
@@ -860,9 +871,9 @@ class ConfigPanelRestartTest {
                         settings.updateEnabledStates();
                         assertThat(combo.getSelectedIndex()).isEqualTo(3);
                     }
-                    findButton(settings, "Probe").doClick();
-                    findButton(settings, "Models").doClick();
-                    findButton(settings, GuiMessages.get("gui.button.save")).doClick();
+                    findButton(settings, "Probe").doClick(0);
+                    findButton(settings, "Models").doClick(0);
+                    findButton(settings, GuiMessages.get("gui.button.save")).doClick(0);
                     assertThat(plugin.values.get("demo.url")).isEqualTo(!remains && required ? saved : destination);
                     assertThat(credentials.getOrDefault("demo.key", ""))
                             .isEqualTo(remains ? "fixture-draft" : required ? "fixture-old" : "");
@@ -886,13 +897,13 @@ class ConfigPanelRestartTest {
                 plugin.values.put("demo.url", externalAddress);
                 credentials.put("demo.key", "fixture-external");
                 panel.setFieldValue("demo.key", "fixture-draft");
-                findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
                 assertThat(plugin.values).containsEntry("demo.url", externalAddress);
                 if (externalAddress.equals(changed)) {
                     assertThat(credentials).containsEntry("demo.key", "fixture-external");
                     assertThat(findLabel(panel, "  desktop.ui.config.credential-origin-changed")).isNotNull();
                     panel.setFieldValue("demo.url", sameOrigin);
-                    findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                    findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
                 }
                 assertThat(plugin.values).containsEntry("demo.url", sameOrigin);
                 assertThat(credentials).containsEntry("demo.key", "fixture-draft");
@@ -912,15 +923,15 @@ class ConfigPanelRestartTest {
                             snapshot, null, null, () -> false, () -> false, () -> false, () -> false);
                     panel.setFieldValue("demo.url", row.get(0));
                     panel.setFieldValue("demo.key", row.get(1));
-                    findButton(panel, GuiMessages.get("gui.button.save")).doClick();
-                    if (rejected) findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                    findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
+                    if (rejected) findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
                     assertThat(plugin.values).containsEntry("demo.url", expectedAddress);
                     assertThat(credentials.getOrDefault("demo.key", "")).isEqualTo(expectedKey);
                     var fresh = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
                             snapshot, null, null, () -> false, () -> false, () -> false, () -> false);
                     fresh.addNotify();
                     reopened.set(fresh);
-                    findButton(fresh, "Probe").doClick();
+                    findButton(fresh, "Probe").doClick(0);
                 });
                 assertThat(sent.poll(5, java.util.concurrent.TimeUnit.SECONDS))
                         .isEqualTo(Map.of("baseUrl", expectedAddress, "apiKey", expectedKey));
@@ -969,17 +980,17 @@ class ConfigPanelRestartTest {
                     () -> false
             );
             panel.setFieldValue("demo.enabled", "true");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.writes).isZero();
             panel.setFieldValue("demo.value", " \t");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.writes).isZero();
             panel.setFieldValue("demo.value", "fixture/custom");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("demo.enabled", "true").containsEntry("demo.value", "fixture/custom");
             panel.setFieldValue("demo.enabled", "false");
             panel.setFieldValue("demo.value", "");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsEntry("demo.enabled", "false").containsEntry("demo.value", "");
         });
     }
@@ -1015,25 +1026,25 @@ class ConfigPanelRestartTest {
             var save = findButton(panel, GuiMessages.get("gui.button.save"));
             panel.setFieldValue("demo.key", " \t");
             panel.setFieldValue("demo.label", "");
-            save.doClick();
+            save.doClick(0);
             assertThat(plugin.values).containsEntry("demo.label", "existing");
             panel.setFieldValue("demo.label", "updated");
-            save.doClick();
+            save.doClick(0);
             assertThat(plugin.values).containsEntry("demo.label", "updated");
             assertThat(credentials).containsEntry("demo.key", "fixture-old");
             assertThat(findLabel(panel, GuiMessages.get("gui.credential.status.saved"))).isNotNull();
 
             panel.setFieldValue("demo.key", "fixture-new");
             panel.setFieldValue("demo.label", "");
-            save.doClick();
+            save.doClick(0);
             assertThat(credentials).containsEntry("demo.key", "fixture-old");
             assertThat(plugin.values).containsEntry("demo.label", "updated");
 
-            findButton(panel, GuiMessages.get("gui.button.clear-credential")).doClick();
-            save.doClick();
+            findButton(panel, GuiMessages.get("gui.button.clear-credential")).doClick(0);
+            save.doClick(0);
             assertThat(credentials).containsEntry("demo.key", "fixture-old");
             panel.setFieldValue("demo.url", "");
-            save.doClick();
+            save.doClick(0);
             assertThat(plugin.values).containsEntry("demo.label", "");
             assertThat(credentials).isEmpty();
             assertThat(findLabel(panel, GuiMessages.get("gui.credential.status.not-saved"))).isNotNull();
@@ -1042,79 +1053,83 @@ class ConfigPanelRestartTest {
 
     @Test
     @DisplayName("完整重启字段不会误走后端重启")
-    void processRestartSettingUsesFullApplicationRestart() {
-        MemoryConfigFile config = installHost(Map.of(
-                "fixture.restart", "before",
-                "app.language", "follow-system",
-                "app.gui-provider", "gui-swing",
-                "app.theme", "system",
-                "app.config-menu-expand-all", "false"));
-        AtomicInteger backendConfirmations = new AtomicInteger();
-        AtomicInteger backendRestarts = new AtomicInteger();
-        AtomicInteger processConfirmations = new AtomicInteger();
-        AtomicInteger processRestarts = new AtomicInteger();
-        String group = "Fixture";
-        ConfigFieldSpec field = ConfigFieldSpec.builder(
-                        "fixture.restart", "Restart fixture", FieldType.STRING, group)
-                .defaultValue("before")
-                .effect(GuiConfigEffect.PROCESS_RESTART)
-                .build();
-        ConfigPanel panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
-                new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()),
-                null, null,
-                () -> backendConfirmations.incrementAndGet() == 1,
-                () -> backendRestarts.incrementAndGet() == 1,
-                () -> processConfirmations.incrementAndGet() == 1,
-                () -> processRestarts.incrementAndGet() == 1);
-        panel.setFieldValue("fixture.restart", "after");
+    void processRestartSettingUsesFullApplicationRestart() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            MemoryConfigFile config = installHost(Map.of(
+                    "fixture.restart", "before",
+                    "app.language", "follow-system",
+                    "app.gui-provider", "gui-swing",
+                    "app.theme", "system",
+                    "app.config-menu-expand-all", "false"));
+            AtomicInteger backendConfirmations = new AtomicInteger();
+            AtomicInteger backendRestarts = new AtomicInteger();
+            AtomicInteger processConfirmations = new AtomicInteger();
+            AtomicInteger processRestarts = new AtomicInteger();
+            String group = "Fixture";
+            ConfigFieldSpec field = ConfigFieldSpec.builder(
+                            "fixture.restart", "Restart fixture", FieldType.STRING, group)
+                    .defaultValue("before")
+                    .effect(GuiConfigEffect.PROCESS_RESTART)
+                    .build();
+            ConfigPanel panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(group), List.of(field), List.of()),
+                    null, null,
+                    () -> backendConfirmations.incrementAndGet() == 1,
+                    () -> backendRestarts.incrementAndGet() == 1,
+                    () -> processConfirmations.incrementAndGet() == 1,
+                    () -> processRestarts.incrementAndGet() == 1);
+            panel.setFieldValue("fixture.restart", "after");
 
-        findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
 
-        assertThat(processConfirmations).hasValue(1);
-        assertThat(processRestarts).hasValue(1);
-        assertThat(backendConfirmations).hasValue(0);
-        assertThat(backendRestarts).hasValue(0);
-        assertThat(config.values).containsEntry("fixture.restart", "after");
+            assertThat(processConfirmations).hasValue(1);
+            assertThat(processRestarts).hasValue(1);
+            assertThat(backendConfirmations).hasValue(0);
+            assertThat(backendRestarts).hasValue(0);
+            assertThat(config.values).containsEntry("fixture.restart", "after");
+        });
     }
 
     @Test
     @DisplayName("桌面 UI 提供者只由统一保存入口持久化并请求完整重启")
-    void providerSelectionUsesUnifiedSaveAndFullRestart() {
-        MemoryConfigFile config = installHost(Map.of(
-                "app.language", "follow-system",
-                "app.gui-provider", "gui-swing",
-                "app.theme", "moonlight",
-                "app.config-menu-expand-all", "false"));
-        AtomicInteger backendRestarts = new AtomicInteger();
-        AtomicInteger processRestarts = new AtomicInteger();
-        ConfigPanel panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
-                new ConfigFieldSnapshot(List.of(), List.of(), List.of()),
-                null, null,
-                () -> false,
-                () -> backendRestarts.incrementAndGet() == 1,
-                () -> true,
-                () -> processRestarts.incrementAndGet() == 1);
-        JComboBox<?> provider = preferenceControl(
-                panel, InterfacePreferencesPanel.GUI_PROVIDER_CONFIG_KEY, JComboBox.class);
-        Object compose = null;
-        for (int index = 0; index < provider.getItemCount(); index++) {
-            Object option = provider.getItemAt(index);
-            if (option instanceof InterfacePreferencesPanel.ProviderOption value
-                    && "gui-compose".equals(value.id())) {
-                compose = option;
-                break;
+    void providerSelectionUsesUnifiedSaveAndFullRestart() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            MemoryConfigFile config = installHost(Map.of(
+                    "app.language", "follow-system",
+                    "app.gui-provider", "gui-swing",
+                    "app.theme", "moonlight",
+                    "app.config-menu-expand-all", "false"));
+            AtomicInteger backendRestarts = new AtomicInteger();
+            AtomicInteger processRestarts = new AtomicInteger();
+            ConfigPanel panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    new ConfigFieldSnapshot(List.of(), List.of(), List.of()),
+                    null, null,
+                    () -> false,
+                    () -> backendRestarts.incrementAndGet() == 1,
+                    () -> true,
+                    () -> processRestarts.incrementAndGet() == 1);
+            JComboBox<?> provider = preferenceControl(
+                    panel, InterfacePreferencesPanel.GUI_PROVIDER_CONFIG_KEY, JComboBox.class);
+            Object compose = null;
+            for (int index = 0; index < provider.getItemCount(); index++) {
+                Object option = provider.getItemAt(index);
+                if (option instanceof InterfacePreferencesPanel.ProviderOption value
+                        && "gui-compose".equals(value.id())) {
+                    compose = option;
+                    break;
+                }
             }
-        }
-        provider.setSelectedItem(compose);
+            provider.setSelectedItem(compose);
 
-        assertThat(config.values).containsEntry("app.gui-provider", "gui-swing");
-        findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            assertThat(config.values).containsEntry("app.gui-provider", "gui-swing");
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
 
-        assertThat(config.values)
-                .containsEntry("app.gui-provider", "gui-compose")
-                .containsEntry("app.theme", "system");
-        assertThat(processRestarts).hasValue(1);
-        assertThat(backendRestarts).hasValue(0);
+            assertThat(config.values)
+                    .containsEntry("app.gui-provider", "gui-compose")
+                    .containsEntry("app.theme", "system");
+            assertThat(processRestarts).hasValue(1);
+            assertThat(backendRestarts).hasValue(0);
+        });
     }
 
     @Test
@@ -1158,7 +1173,7 @@ class ConfigPanelRestartTest {
                 AtomicInteger restarts = new AtomicInteger();
                 ConfigPanel panel = preferencePanel(restarts);
 
-                findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+                findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
 
                 assertThat(config.values).isEqualTo(stored);
                 assertThat(config.writes).isZero();
@@ -1184,13 +1199,13 @@ class ConfigPanelRestartTest {
             ConfigPanel panel = preferencePanel(restarts);
             selectProvider(panel, "gui-compose");
             selectProvider(panel, "gui-swing");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).isEqualTo(stored);
             assertThat(config.writes).isZero();
             assertThat(restarts).hasValue(0);
 
             selectProvider(panel, "gui-compose");
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsExactlyInAnyOrderEntriesOf(Map.of(
                     "app.language",
                     "unknown",
@@ -1202,7 +1217,7 @@ class ConfigPanelRestartTest {
             assertThat(config.writes).isEqualTo(1);
             assertThat(restarts).hasValue(1);
 
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.writes).isEqualTo(1);
             assertThat(restarts).hasValue(1);
         });
@@ -1226,19 +1241,19 @@ class ConfigPanelRestartTest {
                     InterfacePreferencesPanel.EXPAND_ALL_CONFIG_KEY,
                     JCheckBox.class
             );
-            expand.doClick();
-            expand.doClick();
-            findButton(first, GuiMessages.get("gui.button.save")).doClick();
+            expand.doClick(0);
+            expand.doClick(0);
+            findButton(first, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.writes).isZero();
 
-            expand.doClick();
+            expand.doClick(0);
             ConfigPanel rebuilt = preferencePanel(draft);
             assertThat(preferenceControl(
                     rebuilt,
                     InterfacePreferencesPanel.EXPAND_ALL_CONFIG_KEY,
                     JCheckBox.class
             ).isSelected()).isTrue();
-            findButton(rebuilt, GuiMessages.get("gui.button.save")).doClick();
+            findButton(rebuilt, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).containsExactlyInAnyOrderEntriesOf(Map.of(
                     "app.gui-provider",
                     "removed-ui",
@@ -1251,7 +1266,7 @@ class ConfigPanelRestartTest {
             assertThat(draft).isEmpty();
 
             ConfigPanel saved = preferencePanel(draft);
-            findButton(saved, GuiMessages.get("gui.button.save")).doClick();
+            findButton(saved, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.writes).isEqualTo(1);
         });
     }
@@ -1331,7 +1346,7 @@ class ConfigPanelRestartTest {
                     () -> false
             );
 
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(config.values).isEqualTo(stored);
             assertThat(restarts).hasValue(0);
 
@@ -1339,13 +1354,13 @@ class ConfigPanelRestartTest {
             panel.setFieldValue("server.ssl.key-store", "updated.jks");
             panel.setFieldValue("ssl.type", "pem");
             panel.updateEnabledStates();
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             Map<String, String> edited = new LinkedHashMap<>(stored);
             edited.put("server.ssl.key-store", "updated.jks");
             assertThat(config.values).isEqualTo(edited);
             assertThat(restarts).hasValue(1);
 
-            findButton(panel, GuiMessages.get("gui.button.save")).doClick();
+            findButton(panel, GuiMessages.get("gui.button.save")).doClick(0);
             assertThat(restarts).hasValue(1);
         });
     }

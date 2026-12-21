@@ -1,58 +1,51 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/multimodal-without-ai/config",
-        "pixivdownload.state-dir=target/test-runtime/multimodal-without-ai/state",
-        "pixivdownload.data-dir=target/test-runtime/multimodal-without-ai/data",
-        "pixivdownload.plugins-dir=target/test-runtime/multimodal-without-ai/plugins",
-        "download.root-folder=target/test-runtime/multimodal-without-ai/downloads/{artwork_id}",
+        "download.root-folder=${pixivdownload.test.root}/downloads/{artwork_id}",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalSqliteBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("staged")
+@EnabledIf("classesAvailable")
 @DisplayName("没有 AI 插件时多模态使用方仍可运行")
 class MultimodalInferenceWithoutProviderTest {
-
-    private static final MultimodalInferenceFixture FIXTURE = MultimodalInferenceFixture.stage("multimodal-without-ai", false);
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime((root, resources) -> {
+        var fixture = new MultimodalInferenceFixture(root);
+        resources.put("model", fixture);
+        fixture.prepare(false);
+    });
 
     @SuppressWarnings("unused")
-    static boolean staged() {
-        return FIXTURE != null;
+    static boolean classesAvailable() {
+        return MultimodalInferenceFixture.classesAvailable(false);
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
     private ExternalPluginContextManager contexts;
-
-    @AfterAll
-    void release() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        FIXTURE.close();
-    }
 
     @Test
     @DisplayName("只安装契约包时使用方正常启动，服务查询为空")
@@ -62,7 +55,6 @@ class MultimodalInferenceWithoutProviderTest {
                 .contains("multimodal-inference-contract", "image-reader").doesNotContain("ai");
         assertThat(call(reader(), "available")).isEqualTo(false);
     }
-
 
     private Object reader() {
         return contexts.contextFor("image-reader").orElseThrow().getBean("imageReader");

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,10 +154,13 @@ test('不可用状态也必须成功写入，输出路径错误仍使生成失�
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const fixture = await mkdtemp(join(tmpdir(), 'maintainer-output-'));
   t.after(() => rm(fixture, { recursive: true, force: true }));
+  const destination = join(fixture, 'directory');
+  await mkdir(destination);
   const child = spawnSync(process.execPath, [join(root, 'scripts/generate-maintainers.mjs'),
-    '--repo-root', root, '--offline=true', '--output', fixture], { encoding: 'utf8', timeout: 30_000 });
+    '--repo-root', root, '--offline=true', '--output', destination], { encoding: 'utf8', timeout: 30_000 });
   assert.ifError(child.error);
   assert.equal(child.status, 1);
+  assert.deepEqual(await readdir(fixture), ['directory']);
 });
 
 function requests(...responses) {

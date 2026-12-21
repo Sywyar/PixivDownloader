@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.startup;
 
+import acceptance.AcceptanceProcess;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -60,14 +60,8 @@ class StartupCacheTrainingTest {
 
     private int run(ProcessBuilder builder, String log) throws Exception {
         builder.directory(directory.toFile()).redirectErrorStream(true).redirectOutput(directory.resolve(log).toFile());
-        Process child = builder.start();
-        try {
-            assertThat(child.waitFor(60, TimeUnit.SECONDS)).as("子进程必须完成，不得启动常驻后端").isTrue();
-            return child.exitValue();
-        } finally {
-            child.descendants().forEach(ProcessHandle::destroyForcibly);
-            if (child.isAlive()) child.destroyForcibly();
-            child.waitFor();
+        try (var child = new AcceptanceProcess("Desktop training", builder.start())) {
+            return child.awaitExit(60);
         }
     }
 

@@ -1,10 +1,12 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -14,7 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
@@ -25,7 +27,6 @@ import top.sywyar.pixivdownload.plugin.registry.PluginSource;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
 import top.sywyar.pixivdownload.plugin.registry.route.StartupRouteRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.DiscoveredFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDirectoryState;
@@ -35,7 +36,6 @@ import top.sywyar.pixivdownload.setup.guest.GuestInviteSession;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.Locale;
 import java.util.Set;
 
@@ -44,42 +44,29 @@ import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAs
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
         "database.provider=database-sqlite",
-        "database.jdbc-url=jdbc:sqlite:target/test-runtime/data/gallery-boot.db",
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-gallery",
+        "database.jdbc-url=jdbc:sqlite:${pixivdownload.data-dir}/gallery-boot.db",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalGalleryJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("外置 gallery 插件经真实上下文接入：EXTERNAL 来源 + 下游注册中心 classloader-aware 可见")
 class GalleryExternalPluginBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stageExternalGalleryJar(root.resolve("plugins")));
 
     private static final String GALLERY_CLASSES_PROPERTY = "gallery.plugin.classes";
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-external-gallery");
-    private static final boolean STAGED = stageExternalGalleryJar();
-
-    static {
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @SuppressWarnings("unused")
-    static boolean externalGalleryJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(GALLERY_CLASSES_PROPERTY);
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -104,18 +91,6 @@ class GalleryExternalPluginBootContextTest {
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
     @Autowired
     private WebApplicationContext applicationContext;
-
-    @AfterAll
-    void releasePluginsAndCleanup() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
 
     @org.springframework.beans.factory.annotation.Autowired
     private top.sywyar.pixivdownload.core.asset.storage.WorkStorageAccess workStorage;
@@ -284,44 +259,13 @@ class GalleryExternalPluginBootContextTest {
                 .filter(rp -> rp.id().equals("gallery")).findFirst().orElseThrow().classLoader();
     }
 
-    private static boolean stageExternalGalleryJar() {
-        try {
-            String configured = System.getProperty(GALLERY_CLASSES_PROPERTY);
-            if (configured == null || configured.isBlank()) {
-                return false;
-            }
-            Path galleryClasses = Path.of(configured);
-            if (!Files.isDirectory(galleryClasses)
-                    || !Files.exists(galleryClasses.resolve("plugin.properties"))) {
-                return false;
-            }
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("gallery-plugin.jar");
-            zipDirectoryAsJar(galleryClasses, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            PluginTestProvenance.stageSqliteProvider(PLUGINS_DIR);
-            PluginTestProvenance.stageOfficialPlugin(PLUGINS_DIR, "storage-filesystem");
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            return false;
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
-        }
+    private static void stageExternalGalleryJar(Path plugins) throws IOException {
+        Path galleryClasses = Path.of(System.getProperty(GALLERY_CLASSES_PROPERTY));
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("gallery-plugin.jar");
+        zipDirectoryAsJar(galleryClasses, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
+        PluginTestProvenance.stageSqliteProvider(plugins);
+        PluginTestProvenance.stageOfficialPlugin(plugins, "storage-filesystem");
     }
 }

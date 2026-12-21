@@ -27,6 +27,7 @@ final class HistoryRecords implements AutoCloseable {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private final Path directory;
     private final Path root;
+    private final int[] bucketRows = new int[BUCKETS];
     private int records;
     private long bytesRead;
     private final long salt = new java.security.SecureRandom().nextLong();
@@ -60,8 +61,7 @@ final class HistoryRecords implements AutoCloseable {
         } else inputs.add(file);
         long total = 0;
         for (Path input : inputs) {
-            plain(input, false);
-            long size = Files.size(input);
+            long size = plain(input, false);
             total += size;
             if (size > MAX_BYTES || total > MAX_TOTAL_BYTES) throw new Invalid("limit");
         }
@@ -79,6 +79,25 @@ final class HistoryRecords implements AutoCloseable {
 
     private void partition(Path file) throws IOException {
         Map<Integer, DataOutputStream> outputs = new HashMap<>();
+        try (Closeable buckets = () -> closeBuckets(outputs.values())) {
+            partition(file, outputs);
+        }
+    }
+
+    private static void closeBuckets(Collection<DataOutputStream> outputs) throws IOException {
+        IOException failure = null;
+        for (var output : outputs) {
+            try {
+                output.close();
+            } catch (IOException error) {
+                if (failure == null) failure = error;
+                else if (failure != error) failure.addSuppressed(error);
+            }
+        }
+        if (failure != null) throw failure;
+    }
+
+    private void partition(Path file, Map<Integer, DataOutputStream> outputs) throws IOException {
         try (var input = new BoundedInput(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS));
              var parser = JSON.createParser(input)) {
             if (parser.nextToken() != JsonToken.START_ARRAY) throw new Invalid("format");
@@ -114,35 +133,37 @@ final class HistoryRecords implements AutoCloseable {
                     outputs.put(bucket, output);
                 }
                 writeRow(output, new Row(key, bare, bare ? 0 : Integer.parseInt(match.group(2)), name));
+                bucketRows[bucket]++;
                 records++;
             }
             if (parser.nextToken() != null) throw new Invalid("format");
         } catch (JacksonException failure) {
             if (failure.getCause() instanceof IOException inputFailure) throw inputFailure;
             throw new IOException("Invalid history JSON", failure);
-        } finally {
-            IOException failure = null;
-            for (var output : outputs.values()) try { output.close(); } catch (IOException exception) { failure = exception; }
-            if (failure != null) throw failure;
         }
     }
+
     void forEach(Visitor visitor) throws IOException {
+        boolean previousAbsent = false;
         for (int i = 0; i < BUCKETS; i++) {
             interrupted();
+            int remaining = bucketRows[i];
+            if (remaining == 0) continue;
             Path bucket = directory.resolve(Integer.toString(i));
-            if (!Files.exists(bucket, LinkOption.NOFOLLOW_LINKS)) continue;
             Map<Key, Work> works = new LinkedHashMap<>();
             long weight = 0;
             try (var input = input(bucket)) {
-                Row row;
-                while ((row = readRow(input)) != null) {
+                for (; remaining > 0; remaining--) {
                     interrupted();
+                    Row row = readRow(input);
+                    if (row == null) throw new Invalid("format");
                     Work work = works.get(row.key());
                     if (work == null) {
                         if (works.size() == MAX_BUCKET_WORKS) throw new Invalid("limit");
                         work = new Work(row.key(), row.bare());
                         works.put(row.key(), work);
                         weight += 128;
+                        if (weight > MAX_BUCKET_WEIGHT) throw new Invalid("limit");
                     }
                     if (row.bare() != work.bare) work.conflict = true;
                     if (row.name().isBlank()) { work.missing = true; continue; }
@@ -157,14 +178,28 @@ final class HistoryRecords implements AutoCloseable {
                         if (weight > MAX_BUCKET_WEIGHT) throw new Invalid("limit");
                     } catch (InvalidPathException invalid) { work.conflict = true; }
                 }
+                if (input.read() != -1) throw new Invalid("format");
             }
             for (Work work : works.values()) {
                 interrupted();
                 if (work.files.isEmpty() || work.files.lastKey() + 1 != work.files.size()) work.missing = true;
-                if (new HashSet<>(work.files.values()).size() != work.files.size()) work.conflict = true;
+                if (work.files.size() > 1 && new HashSet<>(work.files.values()).size() != work.files.size()) {
+                    work.conflict = true;
+                }
                 for (Path path : work.files.values()) {
-                    try { plain(root.resolve(path), false); if (Files.size(root.resolve(path)) == 0) work.missing = true; }
-                    catch (IOException unavailable) { work.missing = true; }
+                    try {
+                        Path file = root.resolve(path);
+                        // 上次缺失仅用于选择探测方式，每页仍须重新检查，只有逐级验证通过才能入选。
+                        if (previousAbsent && WindowsPathProbe.definitelyMissing(file)) {
+                            work.missing = true;
+                            continue;
+                        }
+                        previousAbsent = false;
+                        if (plain(file, false) == 0) work.missing = true;
+                    } catch (IOException unavailable) {
+                        previousAbsent = unavailable instanceof NoSuchFileException;
+                        work.missing = true;
+                    }
                 }
                 visitor.visit(work);
             }
@@ -254,15 +289,20 @@ final class HistoryRecords implements AutoCloseable {
             if (!path.toString().equals(missing.getFile())) throw missing;
         }
     }
-    static void plain(Path path, boolean directory) throws IOException {
+    /** 校验各级目录，直接返回最后一次不跟随链接检查得到的文件大小。 */
+    static long plain(Path path, boolean directory) throws IOException {
         if (!path.isAbsolute()) throw new IOException("absolute path required");
+        if (!directory && path.getNameCount() == 0) throw new IOException("plain file required");
         Path current = path.getRoot();
+        long size = 0;
         for (Path segment : path) {
             current = current.resolve(segment);
             BasicFileAttributes attrs = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             boolean expected = current.equals(path) && !directory ? attrs.isRegularFile() : attrs.isDirectory();
             if (!expected || attrs.isSymbolicLink() || attrs.isOther()) throw new IOException("plain path required");
+            if (attrs.isRegularFile()) size = attrs.size();
         }
+        return size;
     }
     static void interrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("cancelled");

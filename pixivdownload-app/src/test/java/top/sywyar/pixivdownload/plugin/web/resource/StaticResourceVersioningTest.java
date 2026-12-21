@@ -56,6 +56,24 @@ class StaticResourceVersioningTest {
     Path directory;
 
     @Test
+    @DisplayName("专用状态页和兜底页声明正确的状态码并加载共享资源")
+    void errorPageResources() throws Exception {
+        for (String status : List.of("400", "403", "404", "429", "4xx", "500", "502", "503", "5xx")) {
+            var resource = new ClassPathResource("static/error/" + status + ".html");
+            var html = Jsoup.parse(resource.getContentAsString(StandardCharsets.UTF_8));
+            assertThat(html.body().attr("data-status")).as(status).isEqualTo(status);
+            assertThat(html.select("script[src]").eachAttr("src")).as(status)
+                    .contains("/js/pixiv-i18n.js", "/js/pixiv-lang-switcher.js", "/js/pixiv-theme.js", "/error/error.js");
+            assertThat(html.select("link[rel=stylesheet][href]").eachAttr("href")).as(status)
+                    .contains("/vendor/fonts/fonts.css", "/css/pixiv-scrollbar.css", "/error/error.css");
+            if (status.endsWith("xx")) {
+                assertThat(html.select("[data-error-status-code]")).as(status).isNotEmpty();
+                assertThat(html.select("[data-error-status-text]")).as(status).isNotEmpty();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("静态语言元数据仅在开发模式按访问端口隔离，缓存不能复用其它端口的名称")
     void languageMetadataCookieScopeAndCache() throws Exception {
         String property = top.sywyar.pixivdownload.plugin.runtime.artifact.PluginDevelopmentArtifacts.ENABLED_PROPERTY;

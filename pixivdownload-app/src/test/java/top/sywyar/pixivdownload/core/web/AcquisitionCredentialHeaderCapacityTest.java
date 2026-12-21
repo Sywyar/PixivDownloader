@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.web;
 
+import acceptance.TomcatTestProperties;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
@@ -23,6 +25,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("取得凭证请求头真实服务器容量")
 class AcquisitionCredentialHeaderCapacityTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
 
     @Test
     @DisplayName("嵌入式服务器接受前端声明上限长度的取得凭证请求头")
@@ -32,7 +37,8 @@ class AcquisitionCredentialHeaderCapacityTest {
                 "--server.port=0",
                 "--spring.config.import=",
                 "--spring.main.banner-mode=off",
-                "--spring.jmx.enabled=false")) {
+                "--spring.jmx.enabled=false");
+             var client = HttpClient.newHttpClient()) {
             int port = ((ServletWebServerApplicationContext) context)
                     .getWebServer().getPort();
             HttpRequest request = HttpRequest.newBuilder(
@@ -42,7 +48,7 @@ class AcquisitionCredentialHeaderCapacityTest {
                     .GET()
                     .build();
 
-            HttpResponse<Void> response = HttpClient.newHttpClient().send(
+            HttpResponse<Void> response = client.send(
                     request, HttpResponse.BodyHandlers.discarding());
 
             assertThat(response.statusCode()).isEqualTo(204);

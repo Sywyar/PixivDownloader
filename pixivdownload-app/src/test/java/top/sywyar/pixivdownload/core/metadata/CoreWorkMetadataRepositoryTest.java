@@ -269,7 +269,7 @@ class CoreWorkMetadataRepositoryTest {
 
         @Test
         @DisplayName("findAll 返回顺序必须与传入 id 顺序一致，软删除行与未知 id 直接跳过")
-        void shouldPreserveInputOrderAndSkipDeletedOrMissing() {
+        void shouldPreserveInputOrderAndSkipDeletedOrMissingForNovel() {
             when(novelMetadataRepository.getNovels(anyCollection())).thenReturn(List.of(
                     novel(1L, false), novel(2L, true), novel(3L, false)));
             when(novelMetadataRepository.getNovelTagsBatch(anyCollection())).thenReturn(Map.of());
@@ -284,7 +284,7 @@ class CoreWorkMetadataRepositoryTest {
 
         @Test
         @DisplayName("findAll 行读取与各关联补全各发一次批量查询，绝不退化为每 id 一查")
-        void shouldHydrateWithSingleBatchQueries() {
+        void shouldHydrateWithSingleBatchQueriesForNovel() {
             when(novelMetadataRepository.getNovels(anyCollection())).thenReturn(List.of(
                     novel(1L, false), novel(2L, false)));
             when(novelMetadataRepository.getNovelTagsBatch(anyCollection())).thenReturn(Map.of());

@@ -302,7 +302,7 @@ class ExternalPluginTransactionSafetyTest extends ExternalPluginTransactionTestS
         try {
             Files.createSymbolicLink(linked, actual);
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            Assumptions.abort("当前文件系统不能创建符号链接: " + e.getMessage());
+            Assumptions.abort("requires:symlink 当前文件系统不能创建符号链接: " + e.getMessage());
         }
 
         ExternalPluginInstaller installer = newInstaller(linked);

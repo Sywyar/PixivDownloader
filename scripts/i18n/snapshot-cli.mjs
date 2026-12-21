@@ -32,7 +32,7 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
-import snapshot from './lib/repository-snapshot.mjs';
+import snapshot, { assertSnapshotDestination } from './lib/repository-snapshot.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -40,8 +40,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 process.on('exit', () => {
     try {
         snapshot.cleanupAll();
-    } catch (ignored) {
-        // 退出清理失败不掩盖 verdict
+    } catch (error) {
+        console.error('snapshot-cli cleanup failed: ' + error.message);
+        process.exitCode ||= 1;
     }
 });
 
@@ -81,73 +82,12 @@ function parseFlag(args, index, name) {
  */
 function validateOutputDir(output, repoRoot) {
     const resolved = path.resolve(output);
-    const rootResolved = path.resolve(repoRoot);
-    const rootOf = (p) => path.parse(p).root;
-
-    if (resolved === rootResolved) {
-        fail('output must not be the repository root: ' + resolved);
+    assertSnapshotDestination(repoRoot, resolved);
+    if (fs.lstatSync(resolved, { throwIfNoEntry: false })) {
+        throw new Error('output path already exists: ' + resolved);
     }
-    if (resolved === rootOf(resolved)) {
-        fail('output must not be the filesystem root: ' + resolved);
-    }
-    if (rootResolved.startsWith(resolved + path.sep)) {
-        fail('output must not be an ancestor of the repository root: ' + resolved);
-    }
-    if (resolved.startsWith(rootResolved + path.sep)) {
-        const rel = resolved.slice(rootResolved.length + 1).split(path.sep);
-        if (rel[0] === '.git') {
-            fail('output must not be inside .git: ' + resolved);
-        }
-    }
-
-    // 已存在 → 拒绝（空目录同样拒绝，防止混合旧快照）
-    let stat;
-    try {
-        stat = fs.lstatSync(resolved);
-    } catch (e) {
-        stat = null;
-    }
-    if (stat) {
-        fail('output path already exists: ' + resolved
-            + ' (the output must not exist; delete it or choose a fresh path)');
-    }
-
-    // 路径链 symlink 检查：从 output 向上找最近存在的段，必须是真实目录
-    let cur = resolved;
-    let existing = null;
-    for (;;) {
-        try {
-            const st = fs.lstatSync(cur);
-            existing = { seg: cur, st };
-            break;
-        } catch (e) {
-            // 不存在，继续向上
-        }
-        if (cur === rootOf(cur)) {
-            break;
-        }
-        cur = path.dirname(cur);
-    }
-    if (existing) {
-        if (existing.st.isSymbolicLink()) {
-            fail('output path contains a symlink: ' + existing.seg + ' (refusing to materialize through it)');
-        }
-        if (!existing.st.isDirectory()) {
-            fail('output parent is not a directory: ' + existing.seg);
-        }
-    }
-
-    // parent 安全创建（只创建 parent，不创建 output 本身）
-    const parent = path.dirname(resolved);
-    fs.mkdirSync(parent, { recursive: true });
-
-    // 创建 parent 后再次确认 output 不存在（不变量）
-    try {
-        fs.lstatSync(resolved);
-        fail('output path appeared during preparation: ' + resolved);
-    } catch (e) {
-        // 期望不存在
-    }
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    assertSnapshotDestination(repoRoot, resolved);
     return resolved;
 }
 
@@ -200,18 +140,24 @@ function treeNamesFiltered(repoRoot, ref, paths) {
  * 执行物化；任何失败清理已创建的 output，不留下半成品。
  */
 function materialize(repoRoot, outputDir, fn) {
-    let created = false;
+    let owned;
     try {
         outputDir = validateOutputDir(outputDir, repoRoot);
+        fs.mkdirSync(outputDir);
+        owned = fs.lstatSync(outputDir, { bigint: true });
         fn(outputDir);
-        created = true;
         return outputDir;
     } catch (e) {
-        if (created || fs.existsSync(outputDir)) {
+        if (owned) {
             try {
-                fs.rmSync(outputDir, { recursive: true, force: true });
-            } catch (ignored) {
-                // 清理失败不能掩盖原始错误
+                assertSnapshotDestination(repoRoot, outputDir);
+                const current = fs.lstatSync(outputDir, { bigint: true });
+                if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
+                    throw new Error('output directory changed: ' + outputDir);
+                }
+                fs.rmSync(outputDir, { recursive: true });
+            } catch (cleanup) {
+                console.error('snapshot-cli cleanup failed: ' + cleanup.message);
             }
         }
         fail(e.message);

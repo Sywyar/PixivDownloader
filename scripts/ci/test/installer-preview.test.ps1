@@ -1,5 +1,6 @@
 ﻿param([string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $fixture = Join-Path $repo ('target/installer-preview-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
@@ -205,12 +206,12 @@ try {
         Assert-Preview ($LASTEXITCODE -eq 0) 'Production installer fixture did not compile.'
         $installer = Join-Path $native 'PixivDownload-1.0.0-win-x64-setup.exe'
         $log = Join-Path $fixture 'install.log'
-        $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ACCEPTSOLO=1', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
-        $null = $process.Handle
+        $isolation = Start-InstallerTestProcess -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ACCEPTSOLO=1', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+        $process = $isolation.Child
         try {
-            if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'Production fixture installation timed out.' }
+            if (-not $process.WaitForExit(60000)) { throw 'Production fixture installation timed out.' }
             if ($process.ExitCode -ne 0) { throw ("Installer exit=$($process.ExitCode)`n" + ((Get-Content -LiteralPath $log -Tail 25) -join "`n")) }
-        } finally { $process.Dispose() }
+        } finally { $isolation.Dispose() }
         Assert-Preview ((Get-FileHash -LiteralPath $legacySetup).Hash -eq $setupHash) 'Installer changed the legacy setup before the first launch.'
         foreach ($path in (Get-PlanCompanions (Join-Path $targetPlugins 'retain.jar'))) {
             Assert-Preview ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $retained[$path]) 'Real installer overwrote a retained companion.'

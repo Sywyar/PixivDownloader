@@ -1,12 +1,15 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import org.springframework.test.annotation.DirtiesContext;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.hash.ArtworkHashService;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
 import top.sywyar.pixivdownload.plugin.api.maintenance.MaintenanceTask;
@@ -31,11 +34,9 @@ import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
  * </ul>
  * （gallery-tools 与 gallery 都是外置 PF4J 插件、不在内置清单内：其安装后接入语义由外置加载测试覆盖。）
  */
+@DirtiesContext
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-absent",
         "setup.browser.auto-open=false",
         "plugins.gallery.enabled=false",
         "plugins.novel.enabled=false",
@@ -43,21 +44,8 @@ import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
 })
 @DisplayName("gallery/novel 外置缺失且尝试禁用 core 的真实上下文语义")
 class FeaturePluginsDisabledContextTest {
-
-    static {
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, "target/test-runtime/plugins-absent");
-    }
-
-    @AfterAll
-    static void tearDownRuntimeDirs() {
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
     @Autowired
     private ApplicationContext context;

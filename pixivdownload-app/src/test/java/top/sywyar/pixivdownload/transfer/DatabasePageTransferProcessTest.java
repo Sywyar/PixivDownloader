@@ -17,15 +17,14 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"pair", "shared", "single", "outside", "split", "nested", "alias", "long"})
     void checksPageMappingsAgainstTheDestinationDirectory(String scenario) throws Exception {
         Path archive = root.resolve("pages.pdbackup");
-        // Archive two distinct source spellings even when this test host cannot create both.
-        exportPageNames(archive, scenario, true);
+        exportPageNames(archive, scenario);
         if (scenario.equals("alias")) Files.move(root.resolve("source"), root.resolve("disconnected-source"));
-        restorePageNames(archive, scenario, false);
+        restorePageNames(archive, scenario);
     }
 
     @Test void restoresSharedReferencesFromAnArchiveWithoutPageIdentities() throws Exception {
         Path original = root.resolve("original.pdbackup"), legacy = root.resolve("legacy.pdbackup");
-        exportPageNames(original, "shared", false);
+        exportPageNames(original, "shared");
         var archives = new top.sywyar.pixivdownload.transfer.archive.TransferArchive();
         char[] password = "fixture archive secret".toCharArray();
         try {
@@ -42,10 +41,10 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
             assertThat(entries).hasSize(preview.items().size() - 1);
             archives.write(legacy, password, preview.manifest().applicationVersion(), entries);
         } finally { Arrays.fill(password, '\0'); }
-        restorePageNames(legacy, "shared", false);
+        restorePageNames(legacy, "shared");
     }
 
-    void exportPageNames(Path archive, String scenario, boolean simulatedPosix) throws Exception {
+    private void exportPageNames(Path archive, String scenario) throws Exception {
         Path source = setup("source", "source", 8111);
         Path library = Files.createDirectory(source.resolve("library"));
         Path pictures = Files.createDirectory((scenario.equals("outside") ? source : library).resolve("pictures"));
@@ -65,8 +64,7 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
         var inputs = new ArrayList<>(List.of(cover));
         boolean canCreatePair = Files.notExists(pictures.resolve(lowerName));
         boolean pair = scenario.equals("pair") || scenario.equals("long");
-        if (scenario.equals("alias")) Assumptions.assumeFalse(canCreatePair, "Requires case-insensitive source");
-        if (scenario.equals("long") && !simulatedPosix) Assumptions.assumeTrue(canCreatePair, "Requires two distinct source pages");
+        if (scenario.equals("alias")) Assumptions.assumeFalse(canCreatePair, "requires:case-insensitive Requires case-insensitive source");
         if (pair && canCreatePair)
             inputs.add(Files.write(pictures.resolve(lowerName), new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,22}));
         var data = new org.springframework.jdbc.datasource.SingleConnectionDataSource("jdbc:sqlite:" + source.resolve("main.db"), true);
@@ -105,7 +103,8 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
             }
             if (scenario.equals("outside"))
                 assertThat(sql.queryForObject("SELECT file_path FROM external_work_files WHERE work_id=42", String.class)).isEqualTo(cover.toString());
-            if (simulatedPosix && pair && !canCreatePair) {
+            // 在不区分大小写的平台上也要写入两个不同的源路径。
+            if (pair && !canCreatePair) {
                 sql.update("UPDATE path_prefixes SET path='/source/pictures' WHERE id=7");
                 sql.update("INSERT INTO external_work_files(reference_id,work_type,work_id,page,root_path,file_path,record_time) "
                         + "SELECT 'second',work_type,work_id,1,root_path,?,record_time FROM external_work_files WHERE work_id=42", "{7}/" + lowerName);
@@ -115,7 +114,7 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
         assertRun(source, "export", archive);
     }
 
-    void restorePageNames(Path archive, String scenario, boolean foreignOutside) throws Exception {
+    private void restorePageNames(Path archive, String scenario) throws Exception {
         Path target = setup("dest", "original", 8222);
         Path library = Files.createDirectories(target.resolve("library"));
         Path pictures = Files.createDirectory((scenario.equals("split") ? target : library).resolve("pictures"));
@@ -132,15 +131,13 @@ class DatabasePageTransferProcessTest extends DatabaseTransferFixture {
         assertRun(target, "prepare-paths", archive, library.toString(), pictures.toString());
         assertRun(target, "run", archive);
         var job = json.readTree(target.resolve("data/environment-transfers/pending.json").toFile());
-        if (foreignOutside || !sensitive && pair || scenario.equals("split")) {
+        if ((!sensitive && pair) || scenario.equals("split")) {
             assertThat(job.required("status").asString()).isEqualTo("FAILED");
-            assertThat(job.required("failureCode").asString()).isEqualTo(foreignOutside
-                    ? "transfer.database-path-unrepresentable" : scenario.equals("split")
+            assertThat(job.required("failureCode").asString()).isEqualTo(scenario.equals("split")
                     ? "transfer.database-page-outside-root" : "transfer.database-path-collision");
             String log = Files.readString(target.resolve("run.log"));
             assertThat(log).contains(job.path("id").asString());
-            if (foreignOutside) assertThat(log).contains("archiveRow=1");
-            else if (scenario.equals("split")) {
+            if (scenario.equals("split")) {
                 assertThat(log).contains("ARTWORK 42 page 0", "root_path {0}", "file_path {7}");
                 assertThat(Files.readAllBytes(upper)).isEqualTo(first);
             } else assertThat(log).contains("ARTWORK 42 page 0", "ARTWORK 42 page 1");

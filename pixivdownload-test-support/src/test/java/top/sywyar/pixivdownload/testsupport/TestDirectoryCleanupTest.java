@@ -50,7 +50,7 @@ class TestDirectoryCleanupTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
-    @DisplayName("Windows 只读普通文件沿用 JUnit 清理行为")
+    @DisplayName("Windows 清理只读文件，删除成功或被占用时均保留硬链接的内容和只读位")
     void deletesReadOnlyFixture() throws Exception {
         Path root = Files.createDirectory(directory.resolve("readonly"));
         Path file = Files.writeString(root.resolve("object"), "fixture");
@@ -58,6 +58,21 @@ class TestDirectoryCleanupTest {
         assertThat(Files.readAttributes(file, java.nio.file.attribute.DosFileAttributes.class).isReadOnly()).isTrue();
         TestDirectoryCleanup.delete(root);
         assertThat(root).doesNotExist();
+
+        Files.createDirectory(root);
+        Path peer = Files.writeString(directory.resolve("peer"), "retained");
+        Files.createLink(file, peer);
+        Files.setAttribute(peer, "dos:readonly", true);
+        try (var ignored = Files.newByteChannel(peer, StandardOpenOption.READ,
+                com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+            assertThatThrownBy(() -> TestDirectoryCleanup.delete(root)).isInstanceOf(FileSystemException.class);
+            assertThat(Files.getAttribute(peer, "dos:readonly")).isEqualTo(true);
+            assertThat(Files.isSameFile(file, peer)).isTrue();
+        }
+        TestDirectoryCleanup.delete(root);
+        assertThat(root).doesNotExist();
+        assertThat(peer).hasContent("retained");
+        assertThat(Files.getAttribute(peer, "dos:readonly")).isEqualTo(true);
     }
 
     @Test
@@ -101,7 +116,7 @@ class TestDirectoryCleanupTest {
         Path path = deletionPath(provider);
         when(provider.deleteIfExists(path)).thenThrow(new AccessDeniedException("fixture"));
         assertThatThrownBy(() -> {
-            if (file) TestDirectoryCleanup.deleteFile(path);
+            if (file) TestDirectoryCleanup.deleteFile(path, false);
             else TestDirectoryCleanup.deleteEmptyDirectory(path);
         })
                 .isInstanceOf(AccessDeniedException.class);
@@ -119,7 +134,7 @@ class TestDirectoryCleanupTest {
         Thread.currentThread().interrupt();
         try {
             assertThatThrownBy(() -> {
-                if (file) TestDirectoryCleanup.deleteFile(path);
+                if (file) TestDirectoryCleanup.deleteFile(path, false);
                 else TestDirectoryCleanup.deleteEmptyDirectory(path);
             })
                     .isInstanceOf(java.io.IOException.class).hasCauseInstanceOf(InterruptedException.class);
@@ -128,6 +143,23 @@ class TestDirectoryCleanupTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @DisplayName("夹具关闭后须等待读写句柄释放，检查本身不删除文件")
+    void requiresReleasedFile() throws Exception {
+        Path file = Files.writeString(directory.resolve("scope.db"), "retained");
+        try (var held = Files.newByteChannel(file, StandardOpenOption.READ,
+                com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+            assertThatThrownBy(() -> TestDirectoryCleanup.awaitExclusiveAccess(file))
+                    .isInstanceOf(FileSystemException.class);
+        }
+        TestDirectoryCleanup.awaitExclusiveAccess(file);
+        assertThat(file).hasContent("retained");
+        Files.delete(file);
+        assertThatThrownBy(() -> TestDirectoryCleanup.awaitExclusiveAccess(file))
+                .isInstanceOf(NoSuchFileException.class);
     }
 
     @Test
@@ -144,7 +176,7 @@ class TestDirectoryCleanupTest {
                     Files.delete(file);
                     throw new NoSuchFileException(file.toString());
                 });
-        TestDirectoryCleanup.deleteFile(path);
+        TestDirectoryCleanup.deleteFile(path, false);
         assertThat(file).doesNotExist();
         verify(provider).deleteIfExists(path);
     }
@@ -160,7 +192,7 @@ class TestDirectoryCleanupTest {
         when(provider.deleteIfExists(path)).thenThrow(failure);
         when(provider.readAttributes(eq(path), eq(java.nio.file.attribute.BasicFileAttributes.class), any(LinkOption[].class)))
                 .thenAnswer(invocation -> Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class));
-        assertThatThrownBy(() -> TestDirectoryCleanup.deleteFile(path)).isSameAs(failure);
+        assertThatThrownBy(() -> TestDirectoryCleanup.deleteFile(path, false)).isSameAs(failure);
         assertThat(file).hasContent("retained");
         verify(provider).deleteIfExists(path);
         verify(provider, times(9)).readAttributes(eq(path), eq(java.nio.file.attribute.BasicFileAttributes.class), any(LinkOption[].class));

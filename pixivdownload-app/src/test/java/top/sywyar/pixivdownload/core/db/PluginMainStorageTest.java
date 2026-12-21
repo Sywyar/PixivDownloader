@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import top.sywyar.pixivdownload.plugin.api.schema.*;
 import top.sywyar.pixivdownload.plugin.api.storage.relational.*;
 import top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry;
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 import java.nio.file.Path;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
@@ -24,16 +25,17 @@ class PluginMainStorageTest {
     @ValueSource(strings = {"sqlite", "postgresql"})
     @DisplayName("自有表隔离、共享只读域、回调失效与事务回滚")
     void ownerIsolationAndTransactions(String engine) throws Exception {
+        Path sqliteFile = directory.resolve("scope.db");
         PostgresTestDatabase postgres = null;
         com.zaxxer.hikari.HikariDataSource pool = null;
         try {
             DatabaseTarget target;
             if (engine.equals("postgresql")) {
-                Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null);
+                Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null, "requires:postgres");
                 postgres = new PostgresTestDatabase(); pool = postgres.pool();
                 target = DatabaseProviderTestFixtures.resolve(postgres.properties(), "unused");
             } else {
-                target = DatabaseProviderTestFixtures.sqlite(directory.resolve("scope.db"));
+                target = DatabaseProviderTestFixtures.sqlite(sqliteFile);
                 pool = target.openPool(DatabasePoolProperties.MINIMUM_POOL_SIZE);
             }
             var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
@@ -95,6 +97,7 @@ class PluginMainStorageTest {
             if (postgres != null) postgres.close();
             else if (pool != null) pool.close();
         }
+        if (postgres == null) TestDirectoryCleanup.awaitExclusiveAccess(sqliteFile);
     }
 
     public static class NestedWriter {

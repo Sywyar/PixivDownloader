@@ -15,6 +15,7 @@
     <properties>
         <h2.version>2.5.252</h2.version>
         <app.test.phase>test</app.test.phase>
+        <pixivdownload.test.requirePluginClasses>false</pixivdownload.test.requirePluginClasses>
         <plugin.credential.filter>${project.basedir}/src/main/filters/plugin-credential-key-open-source.properties</plugin.credential.filter>
         <pixivdownload.proguard.skip>false</pixivdownload.proguard.skip>
         <pixivdownload.proguard.additionalProgramPath>${project.build.directory}/proguard/program-dependencies</pixivdownload.proguard.additionalProgramPath>
@@ -513,6 +514,8 @@
                         <PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE>${project.basedir}/src/test/resources/credential-protection-test-key.txt</PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE>
                     </environmentVariables>
                     <systemPropertyVariables>
+                        <pixivdownload.test.requirePluginClasses>${pixivdownload.test.requirePluginClasses}</pixivdownload.test.requirePluginClasses>
+                        <storage-s3.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-storage-s3/target/classes</storage-s3.plugin.classes>
                         <storage-filesystem.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-storage-filesystem/target/classes</storage-filesystem.plugin.classes>
                         <database-sqlite.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-database-sqlite/target/classes</database-sqlite.plugin.classes>
                         <database-postgresql.plugin.classes>${maven.multiModuleProjectDirectory}/pixivdownload-plugin-database-postgresql/target/classes</database-postgresql.plugin.classes>
@@ -573,6 +576,7 @@
             <id>ci-app-tests</id>
             <properties>
                 <app.test.phase>process-test-classes</app.test.phase>
+                <pixivdownload.test.requirePluginClasses>true</pixivdownload.test.requirePluginClasses>
             </properties>
         </profile>
         <profile>

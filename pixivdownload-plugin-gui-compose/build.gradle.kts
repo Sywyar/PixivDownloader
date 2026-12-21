@@ -282,6 +282,7 @@ tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // 构建缓存可以复用编译输出，质量门禁仍须在本次 runner 实际执行测试。
     outputs.cacheIf { false }
+    if ("mavenTest" in gradle.startParameter.taskNames) outputs.upToDateWhen { false }
     testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     systemProperty("user.language", "en")
     systemProperty("user.country", "US")

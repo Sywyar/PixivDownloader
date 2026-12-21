@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.plugin.security;
 
+import acceptance.AcceptanceProcess;
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
+
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -94,9 +97,12 @@ class AnnotatedHttpHooksTest {
         assertThat(drain.isDrained()).isTrue();
         registry.retireDrained(drain); child.close();
     }
-    @AfterEach void close() {
+    @AfterEach void close() throws InterruptedException {
         if (observerRelease != null) observerRelease.countDown();
-        if (child != null) child.close(); executor.shutdownNow();
+        try (var context = child) {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).as("Hook executor termination").isTrue();
+        }
     }
     DeclaredHttpHookBindings.Listing listing() throws Exception {
         var response = http.perform(get("/api/web/operation-hooks/declarations").param("provider", "unfamiliar").header("X-Admin", "yes"))
@@ -172,12 +178,15 @@ class AnnotatedHttpHooksTest {
             var output = root.resolve("management-browser.log");
             var command = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).redirectOutput(output.toFile());
             command.environment().put("HOOK_STATIC_ROOT", java.nio.file.Path.of("src/main/resources/static").toAbsolutePath().toString());
-            var browser = command.start();
-            try {
-                assertThat(browser.waitFor(120, TimeUnit.SECONDS)).isTrue();
-                assertThat(browser.exitValue()).withFailMessage(java.nio.file.Files.readString(output)).isZero();
-                System.out.print(java.nio.file.Files.readString(output));
-            } finally { if (browser.isAlive()) browser.destroyForcibly(); }
+            try (var browser = new AcceptanceProcess("Declared hooks browser", command.start())) {
+                int status = browser.awaitExit(120);
+                TestDirectoryCleanup.awaitLogRelease(browser.process().toHandle(), output);
+                String log = java.nio.file.Files.readString(output);
+                assertThat(status).withFailMessage(log).isZero();
+                assertThat(log.lines().filter(line -> line.startsWith("DECLARED_HOOKS_BROWSER_PASSED ")))
+                        .as("Declared hooks browser completion").hasSize(1);
+                System.out.print(log);
+            }
         }
         } finally { logger.detachAppender(logs); logs.stop(); }
     }

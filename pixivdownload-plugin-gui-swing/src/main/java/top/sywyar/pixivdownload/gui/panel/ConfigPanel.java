@@ -1353,7 +1353,7 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 }
             } else if (hasHotReloadChanges) {
                 showNotice(message("gui.config.notice.hot-reloading"));
-                reloadHotConfigAsync(pendingRestart, hotReloadKeys);
+                hotReloadTask(pendingRestart, hotReloadKeys).execute();
             } else {
                 showNotice(message(switch (pendingRestart) {
                     case PROCESS_RESTART -> "gui.config.notice.saved-process";
@@ -2078,9 +2078,9 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
         return false;
     }
 
-    private void reloadHotConfigAsync(GuiConfigEffect pendingRestart, Set<String> hotReloadKeys) {
+    SwingWorker<Boolean, Void> hotReloadTask(GuiConfigEffect pendingRestart, Set<String> hotReloadKeys) {
         long revision = noticeRevision;
-        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+        return new SwingWorker<>() {
             @Override
             protected Boolean doInBackground() {
                 try {
@@ -2130,7 +2130,6 @@ public class ConfigPanel extends JPanel implements ConfigSectionContext {
                 }
             }
         };
-        worker.execute();
     }
 
     private void resetToDefaults() {

@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.core.db;
 
+import acceptance.TomcatTestProperties;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -19,6 +21,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("数据库不可用时真实恢复壳启动")
 class DatabaseUnavailableBootContextTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
     @TempDir Path directory;
 
     @Test
@@ -50,7 +55,9 @@ class DatabaseUnavailableBootContextTest {
             try (var context = PixivDownloadApplication.start(new String[]{
                             "--server.port=0", "--setup.browser.auto-open=false", "--update.auto-check=false",
                             "--spring.config.import=optional:" + directory.resolve("config/config.yaml").toUri(),
-                            "--download.root-folder=" + downloadTemplate})) {
+                            "--download.root-folder=" + downloadTemplate});
+                 var client = java.net.http.HttpClient.newBuilder()
+                         .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build()) {
                 assertThat(context.isActive()).isTrue();
                 assertThat(context.getBean(RecoveryModeService.class).isActive()).isTrue();
                 var availability = context.getBean(top.sywyar.pixivdownload.core.database.DatabaseAvailability.class);
@@ -92,7 +99,6 @@ class DatabaseUnavailableBootContextTest {
                         .isInstanceOf(top.sywyar.pixivdownload.core.database.DatabaseUnavailableException.class);
                 assertThat(callback).isFalse();
                 assertThat(archive).exists();
-                var client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
                 String base = "http://127.0.0.1:" + ((WebServerApplicationContext) context).getWebServer().getPort();
                 for (String page : java.util.List.of("/", "/index.html", "/pixiv-gallery.html")) {
                     var response = client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + page)).GET().build(),

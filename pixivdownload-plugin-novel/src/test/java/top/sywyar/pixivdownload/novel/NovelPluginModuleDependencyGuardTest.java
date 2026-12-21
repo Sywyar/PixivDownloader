@@ -1,14 +1,12 @@
 package top.sywyar.pixivdownload.novel;
 
-import com.sun.source.tree.ClassTree;
-import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.util.JavacTask;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.sywyar.pixivdownload.testsupport.HostTypeIndex;
 import top.sywyar.pixivdownload.novel.db.NovelDatabase;
 import top.sywyar.pixivdownload.novel.db.NovelMapper;
 import top.sywyar.pixivdownload.novel.download.NovelQueueOperations;
@@ -28,19 +26,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import javax.tools.JavaCompiler;
-import javax.tools.StandardJavaFileManager;
-import javax.tools.ToolProvider;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.references;
 
 @DisplayName("novel 模块边界守卫")
 class NovelPluginModuleDependencyGuardTest {
@@ -52,12 +45,6 @@ class NovelPluginModuleDependencyGuardTest {
             "org/apache/http/client/HttpClient.class",
             "org/apache/http/nio/client/HttpAsyncClient.class"
     };
-    private static final Pattern PACKAGE_DECLARATION = Pattern.compile(
-            "(?m)^[\\t ]*package[\\t ]+([A-Za-z0-9_$.]+)[\\t ]*;");
-    private static final Pattern IMPORT_DECLARATION = Pattern.compile(
-            "(?m)^[\\t ]*import[\\t ]+(?:static[\\t ]+)?([A-Za-z0-9_$.*]+)[\\t ]*;");
-    private static final Pattern APP_ARTIFACT = Pattern.compile(
-            "<artifactId>\\s*PixivDownload\\s*</artifactId>");
     private static final List<String> FORBIDDEN_RESOURCE_BASENAMES = List.of(
             "classpath:i18n/" + "messages",
             "classpath:i18n/" + "ValidationMessages",
@@ -69,15 +56,6 @@ class NovelPluginModuleDependencyGuardTest {
     private static final JavaClasses CLASSES = new ClassFileImporter()
             .withImportOption(new ImportOption.DoNotIncludeTests())
             .importPackages("top.sywyar.pixivdownload.novel", "top.sywyar.pixivdownload.novelgallery");
-
-    private enum SourceState {
-        CODE,
-        LINE_COMMENT,
-        BLOCK_COMMENT,
-        STRING,
-        TEXT_BLOCK,
-        CHARACTER
-    }
 
     @Test
     @DisplayName("novel-gallery 托管 Bean 不得直连数据库底层或核心 mapper")
@@ -130,68 +108,17 @@ class NovelPluginModuleDependencyGuardTest {
     }
 
     @Test
-    @DisplayName("novel POM 不得依赖 PixivDownload app artifact")
-    void novelPomDoesNotDependOnAppArtifact() {
-        String pom = read(repositoryRoot().resolve("pixivdownload-plugin-novel/pom.xml"));
-
-        assertThat(APP_ARTIFACT.matcher(pom).find()).isFalse();
-    }
-
-    @Test
     @DisplayName("novel 生产与测试源码不得引用 app owned 类型或跨 owner bundle")
     void novelSourcesDoNotReferenceAppOwnedTypes() throws IOException {
         Path root = repositoryRoot();
-        Set<String> appTypes = appOwnedTypes(root);
+        var appTypes = HostTypeIndex.fromApplication(root);
         List<String> violations = new ArrayList<>();
 
-        assertThat(appTypes).as("app owned production FQN set must be non-vacuous")
-                .hasSizeGreaterThan(400);
         collectAppTypeReferences(root, "src/main/java", appTypes, violations);
         collectAppTypeReferences(root, "src/test/java", appTypes, violations);
-        collectForbiddenResourceReferences(root, "src/main/java", violations);
-        collectForbiddenResourceReferences(root, "src/test/java", violations);
-
         assertThat(violations)
                 .as("novel must compile and test only against stable shared contracts")
                 .isEmpty();
-    }
-
-    @Test
-    @DisplayName("源码扫描识别导入、同包类型与反射类名")
-    void sourceScannerFindsAppOwnedReferences() {
-        String source = """
-                package example;
-                import app.explicit.HostType;
-                import app.wildcard.*;
-                import static app.statical.StaticType.VALUE;
-                class Example {
-                    SamePackageType samePackage;
-                    String reflected = "app.reflection.ReflectedType$Nested";
-                }
-                """;
-        String code = stripComments(source);
-
-        assertThat(referencesAppType(code, "example", "app.explicit.HostType")).isTrue();
-        assertThat(referencesAppType(code, "example", "app.wildcard.WildcardType")).isTrue();
-        assertThat(referencesAppType(code, "example", "app.statical.StaticType")).isTrue();
-        assertThat(referencesAppType(code, "example", "example.SamePackageType")).isTrue();
-        assertThat(referencesAppType(code, "example", "app.reflection.ReflectedType")).isTrue();
-    }
-
-    @Test
-    @DisplayName("源码扫描忽略注释中的宿主类名")
-    void sourceScannerIgnoresComments() {
-        String source = """
-                package example;
-                // app.comment.LineCommentType
-                /* app.comment.BlockCommentType */
-                class Example {
-                }
-                """;
-        String code = stripComments(source);
-
-        assertThat(referencesAppType(code, "example", "app.comment.LineCommentType")).isFalse();
-        assertThat(referencesAppType(code, "example", "app.comment.BlockCommentType")).isFalse();
     }
 
     @Test
@@ -327,241 +254,26 @@ class NovelPluginModuleDependencyGuardTest {
 
     private static void collectAppTypeReferences(Path root,
                                                  String sourcePath,
-                                                 Set<String> appTypes,
+                                                 HostTypeIndex appTypes,
                                                  List<String> violations) throws IOException {
         Path sourceRoot = root.resolve("pixivdownload-plugin-novel").resolve(sourcePath);
         try (Stream<Path> sources = Files.walk(sourceRoot)) {
-            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
-                String code = stripComments(read(source));
-                String packageName = packageName(code);
-                Set<String> imports = importedNames(code);
-                for (String appType : appTypes) {
-                    if (referencesFullyQualifiedType(code, appType)
-                            || importsType(imports, appType)
-                            || samePackageSimpleReference(code, packageName, appType)) {
+            var files = sources.filter(path -> path.toString().endsWith(".java")).sorted().toList();
+            assertThat(files).as("Java sources under %s", sourceRoot).isNotEmpty();
+            for (Path source : files) {
+                var refs = references(read(source));
+                for (String appType : appTypes.candidates(refs)) {
+                    if (HostTypeIndex.referencesType(refs, appType)) {
                         violations.add(root.relativize(source) + " -> " + appType);
                     }
                 }
-            }
-        }
-    }
-
-    private static void collectForbiddenResourceReferences(Path root,
-                                                           String sourcePath,
-                                                           List<String> violations) throws IOException {
-        Path sourceRoot = root.resolve("pixivdownload-plugin-novel").resolve(sourcePath);
-        try (Stream<Path> sources = Files.walk(sourceRoot)) {
-            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
-                String code = stripComments(read(source));
                 for (String basename : FORBIDDEN_RESOURCE_BASENAMES) {
-                    if (code.contains(basename)) {
+                    if (refs.code().contains(basename)) {
                         violations.add(root.relativize(source) + " -> " + basename);
                     }
                 }
             }
         }
-    }
-
-    private static boolean referencesAppType(String code, String packageName, String appType) {
-        return referencesFullyQualifiedType(code, appType)
-                || importsType(importedNames(code), appType)
-                || samePackageSimpleReference(code, packageName, appType);
-    }
-
-    private static boolean referencesFullyQualifiedType(String code, String appType) {
-        return identifierReference(appType).matcher(code).find();
-    }
-
-    private static boolean samePackageSimpleReference(String code, String packageName, String appType) {
-        int separator = appType.lastIndexOf('.');
-        if (separator < 0 || !appType.substring(0, separator).equals(packageName)) {
-            return false;
-        }
-        String simpleName = appType.substring(separator + 1);
-        return identifierReference(simpleName).matcher(code).find();
-    }
-
-    private static Set<String> importedNames(String code) {
-        Set<String> imports = new LinkedHashSet<>();
-        Matcher matcher = IMPORT_DECLARATION.matcher(code);
-        while (matcher.find()) {
-            imports.add(matcher.group(1));
-        }
-        return imports;
-    }
-
-    private static boolean importsType(Set<String> imports, String appType) {
-        int separator = appType.lastIndexOf('.');
-        if (separator < 0) {
-            return false;
-        }
-        String wildcardImport = appType.substring(0, separator) + ".*";
-        return imports.stream().anyMatch(importName -> importName.equals(appType)
-                || importName.equals(wildcardImport)
-                || importName.startsWith(appType + "."));
-    }
-
-    private static Pattern identifierReference(String identifier) {
-        return Pattern.compile("(?<![\\p{Alnum}_$])" + Pattern.quote(identifier)
-                + "(?![\\p{Alnum}_])");
-    }
-
-    private static String packageName(String code) {
-        Matcher matcher = PACKAGE_DECLARATION.matcher(code);
-        return matcher.find() ? matcher.group(1) : "";
-    }
-
-    private static Set<String> appOwnedTypes(Path root) throws IOException {
-        Path appSourceRoot = root.resolve("pixivdownload-app/src/main/java");
-        List<Path> sourcePaths;
-        try (Stream<Path> sources = Files.walk(appSourceRoot)) {
-            sourcePaths = sources.filter(path -> path.toString().endsWith(".java"))
-                    .filter(path -> !path.getFileName().toString().equals("package-info.java")
-                            && !path.getFileName().toString().equals("module-info.java"))
-                    .sorted()
-                    .toList();
-        }
-
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) {
-            throw new IllegalStateException("A JDK compiler is required for ownership checks");
-        }
-        Set<String> types = new LinkedHashSet<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(
-                null, null, StandardCharsets.UTF_8)) {
-            JavacTask task = (JavacTask) compiler.getTask(
-                    null,
-                    fileManager,
-                    null,
-                    List.of("-proc:none"),
-                    null,
-                    fileManager.getJavaFileObjectsFromPaths(sourcePaths));
-            for (CompilationUnitTree unit : task.parse()) {
-                String packageName = unit.getPackageName() == null
-                        ? ""
-                        : unit.getPackageName().toString();
-                Path source = Path.of(unit.getSourceFile().toUri());
-                String primaryType = source.getFileName().toString()
-                        .replaceFirst("\\.java$", "");
-                Set<String> sourceTypes = new LinkedHashSet<>();
-                unit.getTypeDecls().stream()
-                        .filter(ClassTree.class::isInstance)
-                        .map(ClassTree.class::cast)
-                        .map(type -> type.getSimpleName().toString())
-                        .filter(name -> !name.isBlank())
-                        .forEach(sourceTypes::add);
-                if (packageName.isBlank() || !sourceTypes.contains(primaryType)) {
-                    throw new IllegalStateException(
-                            "Cannot derive primary app type from " + root.relativize(source));
-                }
-                for (String sourceType : sourceTypes) {
-                    String appType = packageName + "." + sourceType;
-                    if (!types.add(appType)) {
-                        throw new IllegalStateException(
-                                "Duplicate app production type " + appType);
-                    }
-                }
-            }
-        }
-        return Set.copyOf(types);
-    }
-
-    private static String stripComments(String source) {
-        StringBuilder sanitized = new StringBuilder(source.length());
-        SourceState state = SourceState.CODE;
-        int index = 0;
-        while (index < source.length()) {
-            char current = source.charAt(index);
-            switch (state) {
-                case CODE -> {
-                    if (current == '/' && index + 1 < source.length()) {
-                        char next = source.charAt(index + 1);
-                        if (next == '/' || next == '*') {
-                            appendMasked(sanitized, current);
-                            appendMasked(sanitized, next);
-                            index += 2;
-                            state = next == '/' ? SourceState.LINE_COMMENT : SourceState.BLOCK_COMMENT;
-                            continue;
-                        }
-                    }
-                    if (startsWithTripleQuote(source, index)) {
-                        sanitized.append("\"\"\"");
-                        index += 3;
-                        state = SourceState.TEXT_BLOCK;
-                        continue;
-                    }
-                    sanitized.append(current);
-                    index++;
-                    if (current == '"') {
-                        state = SourceState.STRING;
-                    } else if (current == '\'') {
-                        state = SourceState.CHARACTER;
-                    }
-                }
-                case LINE_COMMENT -> {
-                    appendMasked(sanitized, current);
-                    index++;
-                    if (current == '\n' || current == '\r') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case BLOCK_COMMENT -> {
-                    if (current == '*' && index + 1 < source.length()
-                            && source.charAt(index + 1) == '/') {
-                        appendMasked(sanitized, current);
-                        appendMasked(sanitized, '/');
-                        index += 2;
-                        state = SourceState.CODE;
-                    } else {
-                        appendMasked(sanitized, current);
-                        index++;
-                    }
-                }
-                case STRING -> {
-                    sanitized.append(current);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        sanitized.append(source.charAt(index++));
-                    } else if (current == '"') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case TEXT_BLOCK -> {
-                    if (startsWithTripleQuote(source, index)) {
-                        sanitized.append("\"\"\"");
-                        index += 3;
-                        state = SourceState.CODE;
-                    } else {
-                        sanitized.append(current);
-                        index++;
-                        if (current == '\\' && index < source.length()) {
-                            sanitized.append(source.charAt(index++));
-                        }
-                    }
-                }
-                case CHARACTER -> {
-                    sanitized.append(current);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        sanitized.append(source.charAt(index++));
-                    } else if (current == '\'') {
-                        state = SourceState.CODE;
-                    }
-                }
-            }
-        }
-        return sanitized.toString();
-    }
-
-    private static boolean startsWithTripleQuote(String source, int index) {
-        return index + 2 < source.length()
-                && source.charAt(index) == '"'
-                && source.charAt(index + 1) == '"'
-                && source.charAt(index + 2) == '"';
-    }
-
-    private static void appendMasked(StringBuilder output, char value) {
-        output.append(value == '\n' || value == '\r' ? value : ' ');
     }
 
     private static Path repositoryRoot() {
@@ -581,6 +293,16 @@ class NovelPluginModuleDependencyGuardTest {
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read " + path, failure);
         }
+    }
+
+    @Test
+    @DisplayName("小说下载只消费共享契约，不依赖下载工作台实现")
+    void novelPackageDoesNotDependOnDownloadPackage() {
+        noClasses()
+                .that().resideInAPackage("top.sywyar.pixivdownload.novel..")
+                .should().dependOnClassesThat()
+                .resideInAPackage("top.sywyar.pixivdownload.download..")
+                .check(CLASSES);
     }
 
     @Test

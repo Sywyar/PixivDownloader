@@ -6,6 +6,8 @@ const encoded = await import(pathToFileURL(path.join(path.dirname(path.resolve(p
 const origin = process.env.REMOTE_ORIGIN;
 const cookie = process.env.REMOTE_COOKIE;
 const guest = process.env.REMOTE_GUEST;
+const rawInvite = process.env.REMOTE_RAW_INVITE;
+assert.ok(guest && rawInvite && guest !== rawInvite, 'Expected separate guest and raw invitation cookies');
 const available = process.argv[3] === 'active';
 const endpoint = '/api/remote-ledger/record';
 const input = {sequence:9007199254740991,text:'😀中文',numbers:[-2147483648,2147483647],labels:{'private-map-key':'值'},mode:'NORMAL'};
@@ -20,7 +22,8 @@ async function rejected(response, status) {
   assert.equal(response.status,status);
   const text=await response.text();
   assert.ok(!text.includes('private-map-key') && !text.includes('private sample') && !text.includes('private cause'));
-  return JSON.parse(text);
+  try { return JSON.parse(text); }
+  catch { assert.fail('Expected a JSON error response for HTTP ' + status); }
 }
 if (!available) {
   await assert.rejects(client.record(input), error => error.code === 'REMOTE_UNAVAILABLE');
@@ -60,7 +63,14 @@ if (!available) {
 }
 const anonymous=await raw(JSON.stringify(input),{Cookie:''});
 assert.ok([401,403].includes(anonymous.status));
-if (guest) await rejected(await raw(JSON.stringify(input),{Cookie:guest}),403);
+// These identities both receive 403 on the admin route. Only the redeemed one can access a guest route.
+for (const [identity, expected] of [[guest, 200], [rawInvite, 403]]) {
+  const status = await fetch(origin + '/api/download/status/active', {headers:{Cookie:identity},redirect:'error'});
+  await status.body?.cancel();
+  assert.equal(status.status, expected, 'Guest route must distinguish a session from a raw invite');
+  const refusal = await rejected(await raw(JSON.stringify(input), {Cookie:identity}), 403);
+  assert.ok(refusal.code === 'guest.invite.forbidden', 'Guest must be denied by the route access policy');
+}
 await rejected(await raw(JSON.stringify(input),{Origin:'https://foreign.invalid'}),403);
 await rejected(await raw(JSON.stringify(input),{Origin:''}),403);
 assert.equal((await raw(JSON.stringify(input),{},'/api/remote-ledger/undeclared')).status,404);

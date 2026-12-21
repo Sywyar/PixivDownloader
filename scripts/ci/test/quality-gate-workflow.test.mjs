@@ -13,10 +13,20 @@ import vm from 'node:vm';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const require = createRequire(path.join(ROOT, 'package.json'));
 const YAML = require('yaml');
+const SURVEY_PROFILE = /-Pofficial-surveys\b/u;
 const POLICY = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/ci/release-gate-policy.json'), 'utf8'));
+const documents = new Map();
 
 function load(rel) {
-    return YAML.parse(fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
+    const file = path.resolve(ROOT, rel);
+    if (!documents.has(file)) documents.set(file, YAML.parse(fs.readFileSync(file, 'utf8')));
+    return structuredClone(documents.get(file));
+}
+
+function requiredIndex(steps, predicate) {
+    const index = steps.findIndex(predicate);
+    assert.ok(index >= 0, 'Missing step: ' + predicate);
+    return index;
 }
 
 function executionSteps(job) {
@@ -171,16 +181,10 @@ test('Quality Gate preserves required roles and the active event contract', () =
     }
     const javaSteps = Object.values(doc.jobs).flatMap(executionSteps);
     const sdkResolve = javaSteps.find((step) => step.env?.INPUT_TRUSTED_BASE_SHA !== undefined);
-    const releaseBuild = javaSteps.find((step) => /\b(?:verify|install)\b.*-Pofficial-surveys/.test(step.run || ''));
-    const releaseBoundary = javaSteps.find((step) => /parallel-release-checks\.mjs/.test(step.run || ''));
     const sdkPackage = javaSteps.find((step) => /-DaltDeploymentRepository=/.test(step.run || ''));
     const sdkContract = javaSteps.find((step) => /sdk-contract\.mjs/.test(step.run || ''));
     assert.equal(sdkResolve.env.INPUT_TRUSTED_BASE_SHA, '${{ inputs.trusted_base_sha }}');
     assert.match(sdkResolve.run, /resolve-trusted-base\.mjs/u);
-    assert.match(releaseBuild.run, /\bmvn(?:w)?\b/u);
-    assert.match(releaseBuild.run, /-P\s*(?:[^\s,]+,)*official-surveys(?:,|\s|$)/u);
-    assert.doesNotMatch(releaseBuild.run, /-Dexec\.skip(?:=true)?(?:\s|$)/u);
-    assert.ok(releaseBoundary);
     assert.ok(sdkPackage, 'SDK consumer artifacts must be built');
     const sdkArguments = execFileSync('bash', ['-e', '-o', 'pipefail', '-c',
         `mvn() { printf 'MAVEN_ARGUMENT:%s\\n' "$@"; }\n${sdkPackage.run}`], {
@@ -226,7 +230,7 @@ test('SDK 门禁必须取得固定旧插件并执行浏览器验收，入口失�
     for (const id of ['sdk-services', 'sdk-pages', 'page-bfcache']) {
         const steps = jobs[id].steps;
         const at = steps.findIndex(step => step.uses === './.github/actions/setup-chromium');
-        assert.ok(at > steps.findIndex(step => step.run?.startsWith('npm ci')) && at < steps.length - 1);
+        assert.ok(at > requiredIndex(steps, step => step.run?.startsWith('npm ci')) && at < steps.length - 1);
         assert.equal(steps[at].if, undefined);
     }
     const browserSetup = load('.github/actions/setup-chromium/action.yml');
@@ -295,14 +299,31 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     ]);
     const testStep = app.steps.find(step => step.run === appCommand);
     assert.equal(testStep.env.JUNIT_FILTER, '${{ matrix.filter }}');
-    assert.match(appCommand, /-pl pixivdownload-app -am -Pci-app-tests process-test-classes/u);
-    for (const {filter} of app.strategy.matrix.include) {
+    assert.match(appCommand, /-am -Pci-app-tests process-test-classes/u);
+    for (const {shard, filter} of app.strategy.matrix.include) {
+        const modules = vm.runInNewContext(testStep.env.APP_MODULES.slice(3, -2), {matrix: {shard}});
+        const expected = shard === 'general' ? 'pixivdownload-app,pixivdownload-plugin-download-workbench' : 'pixivdownload-app';
         const args = execFileSync('bash', ['-eu', '-c', `mvn() { printf '%s\n' "$@"; }; ${appCommand}`],
-            { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter } }).trim().split('\n');
+            { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter, APP_MODULES: modules, GITHUB_WORKSPACE: '/repo with spaces' } }).trim().split('\n');
+        assert.equal(args[args.indexOf('-pl') + 1], expected);
         assert.deepEqual(args.filter(arg => /^-D(?:excludedGroups|groups)=/u.test(arg)), [filter]);
         assert.ok(args.includes('-DfailIfNoTests=true'));
+        assert.ok(args.includes('-Dhttp.api.official-integration=true'));
+        assert.ok(args.includes('-Dhooks.browser=true'));
+        assert.ok(args.includes('-Dhttp.api.official-root=/repo with spaces'));
     }
-    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports'));
+    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"'
+        && step.env.TEST_SHARD === '${{ matrix.shard }}'));
+    assert.ok(app.steps.some(step => step.run?.includes('pixivdownload-official-plugins -am process-classes')));
+    const prepare = app.steps.slice(0, app.steps.indexOf(testStep)).filter(step =>
+        step.if === "matrix.shard == 'general' || matrix.shard == 'process'");
+    assert.ok(prepare.some(step => step.run?.startsWith('npm ci ')));
+    assert.ok(prepare.some(step => step.uses === './.github/actions/setup-chromium'));
+    assert.ok(app.steps.some(step => step.if === "matrix.shard == 'general'"
+        && step.run === 'python3 scripts/ci/regression.py browser'));
+    assert.ok(libraryCommand.includes('-Dhistory.scale=true'));
+    assert.ok(jobs['java-library-tests'].steps.some(step =>
+        step.run === 'python3 scripts/ci/surefire_reports.py --libraries'));
     assert.deepEqual(jobs['java-unit-tests'].needs, ['java-app-tests', 'java-library-tests']);
     assert.match(libraryCommand, /-pl '!pixivdownload-app' test/u);
     assert.match(appCommand, /-DforkCount=2(?:\s|$)/u);
@@ -310,7 +331,7 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     for (const command of [appCommand, libraryCommand]) {
         assert.doesNotMatch(command, /-D(?:test=|skipTests|maven\.test\.skip|surefire\.(?:includes|excludes))/u);
     }
-    const build = owner(/\bmvn\b[^\n]*\b(?:verify|install)\b[^\n]*-Pofficial-surveys/u);
+    const build = owner(SURVEY_PROFILE);
     const sdk = owner(/sdk-contract\.mjs/u);
     for (const testJob of tests) {
         assert.notEqual(testJob, build);
@@ -346,7 +367,7 @@ test('Java tests and ProGuard run independently and both gate the required Java 
         assert.equal(received.at(-1), group);
     }
     assert.equal(jobs['page-bfcache'].needs, undefined);
-    assert.ok(executionSteps(jobs['page-bfcache']).some(step => /node scripts\/ci\/page-bfcache-acceptance\.mjs/u.test(step.run || '')));
+    assert.ok(executionSteps(jobs['page-bfcache']).some(step => step.run === 'python3 scripts/ci/regression.py history'));
     assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'scripts/ci/page-editor-acceptance.mjs'), 'utf8'), /page-bfcache-acceptance\.mjs/u);
     for (const id of required) {
         assert.equal(jobs[id].if, undefined, `${id} must preserve dependency success`);
@@ -362,18 +383,28 @@ test('app shard summaries reject missing and skipped-only reports, and warn with
     const run = () => execFileSync(process.platform === 'win32' ? 'python' : 'python3',
         [path.join(ROOT, 'scripts/ci/summarize-surefire.py'), dir],
         { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
-    const report = (name, time, cases) => fs.writeFileSync(path.join(dir, `TEST-${name}.xml`),
-        `<testsuite time="${time}">${cases}</testsuite>`, 'utf8');
+    const report = (name, time, content = '', tests = 1) => fs.writeFileSync(path.join(dir, `TEST-${name}.xml`),
+        `<testsuite name="${name}" tests="${tests}" errors="0" failures="0" skipped="${content === '<skipped/>' ? 1 : 0}" time="${time}">`
+        + `<testcase name="verify">${content}</testcase></testsuite>`, 'utf8');
     assert.throws(run, /zero test cases/u);
-    report('Skipped', 0, '<testcase><skipped/></testcase>');
+    report('Skipped', 0, '<skipped/>');
     assert.throws(run, /zero test cases/u);
+    for (const element of ['failure', 'error', 'flakyFailure', 'rerunError']) {
+        report('Broken', 1, `<${element}/>`);
+        assert.throws(run, new RegExp(`reported ${element}`));
+    }
+    report('Broken', 1, '', 2);
+    assert.throws(run, /Unexpected tests/u);
+    report('Broken', 'NaN');
+    assert.throws(run, /Invalid suite time/u);
+    fs.unlinkSync(path.join(dir, 'TEST-Broken.xml'));
     fs.writeFileSync(summary, '', 'utf8');
-    for (let i = 0; i < 22; i++) report(`Suite${i}`, 100 + i, '<testcase/>');
+    for (let i = 0; i < 22; i++) report(`Suite${i}`, 100 + i);
     assert.equal(run().trim(), '::warning::Suite21 took 121.00s (over 120s)');
     const text = fs.readFileSync(summary, 'utf8');
     assert.match(text, /22 executed, 1 skipped/u);
     assert.equal((text.match(/<code>/gu) || []).length, 20);
-    assert.ok(text.indexOf('Suite21') < text.indexOf('Suite20'));
+    assert.ok(text.includes('Suite21') && text.indexOf('Suite21') < text.indexOf('Suite20'));
     assert.ok(!text.includes('<code>Suite1</code>'));
 });
 
@@ -469,7 +500,7 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
 });
 
 test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执行独立验收', () => {
-    const { jobs } = load('.github/workflows/quality-gate.yml');
+    const { jobs, defaults } = load('.github/workflows/quality-gate.yml');
     assert.deepEqual(jobs['sdk-consumers'].strategy, {
         'fail-fast': false, matrix: { scope: ['templates', 'incremental', 'build-tools'] },
     });
@@ -483,16 +514,41 @@ test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执
         assert.equal(vm.runInNewContext(runtimeStep.if, { inputs: { scope } }), ['all', 'templates'].includes(scope));
     }
     const artifacts = executionSteps(jobs['release-artifacts']);
-    const build = artifacts.findIndex(step => /mvn.*(?:verify|install).*-Pofficial-surveys/u.test(step.run || ''));
+    // PowerShell 编排测试负责执行此步骤并核对 Maven 实际收到的参数和退出码。
+    const build = requiredIndex(artifacts, step => SURVEY_PROFILE.test(step.run));
     const boundaries = artifacts.findIndex(step => /parallel-release-checks\.mjs/u.test(step.run || ''));
-    assert.ok(build >= 0 && boundaries > build);
+    assert.ok(boundaries > build);
+    assert.equal(artifacts[build].if, undefined);
+    assert.equal(artifacts[build]['continue-on-error'], undefined);
+    assert.equal(artifacts[build].shell ?? 'pwsh', 'pwsh');
     assert.equal(jobs['release-artifacts']['runs-on'], 'windows-latest');
-    assert.ok(executionSteps(jobs['windows-runtime-tests']).some(step => step.shell === 'pwsh'
-        && /scripts\/release-e2e\/runtime\.test\.ps1/u.test(step.run || '')));
+    const windows = executionSteps(jobs['windows-runtime-tests']);
+    assert.match(jobs['windows-runtime-tests']['runs-on'], /^windows-/u);
+    for (const [job, group] of [['windows-runtime-tests', 'windows-node'], ['javascript-tests', 'test-js'],
+        ['javascript-tests', 'worker'], ['i18n-check', 'test-i18n']]) {
+        const target = jobs[job];
+        assert.equal(target.if, undefined);
+        assert.ok(!target['continue-on-error']);
+        const step = target.steps.find(item => item.run?.trim().replace(/[ \t]+/gu, ' ')
+            .replace(/^python3 /u, 'python ') === 'python scripts/ci/regression.py node ' + group);
+        assert.ok(step, 'Missing standalone Node check for ' + group);
+        assert.equal(step.if, undefined);
+        assert.ok(!step['continue-on-error']);
+        const shell = step.shell ?? target.defaults?.run?.shell ?? defaults?.run?.shell;
+        if (shell) assert.match(shell, /^(?:pwsh|powershell|bash|cmd|sh)$/u);
+    }
+    for (const script of ['release-e2e/runtime', 'ci/test/workflow-orchestration']) {
+        const step = windows.find(step => step.run?.includes(`scripts/${script}.test.ps1`));
+        assert.equal(step.shell, 'pwsh');
+        assert.equal(step.if, undefined);
+        assert.equal(step['continue-on-error'], undefined);
+    }
+    assert.ok(windows.some(step =>
+        step.run === 'python scripts/ci/regression.py dev pixivdownload-test-support'));
     const boundaryCall = artifacts.find(step => step.uses === './.github/actions/verify-release-boundaries');
     assert.equal(boundaryCall.with.verify_compose_tests, 'true');
     assert.deepEqual(boundaryCall.with.additional_tests.split(',').sort(),
-        ['DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery',
+        ['AcceptanceProcessTest', 'DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery',
             'PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail',
             'StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging',
             'WorkDeletionFileRollbackTest#novelJunctionAbortsFilesAndSoftDelete']);
@@ -553,10 +609,10 @@ test('SDK 发布串行消费本次完整 QG 验证的候选，恢复继续使用
     });
     assert.equal(download.if, "${{ steps.state.outputs.reuse_release == 'false' }}");
     assert.ok(!steps.some(step => step.uses === './.github/actions/verify-sdk-consumers'));
-    const freeze = steps.findIndex(step => step.name === 'Freeze signed SDK assets before Central publication');
+    const freeze = requiredIndex(steps, step => /\bgh\s+release\s+create\b/u.test(step.run));
     assert.ok(steps.indexOf(download) < freeze);
     assert.match(steps[freeze].run, /--verify-directory target\/sdk-release --source-sha/u);
-    assert.ok(steps.findIndex(step => /pixivdownload-plugin-signature package/u.test(step.run || '')) < freeze);
+    assert.ok(requiredIndex(steps, step => /pixivdownload-plugin-signature package/u.test(step.run || '')) < freeze);
     const sign = steps.findIndex(step => step.env?.PLUGIN_SIGNING_PRIVATE_KEY_PEM_BASE64);
     const runtime = steps.findIndex(step => /sdk-runtime-consumer\.ps1/u.test(step.run || ''));
     assert.ok(sign > steps.indexOf(download) && runtime > sign && freeze > runtime);
@@ -594,32 +650,64 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
             '直接 Surefire 验收前必须安装本次 reactor 依赖，不能依赖 runner 的旧本地缓存');
     }
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'release-boundary-command-'));
+    fs.mkdirSync(path.join(fixture, 'scripts/ci'), { recursive: true });
+    for (const file of ['summarize-surefire.py', 'surefire_reports.py']) {
+        fs.copyFileSync(path.join(ROOT, 'scripts/ci', file), path.join(fixture, 'scripts/ci', file));
+    }
     const reports = path.join(fixture, 'pixivdownload-app/target/surefire-reports');
-    const invoke = (mode, compose = false) => execFileSync('bash', ['-e', '-o', 'pipefail', '-c', `
+    const target = path.join(fixture, 'pixivdownload-plugin-gui-compose/target');
+    const installer = path.join(target, 'windows-x64/pixivdownload-plugin-gui-compose-fixture-windows-x64.jar');
+    const universal = path.join(target, 'pixivdownload-plugin-gui-compose-fixture.jar');
+    const invoke = (mode, compose = false, extra = 'ExtraBoundaryTest#one+two') => execFileSync('bash', ['-e', '-o', 'pipefail', '-c', `
         : > calls.txt
         pwsh() {
           printf '%s\\n' "$*" >> calls.txt
-          if [ "$MODE" = compose_failure ]; then return 11; fi
-          if [ "$MODE" = sdk_failure ] && [[ "$*" = *verify-plugin-sdk.ps1* ]]; then return 13; fi
+          if [[ "$MODE" = compose_failure || "$MODE" = both_failed ]] && [[ "$*" = *verify-compose-tests.ps1* ]]; then return 11; fi
+          if [[ "$MODE" = sdk_failure || "$MODE" = both_failed ]] && [[ "$*" = *verify-plugin-sdk.ps1* ]]; then return 13; fi
         }
         mvn() {
           echo mvn >> calls.txt
           printf '%s\\n' "$@" > arguments.txt
           if [ "$MODE" = failure ]; then return 7; fi
           if [ "$MODE" = missing ]; then return 0; fi
-          tests=1 failures=0 errors=0 skipped=0
-          if [ "$MODE" = zero ]; then tests=0; fi
-          if [ "$MODE" = failed ]; then failures=1; fi
-          if [ "$MODE" = errored ]; then errors=1; fi
-          if [ "$MODE" = skipped ]; then skipped=1; fi
-          for class in DistributionPackagingBoundaryTest ExtraBoundaryTest; do
-            echo "Tests run: $tests, Failures: $failures, Errors: $errors, Skipped: $skipped" > "pixivdownload-app/target/surefire-reports/example.$class.txt"
+          local tests failures errors skipped cases class
+          local classes='DistributionPackagingBoundaryTest ExtraBoundaryTest'
+          if [ "$VERIFY_COMPOSE_TESTS" = true ]; then
+            classes+=' HeadlessDependencyInstallationTest PluginCatalogAcquisitionServiceTest'
+          fi
+          for class in $classes; do
+            tests=1 failures=0 errors=0 skipped=0
+            cases='<testcase name="one"/>'
+            if [ "$class" = ExtraBoundaryTest ] && [ "$MODE" != partial ]; then
+              tests=2
+              cases="$cases"'<testcase name="two(Path)"/>'
+            fi
+            if [ "$class" = HeadlessDependencyInstallationTest ]; then
+              tests=2
+              cases='<testcase name="installAndRestartWithPackagedCompose"/><testcase name="restartPredictionReusesTheCurrentInventoryDigest"/>'
+            elif [ "$class" = PluginCatalogAcquisitionServiceTest ]; then
+              cases='<testcase name="repairPackagedCompose(String)[1]"/>'
+              if [ "$MODE" != partial_repair ]; then
+                tests=2
+                if [ "$MODE" = duplicate_repair ]; then cases+="$cases"
+                else cases+='<testcase name="repairPackagedCompose(String)[2]"/>'; fi
+              fi
+            fi
+            case "$MODE" in
+              zero) tests=0; cases= ;;
+              failed) failures=1 ;;
+              errored) errors=1 ;;
+              skipped) skipped=1; tests=1; cases='<testcase name="one"><skipped/></testcase>' ;;
+              wrong) class=Other$class ;;
+              duplicate) tests=2; cases='<testcase name="one"/><testcase name="one"/>' ;;
+            esac
+            echo "<testsuite name='example.$class' tests='$tests' failures='$failures' errors='$errors' skipped='$skipped' time='1'>$cases</testsuite>" > "pixivdownload-app/target/surefire-reports/TEST-example.$class.xml"
           done
         }
         ${command}
     `], {
         cwd: fixture, encoding: 'utf8', stdio: 'pipe',
-        env: { ...process.env, MODE: mode, VERIFY_COMPOSE_TESTS: String(compose), REQUIRE_PRODUCTION_CREDENTIAL_KEY: 'true', ADDITIONAL_TESTS: 'ExtraBoundaryTest#one+two' },
+        env: { ...process.env, MODE: mode, VERIFY_COMPOSE_TESTS: String(compose), REQUIRE_PRODUCTION_CREDENTIAL_KEY: 'true', ADDITIONAL_TESTS: extra },
     });
     try {
         invoke('success');
@@ -631,16 +719,48 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         assert.ok(args.includes('-Ddistribution.packaging.require-production-credential-key=true'));
         assert.throws(() => invoke('missing'));
         assert.equal(fs.readdirSync(reports).length, 0, '旧的成功报告不能替代本次执行');
-        for (const mode of ['zero', 'failed', 'errored', 'skipped']) assert.throws(() => invoke(mode));
+        for (const mode of ['zero', 'failed', 'errored', 'skipped', 'partial', 'duplicate', 'wrong']) assert.throws(() => invoke(mode));
         assert.throws(() => invoke('failure'), (error) => error.status === 7);
+        for (const extra of ['BadTest,', 'BadTest#', 'X\nY']) {
+            assert.throws(() => invoke('success', false, extra), error => error.status === 2);
+        }
+        assert.throws(() => invoke('success', true),
+            error => error.status === 1 && /Expected one Compose installer artifact/u.test(error.stderr));
+        fs.mkdirSync(path.dirname(installer), { recursive: true });
+        fs.writeFileSync(installer, '');
+        assert.throws(() => invoke('success', true),
+            error => error.status === 1 && /Missing Compose artifact pair/u.test(error.stderr));
+        fs.writeFileSync(universal, '');
+        const duplicate = installer.replace('-fixture-', '-duplicate-');
+        fs.writeFileSync(duplicate, '');
+        assert.throws(() => invoke('success', true),
+            error => error.status === 1 && /Expected one Compose installer artifact/u.test(error.stderr));
+        fs.unlinkSync(duplicate);
+        assert.throws(() => invoke('partial_repair', true),
+            error => error.status === 1 && /Expected PluginCatalogAcquisitionServiceTest/u.test(error.stderr));
+        assert.throws(() => invoke('duplicate_repair', true),
+            error => error.status === 1 && /Duplicate test case.*PluginCatalogAcquisitionServiceTest.*repairPackagedCompose\(String\)\[1\]/u.test(error.stderr));
         invoke('success', true);
+        const packaged = fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u);
+        assert.ok(packaged.includes('-Dtest=DistributionPackagingBoundaryTest,ExtraBoundaryTest#one+two,'
+            + 'HeadlessDependencyInstallationTest#installAndRestartWithPackagedCompose+restartPredictionReusesTheCurrentInventoryDigest,'
+            + 'PluginCatalogAcquisitionServiceTest#repairPackagedCompose'));
+        for (const [key, file] of [['universal', universal], ['artifact', installer]]) {
+            const flag = '-Dtest.compose.' + key + '=';
+            assert.equal(path.normalize(packaged.find(arg => arg.startsWith(flag)).slice(flag.length)), file);
+        }
         const calls = () => fs.readFileSync(path.join(fixture, 'calls.txt'), 'utf8').trim().split('\n');
-        assert.deepEqual(calls(), ['-NoProfile -File scripts/ci/verify-compose-tests.ps1',
-            '-NoProfile -File scripts/ci/verify-plugin-sdk.ps1', 'mvn']);
+        const prerequisites = ['-NoProfile -File scripts/ci/verify-compose-tests.ps1',
+            '-NoProfile -File scripts/ci/verify-plugin-sdk.ps1'];
+        assert.deepEqual(calls().slice(0, 2).sort(), prerequisites);
+        assert.deepEqual(calls().slice(2), ['mvn']);
         assert.throws(() => invoke('compose_failure', true), error => error.status === 11);
-        assert.equal(calls().length, 1);
+        assert.deepEqual(calls().sort(), prerequisites);
         assert.throws(() => invoke('sdk_failure', true), error => error.status === 13);
-        assert.equal(calls().length, 2);
+        assert.deepEqual(calls().sort(), prerequisites);
+        assert.throws(() => invoke('both_failed', true),
+            error => error.status === 11 && /Compose=11 SDK=13/u.test(error.stderr));
+        assert.deepEqual(calls().sort(), prerequisites);
     } finally {
         fs.rmSync(fixture, { recursive: true, force: true });
     }
@@ -676,6 +796,12 @@ test('发布链：所有凭据与写权限只在 release Environment 的门禁�
         assert.equal(action.runs.using, 'composite');
         assert.deepEqual(secretNames(action), []);
     }
+    const signingSteps = updateSigningAction.runs.steps;
+    const checkout = requiredIndex(signingSteps, step => step.uses?.startsWith('actions/checkout@')
+        && step.with?.ref === '${{ inputs.trusted_base_sha }}');
+    const toolBuild = requiredIndex(signingSteps, step => /\bmvn\b.*\bpixivdownload-plugin-signature\b.*\bpackage\b/u.test(step.run));
+    const signIndex = requiredIndex(signingSteps, step => step.env?.UPDATE_SIGNING_PRIVATE_KEY_PEM_BASE64);
+    assert.ok(checkout < toolBuild && toolBuild < signIndex);
     const directPublish = publish.jobs.publish.steps
         .find((step) => step.uses === './.github/actions/publish-official-plugins');
     assert.equal(directPublish.if, "inputs.publish_in_caller != true && github.event_name != 'schedule'");
@@ -780,8 +906,11 @@ test('发布链：所有凭据与写权限只在 release Environment 的门禁�
     for (const doc of [release, nightly]) {
         assert.ok(doc.jobs['build-windows-installer'].steps
             .some((step) => step.uses === './.github/actions/package-windows-installer'));
-        const sign = doc.jobs[doc === release ? 'release' : 'release-nightly'].steps
-            .find((step) => step.uses === './.github/actions/sign-update-manifest');
+        const steps = doc.jobs[doc === release ? 'release' : 'release-nightly'].steps;
+        const generate = requiredIndex(steps, step => />\s*artifacts\/update\.json(?:\s|$)/u.test(step.run));
+        const signing = requiredIndex(steps, step => step.uses === './.github/actions/sign-update-manifest');
+        assert.ok(generate < signing);
+        const sign = steps[signing];
         assert.equal(sign.with.trusted_base_sha, doc === release
             ? '${{ needs.sdk-release-plan.outputs.trusted_base_sha }}'
             : '${{ needs.resolve-version.outputs.trusted_base_sha }}');
@@ -815,7 +944,7 @@ test('SDK 发布链仅由发行流程或手动请求进入同 SHA 门禁和不�
         '${{ needs.release-plan.outputs.trusted_base_sha }}');
     assert.deepEqual(sdk.jobs.publish.needs, ['release-plan', 'quality-gate']);
     assert.equal(sdk.jobs.publish.environment, 'release');
-    assert.equal(executionSteps(sdk.jobs.publish).find((step) => step.name === 'Checkout release source').with.ref,
+    assert.equal(sdk.jobs.publish.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref,
         '${{ github.sha }}');
     assert.deepEqual(secretNames(sdk.jobs.publish).sort(), [
         'CENTRAL_PASSWORD', 'CENTRAL_USERNAME', 'CROSS_REPO_RELEASE_TOKEN',
@@ -824,15 +953,16 @@ test('SDK 发布链仅由发行流程或手动请求进入同 SHA 门禁和不�
     const sdkSteps = executionSteps(sdk.jobs.publish);
     const serialized = JSON.stringify([sdk.jobs.publish, sdkSteps]);
     assert.doesNotMatch(serialized, /continue-on-error|always\(\)|failure\(\)|cancelled\(\)/u);
-    const state = executionSteps(sdk.jobs.publish).find((step) => step.name === 'Check immutable publication state');
-    const central = sdkSteps.find((step) => step.name === 'Publish SDK artifacts to Maven Central');
-    const remote = executionSteps(sdk.jobs.publish).find((step) => step.name === 'Verify public SDK Release and clean consumer');
+    const state = sdkSteps.find(step => step.id === 'state');
+    const central = sdkSteps.find(step => /\bmvnw\b.*\bdeploy\b/su.test(step.run));
+    const remote = sdkSteps.find(step => step.run?.includes('gh release download') && step.run.includes('sdk-consumer.mjs'));
     assert.match(state.run, /central_count.*tag_exists.*reuse_release/su);
-    const freeze = executionSteps(sdk.jobs.publish).findIndex(step => step.name === 'Freeze signed SDK assets before Central publication');
-    assert.ok(freeze > -1 && freeze < sdkSteps.indexOf(central));
+    const freeze = requiredIndex(sdkSteps, step => /\bgh\s+release\s+create\b/u.test(step.run));
+    assert.ok(freeze < sdkSteps.indexOf(central));
     assert.match(sdkSteps[freeze].run, /--draft/u);
     assert.doesNotMatch(serialized, /--clobber/u);
-    const restore = executionSteps(sdk.jobs.publish).find(step => step.name === 'Restore original frozen SDK Release');
+    const restore = sdkSteps.find(step => /steps\.state\.outputs\.reuse_release\s*==\s*'true'/u.test(step.if)
+        && step.run?.includes('gh release download'));
     assert.match(restore.run, /gpg --batch --verify/u);
     assert.match(restore.run, /--verify-directory/u);
     assert.equal(central.if, "${{ steps.state.outputs.publish_central == 'true' }}");
@@ -950,13 +1080,34 @@ test('共享发布写入串行排队，固定目录来源并在写入前拒绝�
         assert.equal(stage.with.plugin_manifest_commit, '${{ steps.publish.outputs.manifest_commit }}');
     }
     const pluginSteps = load('.github/actions/publish-official-plugins/action.yml').runs.steps;
-    const guard = pluginSteps.findIndex(step => step.name === 'Reject stale Nightly plugin publication');
-    assert.ok(guard > pluginSteps.findIndex(step => step.name === 'Checkout plugins repo'));
-    assert.ok(guard < pluginSteps.findIndex(step => step.name === 'Build and publish updated plugins'));
+    const guard = pluginSteps.findIndex(step => step.run?.includes('assert-nightly-publication.mjs plugins'));
+    assert.ok(guard > requiredIndex(pluginSteps, step => step.uses?.startsWith('actions/checkout@')));
+    assert.ok(guard < pluginSteps.findIndex(step => step.run?.includes('publish-plugin-releases.ps1')));
     const publication = nightly.jobs['release-nightly'];
     assert.deepEqual(publication.concurrency, { group: 'nightly-release-publication', 'cancel-in-progress': false, queue: 'max' });
-    assert.ok(publication.steps.findIndex(step => step.name === 'Reject stale Nightly Release publication') <
-        publication.steps.findIndex(step => step.name === 'Delete old nightly assets'));
+    const steps = publication.steps;
+    assert.ok(triggers(nightly).includes('workflow_dispatch'));
+    for (const step of steps) assert.doesNotMatch(step.if ?? '', /\balways\s*\(/u);
+    const guardIndex = requiredIndex(steps, step => step.run?.includes('assert-nightly-publication.mjs release'));
+    const cleanup = requiredIndex(steps, step => step.run?.includes('gh release delete-asset'));
+    const releaseIndex = requiredIndex(steps, step => step.uses?.startsWith('softprops/action-gh-release@'));
+    const advance = requiredIndex(steps, step => step.run?.includes('git tag -f nightly'));
+    assert.ok(guardIndex < cleanup && cleanup < releaseIndex && releaseIndex < advance);
+    assert.equal(advance, steps.length - 1);
+    assert.equal(steps[advance].if, '${{ success() }}');
+    assert.match(steps[advance].run, /git tag -f nightly "\$GITHUB_SHA"[\s\S]*git push -f origin refs\/tags\/nightly/u);
+    assert.doesNotMatch(steps[advance].run, /\|\|\s*true/u);
+    const upload = steps[releaseIndex].with;
+    assert.equal(upload.tag_name, 'nightly');
+    assert.equal(upload.fail_on_unmatched_files, true);
+    assert.equal(upload.preserve_order, true);
+    const files = upload.files.trim().split(/\s+/u);
+    const manifest = files.indexOf('artifacts/update.json');
+    assert.ok(manifest >= 0 && manifest < files.indexOf('artifacts/update.json.sig'));
+    for (const asset of ['artifacts/*-setup.exe', 'artifacts/java-distributions/*-java.zip',
+        'artifacts/java-distributions/*-full-offline.zip']) {
+        assert.ok(files.slice(0, manifest).includes(asset), asset);
+    }
 });
 
 test('PR 使用真实已发布 SDK 严格校验，Nightly 保留独立构建合同', () => {
@@ -966,10 +1117,10 @@ test('PR 使用真实已发布 SDK 严格校验，Nightly 保留独立构建合�
     const nightly = load('.github/workflows/nightly.yml');
     const release = load('.github/workflows/release.yml');
     const sdkSteps = qualityGate.jobs['sdk-build'].steps;
-    const predecessor = sdkSteps.find(step => step.name === 'Resolve SDK contract predecessor');
-    const published = sdkSteps.find(step => step.name === 'Resolve published SDK baseline');
-    const contract = sdkSteps.find(step => step.name === 'Compare SDK public contract');
-    const pluginVersions = sdkSteps.find(step => step.name === 'Verify official plugin version changes');
+    const predecessor = sdkSteps.find(step => step.run?.includes('resolve-trusted-base.mjs'));
+    const published = sdkSteps.find(step => step.run?.includes('sdk-published-base.mjs'));
+    const contract = sdkSteps.find(step => step.run?.includes('sdk-contract.mjs'));
+    const pluginVersions = sdkSteps.find(step => step.run?.includes('verify-plugin-versions.ps1'));
 
     assert.equal(qualityGate.on.workflow_call.inputs.sdk_publication_mode.default, 'none');
     const evaluate = (expression, context) => vm.runInNewContext(
@@ -1023,7 +1174,7 @@ test('发行候选只来自同次完整 QG，生产应用继续重建并执行�
     assert.equal(upload.with.overwrite, undefined);
     assert.equal(upload.with.name, 'release-candidates-${{ github.sha }}-${{ github.run_attempt }}');
     assert.equal(qg.jobs['release-artifacts'].outputs.candidate_id, '${{ steps.release-candidate.outputs.artifact-id }}');
-    assert.ok(steps.indexOf(upload) > steps.findIndex(step => step.uses === './.github/actions/verify-release-boundaries'));
+    assert.ok(steps.indexOf(upload) > requiredIndex(steps, step => step.uses === './.github/actions/verify-release-boundaries'));
     assert.equal(load('.github/workflows/publish-plugins.yml').jobs['quality-gate'].with.export_release_candidates, true);
     const restore = load('.github/actions/restore-release-candidates/action.yml').runs.steps;
     const download = restore.find(step => step.uses?.startsWith('actions/download-artifact@'));
@@ -1033,9 +1184,15 @@ test('发行候选只来自同次完整 QG，生产应用继续重建并执行�
     assert.equal(download.with['github-token'], undefined);
     assert.match(restore.at(-1).run, /release-build-candidates\.ps1 -Mode Import/u);
     const app = load('.github/actions/build-release-java/action.yml').runs.steps;
-    assert.ok(app.findIndex(step => step.uses === './.github/actions/restore-release-candidates') <
-        app.findIndex(step => step.name === 'Build JAR'));
-    assert.match(app.find(step => step.name === 'Build JAR').run, /-pl pixivdownload-app -am (?:verify|install)/u);
+    const restoreAction = './.github/actions/restore-release-candidates';
+    const restoreIndex = requiredIndex(app, step => step.uses === restoreAction);
+    const buildIndex = requiredIndex(app, step => /\bmvn\b.*-pl\s+pixivdownload-app\s+-am\s+install\b/su.test(step.run));
+    assert.ok(restoreIndex < buildIndex);
+    assert.equal(app[restoreIndex].with.candidate_id, '${{ inputs.release_candidate_id }}');
+    for (const step of [app[restoreIndex], app[buildIndex]]) {
+        assert.equal(step.if, undefined);
+        assert.equal(step['continue-on-error'], undefined);
+    }
     const boundary = app.find(step => step.uses === './.github/actions/verify-release-boundaries');
     assert.equal(boundary.with.require_production_credential_key, 'true');
 });

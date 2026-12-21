@@ -138,6 +138,7 @@
         <pixivdownload.jar.classesDirectory>${project.build.outputDirectory}</pixivdownload.jar.classesDirectory>
         <!-- jacoco prepare-agent 会覆写该属性注入 agent；无 jacoco 的模块则解析为空串 -->
         <argLine></argLine>
+        <regression.reports>surefire-reports</regression.reports>
     </properties>
 
     <!--
@@ -372,6 +373,7 @@ obfuscate=false
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <reportsDirectory>${project.build.directory}/${regression.reports}</reportsDirectory>
                     <argLine>@{argLine} -Dfile.encoding=UTF-8</argLine>
                 </configuration>
             </plugin>

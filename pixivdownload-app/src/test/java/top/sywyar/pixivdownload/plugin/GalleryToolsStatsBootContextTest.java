@@ -1,10 +1,12 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -14,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
@@ -27,7 +30,6 @@ import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,8 +51,8 @@ import top.sywyar.pixivdownload.plugin.web.registration.PluginWebContributionReg
 
 /**
  * 外置 stats 插件经<b>真实 Spring 上下文</b>的端到端接线验证：用真实 stats 插件 jar（由本模块 reactor 兄弟模块
- * {@code pixivdownload-plugin-gallery-tools} 的编译产物 + 根部 {@code plugin.properties} 组装）放进固定的工作目录
- * {@code target/test-runtime/plugins-external-gallery-tools-stats}，经系统属性 {@code pixivdownload.plugins-dir} 指向它，
+ * {@code pixivdownload-plugin-gallery-tools} 的编译产物 + 根部 {@code plugin.properties} 组装）放进独立的临时目录，
+ * 经系统属性 {@code pixivdownload.plugins-dir} 指向它，
  * 启动完整应用上下文，断言<b>生产装配链路</b>把外置 stats 接入到位：
  * <ul>
  *   <li>{@code pixivdownload.plugins-dir} → {@link RuntimeFiles#pluginsDirectory()} →
@@ -74,48 +76,30 @@ import top.sywyar.pixivdownload.plugin.web.registration.PluginWebContributionReg
  * context 的请求分发表（{@code RequestMappingHandlerMapping}）——{@code /api/stats/dashboard} 安装后命中子 context
  * 的 {@code StatsController}、注销后不再命中、可逆，均在此验证。
  *
- * <p>合并插件构建产物目录经 surefire 系统属性 {@code gallery-tools.plugin.classes} 传入；未就绪时
- * （如 IDE 未触发 reactor 构建）经类级 {@link EnabledIf} 整类跳过，不加载上下文。Windows 下 PF4J 加载 jar 会持有
- * 文件锁，故 {@link #releasePluginsAndCleanup()} 先停止 / 卸载插件释放 classloader 再删除临时目录，并用
- * {@link DirtiesContext} 在类结束后关闭这套一次性上下文。
+ * <p>Surefire 通过 {@code gallery-tools.plugin.classes} 传入插件构建产物目录。
+ * {@link DirtiesContext} 关闭上下文并释放 PF4J 的文件锁后，{@link SpringTestRuntime} 删除临时目录。
  */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-gallery-tools-stats",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalStatsJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("外置 stats 插件经真实上下文接入：EXTERNAL 来源 + 下游注册中心 classloader-aware 可见")
 class GalleryToolsStatsBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stageExternalStatsJar(root.resolve("plugins")));
 
     private static final String STATS_CLASSES_PROPERTY = "gallery-tools.plugin.classes";
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-external-gallery-tools-stats");
-    /** 类初始化时组装真实 stats 插件 jar；产物未就绪（reactor 未构建 stats）时为 false，整类经 {@link EnabledIf} 跳过。 */
-    private static final boolean STAGED = stageExternalStatsJar();
 
-    static {
-        // 仅在 jar 组装成功（本类将真正运行）时设置系统属性，避免被跳过时把目录属性泄漏给其它用例。
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
-
-    /** 类级 {@link EnabledIf} 条件：仅当真实 stats 插件 jar 组装就绪时才加载上下文运行本类。 */
     @SuppressWarnings("unused")
-    static boolean externalStatsJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(STATS_CLASSES_PROPERTY);
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -144,19 +128,6 @@ class GalleryToolsStatsBootContextTest {
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
     @Autowired
     private WebApplicationContext applicationContext;
-
-    @AfterAll
-    void releasePluginsAndCleanup() {
-        if (pluginRuntimeManager != null) {
-            // 先停止 / 卸载，释放 PF4J 插件 classloader 对 jar 的文件锁（Windows 下否则删不掉临时目录）。
-            pluginRuntimeManager.shutdown();
-        }
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
 
     @Test
     @DisplayName("运行时状态 / 发现结果 Bean：POPULATED、started 含 stats、无失败、发现 stats")
@@ -265,7 +236,7 @@ class GalleryToolsStatsBootContextTest {
         assertThat(pluginControllerRegistrar.registeredPluginIds()).doesNotContain("gallery-tools");
         assertThat(statsDashboardHandlerBean()).isNull();
 
-        // 可逆：重新注册恢复（也还原本类其它用例 / AfterAll 依赖的已注册状态）
+        // 可逆：重新注册恢复（也还原本类其它用例 依赖的已注册状态）
         int restored = pluginControllerRegistrar.registerControllers("gallery-tools", child);
         assertThat(restored).isGreaterThanOrEqualTo(1);
         assertThat(statsDashboardHandlerBean()).isSameAs(statsControllerBean);
@@ -293,7 +264,7 @@ class GalleryToolsStatsBootContextTest {
         assertInstalledGalleryToolsI18nFallback();
         assertThat(navigationRegistry.navigation()).noneMatch(n -> n.pluginId().equals("gallery-tools"));
 
-        // 可逆：重新接入恢复（也还原本类其它用例 / AfterAll 依赖的已注册状态）。
+        // 可逆：重新接入恢复（也还原本类其它用例 依赖的已注册状态）。
         pluginLifecycleService.start("gallery-tools");
         assertThat(routeAccessRegistry.isDeclared("/api/stats/dashboard", HttpMethod.GET)).isTrue();
         assertThat(staticResourceRegistry.resources()).anyMatch(s -> s.pluginId().equals("gallery-tools"));
@@ -382,7 +353,7 @@ class GalleryToolsStatsBootContextTest {
         assertInstalledGalleryToolsI18nFallback();
         assertThat(navigationRegistry.navigation()).noneMatch(n -> n.pluginId().equals("gallery-tools"));
 
-        // start：恢复服务足迹（也还原本类其它用例 / AfterAll 依赖的已启动状态）。
+        // start：恢复服务足迹（也还原本类其它用例 依赖的已启动状态）。
         lifecycleCoordinator.start("gallery-tools");
         assertThat(pluginLifecycleService.phase("gallery-tools")).contains(PluginRuntimePhase.STARTED);
         assertThat(statsDashboardHandlerBean()).isNotNull();
@@ -428,46 +399,11 @@ class GalleryToolsStatsBootContextTest {
 
     // --- helpers ---
 
-    /**
-     * 若 stats 构建产物就绪，则把它（连同根部 {@code plugin.properties}）组装成 PF4J 可加载的 thin 插件 jar，
-     * 放进 {@link #PLUGINS_DIR}；返回是否成功。任何缺失 / IO 异常都收敛为 false（整类经 {@link EnabledIf} 跳过、不报错）。
-     */
-    private static boolean stageExternalStatsJar() {
-        try {
-            String configured = System.getProperty(STATS_CLASSES_PROPERTY);
-            if (configured == null || configured.isBlank()) {
-                return false;
-            }
-            Path statsClasses = Path.of(configured);
-            if (!Files.isDirectory(statsClasses)
-                    || !Files.exists(statsClasses.resolve("plugin.properties"))) {
-                return false;
-            }
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("gallery-tools-plugin.jar");
-            zipDirectoryAsHotReloadJar(statsClasses, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            return false;
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort：临时目录，残留由 OS / 下次 mvn clean 清理
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
-        }
+    private static void stageExternalStatsJar(Path plugins) throws IOException {
+        Path statsClasses = Path.of(System.getProperty(STATS_CLASSES_PROPERTY));
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("gallery-tools-plugin.jar");
+        zipDirectoryAsHotReloadJar(statsClasses, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
     }
 }

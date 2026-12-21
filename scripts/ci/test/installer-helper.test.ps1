@@ -2,6 +2,7 @@
 param([Parameter(Mandatory = $true)][string]$CompilerPath)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 . (Join-Path $repo 'scripts/plugin-distribution-common.ps1')
 $sdkVersion = Get-PixivDownloadSdkVersion -ProjectRoot $repo
@@ -52,6 +53,29 @@ function Invoke-Download { throw ([string][char]0x4e2d + [char]0x6587 + '|100%')
     if ($LASTEXITCODE -ne 1 -or [IO.File]::ReadAllText($progress, [Text.Encoding]::UTF8) -notlike ('ERROR|*' + [char]0x4e2d + [char]0x6587 + '%7C100%25*')) {
         throw 'FFmpeg helper did not propagate the Unicode download failure.'
     }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $payload = [IO.Directory]::CreateDirectory((Join-Path $fixture 'payload'))
+    foreach ($name in 'ffmpeg.exe','ffprobe.exe','ffmpeg-LGPLv2.1.txt','libwebp-COPYING.txt','libwebp-PATENTS.txt') {
+        [IO.File]::WriteAllText((Join-Path $payload.FullName $name), 'new')
+    }
+    [IO.Compression.ZipFile]::CreateFromDirectory($payload.FullName, (Join-Path $fixture 'payload.zip'))
+    Copy-Item -LiteralPath (Join-Path $repo 'scripts/ffmpeg-release-integrity.ps1') -Destination $fixture
+    $localDownload = @'
+
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
+function Invoke-Download($Url, $Target, $ReportProgress) {
+    if ($ProxyUrl -eq 'offline') { throw 'fixture offline' }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'payload.zip') -Destination $Target
+}
+function Get-VerifiedFfmpegReleaseAsset {
+    $archive = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'payload.zip')
+    $hash = if ($ProxyUrl -eq 'corrupt') { '0' * 64 } else { (Get-FileHash -LiteralPath $archive.FullName).Hash.ToLowerInvariant() }
+    return [pscustomobject]@{ AssetName = $AssetName; ExpectedSizeBytes = $archive.Length; Sha256 = $hash }
+}
+
+'@
+    [IO.File]::WriteAllText((Join-Path $fixture 'installer-ffmpeg-download.ps1'),
+        ([IO.File]::ReadAllText($downloadScript).Insert($lastFunction.Extent.EndOffset, $localDownload)), $encoding)
     $appImage = Join-Path $fixture 'app-image'
     [IO.Directory]::CreateDirectory($appImage) | Out-Null
     [IO.File]::WriteAllText((Join-Path $appImage 'fixture.txt'), 'compile input')
@@ -59,8 +83,9 @@ function Invoke-Download { throw ([string][char]0x4e2d + [char]0x6587 + '|100%')
     [IO.File]::WriteAllText($signatureTool, 'compile input')
     & $CompilerPath '/Q' '/O-' "/DAppImageDir=$appImage" "/DSignatureToolJar=$signatureTool" "/DSdkVersion=$sdkVersion" (Join-Path $repo 'packaging/windows/inno/PixivDownload.iss')
     if ($LASTEXITCODE -ne 0) { throw "Installer entry compilation failed: $LASTEXITCODE" }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer-desktop.test.ps1') -Destination $fixture
     $cases = [ordered]@{
-        success = 'Write-State "PROGRESS|1|2|50"; Start-Sleep -Milliseconds 400; Write-State "DONE|2"'
+        success = '& "$PSScriptRoot/installer-desktop.test.ps1" -ProbeFile "$PSScriptRoot/helper.desktop" -Nested; Write-State "PROGRESS|1|2|50"; Start-Sleep -Milliseconds 400; Write-State "DONE|2"'
         failed = 'exit 7'
         incomplete = 'exit 0'
         reported = 'Write-State "ERROR|detail%7C100%25"; exit 1'
@@ -114,12 +139,16 @@ function Write-Finished { [IO.File]::WriteAllText("$ProgressFile.finished", 'fin
             $progressSource += $routine.Value + "`n"
         }
     }
+    $ffmpeg = [IO.File]::ReadAllText((Join-Path $repo 'packaging/windows/inno/PixivDownload-ffmpeg.iss.inc'))
     $program = @'
+#define FfmpegReleaseBaseUrl "https://example.invalid/"
+#define FfmpegAssetName "fixture.zip"
 [Setup]
 AppName=Installer helper verification
 AppVersion=1.0
 DefaultDirName={tmp}\unused-installer-helper
-CreateAppDir=no
+UsePreviousAppDir=no
+DirExistsWarning=no
 Uninstallable=no
 CreateUninstallRegKey=no
 PrivilegesRequired=lowest
@@ -127,6 +156,12 @@ DisableStartupPrompt=yes
 OutputDir=.
 OutputBaseFilename=helper-test
 Compression=none
+ArchiveExtraction=full
+[Files]
+Source: "installer-ffmpeg-download.ps1"; Flags: dontcopy
+Source: "installer-progress.ps1"; Flags: dontcopy
+Source: "ffmpeg-release-integrity.ps1"; Flags: dontcopy
+Source: "payload.zip"; Flags: dontcopy
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zhcn"; MessagesFile: "compiler:Default.isl"
@@ -135,6 +170,13 @@ PluginInstalling=Plugin transfer
 FfmpegDownloading=FFmpeg transfer
 FfmpegProxyDetected=Proxy
 FfmpegDirectDownload=Direct
+FfmpegExtracting=Extract
+FfmpegInstallingFiles=Install
+FfmpegCompleted=Done
+FfmpegFailed=Transfer failed
+FfmpegArchiveInvalid=Invalid
+FfmpegCopyFailed=Copy failed
+FfmpegLicenseWriteFailed=License failed
 [Code]
 var
   CurrentCase: String;
@@ -164,6 +206,53 @@ end;
 __PROGRESS_SOURCE__
 
 __CATALOG_SOURCE__
+
+function ResolveSystemProxyUrl: String;
+begin Result := CurrentCase; end;
+
+function SignatureToolTempPath: String;
+begin Result := 'fixture'; end;
+
+procedure ExtractFfmpegInstallerSupportFiles;
+begin
+  if FileExists(ExpandConstant('{tmp}\payload.zip')) then exit;
+  ExtractTemporaryFile(FfmpegDownloadScriptName);
+  ExtractTemporaryFile('installer-progress.ps1');
+  ExtractTemporaryFile(FfmpegIntegrityScriptName);
+  ExtractTemporaryFile('payload.zip');
+end;
+
+__FFMPEG_SOURCE__
+
+procedure CheckFfmpeg(const Scenario, ExpectedError: String);
+var
+  ArchivePath, Target, Failure: String;
+  Content: AnsiString;
+begin
+  CurrentCase := Scenario;
+  if ExpandConstant('{app}') <> ExpandConstant('{tmp}\unused-installer-helper') then
+    RaiseException('Unexpected FFmpeg fixture directory');
+  ArchivePath := ExpandConstant('{tmp}\' + FfmpegArchiveName);
+  Target := ExpandConstant('{app}\tools\ffmpeg\ffmpeg.exe');
+  ForceDirectories(ExtractFileDir(Target));
+  if not SaveStringToFile(Target, 'old', False) or not SaveStringToFile(ArchivePath, 'old', False) then
+    RaiseException('Could not stage previous FFmpeg');
+  try
+    DownloadAndInstallFfmpeg;
+  except
+    Failure := GetExceptionMessage;
+  end;
+  if ExpectedError = '' then begin
+    if (Failure <> '') or not FfmpegInstalled or not LoadStringFromFile(Target, Content) or (Content <> 'new') then
+      RaiseException('FFmpeg not installed: ' + Failure);
+  end else begin
+    if (Pos(ExpectedError, Failure) = 0) or FfmpegInstalled or
+       not LoadStringFromFile(Target, Content) or (Content <> 'old') or
+       not LoadStringFromFile(ArchivePath, Content) or (Content <> 'old') then
+      RaiseException(Scenario + ': unsafe FFmpeg installation: ' + Failure);
+  end;
+  Log('FFMPEG_OK:' + Scenario);
+end;
 
 procedure CheckCatalog;
 var
@@ -315,6 +404,11 @@ begin
   try
     CheckCatalog;
     CheckProgressControls;
+    if ActiveLanguage = 'en' then begin
+      CheckFfmpeg('offline', 'fixture offline');
+      CheckFfmpeg('corrupt', 'SHA-256');
+      CheckFfmpeg('verified', '');
+    end;
     CheckCase('success', '');
     CheckCase('failed', '(7)');
     CheckCase('incomplete', 'fixture failure');
@@ -334,6 +428,9 @@ begin
 end;
 '@
     $program = $program.Replace('__PROGRESS_SOURCE__', $progressSource)
+    $program = $program.Replace('__FFMPEG_SOURCE__',
+        [regex]::Match($ffmpeg, '(?ms)^function OnFfmpegExtractionProgress\b.*?^end;').Value +
+        [Environment]::NewLine + $ffmpeg.Substring($ffmpeg.IndexOf('function DoubleQuote')))
     $program = $program.Replace('__CATALOG_SOURCE__', [IO.File]::ReadAllText($catalogInclude))
     $source = Join-Path $fixture 'helper-test.iss'
     [IO.File]::WriteAllText($source, $program, $encoding)
@@ -341,20 +438,22 @@ end;
     if ($LASTEXITCODE -ne 0) { throw "Inno compilation failed: $LASTEXITCODE" }
     foreach ($language in @('en', 'zhcn')) {
         $log = Join-Path $fixture "$language.log"
-        $process = Start-Process -FilePath (Join-Path $fixture 'helper-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$language", ('/LOG="' + $log + '"')) -WindowStyle Hidden -PassThru
+        $isolation = Start-InstallerTestProcess -FilePath (Join-Path $fixture 'helper-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$language", ('/LOG="' + $log + '"'))
+        $process = $isolation.Child
         try {
             if (-not $process.WaitForExit(60000)) {
-                $process.Kill()
-                $process.WaitForExit()
                 throw 'Installer helper verification did not terminate.'
             }
+            $desktops = [IO.File]::ReadAllLines((Join-Path $fixture 'helper.desktop'))
+            if ($desktops[-1] -cne $isolation.DesktopName) { throw 'Inno helper escaped the private test desktop.' }
             $lines = Get-Content -LiteralPath $log -Encoding UTF8
-            $lines | Where-Object { $_ -match 'CASE_OK:|TEST_FAILED:|ALL_CASES_PASSED|PROGRESS_.*_OK|CATALOG_OK:' } | Write-Output
+            $lines | Where-Object { $_ -match 'CASE_OK:|TEST_FAILED:|ALL_CASES_PASSED|PROGRESS_.*_OK|CATALOG_OK:|FFMPEG_OK:' } | Write-Output
             if ($process.ExitCode -ne 3 -or @($lines | Where-Object { $_ -match 'CASE_OK:' }).Count -ne $cases.Count + 1 -or
+                ($language -eq 'en' -and @($lines -match 'FFMPEG_OK:').Count -ne 3) -or
                 -not ($lines -match "CATALOG_OK:$language") -or -not ($lines -match 'ALL_CASES_PASSED') -or ($lines -match 'TEST_FAILED:')) {
                 throw "Installer helper verification failed (exit $($process.ExitCode))."
             }
-        } finally { $process.Dispose() }
+        } finally { $isolation.Dispose() }
     }
 } finally {
     $resolvedFixture = [IO.Path]::GetFullPath($fixture)

@@ -52,11 +52,7 @@ public final class TypedServicesAcceptance {
         Path examples = Path.of(args[0]);
         Path plugins = root.resolve("plugins");
         Files.createDirectories(plugins);
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, root.resolve("config").toString());
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, root.resolve("state").toString());
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, root.resolve("data").toString());
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, plugins.toString());
-        System.setProperty("pixivdownload.plugin-dev.enabled", "false");
+        configureRuntime(root);
         PluginSignatureTool.main(new String[]{"keygen", "--directory", root.resolve("keys").toString()});
         var key = new TrustedPluginKey("typed-service-test", SignatureMetadata.ED25519,
                 SigningKeyFiles.publicKey(root.resolve("keys/public-key.pem")),
@@ -111,15 +107,16 @@ public final class TypedServicesAcceptance {
             });
         });
         try (ConfigurableApplicationContext context = app.run("--server.port=0", "--server.address=127.0.0.1",
-                "--setup.browser.auto-open=false", "--spring.main.banner-mode=off",
-                "--setup.login-verification-policies=neutral-policy", "--setup.login-rate-limit-minute=100")) {
+                "--setup.browser.auto-open=false", "--update.auto-check=false", "--spring.main.banner-mode=off",
+                "--setup.login-verification-policies=neutral-policy", "--setup.login-rate-limit-minute=100");
+             var client = HttpClient.newHttpClient();
+             var web = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()) {
             var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
             var contexts = context.getBean(ExternalPluginContextManager.class);
             var setup = context.getBean(SetupService.class);
             setup.init("acceptance", "Isolated-acceptance-password-2026", "solo");
             int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
             String origin = "http://127.0.0.1:" + port;
-            var client = HttpClient.newHttpClient();
             var denied = post(client, origin, "/api/text-metrics", "{\"texts\":[\"abc\"]}", null);
             check(denied.statusCode() == 401 || denied.statusCode() == 403, "anonymous rejected: " + denied.statusCode());
             var login = post(client, origin, "/api/auth/login",
@@ -132,8 +129,7 @@ public final class TypedServicesAcceptance {
                     .stream().noneMatch(item -> item.id().equals(legacyDescriptor.id())),
                     "rejected original plugin contributes no runtime capabilities");
             check(contexts.contextFor("download-workbench").orElseThrow().isActive(), "workbench context active");
-            var workbenchPage = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()
-                    .send(HttpRequest.newBuilder(URI.create(origin + "/pixiv-batch.html"))
+            var workbenchPage = web.send(HttpRequest.newBuilder(URI.create(origin + "/pixiv-batch.html"))
                     .header("Cookie", cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
             check(workbenchPage.statusCode() == 200 && workbenchPage.body().contains("<html"),
                     "workbench page from installed binary: status=" + workbenchPage.statusCode()
@@ -178,7 +174,7 @@ public final class TypedServicesAcceptance {
             check(response.statusCode() == 200, "consumer restart");
             check(context.getBean(PluginRuntimeManager.class).loadedDescriptor("text-metrics-contract").isPresent(), "contract retained");
             exerciseFaults(context, fixtures);
-            exerciseRemote(context, fixtures, origin, cookie);
+            exerciseRemote(context, fixtures, origin, cookie, client);
             PlatformServicesAcceptance.run(context, fixtures, origin, cookie);
             var contractEntry = context.getBean(top.sywyar.pixivdownload.plugin.registry.PluginRegistry.class)
                     .registeredPlugins().stream().filter(item -> item.id().equals("text-metrics-contract")).findFirst().orElseThrow();
@@ -219,18 +215,28 @@ public final class TypedServicesAcceptance {
             } catch (top.sywyar.pixivdownload.plugin.runtime.lifecycle.PluginRuntimeOperationException expected) { }
             System.out.println("PASS signed-install, admin-HTTP, provider-absence, DTO, unique-Class, stop/start/reload, old-proxy, consumer-stop");
         }
-        Process restarted = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"),
-                TypedServicesAcceptance.class.getName(), "--restart", root.toString()).inheritIO().start();
-        check(restarted.waitFor() == 0, "restarted process");
+        var restart = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
+                "-cp", System.getProperty("java.class.path"),
+                TypedServicesAcceptance.class.getName(), "--restart", root.toString());
+        AcceptanceProcess.run("Typed services restart", restart, 120);
+    }
+
+    private static void configureRuntime(Path runtime) {
+        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, runtime.resolve("config").toString());
+        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, runtime.resolve("state").toString());
+        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, runtime.resolve("data").toString());
+        System.setProperty(RuntimeFiles.INSTANCE_DIR_PROPERTY, runtime.resolve("instance").toString());
+        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, runtime.resolve("plugins").toString());
+        System.setProperty("pixivdownload.plugin-dev.enabled", "false");
     }
 
     private static void verifyRestart(Path runtime) throws Exception {
+        configureRuntime(runtime);
         var key = new TrustedPluginKey("typed-service-test", SignatureMetadata.ED25519,
                 SigningKeyFiles.publicKey(runtime.resolve("keys/public-key.pem")),
                 TrustedPluginKey.State.ACTIVE, "Isolated acceptance", "Isolated acceptance", true);
         var verifier = new PluginSupplyChainVerifier(PluginTrustStores.of(List.of(key)));
-        System.setProperty("pixivdownload.plugin-dev.enabled", "false");
         try (var session = PluginBootstrapSession.createContext(runtime.resolve("plugins"), PluginEnabledSnapshot.empty(), ignored -> verifier).start()) {
             var contract = session.startupDiscovery().discovered().stream()
                     .filter(item -> item.sourcePluginId().equals("text-metrics-contract")).findFirst().orElseThrow();
@@ -329,22 +335,23 @@ public final class TypedServicesAcceptance {
         Object blocking = requestType.getConstructor(String.class, int.class, byte[].class).newInstance("block", 0, inputBytes);
         var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         Thread calling = new Thread(() -> { try { call(api, requestType, proxy, blocking); } catch (Throwable error) { failure.set(error); } }, "acceptance-blocked-call");
-        calling.start();
         var entered = (java.util.concurrent.CountDownLatch) control.getField("entered").get(null);
-        check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "call entered");
+        var release = (java.util.concurrent.CountDownLatch) control.getField("release").get(null);
         var stopFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         Thread stopping = new Thread(() -> { try { coordinator.stop("probe-consumer"); } catch (Throwable error) { stopFailure.set(error); } }, "acceptance-stop-consumer");
-        stopping.start();
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        while (states.acceptsNewRequests("probe-consumer") && System.nanoTime() < deadline) Thread.sleep(10);
         try {
+            calling.start();
+            check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "call entered");
+            stopping.start();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (states.acceptsNewRequests("probe-consumer") && System.nanoTime() < deadline) Thread.sleep(10);
             check(!states.acceptsNewRequests("probe-consumer") && q.isActive(), "consumer quiesced but context retained");
             calling.interrupt();
             check(calling.isAlive() && p.isActive() && q.isActive(), "ignored cancellation retains owners");
             try { call(api, requestType, proxy, ordinary); throw new AssertionError("quiesced call accepted"); }
             catch (ServiceAccessException expected) { check(expected.reason() == ServiceAccessException.Reason.NOT_ACTIVE, "consumer admission"); }
         } finally {
-            control.getMethod("release").invoke(null);
+            release.countDown();
             calling.join(10_000);
             stopping.join(10_000);
         }
@@ -355,13 +362,14 @@ public final class TypedServicesAcceptance {
         Object beforeReplace = currentQ.getBean(PluginServices.class).require(key);
         control.getMethod("reset").invoke(null);
         Thread replacementCall = new Thread(() -> { try { call(api, requestType, beforeReplace, blocking); } catch (Throwable error) { failure.set(error); } }, "acceptance-replacement-call");
-        replacementCall.start();
         entered = (java.util.concurrent.CountDownLatch) control.getField("entered").get(null);
-        check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "replacement call entered");
+        release = (java.util.concurrent.CountDownLatch) control.getField("release").get(null);
         stopFailure.set(null);
         Thread replacement = new Thread(() -> { try { coordinator.reload("probe-provider"); } catch (Throwable error) { stopFailure.set(error); } }, "acceptance-replace-provider");
-        replacement.start();
         try {
+            replacementCall.start();
+            check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "replacement call entered");
+            replacement.start();
             replacementCall.interrupt();
             // reload 失败后还会尝试清退同一代并回滚，两次 drain 都必须保留在途租约。
             replacement.join(65_000);
@@ -370,7 +378,7 @@ public final class TypedServicesAcceptance {
                             + ", failure=" + stopFailure.get() + ", callAlive=" + replacementCall.isAlive());
             check(p.isActive() && !states.acceptsNewRequests("probe-provider"), "timed-out replacement keeps quiesced context");
         } finally {
-            control.getMethod("release").invoke(null);
+            release.countDown();
             replacementCall.join(10_000);
             replacement.join(10_000);
         }
@@ -405,20 +413,17 @@ public final class TypedServicesAcceptance {
     }
 
 
-    private static void exerciseRemote(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie) throws Exception {
+    private static void exerciseRemote(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie,
+                                       HttpClient client) throws Exception {
         var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
         var contexts = context.getBean(ExternalPluginContextManager.class);
         var consumer = contexts.contextFor("remote-ledger-consumer").orElseThrow();
         ServiceBinding binding = consumer.getBean(ServiceBinding.class);
-        var invites = context.getBean(top.sywyar.pixivdownload.setup.guest.GuestInviteService.class);
-        var invitation = new top.sywyar.pixivdownload.setup.guest.dto.InviteCreateRequest();
-        invitation.setName("Isolated remote permission probe");
-        long invitationId = invites.createInvite(invitation);
-        String guest = top.sywyar.pixivdownload.setup.AuthFilter.INVITE_COOKIE + "=" + invites.detail(invitationId).code();
-        remoteProbe(context, fixtures, origin, cookie, guest, false);
+        var environment = remoteProbeEnvironment(context, client, origin, cookie);
+        remoteProbe(context, fixtures, environment, false);
         activate(coordinator, fixtures.resolve("remote-ledger-provider.jar"));
         await(() -> binding.state() == ServiceBinding.State.ACTIVE, "remote binding active");
-        remoteProbe(context, fixtures, origin, cookie, guest, true);
+        remoteProbe(context, fixtures, environment, true);
 
         var provider = contexts.contextFor("remote-ledger-provider").orElseThrow();
         Class<?> control = provider.getClassLoader().loadClass("acceptance.remote.RemoteParticipant");
@@ -431,8 +436,9 @@ public final class TypedServicesAcceptance {
                 .header("Origin", origin).header("Cookie", cookie).header("Content-Type", "application/json")
                 .header("X-Pixiv-Contract", identity).POST(HttpRequest.BodyPublishers.ofString(
                         "{\"sequence\":1,\"text\":\"wait\",\"numbers\":[],\"labels\":{},\"mode\":\"BLOCK\"}")).build();
-        var calling = HttpClient.newHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString());
         var entered = (java.util.concurrent.CountDownLatch) control.getField("entered").get(null);
+        var release = (java.util.concurrent.CountDownLatch) control.getField("release").get(null);
+        var calling = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
         try {
             check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "remote entered");
             try { coordinator.stop("remote-ledger-provider"); }
@@ -440,14 +446,14 @@ public final class TypedServicesAcceptance {
             check(provider.isActive(), "remote provider retained during actual invocation");
             calling.cancel(true);
             check(provider.isActive(), "client cancellation is not server drain");
-        } finally { control.getMethod("release").invoke(null); }
+        } finally { release.countDown(); }
         stopEventually(coordinator, "remote-ledger-provider");
         check(!provider.isActive(), "remote provider closes after real exit");
         await(() -> binding.state() == ServiceBinding.State.WAITING, "remote binding absent");
-        remoteProbe(context, fixtures, origin, cookie, guest, false);
+        remoteProbe(context, fixtures, environment, false);
         coordinator.start("remote-ledger-provider");
         await(() -> binding.state() == ServiceBinding.State.ACTIVE, "remote binding restored");
-        remoteProbe(context, fixtures, origin, cookie, guest, true);
+        remoteProbe(context, fixtures, environment, true);
 
         stopEventually(coordinator, "remote-ledger-consumer");
         check(binding.state() == ServiceBinding.State.CLOSED && !consumer.isActive(), "remote consumer resources released");
@@ -455,7 +461,7 @@ public final class TypedServicesAcceptance {
         coordinator.start("remote-ledger-provider");
         check(binding.state() == ServiceBinding.State.CLOSED, "stopped consumer cannot revive");
         coordinator.start("remote-ledger-consumer");
-        remoteProbe(context, fixtures, origin, cookie, guest, true);
+        remoteProbe(context, fixtures, environment, true);
         ClassLoader beforeReplacement = contexts.contextFor("remote-ledger-provider").orElseThrow().getClassLoader();
         stopEventually(coordinator, "remote-ledger-provider");
         coordinator.reload("remote-ledger-provider");
@@ -463,11 +469,31 @@ public final class TypedServicesAcceptance {
                 "remote physical replacement uses a new classloader");
         var replacementBinding = contexts.contextFor("remote-ledger-consumer").orElseThrow().getBean(ServiceBinding.class);
         await(() -> replacementBinding.state() == ServiceBinding.State.ACTIVE, "remote binding after physical replacement");
-        remoteProbe(context, fixtures, origin, cookie, guest, true);
+        remoteProbe(context, fixtures, environment, true);
         System.out.println("REMOTE_FROZEN_HOST_ACCEPTANCE_PASSED");
     }
 
-    private static void remoteProbe(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie, String guest, boolean active) throws Exception {
+    private static Map<String, String> remoteProbeEnvironment(ConfigurableApplicationContext context, HttpClient client,
+                                                              String origin, String cookie) throws Exception {
+        var invites = context.getBean(top.sywyar.pixivdownload.setup.guest.GuestInviteService.class);
+        var invitation = new top.sywyar.pixivdownload.setup.guest.dto.InviteCreateRequest();
+        invitation.setName("Isolated remote permission probe");
+        long invitationId = invites.createInvite(invitation);
+        String code = invites.detail(invitationId).code();
+        var response = post(client, origin, "/api/auth/invite-redeem", JSON.writeValueAsString(Map.of("code", code)), null);
+        check(response.statusCode() == 200, "guest invitation redemption status: " + response.statusCode());
+        String prefix = top.sywyar.pixivdownload.setup.AuthFilter.INVITE_COOKIE + "=";
+        String guest = response.headers().allValues("set-cookie").stream()
+                .filter(value -> value.startsWith(prefix)).map(value -> value.split(";", 2)[0])
+                .findFirst().orElseThrow(() -> new AssertionError("Guest session cookie not issued"));
+        check(invites.resolveSession(guest.substring(prefix.length())).orElseThrow().id() == invitationId
+                && invites.resolveSession(code).isEmpty(), "only the redeemed credential resolves to the invited guest");
+        return Map.of("REMOTE_ORIGIN", origin, "REMOTE_COOKIE", cookie, "REMOTE_GUEST", guest,
+                "REMOTE_RAW_INVITE", prefix + code);
+    }
+
+    private static void remoteProbe(ConfigurableApplicationContext context, Path fixtures,
+                                    Map<String, String> environment, boolean active) throws Exception {
         java.util.concurrent.atomic.AtomicInteger calls = null;
         int before = 0;
         if (active) {
@@ -478,11 +504,8 @@ public final class TypedServicesAcceptance {
         }
         Path module = fixtures.getParent().resolve("remote-consumer/target/classes/web/generated/acceptance.remotecontract.RemoteLedger.mjs");
         var builder = new ProcessBuilder("node", remoteProbeScript.toString(), module.toString(), active ? "active" : "absent");
-        builder.environment().put("REMOTE_ORIGIN", origin);
-        builder.environment().put("REMOTE_COOKIE", cookie);
-        builder.environment().put("REMOTE_GUEST", guest);
-        Process process = builder.inheritIO().start();
-        check(process.waitFor() == 0, "generated frontend actual HTTP probe");
+        builder.environment().putAll(environment);
+        AcceptanceProcess.run("Generated frontend HTTP probe " + (active ? "active" : "absent"), builder, 120);
         if (active) check(calls.get() - before == 5, "only three valid requests and two explicit failure probes reach provider");
     }
 

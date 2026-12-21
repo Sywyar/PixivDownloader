@@ -4,24 +4,21 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
-import org.springframework.context.ApplicationContextInitializer;
-import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
-import org.springframework.test.context.TestContext;
-import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.bean.override.convention.TestBean;
-import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultMatcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.config.credential.AcquisitionCredentialLibrary;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxException;
@@ -33,7 +30,6 @@ import top.sywyar.pixivdownload.core.work.model.WorkVisibilityScope;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityDeniedException;
 import top.sywyar.pixivdownload.core.work.service.WorkVisibilityService;
 import top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleService;
-import top.sywyar.pixivdownload.plugin.runtime.bootstrap.PluginEnabledSnapshot;
 import top.sywyar.pixivdownload.setup.SetupService;
 
 import java.io.ByteArrayInputStream;
@@ -44,7 +40,6 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Arrays;
@@ -63,9 +58,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {"setup.browser.auto-open=false", "update.auto-check=false", "database.provider=database-sqlite"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-@ContextConfiguration(initializers = PixivContentAccessTest.Bootstrap.class)
-@TestExecutionListeners(listeners = PixivContentAccessTest.RestorePaths.class,
-        mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
+@ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalSqliteBootstrapInitializer.class)
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @DirtiesContext
 class PixivContentAccessTest {
     private static final String ID = "pixiv-content";
@@ -86,9 +80,19 @@ class PixivContentAccessTest {
             """;
     private static final byte[] PNG = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5W49kAAAAASUVORK5CYII=");
-    private static final Map<String, String> previousProperties = new HashMap<>();
 
-    @TempDir static Path home;
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime((home, resources) -> {
+        Path plugins = Files.createDirectories(home.resolve("plugins"));
+        Path artifact = plugins.resolve(ID + ".jar");
+        String packaged = System.getProperty(ID + ".plugin.jar");
+        if (packaged == null) {
+            PluginTestArtifacts.zipDirectoryAsJar(Path.of(System.getProperty(ID + ".plugin.classes")), artifact);
+        } else {
+            Files.copy(Path.of(packaged), artifact);
+        }
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, artifact);
+    });
     @Autowired MockMvc mvc;
     @Autowired SetupService setup;
     @Autowired ObjectMapper json;
@@ -322,42 +326,6 @@ class PixivContentAccessTest {
             throw new UncheckedIOException(failure);
         }
         return bytes.toByteArray();
-    }
-
-    static class Bootstrap implements ApplicationContextInitializer<ConfigurableApplicationContext> {
-        @Override public void initialize(ConfigurableApplicationContext context) {
-            try {
-                for (String kind : List.of("config", "state", "data", "plugins", "instance")) {
-                    String key = "pixivdownload." + kind + "-dir";
-                    String path = Files.createDirectories(home.resolve(kind)).toString();
-                    previousProperties.put(key, System.setProperty(key, path));
-                    TestPropertyValues.of(key + "=" + path).applyTo(context);
-                }
-                Path plugins = home.resolve("plugins");
-                PluginTestProvenance.stageSqliteProvider(plugins);
-                Path artifact = plugins.resolve(ID + ".jar");
-                String packaged = System.getProperty(ID + ".plugin.jar");
-                if (packaged == null) {
-                    PluginTestArtifacts.zipDirectoryAsJar(Path.of(System.getProperty(ID + ".plugin.classes")), artifact);
-                } else {
-                    Files.copy(Path.of(packaged), artifact);
-                }
-                PluginTestProvenance.writeVerifiedLocalUpload(plugins, artifact);
-                PluginTestProvenance.registerBootstrapSession(context, PluginEnabledSnapshot.empty(),
-                        PluginTestProvenance.verifier());
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
-            }
-        }
-    }
-
-    static class RestorePaths extends AbstractTestExecutionListener {
-        @Override public int getOrder() { return 0; }
-        @Override public void afterTestClass(TestContext ignored) {
-            previousProperties.forEach((key, value) -> {
-                if (value == null) System.clearProperty(key); else System.setProperty(key, value);
-            });
-        }
     }
 
     @Test void separateGrantsExposeContentAndWithdrawWithThePlugin() throws Exception {

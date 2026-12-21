@@ -9,11 +9,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import javax.imageio.ImageIO;
 import javax.sql.DataSource;
@@ -90,7 +92,7 @@ public class OpenApiResponseAcceptance {
     public static void main(String[] args) throws Exception {
         Utf8ConsoleStreams.install();
         Path repo = Path.of(args[0]).toRealPath();
-        Path root = Files.createTempDirectory(repo.resolve("target"), "openapi-responses-");
+        Path root = Files.createTempDirectory(args.length > 1 ? Path.of(args[1]) : repo.resolve("target"), "openapi-responses-");
         for (String dir : List.of("config", "state", "data", "instance", "plugins"))
             System.setProperty("pixivdownload." + dir + "-dir", root.resolve(dir).toString());
         System.setProperty("update.enabled", "false");
@@ -100,6 +102,7 @@ public class OpenApiResponseAcceptance {
         Files.createDirectories(config.getParent());
         String downloadTemplate = root.resolve(DownloadConfig.DEFAULT_TEMPLATE).toString();
         new ConfigFileEditor(config).write("download.root-folder", downloadTemplate);
+        JsonNode spec;
         try (var app = PixivDownloadApplication.start(new String[]{"--server.address=127.0.0.1", "--server.port=0",
                 "--spring.config.import=optional:" + config.toUri(), "--download.root-folder=" + downloadTemplate,
                 "--setup.browser.auto-open=false", "--update.enabled=false", "--update.auto-check=false",
@@ -124,8 +127,7 @@ public class OpenApiResponseAcceptance {
             if (await(imports, scan.id(), LocalArtworkImports.Phase.IMPORTING, LocalArtworkImports.Phase.COMPLETED).imported() != 1)
                 throw new AssertionError("Fixture artwork was not imported");
 
-            JsonNode spec = get(client, request.uri(base.resolve("/api/openapi.json?lang=en-US")));
-            Files.writeString(root.resolve("openapi-en.json"), spec.toString());
+            spec = get(client, request.uri(base.resolve("/api/openapi.json?lang=en-US")));
             OpenApiGetProbe.validate(spec, "/api/openapi.json", "administrator", spec);
             verifyClientContracts(spec);
             verifyHttpInputs(client, request, base, spec);
@@ -143,7 +145,7 @@ public class OpenApiResponseAcceptance {
                         HttpResponse.BodyHandlers.discarding());
                 if (invalid.statusCode() != 400) throw new AssertionError("Invalid gallery filter returned " + invalid.statusCode());
             }
-            verifyDownloadOperations(client, request, base, spec);
+            verifyDownloadOperations(repo, client, request, base, spec);
             verifyRejectedSubmission(client, request, base);
             verifyDetailsPage(repo, base, spec, setup.createSession(true));
             verifyOutputReceipt(client, request, base, app.getBean(DownloadLifecycleRegistry.class), root.resolve("output"));
@@ -200,8 +202,10 @@ public class OpenApiResponseAcceptance {
                 if (result.required("cleared").asInt() != expected || !result.required("stopping").isEmpty() || !schema.validate(result).isEmpty())
                     throw new AssertionError(result);
             }
-            System.out.println("OpenAPI response acceptance passed");
         }
+        // 完成所有断言且 HTTP 客户端与应用都正常关闭后才交付本轮文档。
+        Files.writeString(root.resolve("openapi-en.json"), spec.toString(), StandardCharsets.UTF_8);
+        System.out.println("OpenAPI response acceptance passed");
     }
 
     private static void verifyConnectivityResponses(HttpClient client, HttpRequest.Builder admin, HttpRequest.Builder gui,
@@ -556,24 +560,30 @@ public class OpenApiResponseAcceptance {
     private static void verifyDetailsPage(Path repo, URI base, JsonNode spec, String session) throws Exception {
         String cookie = spec.at("/components/securitySchemes/adminSessionCookie/name").asString();
         var script = repo.resolve("pixivdownload-app/src/test/resources/openapi/details-browser.cjs");
-        var browser = new ProcessBuilder("node", script.toString(), base.toString(), cookie)
-                .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT).start();
-        try {
-            try (var input = browser.getOutputStream()) {
-                input.write(session.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var command = new ProcessBuilder("node", script.toString(), base.toString(), cookie,
+                message(repo, "app", "http/common", "operation.details"),
+                message(repo, "app", "http/common_en", "operation.details"))
+                .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT);
+        try (var browser = new AcceptanceProcess("OpenAPI details page", command.start())) {
+            try (var input = browser.process().getOutputStream()) {
+                input.write(session.getBytes(StandardCharsets.UTF_8));
             }
-            if (!browser.waitFor(120, java.util.concurrent.TimeUnit.SECONDS) || browser.exitValue() != 0)
-                throw new AssertionError("OpenAPI details page acceptance failed");
-        } finally {
-            if (browser.isAlive()) browser.destroyForcibly();
+            browser.awaitSuccess(120);
         }
     }
 
-    private static void verifyDownloadOperations(HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
-        var page = client.send(HttpRequest.newBuilder(base.resolve("/openapi?lang=en-US")).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        if (page.statusCode() != 200 || !page.body().contains(">Open API reference</button>"))
-            throw new AssertionError("Program key form did not render its localized submit button");
+    private static String message(Path repo, String module, String bundle, String key) throws IOException {
+        var file = repo.resolve("pixivdownload-" + module + "/src/main/resources/i18n/" + bundle + ".properties");
+        var messages = new Properties();
+        try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            messages.load(reader);
+        }
+        String value = messages.getProperty(key, "");
+        if (value.isBlank()) throw new AssertionError("Missing " + key + " in " + file);
+        return value;
+    }
+
+    private static void verifyDownloadOperations(Path repo, HttpClient client, HttpRequest.Builder admin, URI base, JsonNode spec) throws Exception {
         var paths = spec.required("paths");
         paths.required("/api/pixiv/user/{userId}/downloads").required("post").required("responses").required("202");
         paths.required("/api/library/artworks/{artworkId}/partial").required("get").required("responses").required("200");
@@ -593,20 +603,17 @@ public class OpenApiResponseAcceptance {
                 || sample.required("outputPath").asString("").isBlank())
             throw new AssertionError("Expected the queued artwork example to include its published queue, revision and output directory");
         var options = artworkSubmission.at("/properties/options/properties");
-        String pageHelp = options.required("pages").required("description").asString();
-        if (!pageHelp.contains("omit pages to download the entire artwork"))
-            throw new AssertionError("Missing full artwork recommendation in pages documentation");
-        var chinese = get(client, admin.copy().uri(base.resolve("/api/openapi.json?lang=zh-CN")));
-        String field = "/components/schemas/DownloadSubmission.artwork/properties/options/properties/pages/description";
-        if (!chinese.at(field).asString("").contains("不推荐指定页码，非必要时请省略 pages，下载完整作品"))
-            throw new AssertionError("Missing recommendation in Chinese artwork submission schema");
-        for (var locale : Map.of("en-US", "Details", "zh-CN", "详细信息", "zh-Hant", "詳細資訊",
-                "ja-JP", "詳細情報", "ko-KR", "상세 정보").entrySet()) {
-            var document = switch (locale.getKey()) {
-                case "en-US" -> spec;
-                case "zh-CN" -> chinese;
-                default -> get(client, admin.copy().uri(base.resolve("/api/openapi.json?lang=" + locale.getKey())));
-            };
+        for (var locale : Map.of("en-US", "_en", "zh-CN", "", "zh-Hant", "_zh-Hant",
+                "ja-JP", "_ja", "ko-KR", "_ko").entrySet()) {
+            var document = locale.getKey().equals("en-US") ? spec
+                    : get(client, admin.copy().uri(base.resolve("/api/openapi.json?lang=" + locale.getKey())));
+            String pageHelp = message(repo, "plugin-download-workbench", "http/download-workbench-workbench" + locale.getValue(),
+                    "schema.DownloadSubmission.artwork.field.options.field.pages");
+            for (String root : List.of("/x-download-submissions/artwork", "/components/schemas/DownloadSubmission.artwork")) {
+                var help = document.requiredAt(root + "/properties/options/properties/pages/description");
+                if (!help.asString().contains(pageHelp))
+                    throw new AssertionError("Missing localized pages documentation in " + root + " for " + locale.getKey());
+            }
             var operations = document.required("paths");
             for (String endpoint : List.of(
                     "/api/downloaded/thumbnail/{artworkId}/{page}", "/api/downloaded/thumbnail-file/{artworkId}/{page}",
@@ -666,7 +673,7 @@ public class OpenApiResponseAcceptance {
                     && "schedule.manage".equals(grant.path("permissionId").asString(""))))
                 throw new AssertionError("Missing task owner grant for scheduled author metadata");
             verifyPermissionStages(document);
-            verifyOperationDetails(document, locale.getValue());
+            verifyOperationDetails(document, message(repo, "app", "http/common" + locale.getValue(), "operation.details"));
             verifyBatchAndSearchDocs(document);
             String pagination = document.requiredAt("/info/description").asString();
             if (!pagination.contains("`nextCursor`") || !pagination.contains("`nextVersionCursor`"))
@@ -1584,14 +1591,17 @@ public class OpenApiResponseAcceptance {
         String marker = "\n\n### " + heading + "\n\n";
         for (var entry : Map.of("/api/download/batches", "batch.work.capacity-exceeded",
                 "/api/pixiv/user/{userId}/downloads", "schedule.pixiv.discovery-not-found").entrySet()) {
-            String body = document.required("paths").required(entry.getKey()).required("post").required("description").asString();
+            var operation = document.required("paths").required(entry.getKey()).required("post");
+            String body = operation.required("description").asString();
             int headingAt = body.indexOf(marker);
-            if (headingAt < 0 || headingAt != body.lastIndexOf(marker) || !body.substring(headingAt).contains(entry.getValue()))
+            if (!heading.equals(operation.required("x-details-heading").asString())
+                    || headingAt < 0 || headingAt != body.lastIndexOf(marker) || !body.substring(headingAt).contains(entry.getValue()))
                 throw new AssertionError("Missing details on " + entry.getKey() + " for " + heading);
         }
         String description = operations.required("post").required("description").asString();
         int start = description.indexOf(marker);
-        if (start < 0 || start != description.lastIndexOf(marker)
+        if (!heading.equals(operations.requiredAt("/post/x-details-heading").asString())
+                || start < 0 || start != description.lastIndexOf(marker)
                 || operations.required("get").required("description").asString().contains(marker))
             throw new AssertionError("Unexpected optional section for " + heading);
         String details = description.substring(start + marker.length());

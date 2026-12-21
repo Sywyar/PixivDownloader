@@ -484,7 +484,7 @@ class FfmpegInstallerTest {
 
         Path symlink = tempDir.resolve("linked-ffmpeg");
         Assumptions.assumeTrue(createDirectorySymlink(symlink, realTools),
-                "当前环境无法创建目录符号链接");
+                "requires:symlink 当前环境无法创建目录符号链接");
 
         try {
             // 目标本身就是目录符号链接：必须拒绝，且文案只说符号链接、不混入 Junction。
@@ -512,7 +512,7 @@ class FfmpegInstallerTest {
         Path outsideFile = Files.writeString(realTools.resolve("ffmpeg"), "third-party");
         Path symlink = tempDir.resolve("链接 tools (v2)");
         Assumptions.assumeTrue(createDirectorySymlink(symlink, realTools),
-                "当前环境无法创建目录符号链接");
+                "requires:symlink 当前环境无法创建目录符号链接");
 
         try {
             assertThatThrownBy(() -> FfmpegInstaller.requirePlainManagedDirectory(symlink))

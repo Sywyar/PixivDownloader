@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $fixture = Join-Path $repo ('build/installation-relocation-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
@@ -79,15 +80,48 @@ if ($CompileOnly) {
 
 function Invoke-Fixture([string]$Executable, [string[]]$ExtraArgs, [string]$LogName, [switch]$ExpectFailure) {
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $fixture $LogName) + '"')) + $ExtraArgs
-    $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    # Inno's uninstaller returns before its temporary copy has finished exiting.
+    $temp = Join-Path $fixture ($LogName + '.tmp')
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $oldTemp, $oldTmp = $env:TEMP, $env:TMP
     try {
-        $null = $process.Handle
-        if (-not $process.WaitForExit(60000)) {
-            Stop-Process -Id $process.Id
-            throw 'Relocation fixture timed out'
-        }
+        $env:TEMP = $env:TMP = $temp
+        $isolation = Start-InstallerTestProcess -FilePath $Executable -ArgumentList $arguments
+    } finally {
+        $env:TEMP, $env:TMP = $oldTemp, $oldTmp
+    }
+    try {
+        $process = $isolation.Child
+        $remaining = [int][Math]::Max(0, 60000 - $elapsed.ElapsedMilliseconds)
+        if (-not $process.WaitForExit($remaining)) { throw 'Relocation fixture timed out' }
         if (($process.ExitCode -eq 0) -eq [bool]$ExpectFailure) { throw "Unexpected exit $($process.ExitCode): $LogName" }
-    } finally { $process.Dispose() }
+        if ([IO.Path]::GetFileName($Executable) -eq 'unins000.exe') {
+            # The original uninstaller may exit while its temporary executable is still mapped.
+            foreach ($child in Get-Process -Name '_unins*') {
+                try {
+                    $path = $child.Path
+                    if ($path -and $path.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                        $remaining = [int][Math]::Max(0, 60000 - $elapsed.ElapsedMilliseconds)
+                        if (-not $child.WaitForExit($remaining)) {
+                            throw "Uninstaller worker $($child.Id) timed out: $LogName"
+                        }
+                        Write-Output "Uninstaller worker $($child.Id) exited: $LogName"
+                    }
+                } finally { $child.Dispose() }
+            }
+        }
+    } finally { $isolation.Dispose() }
+    while ($true) {
+        try {
+            [IO.Directory]::Delete($temp, $true)
+            break
+        } catch [IO.IOException] {
+            # Only the transient sharing violation in this invocation's own directory.
+            if (($_.Exception.HResult -band 0xffff) -ne 32 -or $elapsed.ElapsedMilliseconds -ge 60000) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
 }
 
 $installer = Join-Path $fixture 'installation-relocation.exe'

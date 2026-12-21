@@ -54,7 +54,7 @@ class GuestCollectionVisibilityTest {
 
     void setUp(String engine) throws Exception {
         if (engine.equals("postgresql")) {
-            Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null);
+            Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null, "requires:postgres");
             postgres = new PostgresTestDatabase();
             source = postgres.pool();
         } else {

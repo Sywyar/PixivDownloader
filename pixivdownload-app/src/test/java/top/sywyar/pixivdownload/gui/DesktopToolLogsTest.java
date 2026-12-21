@@ -57,10 +57,10 @@ class DesktopToolLogsTest {
         assertTrue(logs.find(file.getFileName().toString()).isEmpty());
     }
 
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("宿主按文件引用读取未知工具日志，拒绝沿目录联接读取外部证据")
     void hostLookupRejectsLinkedDirectory() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         Path outside = Files.createDirectory(directory.resolve("outside"));
         Files.writeString(outside.resolve("independent.html"), "private evidence");
         Path logs = Files.createDirectory(directory.resolve("log"));

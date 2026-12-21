@@ -4,7 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import org.springframework.context.ConfigurableApplicationContext;
 import top.sywyar.pixivdownload.PixivDownloadApplication;
 import top.sywyar.pixivdownload.bootstrapprobe.BackendRestartProbeFeaturePlugin;
@@ -54,9 +55,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("真实 bootstrap→Spring→restart：PROCESS 会话与 manager/classloader 在 restart 中复用、不二次 load/start")
 class PluginBootstrapBackendRestartTest {
 
-    @TempDir
-    Path tempDir;
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
+    private final java.util.Map<String, String> previous = new java.util.LinkedHashMap<>();
     private Path pluginsDir;
     private Path probeJar;
     private Path marker;
@@ -65,21 +67,11 @@ class PluginBootstrapBackendRestartTest {
 
     @BeforeEach
     void isolate() throws IOException {
-        // 隔离测试不创建桌面窗口。
-        System.setProperty("java.awt.headless", "true");
-
-        // 隔离运行期目录：config / state / data / plugins 全部指向 temp 子目录
-        pluginsDir = tempDir.resolve("plugins");
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, tempDir.resolve("config").toString());
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, tempDir.resolve("state").toString());
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, tempDir.resolve("data").toString());
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, pluginsDir.toString());
-
+        previous.put("java.awt.headless", System.setProperty("java.awt.headless", "true"));
+        pluginsDir = RuntimeFiles.pluginsDirectory();
         probeJar = stageProbeJar(pluginsDir);
-        marker = tempDir.resolve("probe-events.log");
-        Files.createFile(marker);
-        System.setProperty("bootstrap.probe.marker", marker.toString());
-
+        marker = Files.createFile(Files.createDirectories(RuntimeFiles.stateDirectory()).resolve("probe-events.log"));
+        previous.put("bootstrap.probe.marker", System.setProperty("bootstrap.probe.marker", marker.toString()));
         BackendLifecycleManager.resetForTests();
     }
 
@@ -97,11 +89,10 @@ class PluginBootstrapBackendRestartTest {
                 session = null;
             }
         } finally {
-            System.clearProperty("bootstrap.probe.marker");
-            System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
+            previous.forEach((key, value) -> {
+                if (value == null) System.clearProperty(key);
+                else System.setProperty(key, value);
+            });
         }
     }
     @Test

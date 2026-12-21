@@ -7,6 +7,8 @@ $module = [IO.Path]::GetFullPath($module)
 $fixture = Join-Path $module ('target/classpath-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 $manifest = Join-Path $fixture 'classpath.txt'
+$outputs = Join-Path $fixture 'outputs'
+$initScript = Join-Path $fixture 'isolated-build.gradle'
 $dependency = Join-Path $fixture 'sdk-classes'
 $wrapper = Join-Path $module $(if ($env:OS -eq 'Windows_NT') { 'gradlew.bat' } else { 'gradlew' })
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -16,8 +18,9 @@ function Invoke-Verification {
     param([string]$Task, [bool]$Success, [string]$Expected)
     $script:invocation++
     $log = Join-Path $fixture ("run-$script:invocation.log")
-    & $wrapper --daemon --console=plain --project-cache-dir (Join-Path $fixture 'gradle-state') `
-        "-PmavenClasspathFile=$manifest" $Task *> $log
+    # Reuse the daemon across fixture calls without keeping a newly started JVM idle for hours.
+    & $wrapper --daemon '-Dorg.gradle.daemon.idletimeout=15000' --console=plain --project-cache-dir (Join-Path $fixture 'gradle-state') `
+        --init-script $initScript "-PmavenBuildDirectory=$outputs" "-PmavenClasspathFile=$manifest" $Task *> $log
     $code = $LASTEXITCODE
     $text = [IO.File]::ReadAllText($log, [Text.Encoding]::UTF8)
     if (($code -eq 0) -ne $Success -or -not $text.Contains($Expected)) {
@@ -47,6 +50,12 @@ function Write-LibraryFixture {
 
 Push-Location $module
 try {
+    # proguardMarker uses Gradle output while normalized libraries use the Maven build directory.
+    [IO.File]::WriteAllText($initScript, @'
+allprojects { p ->
+    p.layout.buildDirectory.set(new File(p.providers.gradleProperty('mavenBuildDirectory').get(), 'gradle'))
+}
+'@, $utf8)
     Invoke-Verification help $true 'BUILD SUCCESSFUL'
     Invoke-Verification compilePlugin $false 'Missing Maven-owned SDK classpath'
     [IO.Directory]::CreateDirectory($dependency) | Out-Null
@@ -57,7 +66,7 @@ try {
     Invoke-Verification verifyMavenClasspath $false 'Maven-owned SDK classpath contains missing entries'
     [IO.File]::WriteAllText($manifest, '', $utf8)
     Invoke-Verification verifyMavenClasspath $false 'Missing Maven-owned SDK classpath'
-    $marker = Join-Path $module 'build/generated/proguard/pixivdownload-proguard.properties'
+    $marker = Join-Path $outputs 'gradle/generated/proguard/pixivdownload-proguard.properties'
     Invoke-Verification proguardMarker $true 'BUILD SUCCESSFUL'
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'ProGuard marker is missing' }
     Remove-Item -LiteralPath $marker -Force
@@ -65,7 +74,7 @@ try {
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'ProGuard marker was not regenerated' }
 
     $library = Join-Path $fixture 'probe.jar'
-    $normalized = Join-Path $module 'target/proguard/library/0/probe.jar'
+    $normalized = Join-Path $outputs 'proguard/library/0/probe.jar'
     [IO.File]::WriteAllText($manifest, $library, $utf8)
     Write-LibraryFixture $library 'class-one' '<source>first</source>'
     Invoke-Verification normalizeProguardLibrary0 $true 'BUILD SUCCESSFUL'

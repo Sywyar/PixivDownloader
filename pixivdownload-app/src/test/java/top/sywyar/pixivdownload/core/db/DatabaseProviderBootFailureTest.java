@@ -5,8 +5,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.env.MockEnvironment;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.db.provider.ProviderDataSource;
+import top.sywyar.pixivdownload.core.db.schema.PrivateDatabaseMigrationState;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionSettings;
 import top.sywyar.pixivdownload.plugin.api.database.DatabaseConnectionTarget;
@@ -207,23 +209,24 @@ class DatabaseProviderBootFailureTest {
     @Test
     @DisplayName("迁移收据父路径被文件占用时仍能创建恢复数据源且不连接目标")
     void blockedReceiptDirectoryKeepsRecoveryAvailable() throws Exception {
-        Path source = Files.createDirectories(temp.resolve("fixture-owner")).resolve("plugin.db");
-        Files.writeString(source, "retained private data");
-        Path blocked = temp.resolve("database-migrations");
-        Files.writeString(blocked, "preserve");
-        var target = mock(DatabaseTarget.class);
-        when(target.available()).thenReturn(true);
-        when(target.databaseId()).thenReturn("postgresql");
-        when(target.providerOwner()).thenReturn("fixture-database");
-        var plugin = mock(PixivFeaturePlugin.class);
-        when(plugin.id()).thenReturn("fixture-database");
-        var registry = new PluginRegistry(List.of(plugin));
-        try (var paths = mockStatic(RuntimeFiles.class, CALLS_REAL_METHODS)) {
-            paths.when(RuntimeFiles::dataDirectory).thenReturn(temp);
-            var sourcePool = config().dataSource(target, registry, DatabaseProviderTestFixtures.session());
+        try (var installation = new InstallationFixture(temp)) {
+            var session = DatabaseProviderTestFixtures.session();
+            var server = session.databaseProviders().stream()
+                    .filter(provider -> provider.owner().equals("fixture-server")).findFirst().orElseThrow();
+            var target = spy(DatabaseTarget.inspect(server, new DatabaseConnectionSettings(
+                    "jdbc:postgresql://127.0.0.1:1/fixture", "fixture", "", temp)));
+            doThrow(new AssertionError("Unexpected pool creation")).when(target).openPool(anyInt());
+            var registry = DatabaseProviderTestFixtures.registry(target);
+            Path blocked = Files.writeString(RuntimeFiles.databaseMigrationDirectory(), "preserve");
+            // 没有遗留私库时同一目标可用，防止无效的迁移端点提前触发恢复。
+            PrivateDatabaseMigrationState.requireReady(target, session.databaseProviders());
+            Path source = Files.createDirectories(temp.resolve("fixture-owner")).resolve("plugin.db");
+            Files.writeString(source, "retained private data");
+            var sourcePool = config().dataSource(target, registry, session);
             assertThat(sourcePool).isInstanceOf(UnavailableDataSource.class);
             assertThat(recovery(sourcePool, registry).isActive()).isTrue();
-            assertThat(Files.readString(blocked)).isEqualTo("preserve");
+            assertThat(blocked).hasContent("preserve");
+            assertThat(source).hasContent("retained private data");
             verify(target, never()).openPool(anyInt());
         }
     }

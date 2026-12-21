@@ -11,7 +11,8 @@ import androidx.compose.ui.window.rememberWindowState
 import cn.longzhengyi.windowsdecoration.BorderlessTitleBarScaffold
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.jetbrains.skia.Image
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiContext
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost
@@ -167,73 +168,6 @@ class GuiComposePluginTest {
             DesktopUiHost.WindowStateSnapshot(1280, 800, true),
             persistedWindowState(DpSize(1280.dp, 800.dp), true),
         )
-    }
-
-    @Test
-    @EnabledIfSystemProperty(named = "os.name", matches = ".*[Ww]indows.*")
-    @DisplayName("窗口显示后真实恢复最大化状态")
-    fun restoresNativeMaximizedWindowAfterShowing() {
-        val ready = CountDownLatch(1)
-        val maximized = CountDownLatch(1)
-        val exit = AtomicReference<(() -> Unit)?>(null)
-        val failure = AtomicReference<Throwable?>(null)
-        val uiThread = Thread {
-            try {
-                application(exitProcessOnExit = false) {
-                    exit.set(::exitApplication)
-                    val windowState = rememberWindowState(size = DpSize(1280.dp, 800.dp))
-                    Window(onCloseRequest = ::exitApplication, state = windowState) {
-                        RestoreSavedWindowPlacement(
-                            window,
-                            DesktopUiHost.WindowStateSnapshot(1280, 800, true),
-                        )
-                        BorderlessTitleBarScaffold(windowState) {}
-                        // 原生事件与 Compose 状态更新各自完成，任一顺序都要重新核对两者。
-                        LaunchedEffect(windowState.placement) {
-                            if (window.extendedState == Frame.MAXIMIZED_BOTH &&
-                                windowState.placement == WindowPlacement.Maximized
-                            ) {
-                                maximized.countDown()
-                            }
-                        }
-                        DisposableEffect(window) {
-                            val listener = WindowStateListener {
-                                if (window.extendedState == Frame.MAXIMIZED_BOTH &&
-                                    windowState.placement == WindowPlacement.Maximized
-                                ) {
-                                    maximized.countDown()
-                                }
-                            }
-                            window.addWindowStateListener(listener)
-                            if (window.extendedState == Frame.MAXIMIZED_BOTH &&
-                                windowState.placement == WindowPlacement.Maximized
-                            ) {
-                                maximized.countDown()
-                            }
-                            ready.countDown()
-                            onDispose { window.removeWindowStateListener(listener) }
-                        }
-                    }
-                }
-            } catch (problem: Throwable) {
-                failure.set(problem)
-                ready.countDown()
-            }
-        }.apply {
-            name = "compose-window-maximized-test"
-            isDaemon = true
-            start()
-        }
-
-        try {
-            assertTrue(ready.await(10, TimeUnit.SECONDS))
-            failure.get()?.let { throw it }
-            assertTrue(maximized.await(5, TimeUnit.SECONDS))
-        } finally {
-            exit.get()?.invoke()
-            uiThread.join(10_000)
-        }
-        failure.get()?.let { throw it }
     }
 
     @Test
@@ -477,5 +411,75 @@ class GuiComposePluginTest {
 
     companion object {
         private const val PIXEL_GIF = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+    }
+}
+
+@DisplayName("Windows 原生窗口状态")
+class WindowsWindowPlacementTest {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @DisplayName("窗口显示后真实恢复最大化状态")
+    fun restoresNativeMaximizedWindowAfterShowing() {
+        val ready = CountDownLatch(1)
+        val maximized = CountDownLatch(1)
+        val exit = AtomicReference<(() -> Unit)?>(null)
+        val failure = AtomicReference<Throwable?>(null)
+        val uiThread = Thread {
+            try {
+                application(exitProcessOnExit = false) {
+                    exit.set(::exitApplication)
+                    val windowState = rememberWindowState(size = DpSize(1280.dp, 800.dp))
+                    Window(onCloseRequest = ::exitApplication, state = windowState) {
+                        RestoreSavedWindowPlacement(
+                            window,
+                            DesktopUiHost.WindowStateSnapshot(1280, 800, true),
+                        )
+                        BorderlessTitleBarScaffold(windowState) {}
+                        // 原生事件与 Compose 状态更新各自完成，任一顺序都要重新核对两者。
+                        LaunchedEffect(windowState.placement) {
+                            if (window.extendedState == Frame.MAXIMIZED_BOTH &&
+                                windowState.placement == WindowPlacement.Maximized
+                            ) {
+                                maximized.countDown()
+                            }
+                        }
+                        DisposableEffect(window) {
+                            val listener = WindowStateListener {
+                                if (window.extendedState == Frame.MAXIMIZED_BOTH &&
+                                    windowState.placement == WindowPlacement.Maximized
+                                ) {
+                                    maximized.countDown()
+                                }
+                            }
+                            window.addWindowStateListener(listener)
+                            if (window.extendedState == Frame.MAXIMIZED_BOTH &&
+                                windowState.placement == WindowPlacement.Maximized
+                            ) {
+                                maximized.countDown()
+                            }
+                            ready.countDown()
+                            onDispose { window.removeWindowStateListener(listener) }
+                        }
+                    }
+                }
+            } catch (problem: Throwable) {
+                failure.set(problem)
+                ready.countDown()
+            }
+        }.apply {
+            name = "compose-window-maximized-test"
+            isDaemon = true
+            start()
+        }
+
+        try {
+            assertTrue(ready.await(10, TimeUnit.SECONDS))
+            failure.get()?.let { throw it }
+            assertTrue(maximized.await(5, TimeUnit.SECONDS))
+        } finally {
+            exit.get()?.invoke()
+            uiThread.join(10_000)
+        }
+        failure.get()?.let { throw it }
     }
 }

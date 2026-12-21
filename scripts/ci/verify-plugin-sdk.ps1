@@ -12,12 +12,22 @@ if (-not $dependencyVersion) { throw 'Maven dependency plugin version is missing
 $modules = @('pixivdownload-sdk-info', 'pixivdownload-plugin-api', 'pixivdownload-core-api')
 $candidate = @($modules | ForEach-Object { Find-ModuleJar $_ $ProjectRoot }) -join [IO.Path]::PathSeparator
 $baselines = @{ candidate = $candidate }
-foreach ($plugin in @(Get-OfficialDistributionPlugins -IncludeOptional)) {
+$versions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$plugins = @(Get-OfficialDistributionPlugins -IncludeOptional)
+if (-not $plugins.Count) { throw 'No distribution plugins to verify.' }
+foreach ($plugin in $plugins) {
     $artifact = Find-ModulePluginArtifact $plugin $ProjectRoot
     $descriptor = Read-PluginDescriptor $artifact
-    $version = & node (Join-Path $PSScriptRoot 'plugin-version-policy.mjs') --sdk-baseline $descriptor['plugin.requires'] $sdkVersion
-    if ($LASTEXITCODE -ne 0) { throw "Invalid SDK requirement for $($plugin.Id)." }
-    $version = [string]$version
+    $requires = [string]$descriptor['plugin.requires']
+    if ($descriptor['plugin.id'] -cne $plugin.Id -or [string]::IsNullOrWhiteSpace($requires)) {
+        throw "Invalid plugin descriptor for $($plugin.Id)."
+    }
+    if (-not $versions.ContainsKey($requires)) {
+        $resolved = & node (Join-Path $PSScriptRoot 'plugin-version-policy.mjs') --sdk-baseline $requires $sdkVersion
+        if ($LASTEXITCODE -ne 0 -or -not $resolved) { throw "Invalid SDK requirement for $($plugin.Id)." }
+        $versions.Add($requires, $resolved)
+    }
+    $version = $versions[$requires]
     if (-not $baselines.ContainsKey($version)) {
         $directory = Join-Path $ProjectRoot "target/plugin-sdk-baselines/$version"
         foreach ($module in $modules) {

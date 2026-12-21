@@ -74,7 +74,7 @@ class ScriptRegistryTest {
     }
 
     @Test
-    @DisplayName("refresh 一次性读取完整 UTF-8 文本且注销后刷新清空")
+    @DisplayName("按贡献的稳定 ID 物化 UTF-8 内容，资源改名不影响身份，注销后刷新清空")
     void refreshMaterializesCompleteUtf8Content() throws Exception {
         Path directory = tempDir.resolve("static/userscripts");
         Files.createDirectories(directory);
@@ -87,11 +87,12 @@ class ScriptRegistryTest {
         try (URLClassLoader loader = new URLClassLoader(
                 new URL[]{tempDir.toUri().toURL()}, getClass().getClassLoader())) {
             sources.register("external", loader, List.of(new UserscriptContribution(
-                    "external", "classpath:/static/userscripts/External.user.js", "external-messages")));
+                    "vendor-tool", "classpath:/static/userscripts/External.user.js", "external-messages")));
             ScriptRegistry registry = new ScriptRegistry(TestI18nBeans.appMessages(), sources);
 
             assertThat(registry.scripts()).singleElement()
                     .satisfies(artifact -> {
+                        assertThat(artifact.id()).isEqualTo("vendor-tool");
                         assertThat(artifact.displayName()).isEqualTo("外置脚本");
                         assertThat(artifact.i18nNamespace()).isEqualTo("external-messages");
                         assertThat(artifact.version()).isEqualTo("1.0.0");
@@ -108,6 +109,15 @@ class ScriptRegistryTest {
                     .extracting(UserscriptArtifact::content)
                     .isEqualTo(second);
 
+            sources.unregister("external");
+            Files.move(script, directory.resolve("Renamed.user.js"));
+            sources.register("external", loader, List.of(new UserscriptContribution(
+                    "vendor-tool", "classpath:/static/userscripts/Renamed.user.js", "external-messages")));
+            registry.refresh();
+            assertThat(registry.scripts()).singleElement().satisfies(artifact -> {
+                assertThat(artifact.id()).isEqualTo("vendor-tool");
+                assertThat(artifact.content()).isEqualTo(second);
+            });
             sources.unregister("external");
             registry.refresh();
             assertThat(registry.scripts()).isEmpty();

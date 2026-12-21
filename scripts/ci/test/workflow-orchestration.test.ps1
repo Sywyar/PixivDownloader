@@ -289,11 +289,38 @@ exit /b 17
 const fs = require('node:fs');
 const path = require('node:path');
 const yaml = require(path.join(process.argv[2], 'node_modules/yaml'));
-const action = yaml.parse(fs.readFileSync(path.join(process.argv[2], '.github/actions/stage-release-plugins/action.yml'), 'utf8'));
-process.stdout.write(action.runs.steps.find(step => step.run).run);
+const read = relative => yaml.parse(fs.readFileSync(path.join(process.argv[2], '.github', relative), 'utf8'));
+const action = read('actions/stage-release-plugins/action.yml');
+const release = read('workflows/quality-gate.yml').jobs['release-artifacts'];
+const builds = release.steps.filter(step => step.run?.includes('official-surveys'));
+if (builds.length !== 1) throw new Error('Expected one official surveys build in release-artifacts');
+process.stdout.write(JSON.stringify({stage: action.runs.steps.find(step => step.run).run, build: builds[0].run}));
 '@, [Text.UTF8Encoding]::new($false))
-        $source = (& node $reader $repo) -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw 'Could not read actual catalog staging action.' }
+        $json = & node $reader $repo
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the release workflow and catalog staging action.' }
+        $commands = $json | ConvertFrom-Json
+        $source = $commands.stage
+        $build = [scriptblock]::Create($commands.build)
+        $probe = Join-Path $fixture 'maven-arguments.cjs'
+        [IO.File]::WriteAllText($probe, @'
+process.stdout.write(JSON.stringify(process.argv.slice(3)));
+process.exitCode = Number(process.argv[2]);
+'@, [Text.UTF8Encoding]::new($false))
+        function mvn {
+            if ($null -ne $script:mavenArguments) { throw 'Expected one Maven build.' }
+            $script:mavenArguments = & node $probe $result @args
+        }
+        foreach ($result in @(17, 0)) {
+            $script:mavenArguments = $null
+            & $build
+            Assert-Equal $LASTEXITCODE $result
+            $arguments = $script:mavenArguments | ConvertFrom-Json
+            Assert-Equal (@($arguments | Where-Object { $_ -cin @('install', 'verify') }).Count) 1
+            Assert-Equal (@($arguments | Where-Object { $_ -match '^-Dexec\.skip(=true)?$' }).Count) 0
+            foreach ($argument in @('-Pofficial-surveys', '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true')) {
+                Assert-Equal (@($arguments | Where-Object { $_ -ceq $argument }).Count) 1
+            }
+        }
         $stageRoot = Join-Path $fixture 'catalog-stage'
         [IO.Directory]::CreateDirectory((Join-Path $stageRoot 'scripts')) | Out-Null
         [IO.File]::WriteAllText((Join-Path $stageRoot 'scripts/stage-official-plugin-inputs-from-catalog.ps1'), @'
@@ -321,16 +348,6 @@ if (-not $IncludeOptional -or -not $RequireProguard -or -not $IncludeInstallerAr
             Pop-Location
             $env:PLUGIN_MANIFEST_COMMIT = $originalCommit
             $env:MANIFEST_NAME = $originalName
-        }
-    }
-    & {
-        $commands = @(Get-Content (Join-Path $repo '.github/workflows/quality-gate.yml') |
-            Where-Object { $_ -match '^\s+run: mvn\b.*-Pofficial-surveys' })
-        Assert-Equal $commands.Count 1
-        function mvn { $script:mavenArguments = @($args) }
-        & ([scriptblock]::Create(($commands[0] -replace '^\s+run: ', '')))
-        foreach ($property in @('maven.javadoc.skip', 'maven.source.skip')) {
-            Assert-Equal (@($script:mavenArguments | Where-Object { $_ -ceq "-D$property=true" }).Count) 1
         }
     }
     & {
@@ -395,9 +412,9 @@ $observed.Add('bundled-runtime-trust')
 Write-Output 'Certificate probe diagnostic output'
 '@, [Text.UTF8Encoding]::new($false))
         function Wait-ArtifactProcessExit { }
-        function Start-Process {
-            param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru)
-            $process = [pscustomobject]@{ExitCode=0; Disposed=$false}
+        function Start-InstallerTestProcess {
+            param($FilePath, $ArgumentList)
+            $process = [pscustomobject]@{Child=[pscustomobject]@{ExitCode=0}; Disposed=$false}
             $process | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
             $script:processes.Add($process)
             if ($FilePath -like '*unins000.exe') { return $process }
@@ -908,7 +925,7 @@ Write-Output 'Certificate probe diagnostic output'
         . (Join-Path $repo 'scripts/plugin-distribution-common.ps1')
         $fixtureEncoding = [Text.UTF8Encoding]::new($false)
         $sdk = Get-PixivDownloadSdkVersion -ProjectRoot $repo
-        $manifestJson = @{entries=@(Get-OfficialDistributionPlugins | ForEach-Object {
+        $completeManifest = @{entries=@(Get-OfficialDistributionPlugins | ForEach-Object {
             @{pluginId=$_.Id; packages=@(@{version='1.2.3'; requiredSdk=$sdk;
                 packageUrl='https://example.test/asset.jar'; sha256=('a' * 64); expectedSizeBytes=1;
                 signature=@{formatVersion=1; algorithm='Ed25519'; keyId='fixture'; value='fixture'}})}
@@ -929,7 +946,7 @@ Write-Output 'Certificate probe diagnostic output'
                 default { throw "Unexpected request: $Uri" }
             }
         }
-        foreach ($case in @('source', 'tool-inside', 'tool-equal', 'build-root', 'repo-root', 'ancestor', 'separate-input', 'missing-variant')) {
+        foreach ($case in @('source', 'tool-inside', 'tool-equal', 'build-root', 'repo-root', 'ancestor', 'separate-input', 'missing-variant', 'missing-plugin')) {
             $root = Join-Path $fixture "catalog-input-$case"
             $project = Join-Path $root 'project'
             $scripts = Join-Path $project 'scripts'
@@ -943,6 +960,7 @@ Write-Output 'Certificate probe diagnostic output'
             $output = Join-Path $project 'build/plugin-inputs'
             $tool = Join-Path $project 'build/plugin-inputs-extra/signature.jar'
             $expectedError = 'protected'
+            $manifestJson = $completeManifest
             switch ($case) {
                 'source' { $output = Join-Path $project 'src'; $expectedError = 'source directory' }
                 'tool-inside' { $tool = Join-Path $output 'signature.jar' }
@@ -952,6 +970,12 @@ Write-Output 'Certificate probe diagnostic output'
                 'ancestor' { $output = $root; $expectedError = 'ancestor' }
                 'separate-input' { $expectedError = 'Fixture asset download failed' }
                 'missing-variant' { $expectedError = 'Missing signed windows-x64 installer artifact' }
+                'missing-plugin' {
+                    $manifest = $manifestJson | ConvertFrom-Json
+                    $expectedError = $manifest.entries[0].pluginId
+                    $manifest.entries = @($manifest.entries | Select-Object -Skip 1)
+                    $manifestJson = $manifest | ConvertTo-Json -Depth 8
+                }
             }
             [IO.Directory]::CreateDirectory((Split-Path -Parent $tool)) | Out-Null
             [IO.File]::WriteAllText($tool, 'signature fixture', $fixtureEncoding)
@@ -968,7 +992,7 @@ Write-Output 'Certificate probe diagnostic output'
             } catch { $failure = $_ }
             Assert-Equal ([IO.File]::ReadAllText($tool, $fixtureEncoding)) 'signature fixture'
             Assert-Equal (Test-Path -LiteralPath $marker) ($case -ne 'separate-input')
-            Assert-Equal $requests.Count $(if ($case -eq 'separate-input') { 3 } elseif ($case -eq 'missing-variant') { 2 } else { 0 })
+            Assert-Equal $requests.Count $(if ($case -eq 'separate-input') { 3 } elseif ($case -in 'missing-variant','missing-plugin') { 2 } else { 0 })
             if ($null -eq $failure -or $failure.Exception.Message -notlike "*$expectedError*") { throw "Unexpected catalog result: $failure" }
         }
     }
@@ -1364,6 +1388,7 @@ function Verify-Package($Item, [string]$ArtifactPath, [string]$SignaturePath) {
             $program = Read-Program (Join-Path $repo 'scripts/package-local.ps1')
             $compilerFunction = $program.Functions | Where-Object { $_.Name -eq 'Get-InnoSetupCompiler' }
             . ([scriptblock]::Create($compilerFunction.Extent.Text))
+            & (Join-Path $PSScriptRoot 'installer-desktop.test.ps1')
             & (Join-Path $PSScriptRoot 'installer-preview.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
             & (Join-Path $PSScriptRoot 'installer-helper.test.ps1') -CompilerPath (Get-InnoSetupCompiler)
             & (Join-Path $PSScriptRoot 'installer-preview-native.test.ps1') -CompilerPath (Get-InnoSetupCompiler)

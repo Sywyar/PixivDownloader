@@ -1,15 +1,17 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.download.queue.QueueOperationRegistry;
 import top.sywyar.pixivdownload.core.hash.ArtworkHashService;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistry;
@@ -22,13 +24,11 @@ import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginSource;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.HashSet;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,53 +39,29 @@ import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAs
  * 但 {@code plugins.novel.enabled=false} 使其只留在安装 / 禁用快照，不进入活动快照，
  * 不发布下载类型、UI 槽位、队列操作或计划作品执行器。
  */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-novel-disabled",
         "setup.browser.auto-open=false",
         "plugins.novel.enabled=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.DisabledNovelPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalNovelJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("已安装但禁用 novel 外置插件的真实上下文语义")
 class NovelPluginDisabledContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stageExternalNovelJar(root.resolve("plugins")));
 
     private static final String NOVEL_CLASSES_PROPERTY = "novel.plugin.classes";
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-external-novel-disabled");
-    private static final boolean STAGED = stageExternalNovelJar();
-
-    static {
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @SuppressWarnings("unused")
-    static boolean externalNovelJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(NOVEL_CLASSES_PROPERTY)
+                && SpringTestRuntime.classesAvailable("novel-translation-contract.plugin.classes");
     }
 
-    @AfterAll
-    void releasePluginsAndCleanup() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
-
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -166,44 +142,14 @@ class NovelPluginDisabledContextTest {
         assertThat(artworkHashService).isNotNull();
     }
 
-    private static boolean stageExternalNovelJar() {
-        try {
-            String configured = System.getProperty(NOVEL_CLASSES_PROPERTY);
-            if (configured == null || configured.isBlank()) {
-                return false;
-            }
-            Path classes = Path.of(configured);
-            if (!Files.isDirectory(classes) || !Files.exists(classes.resolve("plugin.properties"))) {
-                return false;
-            }
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("novel-plugin.jar");
-            zipDirectoryAsJar(classes, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            Path contract = PLUGINS_DIR.resolve("novel-translation-contract.jar");
-            zipDirectoryAsJar(Path.of(System.getProperty("novel-translation-contract.plugin.classes")), contract);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, contract);
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            return false;
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
-        }
+    private static void stageExternalNovelJar(Path plugins) throws IOException {
+        Path classes = Path.of(System.getProperty(NOVEL_CLASSES_PROPERTY));
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("novel-plugin.jar");
+        zipDirectoryAsJar(classes, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
+        Path contract = plugins.resolve("novel-translation-contract.jar");
+        zipDirectoryAsJar(Path.of(System.getProperty("novel-translation-contract.plugin.classes")), contract);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, contract);
     }
 }

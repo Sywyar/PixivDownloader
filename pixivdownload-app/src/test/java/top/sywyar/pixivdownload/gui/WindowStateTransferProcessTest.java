@@ -23,15 +23,23 @@ class WindowStateTransferProcessTest {
         Process source = WindowStateTransferTestEntry.command(root, scenario)
                 .redirectErrorStream(true).redirectOutput(root.resolve("source.log").toFile()).start();
         ProcessHandle replacement = null;
-        try {
-            assertThat(source.waitFor(60, TimeUnit.SECONDS)).as("source exit").isTrue();
-            assertThat(source.exitValue()).as(Files.readString(root.resolve("source.log"))).isZero();
+        try (var process = new acceptance.AcceptanceProcess("Window state handoff " + scenario, source)) {
+            int exit = process.awaitExit(60);
+            top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(source.toHandle(), root.resolve("source.log"));
+            assertThat(exit).as(Files.readString(root.resolve("source.log"))).isZero();
             if (!scenario.equals("restart-fails")) {
                 Path pid = root.resolve("replacement.pid");
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
                 while (!Files.exists(pid) && System.nanoTime() < deadline) Thread.sleep(25);
-                replacement = ProcessHandle.of(Long.parseLong(Files.readString(pid))).orElse(null);
-                if (replacement != null) replacement.onExit().get(60, TimeUnit.SECONDS);
+                assertThat(pid).as("replacement identity after source exit %s", exit).isRegularFile();
+                String[] identity = Files.readString(pid).split(" ");
+                replacement = ProcessHandle.of(Long.parseLong(identity[0]))
+                        .filter(handle -> handle.info().startInstant().map(Object::toString).filter(identity[1]::equals).isPresent())
+                        .orElse(null);
+                if (replacement != null) {
+                    replacement.onExit().get(60, TimeUnit.SECONDS);
+                    top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup.awaitLogRelease(replacement, root.resolve("replacement.log"));
+                }
                 assertThat(root.resolve("completed")).as(Files.readString(root.resolve("replacement.log"))).exists();
                 assertThat(Files.readString(root.resolve("completed"))).isEqualTo("predecessor-exited; instance-acquired");
             }
@@ -50,7 +58,6 @@ class WindowStateTransferProcessTest {
             assertThat(Files.readString(root.resolve("config/config.yaml"))).contains(
                     scenario.equals("external-change") || scenario.equals("restart-fails") ? "server.port: 7001" : "server.port: 8123");
         } finally {
-            if (source.isAlive()) source.destroyForcibly().waitFor();
             if (replacement != null && replacement.isAlive()) {
                 replacement.destroyForcibly();
                 replacement.onExit().get(10, TimeUnit.SECONDS);

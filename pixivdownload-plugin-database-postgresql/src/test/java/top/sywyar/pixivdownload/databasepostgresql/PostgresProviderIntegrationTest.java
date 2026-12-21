@@ -37,7 +37,7 @@ class PostgresProviderIntegrationTest {
     @BeforeEach
     void createIsolatedSchema() throws Exception {
         String configured = System.getenv("PIXIV_TEST_POSTGRES_URL");
-        Assumptions.assumeTrue(configured != null && !configured.isBlank(), "需要显式隔离 PostgreSQL 环境");
+        Assumptions.assumeTrue(configured != null && !configured.isBlank(), "requires:postgres 需要显式隔离 PostgreSQL 环境");
         base = configured.split("\\?", 2)[0];
         administration = new org.postgresql.Driver().connect(base, credentials());
         schema = "pgdata_fixture_" + UUID.randomUUID().toString().replace("-", "");

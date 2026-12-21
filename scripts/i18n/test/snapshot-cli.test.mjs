@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,17 +45,7 @@ function cleanRepo(root) {
     if (!root) {
         return;
     }
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-            fs.rmSync(root, { recursive: true, force: true });
-            return;
-        } catch (e) {
-            if (attempt === 5) {
-                throw e;
-            }
-            execFileSync('bash', ['-c', 'sleep 0.5'], { stdio: 'ignore' });
-        }
-    }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 5 : 0, retryDelay: 100 });
 }
 
 function materializeRef(root, ref, output, extra = []) {
@@ -114,12 +104,14 @@ test('snapshot-cli：output 已存在（空目录 / 非空目录 / 文件）→ 
         const nonEmptyRun = materializeRef(root, 'HEAD', nonEmpty);
         assert.notEqual(nonEmptyRun.status, 0, '非空目录必须拒绝');
         assert.match(nonEmptyRun.stderr, /already exists/);
+        assert.equal(fs.readFileSync(path.join(nonEmpty, 'x.txt'), 'utf8'), 'x');
 
         const asFile = path.join(base, 'afile');
         fs.writeFileSync(asFile, 'file', 'utf8');
         const fileRun = materializeRef(root, 'HEAD', asFile);
         assert.notEqual(fileRun.status, 0, 'output 是文件必须拒绝');
         assert.match(fileRun.stderr, /already exists/);
+        assert.equal(fs.readFileSync(asFile, 'utf8'), 'file');
     } finally {
         cleanRepo(root);
         fs.rmSync(base, { recursive: true, force: true });
@@ -139,7 +131,7 @@ test('snapshot-cli：output 是仓库根 / .git / 祖先 / 文件系统根 → �
         assert.match(gitRun.stderr, /\.git/);
 
         // 真正的祖先：把仓库放进一个父目录，output 指向该父目录
-        const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pixiv snap parent '));
+        const parent = base;
         const nestedRoot = path.join(parent, 'repo');
         fs.renameSync(root, nestedRoot);
         const ancestorRun = materializeRef(nestedRoot, 'HEAD', parent);
@@ -226,7 +218,7 @@ test('snapshot-cli：失败不留下半成品目录（非法 ref 在创建 outpu
 
 test('snapshot-cli：POSIX 下 tree 内 symlink 按 Git 语义物化（win32 明确失败）', (t) => {
     if (process.platform === 'win32') {
-        t.skip('symlink 物化验证仅在 POSIX 下运行（Windows 无法创建 symlink 时 CLI 明确失败，代码路径在拒绝分支）');
+        t.skip('posix-tree-link');
         return;
     }
     const root = makeRepo();
@@ -247,4 +239,5 @@ test('snapshot-cli：POSIX 下 tree 内 symlink 按 Git 语义物化（win32 明
         cleanRepo(root);
         fs.rmSync(base, { recursive: true, force: true });
     }
+    t.diagnostic('verified:posix-tree-link');
 });

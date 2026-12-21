@@ -28,9 +28,14 @@ for (const shell of shells) test(`完整 AOT 准备与运行编排保留旧实�
     write('hold.mjs', `import fs from 'node:fs';import path from 'node:path';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
 export async function hold(stage){
  const root=path.dirname(fileURLToPath(import.meta.url));
- if(!fs.existsSync(path.join(root,'hold-'+stage)))return;
- const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
- fs.writeFileSync(path.join(root,'held.json'),JSON.stringify([process.pid,child.pid]));
+ // Each cancellation has its own readiness file. Removing the marker frees orphans on failure.
+ const marker=['launcher','prepare'].map(stop=>path.join(root,'hold-'+stage+'-'+stop)).find(file=>fs.existsSync(file));
+ if(!marker)return;
+ const guard="setInterval(()=>{if(!require('node:fs').existsSync(process.argv[1]))process.exit(2)},100)";
+ const child=spawn(process.execPath,['-e',guard,marker],{stdio:'ignore',windowsHide:true});
+ setInterval(()=>{if(!fs.existsSync(marker))process.exit(2)},100);
+ fs.writeFileSync(marker+'.tmp',JSON.stringify([process.pid,child.pid]),{flag:'wx'});
+ fs.renameSync(marker+'.tmp',marker+'.json');
  await new Promise(()=>{});
 }
 `);
@@ -79,16 +84,18 @@ if(command==='prepare'){
 }
 if(command==='run'){
  fs.writeFileSync(path.join(root,'run.json'),JSON.stringify({cwd:process.cwd(),jar,cache,plugins:value('--plugins-dir'),instance:value('--instance-dir'),env:Object.fromEntries(${JSON.stringify(jvmEnvironment)}.map(n=>[n,process.env[n]]))}));
- if(fs.existsSync(path.join(root,'hold-run')))await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(path.join(root,'release-run'))){clearInterval(timer);resolve();}},30);});
+ if(fs.existsSync(path.join(root,'hold-run')))await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(path.join(root,'release-run'))){clearInterval(timer);resolve();}else if(!fs.existsSync(path.join(root,'hold-run')))process.exit(2);},30);});
 }
 `);
     const args = command => ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(scripts, 'aot-packaged.ps1'),
         '-Command', command, '-Jar', jar, '-RuntimeDirectory', runtime, '-Offline:true', '-LocalRepository', path.join(root, 'local repo'),
         `-UserSettings:${path.join(root, 'user settings.xml')}`, `-GlobalSettings:${path.join(root, 'global settings.xml')}`];
     const invoke = (command, success = true, environment = {}) => {
-        const result = spawnSync(shell, args(command), { encoding: 'utf8', windowsHide: true,
+        const result = spawnSync(shell, args(command), { encoding: 'utf8', windowsHide: true, timeout: 120_000,
             env: { ...process.env, ...environment } });
         assert.ok(!`${result.stdout}${result.stderr}`.includes('\uFFFD'), 'Console diagnostics must preserve UTF-8 paths');
+        assert.ifError(result.error);
+        assert.ok(Number.isInteger(result.status), `${shell} ${command} terminated by ${result.signal}`);
         assert.equal(result.status === 0, success, `${result.error ?? ''}\n${result.stdout}\n${result.stderr}`);
         return result;
     };
@@ -106,14 +113,16 @@ if(command==='run'){
     const training = path.join(runtime, 'cache', state.cache, 'trained');
     const modified = fs.statSync(training).mtimeMs;
     const preserved = `${ordinaryOptions} -Djavax.net.ssl.trustStore="C:\\test certs\\trust.jks" -javaagent:"C:\\test agents\\coverage.jar" -Dexample="-agentlib:jdwp=property-only"`;
-    for (const name of jvmEnvironment) {
-        const options = `"-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=0" -Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=0 -javaagent:"C:\\IDE plugins\\debugger-agent.jar"=settings ${preserved}`;
-        for (const command of ['prepare', 'run']) {
-            const result = invoke(command, true, { [name]: options });
-            const captured = JSON.parse(fs.readFileSync(path.join(root, command === 'prepare' ? 'build-env.json' : 'run.json'), 'utf8'));
-            assert.equal((command === 'prepare' ? captured : captured.env)[name], preserved);
-            assert.ok(!`${result.stdout}${result.stderr}`.includes('trust.jks'), 'Do not log environment values');
+    const options = `"-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=0" -Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=0 -javaagent:"C:\\IDE plugins\\debugger-agent.jar"=settings ${preserved}`;
+    // 为每个变量保留不同的标记，避免混淆来源后仍能通过。
+    const injected = Object.fromEntries(jvmEnvironment.map(name => [name, `${options} -Daot.origin=${name}`]));
+    for (const command of ['prepare', 'run']) {
+        const result = invoke(command, true, injected);
+        const captured = JSON.parse(fs.readFileSync(path.join(root, command === 'prepare' ? 'build-env.json' : 'run.json'), 'utf8'));
+        for (const name of jvmEnvironment) {
+            assert.equal((command === 'prepare' ? captured : captured.env)[name], `${preserved} -Daot.origin=${name}`, name);
         }
+        assert.ok(!`${result.stdout}${result.stderr}`.includes('trust.jks'), 'Do not log environment values');
     }
     assert.equal(fs.readFileSync(stateFile, 'utf8'), first);
     assert.equal(fs.statSync(training).mtimeMs, modified);
@@ -128,48 +137,81 @@ if(command==='run'){
     assert.equal(probe.status, 0, probe.output);
     for (const property of ['tool', 'jdk', 'legacy']) assert.ok(probe.output.includes(`aot.probe.${property} = preserved`));
     fs.unlinkSync(path.join(root, 'probe-java'));
+    const until = async (predicate, message) => {
+        const deadline = Date.now() + 15000;
+        while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        assert.ok(predicate(), message);
+    };
+    // Only signal direct children via their handles. Fixture-reported PIDs are observations, never kill targets.
+    const start = (command, args, stdio = 'ignore') => {
+        const child = spawn(command, args, { stdio, windowsHide: true });
+        let closed = false, failure;
+        child.on('error', error => { failure = error; });
+        child.once('close', () => { closed = true; });
+        return { child, closed: () => closed, async stop() {
+            if (child.pid && child.exitCode === null && !child.signalCode) child.kill();
+            await until(() => closed, 'Child did not close: ' + child.pid);
+            if (failure) throw failure;
+        } };
+    };
+    async function withCleanup(action, ...cleanup) {
+        const failures = [];
+        try { await action(); } catch (error) { failures.push(error); }
+        for (const release of cleanup) {
+            try { await release(); } catch (error) { failures.push(error); }
+        }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length) throw new AggregateError(failures, 'AOT verification and cleanup failed');
+    }
     if (process.platform === 'win32') {
-        const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
-        const until = async (predicate, message) => {
-            const deadline = Date.now() + 15000;
-            while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
-            assert.ok(predicate(), message);
+        const alive = pid => {
+            assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Invalid fixture PID');
+            try { process.kill(pid, 0); return true; }
+            catch (error) { if (error.code !== 'ESRCH') throw error; return false; }
         };
-        write('launcher.mjs', `import fs from 'node:fs';import {spawn} from 'node:child_process';
+        write('launcher.mjs', `import {spawn} from 'node:child_process';
 const child=spawn(${JSON.stringify(shell)},${JSON.stringify(args('prepare'))},{stdio:'ignore',windowsHide:true});
-fs.writeFileSync(${JSON.stringify(path.join(root, 'prepare.pid'))},String(child.pid));
+child.once('spawn',()=>process.send({pid:child.pid}));
+process.once('message',()=>process.send({stopped:child.kill()}));
 setInterval(()=>{},1000);
 `);
-        const sentinel = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', windowsHide: true });
-        try {
+        const sentinel = start(process.execPath, ['-e', 'setInterval(()=>{},1000)']);
+        await withCleanup(async () => {
             for (const stage of ['build', 'cache']) for (const stop of ['launcher', 'prepare']) {
-                write(`hold-${stage}`, '');
-                const launcher = spawn(process.execPath, [path.join(root, 'launcher.mjs')], { stdio: 'ignore', windowsHide: true });
-                let owned = [];
-                try {
-                    await until(() => fs.existsSync(path.join(root, 'held.json')), 'Prepare must reach the blocked child');
-                    const preparePid = Number(fs.readFileSync(path.join(root, 'prepare.pid'), 'utf8'));
-                    owned = [preparePid, ...JSON.parse(fs.readFileSync(path.join(root, 'held.json'), 'utf8'))];
+                const marker = path.join(root, `hold-${stage}-${stop}`);
+                const ready = marker + '.json';
+                fs.writeFileSync(marker, '', { flag: 'wx' });
+                const launcher = start(process.execPath, [path.join(root, 'launcher.mjs')], ['ignore', 'ignore', 'inherit', 'ipc']);
+                let preparePid, stopped = false, owned = [];
+                launcher.child.on('message', message => {
+                    if (message.pid) preparePid = message.pid;
+                    if (message.stopped) stopped = true;
+                });
+                await withCleanup(async () => {
+                    await until(() => preparePid && fs.existsSync(ready), 'Prepare must reach the blocked child');
+                    owned = [preparePid, ...JSON.parse(fs.readFileSync(ready, 'utf8'))];
+                    assert.ok(owned.length === 3 && new Set(owned).size === 3 && owned.every(alive), `Expected three live fixture processes (${shell}, ${stage}, ${stop}): ${owned.join(',')}`);
                     invoke('prepare', false);
-                    process.kill(stop === 'launcher' ? launcher.pid : preparePid);
-                    await until(() => owned.every(pid => !alive(pid)), `Cancellation (${shell}, ${stage}, ${stop}) must stop Prepare and descendants: ${owned.join(',')}`);
-                    assert.ok(alive(sentinel.pid), 'Unrelated processes must survive');
+                    if (stop === 'launcher') assert.ok(launcher.child.kill());
+                    else launcher.child.send('stop');
+                    await until(() => (stop === 'launcher' ? launcher.closed() : stopped) && owned.every(pid => !alive(pid)),
+                        `Cancellation (${shell}, ${stage}, ${stop}) must stop Prepare and descendants: ${owned.join(',')}`);
+                    assert.ok(alive(sentinel.child.pid), 'Unrelated processes must survive');
                     assert.equal(fs.readFileSync(stateFile, 'utf8'), first, 'Cancelled Prepare must preserve the published bundle');
-                } finally {
-                    if (alive(launcher.pid)) launcher.kill();
-                    for (const pid of owned) if (alive(pid)) process.kill(pid);
-                    for (const name of [`hold-${stage}`, 'held.json', 'prepare.pid']) {
-                        const file = path.join(root, name);
-                        if (fs.existsSync(file)) fs.unlinkSync(file);
-                    }
-                }
+                }, launcher.stop, async () => {
+                    fs.unlinkSync(marker);
+                    await until(() => owned.every(pid => !alive(pid)), 'Fixture processes survived cancellation cleanup');
+                    if (fs.existsSync(ready)) fs.unlinkSync(ready);
+                    assert.equal(fs.existsSync(ready), false, 'Fixture readiness file survived cleanup');
+                });
                 invoke('prepare');
                 assert.equal(fs.readFileSync(stateFile, 'utf8'), first, 'Retry must acquire the released lock');
             }
-        } finally { sentinel.kill(); }
+        }, sentinel.stop);
     }
-    invoke('run');
+    invoke('run', true, { _JAVA_OPTIONS: options });
     const run = JSON.parse(fs.readFileSync(path.join(root, 'run.json'), 'utf8'));
+    assert.equal(run.env._JAVA_OPTIONS, preserved);
     assert.equal(run.cwd, path.join(runtime, 'instance'));
     assert.equal(run.plugins, path.join(runtime, 'artifacts', state.bundle, 'plugins'));
     assert.equal(run.instance, path.join(runtime, 'instance/ipc'));
@@ -208,13 +250,15 @@ setInterval(()=>{},1000);
     }
     fs.writeFileSync(stateFile, savedState);
     write('hold-run', ''); fs.unlinkSync(path.join(root, 'run.json'));
-    const child = spawn(shell, args('run'), { stdio: 'ignore', windowsHide: true });
-    const closed = new Promise(resolve => child.once('close', resolve));
-    try {
-        for (let i = 0; i < 200 && !fs.existsSync(path.join(root, 'run.json')); i++) await new Promise(resolve => setTimeout(resolve, 50));
-        assert.ok(fs.existsSync(path.join(root, 'run.json')), 'Run must start before checking its lock');
+    const running = start(shell, args('run'));
+    await withCleanup(async () => {
+        await until(() => fs.existsSync(path.join(root, 'run.json')), 'Run must start before checking its lock');
         invoke('prepare', false);
-    } finally { write('release-run', ''); assert.equal(await closed, 0); }
+    }, async () => {
+        write('release-run', '');
+        await until(running.closed, 'Run did not release its lock');
+        assert.equal(running.child.exitCode, 0);
+    }, running.stop);
     const buildArgs = JSON.parse(fs.readFileSync(path.join(root, 'builds.log'), 'utf8').trim().split('\n')[0]);
     assert.ok(buildArgs.includes('verify'));
     assert.ok(buildArgs.includes('-o'));

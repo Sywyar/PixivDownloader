@@ -1,5 +1,7 @@
 package top.sywyar.pixivdownload.setup;
 
+import acceptance.TomcatTestProperties;
+import org.junit.jupiter.api.AutoClose;
 import top.sywyar.pixivdownload.core.asset.storage.WorkStorageTestFixture;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
@@ -79,11 +81,15 @@ import static org.mockito.Mockito.when;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("真实 Servlet 路由与鉴权一致性")
 class AuthFilterServletTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
     @TempDir
     static Path tempDir;
 
     private final SetupService setup = mock(SetupService.class);
     private final RouteAccessRegistry routes = new RouteAccessRegistry(new PluginRegistry(List.of()));
+    @AutoClose
     private final HttpClient client = HttpClient.newHttpClient();
     private AnnotationConfigWebApplicationContext context;
     private WebServer server;
@@ -177,8 +183,11 @@ class AuthFilterServletTest {
 
     @AfterAll
     void stopServer() {
-        if (server != null) server.stop();
-        if (context != null) context.close();
+        try {
+            if (server != null) TomcatTestProperties.shutdown(server);
+        } finally {
+            if (context != null) context.close();
+        }
     }
 
     @Test

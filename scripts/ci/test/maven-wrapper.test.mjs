@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 
 test('POSIX Maven Wrapper 固定 ZIP、校验后解压并保留可执行入口与缓存', {
-    skip: process.platform === 'win32' ? 'POSIX 引导回归在 Linux / macOS 执行' : false,
+    skip: process.platform === 'win32' ? 'posix-wrapper' : false,
 }, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maven-wrapper-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -62,6 +62,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         fs.mkdirSync(temporary);
         const cache = path.join(project, 'cache');
         const env = { ...process.env, PATH: bin, JAVA_HOME: extractor === 'home' ? javaHome : '',
+            NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1',
             MAVEN_USER_HOME: cache, TMPDIR: temporary, MVNW_REPOURL: '', MVNW_VERBOSE: '', MVNW_USERNAME: '', MVNW_PASSWORD: '' };
         return { bin, cache, temporary, invoke: (...args) => run('/bin/sh', [path.join(project, 'mvnw'), ...args], { cwd: project, env }) };
     };
@@ -95,4 +96,5 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         assert.deepEqual(fs.readdirSync(path.join(item.cache, 'wrapper/dists/maven-fixture')), []);
         assert.deepEqual(fs.readdirSync(item.temporary), []);
     });
+    t.diagnostic('verified:posix-wrapper');
 });

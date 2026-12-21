@@ -45,6 +45,24 @@
         </dependency>
     </dependencies>
 
+    <!-- SDK 独立部署仅选发布模块且跳过测试，不依赖仓库私有测试工具。 -->
+    <profiles>
+        <profile>
+            <id>core-api-test-cleanup</id>
+            <activation>
+                <property><name>skipTests</name><value>!true</value></property>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>top.sywyar.lovepopup</groupId>
+                    <artifactId>pixivdownload-test-support</artifactId>
+                    <version>${project.parent.version}</version>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+
     <build>
         <resources>
             <resource><directory>src/main/resources</directory></resource>

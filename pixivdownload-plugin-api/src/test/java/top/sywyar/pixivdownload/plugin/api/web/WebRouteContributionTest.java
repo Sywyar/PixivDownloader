@@ -39,26 +39,23 @@ class WebRouteContributionTest {
     }
 
     @Test
-    @DisplayName("第三方便利工厂不暴露宿主专用 actuator 策略")
-    void namedFactoriesExcludeHostOnlyActuatorPolicy() {
-        assertThat(Arrays.stream(WebRouteContribution.class.getDeclaredMethods())
-                .filter(method -> Modifier.isPublic(method.getModifiers()))
-                .filter(method -> Modifier.isStatic(method.getModifiers()))
-                .filter(method -> method.getReturnType() == WebRouteContribution.class)
-                .filter(WebRouteContributionTest::acceptsOnlyPathPattern)
-                .map(Method::getName))
-                .containsExactlyInAnyOrder(
-                        "publicRoute",
-                        "visitor",
-                        "visitorAndInvitedGuest",
-                        "invitedGuest",
-                        "admin",
-                        "local",
-                        "gui")
-                .doesNotContain("actuatorPublic");
-    }
-
-    private static boolean acceptsOnlyPathPattern(Method method) {
-        return Arrays.equals(method.getParameterTypes(), new Class<?>[]{String.class});
+    @DisplayName("路由工厂返回对应策略，任何公开路径工厂都不能授予宿主专用权限")
+    void namedFactoriesExcludeHostOnlyActuatorPolicy() throws ReflectiveOperationException {
+        String path = "/api/example";
+        assertThat(WebRouteContribution.publicRoute(path).accessPolicy()).isEqualTo(AccessPolicy.PUBLIC);
+        assertThat(WebRouteContribution.visitor(path).accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(WebRouteContribution.visitorAndInvitedGuest(path).accessPolicy()).isEqualTo(AccessPolicy.INVITED_GUEST);
+        assertThat(WebRouteContribution.invitedGuest(path).accessPolicy()).isEqualTo(AccessPolicy.INVITED_GUEST);
+        assertThat(WebRouteContribution.admin(path).accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+        assertThat(WebRouteContribution.local(path).accessPolicy()).isEqualTo(AccessPolicy.LOCAL);
+        assertThat(WebRouteContribution.gui(path).accessPolicy()).isEqualTo(AccessPolicy.GUI);
+        for (Method method : WebRouteContribution.class.getMethods()) {
+            if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == WebRouteContribution.class
+                    && Arrays.equals(method.getParameterTypes(), new Class<?>[]{String.class})) {
+                var route = (WebRouteContribution) method.invoke(null, path);
+                assertThat(route.pathPattern()).as(method.getName()).isEqualTo(path);
+                assertThat(route.accessPolicy()).as(method.getName()).isNotEqualTo(AccessPolicy.ACTUATOR_PUBLIC);
+            }
+        }
     }
 }

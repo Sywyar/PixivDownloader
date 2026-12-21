@@ -65,7 +65,7 @@ class NarrationReferenceVoiceStoreTest {
         try {
             Files.createSymbolicLink(temporary, original);
         } catch (IOException | UnsupportedOperationException unavailable) {
-            org.junit.jupiter.api.Assumptions.abort("当前环境不能创建符号链接");
+            org.junit.jupiter.api.Assumptions.abort("requires:symlink 当前环境不能创建符号链接");
         }
 
         assertThatThrownBy(() -> store.write(7L, 1, new byte[]{9}, "wav", () -> {}))

@@ -92,6 +92,9 @@ class DatabaseSwitchProcessTest {
     @Test @DisplayName("计划确认前配置变化则拒绝，不留下待执行任务")
     void stalePlanDoesNotSchedule() throws Exception {
         assertThat(run("stale")).isNotZero();
+        assertThat(json.readTree(directory.resolve("plan.json").toFile()).required("ready").asBoolean()).isTrue();
+        assertThat(Files.readString(directory.resolve("stale.log"))).contains("java.io.IOException: CONFIG_CHANGED");
+        assertThat(Files.readString(config)).contains("fixture.changed");
         assertThat(directory.resolve("data/database-migrations/switch.json")).doesNotExist();
         assertThat(target).doesNotExist();
     }
@@ -99,7 +102,9 @@ class DatabaseSwitchProcessTest {
     void failedRestartKeepsSource() throws Exception {
         byte[] before = Files.readAllBytes(config);
         assertThat(run("restart-fails")).isNotZero();
-        assertThat(status()).isEqualTo("FAILED");
+        var job = json.readTree(directory.resolve("data/database-migrations/switch.json").toFile());
+        assertThat(job.required("failure").asString()).isEqualTo("RESTART_FAILED");
+        assertThat(job.required("status").asString()).isEqualTo("FAILED");
         assertThat(Files.readAllBytes(config)).isEqualTo(before);
         assertThat(target).doesNotExist();
     }

@@ -20,11 +20,13 @@ public final class WindowsInstallation {
     private static final String QUERY = """
             $ErrorActionPreference = 'Stop'
             $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+            $uninstall = $env:PIXIVDOWNLOAD_REGISTRY_ROOT + '\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{4D4F3566-C6C0-4D24-9242-86059B2A84A5}_is1'
+            $application = $env:PIXIVDOWNLOAD_REGISTRY_ROOT + '\\sywyar\\PixivDownload'
             try {
                 foreach ($item in @(
-                    @('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{4D4F3566-C6C0-4D24-9242-86059B2A84A5}_is1', 'InstallLocation'),
-                    @('SOFTWARE\\sywyar\\PixivDownload', 'InstallLocation'),
-                    @('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{4D4F3566-C6C0-4D24-9242-86059B2A84A5}_is1', 'UninstallString'))) {
+                    @($uninstall, 'InstallLocation'),
+                    @($application, 'InstallLocation'),
+                    @($uninstall, 'UninstallString'))) {
                     $key = $base.OpenSubKey($item[0], $false)
                     try {
                         $value = if ($null -eq $key) { '' } else { [string]$key.GetValue($item[1], '') }
@@ -41,7 +43,7 @@ public final class WindowsInstallation {
         var executable = AutoStartManager.currentApplicationExecutable();
         if (executable.isEmpty()) return new Installation(InstallationKind.UNSUPPORTED, "", "");
         Path directory = executable.get().getParent();
-        try { return inspect(directory, queryRegistry()); }
+        try { return inspect(directory, queryRegistry("SOFTWARE")); }
         catch (IOException | RuntimeException failure) {
             return new Installation(InstallationKind.UNKNOWN, directory.toString(), "");
         }
@@ -117,12 +119,14 @@ public final class WindowsInstallation {
                 && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
     }
 
-    static List<String> queryRegistry() throws IOException {
+    static List<String> queryRegistry(String software) throws IOException {
         String root = System.getenv("SystemRoot");
         if (root == null || root.isBlank()) throw new IOException("WINDOWS_SYSTEM_ROOT_MISSING");
-        Process process = new ProcessBuilder(Path.of(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString(),
+        var command = new ProcessBuilder(Path.of(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString(),
                 "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", QUERY)
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                .redirectError(ProcessBuilder.Redirect.DISCARD);
+        command.environment().put("PIXIVDOWNLOAD_REGISTRY_ROOT", software);
+        Process process = command.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         try (var input = process.getInputStream(); var output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];

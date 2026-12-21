@@ -6,11 +6,14 @@ import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import top.sywyar.pixivdownload.author.AuthorMapper;
 import top.sywyar.pixivdownload.collection.CollectionInsert;
 import top.sywyar.pixivdownload.collection.CollectionMapper;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import top.sywyar.pixivdownload.core.asset.DownloadDirectories;
@@ -36,8 +39,10 @@ import static org.assertj.core.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 PostgreSQL 宿主存储行为")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class PostgresHostStorageTest {
     @TempDir Path directory;
+    @AutoClose private InstallationFixture installation;
     private PostgresTestDatabase database;
     private JdbcTemplate jdbc;
     private DatabaseInitializer initializer;
@@ -45,6 +50,7 @@ class PostgresHostStorageTest {
 
     @BeforeEach
     void initialize() throws Exception {
+        installation = new InstallationFixture(directory.resolve("runtime"));
         database = new PostgresTestDatabase();
         jdbc = new JdbcTemplate(database.pool());
         registry = DatabaseSchemaRegistry.forBuiltInPlugins();
@@ -496,28 +502,21 @@ class PostgresHostStorageTest {
                 TestI18nBeans.appMessages(), journal);
         Path target = Files.writeString(directory.resolve("正文.txt"), "旧正文");
         Path staged = Files.writeString(directory.resolve("new.txt"), "新正文 🌸");
-        String key = top.sywyar.pixivdownload.config.RuntimeFiles.DATA_DIR_PROPERTY;
-        String previous = System.getProperty(key);
-        System.setProperty(key, directory.resolve("runtime").toString());
-        try {
-            assertThatThrownBy(() -> files.publishFiles(java.util.Map.of(target, staged), () -> {
-                assertThat(journal.operations()).hasSize(1);
-                assertThat(journal.committed(journal.operations().get(0))).isFalse();
-                jdbc.update("INSERT INTO tags(name) VALUES ('publication')");
-                jdbc.update("INSERT INTO tags(name) VALUES ('publication')");
-            })).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
-            assertThat(Files.readString(target)).isEqualTo("旧正文");
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM tags", Long.class)).isZero();
-            assertThat(journal.operations()).isEmpty();
-            files.publishFiles(java.util.Map.of(target, staged), () ->
-                    jdbc.update("INSERT INTO tags(name) VALUES ('publication')"));
-            assertThat(Files.readString(target)).isEqualTo("新正文 🌸");
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM tags", Long.class)).isOne();
-            assertThat(journal.operations()).isEmpty();
-            files.recoverPending();
-            assertThat(Files.readString(target)).isEqualTo("新正文 🌸");
-        } finally {
-            if (previous == null) System.clearProperty(key); else System.setProperty(key, previous);
-        }
+        assertThatThrownBy(() -> files.publishFiles(java.util.Map.of(target, staged), () -> {
+            assertThat(journal.operations()).hasSize(1);
+            assertThat(journal.committed(journal.operations().get(0))).isFalse();
+            jdbc.update("INSERT INTO tags(name) VALUES ('publication')");
+            jdbc.update("INSERT INTO tags(name) VALUES ('publication')");
+        })).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+        assertThat(Files.readString(target)).isEqualTo("旧正文");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM tags", Long.class)).isZero();
+        assertThat(journal.operations()).isEmpty();
+        files.publishFiles(java.util.Map.of(target, staged), () ->
+                jdbc.update("INSERT INTO tags(name) VALUES ('publication')"));
+        assertThat(Files.readString(target)).isEqualTo("新正文 🌸");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM tags", Long.class)).isOne();
+        assertThat(journal.operations()).isEmpty();
+        files.recoverPending();
+        assertThat(Files.readString(target)).isEqualTo("新正文 🌸");
     }
 }

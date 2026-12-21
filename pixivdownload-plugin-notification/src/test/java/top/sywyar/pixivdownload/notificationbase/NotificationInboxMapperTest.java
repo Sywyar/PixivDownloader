@@ -36,7 +36,7 @@ class NotificationInboxMapperTest {
         }
         String url = System.getenv("PIXIV_TEST_POSTGRES_URL");
         org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank(),
-                "需要隔离 PostgreSQL 测试服务");
+                "requires:postgres 需要隔离 PostgreSQL 测试服务");
         postgres = DriverManager.getConnection(url, System.getenv("PIXIV_TEST_POSTGRES_USER"),
                 System.getenv("PIXIV_TEST_POSTGRES_PASSWORD"));
         schema = "notification_test_" + java.util.UUID.randomUUID().toString().replace("-", "");

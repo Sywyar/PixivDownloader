@@ -1,6 +1,7 @@
 param([Parameter(Mandatory = $true)][string]$CompilerPath, [switch]$CaptureImages,
     [string[]]$Languages = @('en', 'zhcn', 'zhhant', 'ja', 'ko'))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $fixture = Join-Path $repo 'target/installer-preview-native'
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
@@ -224,20 +225,46 @@ foreach ($locale in $Languages) {
         Remove-Item -LiteralPath $captureSignal -Force -ErrorAction SilentlyContinue
         $arguments += '/CAPTURE="' + $captureSignal + '"'
     }
-    $process = Start-Process -FilePath (Join-Path $fixture 'preview-test.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
-    $null = $process.Handle
+    $isolation = Start-InstallerTestProcess -FilePath (Join-Path $fixture 'preview-test.exe') -ArgumentList $arguments
+    $process = $isolation.Child
     try {
         if ($CaptureImages) {
             Add-Type -AssemblyName System.Drawing
             if (-not ('PreviewCapture' -as [type])) {
                 Add-Type @'
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Threading;
 public static class PreviewCapture {
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
-  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
-  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr desktop);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  delegate bool Visit(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumDesktopWindows(IntPtr desktop, Visit visit, IntPtr data);
+
+  public static Rect Read(IntPtr desktop, IntPtr window, IntPtr dc) {
+    Rect bounds = new Rect();
+    Exception error = null;
+    // A PowerShell host thread may already own windows and cannot change desktops.
+    var thread = new Thread(() => {
+      try {
+        if (!SetThreadDesktop(desktop)) throw new Win32Exception();
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        bool found = false;
+        EnumDesktopWindows(desktop, (handle, data) => { found = handle == window; return !found; }, IntPtr.Zero);
+        if (!found) throw new InvalidOperationException("Preview is not on the isolated desktop.");
+        if (!GetWindowRect(window, out bounds)) throw new Win32Exception();
+        if (dc != IntPtr.Zero && !PrintWindow(window, dc, 0)) throw new Win32Exception();
+      } catch (Exception e) { error = e; }
+    });
+    thread.Start();
+    thread.Join();
+    if (error != null) throw error;
+    return bounds;
+  }
 }
 '@
             }
@@ -252,21 +279,22 @@ public static class PreviewCapture {
             }
             if ($attempt -eq 100) { throw 'Native preview capture was not ready.' }
             $window = [IntPtr][long]$Matches[1]
-            $oldDpi = [PreviewCapture]::SetThreadDpiAwarenessContext([IntPtr](-4))
-            $bounds = New-Object PreviewCapture+Rect
-            [void][PreviewCapture]::GetWindowRect($window, [ref]$bounds)
+            $bounds = [PreviewCapture]::Read($isolation.Desktop, $window, [IntPtr]::Zero)
             $bitmap = New-Object Drawing.Bitmap(($bounds.Right-$bounds.Left), ($bounds.Bottom-$bounds.Top))
-            $graphics = [Drawing.Graphics]::FromImage($bitmap)
-            $dc = $graphics.GetHdc()
-            try { [void][PreviewCapture]::PrintWindow($window, $dc, 0) } finally { $graphics.ReleaseHdc($dc) }
-            $bitmap.Save((Join-Path $fixture "$locale.png"))
-            $graphics.Dispose(); $bitmap.Dispose()
-            [void][PreviewCapture]::SetThreadDpiAwarenessContext($oldDpi)
+            try {
+                $graphics = [Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $dc = $graphics.GetHdc()
+                    try { $null = [PreviewCapture]::Read($isolation.Desktop, $window, $dc) }
+                    finally { $graphics.ReleaseHdc($dc) }
+                } finally { $graphics.Dispose() }
+                $bitmap.Save((Join-Path $fixture "$locale.png"))
+            } finally { $bitmap.Dispose() }
             [IO.File]::WriteAllText($captureSignal, 'done')
         }
-        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Native preview test did not finish.' }
+        if (-not $process.WaitForExit(30000)) { throw 'Native preview test did not finish.' }
         $result = [IO.File]::ReadAllText($log)
         if ($process.ExitCode -ne 3 -or $result -notmatch "PREVIEW_NATIVE_PASSED:$locale" -or $result -match 'PREVIEW_NATIVE_FAILED:') { throw $result }
         Write-Host "Native plugin preview passed: $locale"
-    } finally { $process.Dispose() }
+    } finally { $isolation.Dispose() }
 }

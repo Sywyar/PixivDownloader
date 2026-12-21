@@ -374,15 +374,14 @@ class DatabasePathTransferProcessTest extends DatabaseTransferFixture {
         }
         Path archive = root.resolve("aliases.pdbackup");
         assertRun(source, "export", archive);
-        assertRun(target, "preview", archive);
+        Path firstDestination = remapFirst ? Files.createDirectory(target.resolve("mapped-prefix")) : library;
+        if (remapFirst) Files.createDirectory(firstDestination.resolve("A"));
+        assertRun(target, remapFirst ? "prepare-paths" : "prepare", archive);
         var preview = json.readTree(target.resolve("preview.json").toFile());
         assertThat(preview.required("databaseFailure").asString()).isEmpty();
         assertThat(preview.required("databasePaths").valueStream().filter(p -> p.required("id").asLong() > 0)
                 .collect(java.util.stream.Collectors.toMap(p -> p.required("id").asLong(), p -> p.required("source").asString())))
                 .isEqualTo(Map.of(7L, first, 8L, alias));
-        Path firstDestination = remapFirst ? Files.createDirectory(target.resolve("mapped-prefix")) : library;
-        if (remapFirst) Files.createDirectory(firstDestination.resolve("A"));
-        assertRun(target, remapFirst ? "prepare-paths" : "prepare", archive);
         assertThat(tag(target.resolve("main.db"))).isEqualTo("old");
         assertRun(target, "run", archive);
         assertThat(json.readTree(target.resolve("data/environment-transfers/pending.json").toFile()).required("status").asString())

@@ -23,7 +23,10 @@ public final class WindowStateTransferTestEntry {
         String scenario = args[0];
         Path root = Path.of(args[1]);
         if (scenario.equals("replacement")) {
-            Files.writeString(root.resolve("replacement.pid"), Long.toString(ProcessHandle.current().pid()));
+            ProcessHandle current = ProcessHandle.current();
+            Path pending = Files.writeString(root.resolve("replacement.tmp"),
+                    current.pid() + " " + current.info().startInstant().orElseThrow());
+            Files.move(pending, root.resolve("replacement.pid"), StandardCopyOption.ATOMIC_MOVE);
             ApplicationRestartService.awaitPreviousProcess();
             try (var instance = SingleInstanceManager.acquire()) {
                 assertThat(instance).isNotNull();

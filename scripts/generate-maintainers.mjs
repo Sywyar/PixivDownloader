@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -297,8 +297,22 @@ async function main() {
 
   await mkdir(dirname(output), { recursive: true });
   const temporary = `${output}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(catalog, null, 2)}\n`, 'utf8');
-  await rename(temporary, output);
+  const file = await open(temporary, 'wx');
+  try {
+    try {
+      await file.writeFile(`${JSON.stringify(catalog, null, 2)}\n`, 'utf8');
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, output);
+  } catch (error) {
+    try {
+      await unlink(temporary);
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], `${error.message} (temporary file cleanup failed: ${cleanup.message})`);
+    }
+    throw error;
+  }
   process.stdout.write(`Generated ${catalog.unavailable ? 'unavailable catalog' : `${catalog.maintainers.length} maintainers`} in ${basename(output)}\n`);
 }
 

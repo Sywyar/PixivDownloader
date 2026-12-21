@@ -1,5 +1,6 @@
 package top.sywyar.pixivdownload.core.asset;
 
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,7 +15,6 @@ import top.sywyar.pixivdownload.i18n.TestI18nBeans;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("文件事务在进程退出后的真实 SQLite 恢复")
@@ -107,11 +107,10 @@ class FileOperationCrashRecoveryTest {
         Path log = directory.resolve("child.log");
         Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try {
-            assertThat(child.waitFor(45, TimeUnit.SECONDS)).isTrue();
-            assertThat(child.exitValue()).withFailMessage(Files.readString(log)).isEqualTo(expectedExit);
-        } finally {
-            if (child.isAlive()) child.destroyForcibly().waitFor();
+        try (var probe = new acceptance.AcceptanceProcess("FileOperationCrashRecoveryTest", child)) {
+            int status = probe.awaitExit(45);
+            TestDirectoryCleanup.awaitLogRelease(child.toHandle(), log);
+            assertThat(status).withFailMessage(Files.readString(log, StandardCharsets.UTF_8)).isEqualTo(expectedExit);
         }
     }
 

@@ -1,12 +1,12 @@
 package top.sywyar.pixivdownload.core.db;
 
 import com.zaxxer.hikari.HikariDataSource;
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.i18n.AppMessages;
 
 import java.nio.file.Files;
@@ -31,21 +31,11 @@ class DatabaseConfigTest {
     @TempDir
     Path tempDir;
 
-    private String previousDataDir;
+    @AutoClose private InstallationFixture installation;
 
     @BeforeEach
     void isolateDataDirectory() {
-        previousDataDir = System.getProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, tempDir.resolve("data").toString());
-    }
-
-    @AfterEach
-    void restoreDataDirectory() {
-        if (previousDataDir == null) {
-            System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        } else {
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, previousDataDir);
-        }
+        installation = new InstallationFixture(tempDir.resolve("data"));
     }
 
     @Test

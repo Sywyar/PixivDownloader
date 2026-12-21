@@ -40,6 +40,18 @@ $context = New-TestSessionRoot
 $children = @()
 try {
     & {
+        # 终止命令的返回码和进程实际退出分别验证，两个目标都必须收尾。
+        function taskkill.exe { Set-Variable -Scope 1 -Name LASTEXITCODE -Value 17 }
+        $launcher = [pscustomobject]@{ Id = 'test-launcher'; HasExited = $false }
+        $engine = [pscustomobject]@{ Id = 'test-engine'; HasExited = $false }
+        $launcher | Add-Member EngineProcess $engine
+        foreach ($target in $launcher, $engine) {
+            $target | Add-Member -MemberType ScriptMethod -Name Refresh -Value {}
+            $target | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { return $false }
+        }
+        Assert-Rejected { Stop-ArtifactProcess $launcher } 'test-launcher*test-engine'
+    }
+    & {
         $WorkRoot = $context.Session
         $nested = New-TestSessionRoot
         $deep = Join-Path $nested.Session (('segment' * 12) + '/' + ('nested' * 14) + '/' + ('leaf' * 21))
@@ -60,7 +72,9 @@ try {
                 [IO.File]::WriteAllText($ReadyFile, 'ready')
                 while ($true) {
                     $client = $listener.AcceptTcpClient()
+                    $reader = $null
                     try {
+                        if (-not [IO.File]::Exists($ReadyFile)) { break }
                         $stream = $client.GetStream()
                         $reader = [IO.StreamReader]::new($stream)
                         $path = $reader.ReadLine().Split(' ')[1]
@@ -123,8 +137,17 @@ try {
             }
         } finally {
             $process.Dispose()
-            Stop-Job $server
-            Remove-Job $server
+            try {
+                # Stop-Job 无法中断同步 accept。撤销就绪标记并唤醒本次回环监听器。
+                if ([IO.File]::Exists($readyFile) -and $server.State -eq 'Running') {
+                    [IO.File]::Delete($readyFile)
+                    [Net.Sockets.TcpClient]::new('127.0.0.1', $port).Dispose()
+                }
+                Stop-Job $server
+                Receive-Job $server -ErrorAction Stop
+            } finally {
+                Remove-Job $server -Force
+            }
         }
     }
     foreach ($kind in @('bat', 'exe')) {
@@ -281,16 +304,17 @@ try {
             function Assert-NoInstalledCopy {}
             function Assert-PackagedRuntime { return 'fixture' }
             function Test-ApplicationLayout { if ($case -eq 'layout') { throw 'layout failed' } }
-            function Start-Process {
-                param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru)
+            . (Join-Path $PSScriptRoot '../installer-test-process.ps1')
+            $launch = ${function:Start-InstallerTestProcess}
+            function Start-InstallerTestProcess {
+                param($FilePath, $ArgumentList)
                 $code = if (($FilePath -eq 'fixture-installer' -and $case -eq 'install') -or
                     ($FilePath -ne 'fixture-installer' -and $case -eq 'uninstall')) { 17 } else { 0 }
                 [IO.Directory]::CreateDirectory((Split-Path -Parent $uninstaller)) | Out-Null
                 [IO.File]::WriteAllText($uninstaller, 'fixture', [Text.Encoding]::UTF8)
-                $process = Microsoft.PowerShell.Management\Start-Process $env:ComSpec `
-                    -ArgumentList "/d /c exit $code" -WindowStyle Hidden -PassThru
-                $observed.Add([pscustomobject]@{ Process=$process; Handle=$process.SafeHandle })
-                return $process
+                $test = & $launch -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'exit', $code)
+                $observed.Add([pscustomobject]@{ Process=$test.Child; Handle=$test.Child.SafeHandle })
+                return $test
             }
             foreach ($case in @('success', 'install', 'layout', 'uninstall')) {
                 $before = $observed.Count

@@ -1,5 +1,8 @@
 package top.sywyar.pixivdownload.plugin.security;
 
+import acceptance.AcceptanceProcess;
+import top.sywyar.pixivdownload.testsupport.TestDirectoryCleanup;
+import acceptance.TomcatTestProperties;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +37,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("真实 MVC 分发表中的通用前置后置回调与租约")
 @org.junit.jupiter.api.Tag("process")
 class OperationHooksTest {
+    @AutoClose
+    private final TomcatTestProperties tomcatProperties = new TomcatTestProperties();
+
     static final String SCHEMA = "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}";
     @TempDir java.nio.file.Path root;
     final ExternalCapabilityInvocationRegistry registry = new ExternalCapabilityInvocationRegistry();
@@ -104,7 +110,15 @@ class OperationHooksTest {
         publish("");
     }
 
-    @AfterEach void close() { if (released != null) released.countDown(); if (afterReleased != null) afterReleased.countDown(); hookExecutor.shutdownNow(); child.close(); }
+    @AfterEach
+    void close() throws InterruptedException {
+        if (released != null) released.countDown();
+        if (afterReleased != null) afterReleased.countDown();
+        try (var context = child) {
+            hookExecutor.shutdownNow();
+            assertThat(hookExecutor.awaitTermination(15, TimeUnit.SECONDS)).as("Hook executor termination").isTrue();
+        }
+    }
 
     @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings = {"core", "operation-form"})
     @DisplayName("独立 JVM 重启保留候选身份，真实部署变化仍不能越过失效保护")
@@ -114,7 +128,7 @@ class OperationHooksTest {
                 ? java.nio.file.Path.of(OperationEndpoints.class.getProtectionDomain().getCodeSource().getLocation().toURI()) : formClasses(classpath);
         var artifact = root.resolve("deployment.jar");
         for (String phase : List.of("seed", "restart", "changed")) {
-            if (!phase.equals("restart")) {
+            if (phase.equals("seed")) {
                 try (var output = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(artifact));
                         var files = java.nio.file.Files.walk(classes)) {
                     for (var file : files.filter(java.nio.file.Files::isRegularFile).sorted().toList()) {
@@ -123,6 +137,13 @@ class OperationHooksTest {
                     }
                     output.putNextEntry(new java.util.jar.JarEntry("hooks-deployment.txt"));
                     output.write(phase.getBytes(java.nio.charset.StandardCharsets.UTF_8)); output.closeEntry();
+                }
+            } else if (phase.equals("changed")) {
+                // 只有部署标记变化，重用已验证的类和资源，无需再次扫描与压缩整个宿主。
+                try (var jar = java.nio.file.FileSystems.newFileSystem(artifact)) {
+                    var marker = jar.getPath("/hooks-deployment.txt");
+                    assertThat(java.nio.file.Files.readString(marker)).isEqualTo("seed");
+                    java.nio.file.Files.writeString(marker, phase);
                 }
             }
             var entries = Arrays.stream(classpath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
@@ -134,12 +155,16 @@ class OperationHooksTest {
                     java.nio.charset.StandardCharsets.UTF_8);
             var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "@" + arguments).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-            try {
-                assertThat(process.waitFor(60, TimeUnit.SECONDS)).as(phase).isTrue();
+            try (var childProcess = new AcceptanceProcess("Hook restart " + phase, process)) {
+                int status = childProcess.awaitExit(60);
+                TestDirectoryCleanup.awaitLogRelease(process.toHandle(), log);
                 String output = java.nio.file.Files.readString(log, java.nio.charset.StandardCharsets.UTF_8);
-                assertThat(process.exitValue()).withFailMessage(output).isZero();
-                output.lines().filter(line -> line.startsWith("HOOK_RESTART_")).forEach(System.out::println);
-            } finally { if (process.isAlive()) process.destroyForcibly().waitFor(); }
+                assertThat(status).withFailMessage(output).isZero();
+                var markers = output.lines().filter(line -> line.startsWith("HOOK_RESTART_PASSED ")).toList();
+                assertThat(markers).as("Hook restart %s/%s", owner, phase).singleElement().asString()
+                        .startsWith("HOOK_RESTART_PASSED owner=" + owner + " phase=" + phase + " pid=" + process.pid() + " ");
+                System.out.println(markers.getFirst());
+            }
         }
     }
 
@@ -172,29 +197,38 @@ class OperationHooksTest {
     }
 
     public static final class RestartedTarget {
+        private top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager runtime;
+
         public static void main(String[] args) throws Exception {
             top.sywyar.pixivdownload.common.Utf8ConsoleStreams.install();
+            new RestartedTarget().verify(java.nio.file.Path.of(args[0]), args[1], args[2]);
+        }
+
+        private void verify(java.nio.file.Path root, String phase, String owner) throws Exception {
             var fixture = new OperationHooksTest();
-            fixture.root = java.nio.file.Path.of(args[0]).resolve("provider-" + args[1]);
-            top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager runtime = null;
-            try {
-                fixture.start(); fixture.root = java.nio.file.Path.of(args[0]);
-                if (!args[2].equals("core")) {
-                    var plugins = java.nio.file.Files.createDirectory(fixture.root.resolve("plugins-" + args[1]));
-                    var installed = java.nio.file.Files.copy(fixture.root.resolve("deployment.jar"), plugins.resolve("operation-form.jar"));
+            fixture.root = root.resolve("provider-" + phase);
+            try (AutoCloseable shutdown = () -> {
+                if (runtime != null) {
+                    runtime.shutdown();
+                    assertThat(runtime.deploymentIdentity(owner, 1)).isEmpty();
+                }
+            }; AutoCloseable cleanup = fixture::close) {
+                fixture.start();
+                fixture.root = root;
+                if (!owner.equals("core")) {
+                    var plugins = java.nio.file.Files.createDirectory(root.resolve("plugins-" + phase));
+                    var installed = java.nio.file.Files.copy(root.resolve("deployment.jar"), plugins.resolve("operation-form.jar"));
                     top.sywyar.pixivdownload.plugin.PluginTestProvenance.writeVerifiedLocalUpload(plugins, installed);
                     runtime = new top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager(plugins,
                             top.sywyar.pixivdownload.plugin.PluginTestProvenance.verifier());
-                    runtime.loadPlugin(installed); runtime.startPlugin(args[2]);
-                    if (args[1].equals("seed")) { runtime.stopPlugin(args[2]); runtime.startPlugin(args[2]); }
+                    runtime.loadPlugin(installed);
+                    runtime.startPlugin(owner);
+                    if (phase.equals("seed")) { runtime.stopPlugin(owner); runtime.startPlugin(owner); }
                 }
-                fixture.restart(args[1], args[2], runtime);
-            } finally {
-                fixture.close();
-                if (runtime != null) {
-                    runtime.shutdown(); assertThat(runtime.deploymentIdentity(args[2], 1)).isEmpty();
-                }
+                fixture.restart(phase, owner, runtime);
             }
+            System.out.println("HOOK_RESTART_PASSED owner=" + owner + " phase=" + phase + " pid=" + ProcessHandle.current().pid()
+                    + " affected=409 sibling=" + (phase.equals("changed") ? 409 : 200) + " unchangedContract=true revision=1");
         }
     }
 
@@ -298,8 +332,6 @@ class OperationHooksTest {
             assertThat(requests.retire(requestOwner)).isTrue();
         }
         assertThat(publications.snapshot().revision()).isEqualTo(1);
-        System.out.println("HOOK_RESTART_PASSED owner=" + owner + " phase=" + phase + " pid=" + ProcessHandle.current().pid()
-                + " affected=409 sibling=" + (phase.equals("changed") ? 409 : 200) + " unchangedContract=true revision=1");
     }
 
     @Test @DisplayName("路径变量与处理方法同时改名仍保留旧保护，显式重绑或撤销后才生效")
@@ -1107,7 +1139,11 @@ class OperationHooksTest {
             released.countDown();
             assertThat(pending.get(5, TimeUnit.SECONDS)).isEqualTo(OperationGuard.Status.UNAVAILABLE);
             assertThat(calls).hasValue(0); assertThat(drain.isDrained()).isTrue();
-        } finally { released.countDown(); executor.shutdownNow(); }
+        } finally {
+            released.countDown();
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).as("Hook caller termination").isTrue();
+        }
     }
 
     @RestController static final class Controller {
@@ -1165,10 +1201,17 @@ class OperationHooksTest {
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start(); logger.addAppender(logs);
         Locale previous = Locale.getDefault(); Locale.setDefault(Locale.CHINA);
-        try {
+        try (var client = java.net.http.HttpClient.newBuilder()
+                .cookieHandler(new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build();
+             AutoCloseable unblock = () -> {
+                 // HttpClient.close() 会等待在途请求，失败时也必须先释放它们依赖的闸门。
+                 if (automatic.groupedRelease != null) automatic.groupedRelease.countDown();
+                 automatic.release.countDown();
+                 automatic.disconnect.countDown();
+                 if (released != null) released.countDown();
+             }) {
             factory.addBean("mapping", context.getBean(RequestMappingHandlerMapping.class));
             server.start();
-            var client = java.net.http.HttpClient.newBuilder().cookieHandler(new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build();
             String origin = "http://localhost:" + server.getPort();
             var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(origin + "/automatic/save"))
                     .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(
@@ -1284,13 +1327,16 @@ class OperationHooksTest {
                 process.environment().put("PAGE_ORIGIN", origin); process.environment().put("PAGE_REVISION", store.snapshot().identity());
                 process.environment().put("PAGE_ENDPOINTS", HookRequestFilter.JSON.writeValueAsString(Arrays.stream(browserEndpoints)
                         .collect(java.util.stream.Collectors.toMap(value -> value.handler().substring(value.handler().lastIndexOf('#') + 1), OperationTargets.Endpoint::id))));
-                var browser = process.start();
-                try {
-                    assertThat(browser.waitFor(120, TimeUnit.SECONDS)).isTrue();
-                    assertThat(browser.exitValue()).withFailMessage(java.nio.file.Files.readString(root.resolve("browser.log"))).isZero();
-                    System.out.print(java.nio.file.Files.readString(root.resolve("browser.log")));
+                try (var browser = new AcceptanceProcess("Hook browser", process.start())) {
+                    int status = browser.awaitExit(120);
+                    TestDirectoryCleanup.awaitLogRelease(browser.process().toHandle(), root.resolve("browser.log"));
+                    String output = java.nio.file.Files.readString(root.resolve("browser.log"));
+                    assertThat(status).withFailMessage(output).isZero();
+                    assertThat(output.lines().filter(line -> line.startsWith("AUTOMATIC_HTTP_HOOK_BROWSER_PASSED ")))
+                            .as("Hook browser completion").hasSize(1);
+                    System.out.print(output);
                     assertThat(automatic.dynamicCalls).hasValue(10);
-                } finally { if (browser.isAlive()) browser.destroyForcibly(); }
+                }
             }
             verdict = OperationHook.Verdict.CONTINUE;
             inputSchema = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"},\"marker\":{\"type\":\"string\"}},\"required\":[\"value\",\"marker\"],\"additionalProperties\":false}";
@@ -1475,8 +1521,14 @@ class OperationHooksTest {
                     .doesNotContain("synthetic-private-field", "synthetic-query-secret", "private-fixture-error", token);
             assertThat(org.slf4j.MDC.get("operationVerificationId")).isNull();
         } finally {
-            automatic.release.countDown(); automatic.disconnect.countDown(); if (released != null) released.countDown();
-            Locale.setDefault(previous); logger.detachAppender(logs); logs.stop(); server.stop(); context.close();
+            Locale.setDefault(previous);
+            logger.detachAppender(logs);
+            logs.stop();
+            try {
+                TomcatTestProperties.shutdown(server);
+            } finally {
+                context.close();
+            }
         }
     }
 

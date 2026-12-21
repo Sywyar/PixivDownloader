@@ -208,35 +208,41 @@ final class DirectoryHashRecoveryAcceptance {
         Path parent = Files.createDirectory(root.resolve("prefix-alias"));
         Path actual = pageDirectory("prefix-alias/actual", false);
         Path alias = parent.resolve("alias");
-        if (java.io.File.separatorChar == '\\') {
-            // mklink /J creates a local directory junction without elevation. Both names are fixed and relative to this fixture.
-            var process = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/j", "alias", "actual")
-                    .directory(parent.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-            assertThat(process.waitFor()).as("create test junction").isZero();
-        } else {
-            Files.createSymbolicLink(alias, actual);
+        // Remove only this link, even if creation or a later assertion fails. Keep the original failure primary.
+        try (AutoCloseable cleanup = () -> Files.deleteIfExists(alias)) {
+            if (java.io.File.separatorChar == '\\') {
+                // mklink /J creates a local directory junction without elevation. Both names are fixed and relative to this fixture.
+                var command = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/j", "alias", "actual")
+                        .directory(parent.toFile()).redirectInput(ProcessBuilder.Redirect.INHERIT)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT);
+                try (var junction = new AcceptanceProcess("Create test junction", command.start())) {
+                    junction.awaitSuccess(30);
+                }
+            } else {
+                Files.createSymbolicLink(alias, actual);
+            }
+            assertThat(Files.isSameFile(actual, alias)).isTrue();
+            long prefix = paths.forceCreatePrefixId(actual.toString());
+            register(missing, actual.resolve("absent/subdirectory"));
+            assertThat(index.rebuildArtwork(missing)).hasValue(0);
+            register(imported, actual);
+            externalReference(imported, "{" + prefix + "}", actual.resolve("page.png").toString());
+            assertThat(index.rebuildArtwork(imported)).hasValue(1);
+            var expected = ImageHasher.hash(actual.resolve("page.png")).orElseThrow();
+            assertHashes(imported, expected);
+            assertThat(changePrefix(prefix, alias).statusCode()).isEqualTo(200);
+            assertThat(raw(imported).statusCode()).isEqualTo(404);
+            assertThat(pages(missing)).containsExactly(-2, -1);
+            assertThat(pages(imported)).isEmpty();
+            scanMissing();
+            assertThat(pages(imported)).containsExactly(-2, -1);
+            assertThat(changePrefix(prefix, actual).statusCode()).isEqualTo(200);
+            assertThat(pages(missing)).containsExactly(-2, -1);
+            assertThat(pages(imported)).isEmpty();
+            scanMissing();
+            assertHashes(imported, expected);
+            assertThat(raw(imported).body()).containsExactly(Files.readAllBytes(actual.resolve("page.png")));
         }
-        assertThat(Files.isSameFile(actual, alias)).isTrue();
-        long prefix = paths.forceCreatePrefixId(actual.toString());
-        register(missing, actual.resolve("absent/subdirectory"));
-        assertThat(index.rebuildArtwork(missing)).hasValue(0);
-        register(imported, actual);
-        externalReference(imported, "{" + prefix + "}", actual.resolve("page.png").toString());
-        assertThat(index.rebuildArtwork(imported)).hasValue(1);
-        var expected = ImageHasher.hash(actual.resolve("page.png")).orElseThrow();
-        assertHashes(imported, expected);
-        assertThat(changePrefix(prefix, alias).statusCode()).isEqualTo(200);
-        assertThat(raw(imported).statusCode()).isEqualTo(404);
-        assertThat(pages(missing)).containsExactly(-2, -1);
-        assertThat(pages(imported)).isEmpty();
-        scanMissing();
-        assertThat(pages(imported)).containsExactly(-2, -1);
-        assertThat(changePrefix(prefix, actual).statusCode()).isEqualTo(200);
-        assertThat(pages(missing)).containsExactly(-2, -1);
-        assertThat(pages(imported)).isEmpty();
-        scanMissing();
-        assertHashes(imported, expected);
-        assertThat(raw(imported).body()).containsExactly(Files.readAllBytes(actual.resolve("page.png")));
     }
 
     private void externalReference(long id, String rootPath, String filePath) {

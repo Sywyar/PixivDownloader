@@ -354,7 +354,7 @@ class DeleteStagingManifestTest {
         try {
             Files.createSymbolicLink(link, target);
         } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
-            Assumptions.assumeTrue(false, "当前文件系统不支持测试符号链接: " + unavailable.getMessage());
+            Assumptions.assumeTrue(false, "requires:symlink 当前文件系统不支持测试符号链接: " + unavailable.getMessage());
         }
     }
 }

@@ -7,9 +7,9 @@
  * - output 不存在 / 已存在 / 仓库根 / .git / 祖先目录 / 文件系统根；
  * - 路径含空格；失败无残留（临时快照目录全部清理）。
  */
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,15 +47,6 @@ function git(args, cwd, opts = {}) {
         throw new Error('git ' + args.join(' ') + ' failed: ' + (result.stderr || result.stdout));
     }
     return result;
-}
-
-function hasBash() {
-    try {
-        execFileSync('bash', ['--version'], { stdio: 'ignore' });
-        return true;
-    } catch (e) {
-        return false;
-    }
 }
 
 /** C1 = enforcement start（gate bundle 无 policy）；C2 = policy。 */
@@ -97,17 +88,7 @@ function cleanRepo(root) {
     if (!root) {
         return;
     }
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-            fs.rmSync(root, { recursive: true, force: true });
-            return;
-        } catch (e) {
-            if (attempt === 5) {
-                throw e;
-            }
-            execFileSync('bash', ['-c', 'sleep 0.5'], { stdio: 'ignore' });
-        }
-    }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 5 : 0, retryDelay: 100 });
 }
 
 /** 创建指向 dir 的 junction / symlink（Windows 用 junction 避免管理员权限）。 */
@@ -119,22 +100,7 @@ function linkTo(linkPath, target) {
     }
 }
 
-function snapshotLeakCount() {
-    const cutoff = Date.now() - 30 * 1000;
-    return fs.readdirSync(os.tmpdir(), { withFileTypes: true })
-        .filter((e) => e.isDirectory() && e.name.startsWith('pixivdownload-i18n-snapshot-'))
-        .filter((e) => fs.statSync(path.join(os.tmpdir(), e.name)).mtimeMs < cutoff)
-        .length;
-}
-
-// 本测试进程直接调用物化 API：进程退出时必须清理会话级临时快照目录
-process.on('exit', () => {
-    try {
-        snapshot.cleanupAll();
-    } catch (ignored) {
-        // 清理失败不掩盖 verdict
-    }
-});
+afterEach(() => snapshot.cleanupAll());
 
 test('snapshot：output 不存在 / 已存在 / 嵌套路径 → 物化成功且精确验证通过', () => {
     const root = makeGitRepo();
@@ -160,7 +126,7 @@ test('snapshot：output 不存在 / 已存在 / 嵌套路径 → 物化成功且
             .match(/^100\d{3} (blob) ([0-9a-f]{40})\t/);
         assert.ok(expected, 'ls-tree 必须列出 pre-commit blob');
         const actual = spawnSync('git', ['hash-object', path.join(fresh, 'scripts', 'hooks', 'pre-commit')],
-            { encoding: 'utf8' }).stdout.trim();
+            { cwd: root, encoding: 'utf8' }).stdout.trim();
         assert.equal(actual, expected[2], '物化文件的 blob hash 必须与 ls-tree 一致');
     } finally {
         cleanRepo(root);
@@ -168,28 +134,22 @@ test('snapshot：output 不存在 / 已存在 / 嵌套路径 → 物化成功且
     }
 });
 
-test('snapshot：output = 仓库根 / .git / 祖先目录 / 文件系统根 → 精确验证拒绝（不得多文件）', () => {
+test('snapshot：验证前拒绝仓库根、.git、祖先和文件系统根，不能读取其中的文件', t => {
     const root = makeGitRepo();
     const head = git(['rev-parse', 'HEAD'], root).stdout.trim();
+    const spy = t.mock.method(fs, 'readdirSync', () => assert.fail('拒绝前不得扫描受保护目录'));
     try {
-        // 仓库根：包含大量非 gate 文件 → extra files → 拒绝
-        assert.throws(() => snapshot.verifyMaterializedTree(root, head, root, GATE_PATHS),
-            /extra file/, '仓库根物化必须被 extra-file 检查拒绝');
-
-        // .git：目录含非 gate 内容 → 拒绝
-        assert.throws(() => snapshot.verifyMaterializedTree(root, head, path.join(root, '.git'), GATE_PATHS),
-            /extra file/, '.git 物化必须被拒绝');
-
-        // 祖先目录（repo 的父目录包含仓库自身）→ 拒绝
-        const ancestor = path.dirname(root);
-        assert.throws(() => snapshot.verifyMaterializedTree(root, head, ancestor, GATE_PATHS),
-            /extra file/, '祖先目录物化必须被拒绝');
-
-        // 文件系统根：只读验证（不写入）→ 拒绝
-        const fsRoot = path.parse(os.tmpdir()).root;
-        assert.throws(() => snapshot.verifyMaterializedTree(root, head, fsRoot, GATE_PATHS),
-            /extra file/, '文件系统根物化必须被拒绝');
+        for (const [output, reason] of [
+            [root, /repository root/],
+            [path.join(root, '.git'), /inside \.git/],
+            [path.dirname(root), /ancestor of the repository root/],
+            [path.parse(root).root, /filesystem root/],
+        ]) {
+            assert.throws(() => snapshot.verifyMaterializedTree(root, head, output, GATE_PATHS), reason);
+            assert.throws(() => snapshot.verifyMaterializedIndex(root, output, GATE_PATHS), reason);
+        }
     } finally {
+        spy.mock.restore();
         cleanRepo(root);
     }
 });
@@ -224,10 +184,11 @@ test('snapshot：tree / index 发现额外文件后不再遍历后续目录', (t
     }
 });
 
-test('snapshot：output 自身 / 任意上级组件为 symlink → 写入前 fail closed；失败无残留', () => {
+test('snapshot：output 自身 / 任意上级组件为 symlink → 写入前 fail closed；失败无残留', (t) => {
     const root = makeGitRepo();
     const head = git(['rev-parse', 'HEAD'], root).stdout.trim();
-    const before = snapshotLeakCount();
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'snap-session-'));
+    t.mock.method(os, 'tmpdir', () => sandbox);
     const outBase = fs.mkdtempSync(path.join(os.tmpdir(), 'pixiv-snap-link-'));
     try {
         // 上级组件 symlink（outBase/link/sub/out，link → 别处）
@@ -248,17 +209,17 @@ test('snapshot：output 自身 / 任意上级组件为 symlink → 写入前 fai
         } finally {
             fs.rmSync(target, { recursive: true, force: true });
         }
-    } finally {
-        cleanRepo(root);
-        fs.rmSync(outBase, { recursive: true, force: true });
-    }
-    for (let i = 0; i < 120; i += 1) {
-        if (snapshotLeakCount() <= before) {
-            break;
+        const sessions = fs.readdirSync(sandbox).filter(name => name.startsWith('pixivdownload-i18n-snapshot-'));
+        for (const name of sessions) {
+            assert.deepEqual(fs.readdirSync(path.join(sandbox, name)), [], '失败后不能残留临时索引或快照');
         }
-        execFileSync('bash', ['-c', 'sleep 0.5'], { stdio: 'ignore' });
+        snapshot.cleanupAll();
+        assert.deepEqual(fs.readdirSync(sandbox), [path.basename(outBase)]);
+    } finally {
+        snapshot.cleanupAll();
+        cleanRepo(root);
+        fs.rmSync(sandbox, { recursive: true, force: true });
     }
-    assert.ok(snapshotLeakCount() <= before, '失败的物化不得新增残留临时快照目录');
 });
 
 test('snapshot：篡改物化文件 → blob hash 验证拒绝；executable bit 翻转（非 Windows）→ 拒绝', () => {
@@ -283,7 +244,7 @@ test('snapshot：篡改物化文件 → blob hash 验证拒绝；executable bit 
         // 物化字节的 blob hash 必须与 ls-tree 一致（hash-object --stdin 原始字节，与
         // autocrlf 环境无关；hash-object <file> 受仓库 autocrlf 影响，不能用于精确比较）
         const blobHash = spawnSync('git', ['hash-object', '--stdin'],
-            { input: fs.readFileSync(path.join(out2, 'scripts', 'i18n', 'check.mjs')), encoding: 'utf8' }).stdout.trim();
+            { cwd: root, input: fs.readFileSync(path.join(out2, 'scripts', 'i18n', 'check.mjs')), encoding: 'utf8' }).stdout.trim();
         assert.equal(blobHash, git(['ls-tree', head, '--', 'scripts/i18n/check.mjs'], root)
             .stdout.split('\t')[0].split(' ')[2]);
 
@@ -299,7 +260,7 @@ test('snapshot：篡改物化文件 → blob hash 验证拒绝；executable bit 
     }
 });
 
-test('snapshot：symlink 条目的 mode 与内容验证（非 Windows）', { skip: process.platform === 'win32' ? 'Windows 无法创建 symlink，跳过' : false }, () => {
+test('snapshot：symlink 条目的 mode 与内容验证（非 Windows）', { skip: process.platform === 'win32' ? 'posix-link-mode' : false }, t => {
     const root = makeGitRepo();
     const head = git(['rev-parse', 'HEAD'], root).stdout.trim();
     const outBase = fs.mkdtempSync(path.join(os.tmpdir(), 'pixiv-snap-sym-'));
@@ -336,6 +297,7 @@ test('snapshot：symlink 条目的 mode 与内容验证（非 Windows）', { ski
         cleanRepo(root);
         fs.rmSync(outBase, { recursive: true, force: true });
     }
+    t.diagnostic('verified:posix-link-mode');
 });
 
 test('snapshot：路径含空格 → 物化与验证可用', () => {

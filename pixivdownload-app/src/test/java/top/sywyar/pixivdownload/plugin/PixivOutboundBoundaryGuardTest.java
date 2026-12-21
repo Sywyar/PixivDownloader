@@ -3,6 +3,7 @@ package top.sywyar.pixivdownload.plugin;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.core.pixiv.PixivAjaxClient;
 import top.sywyar.pixivdownload.plugin.api.http.OutboundHttpClient;
 import top.sywyar.pixivdownload.plugin.api.http.OutboundHttpRequest;
@@ -11,21 +12,25 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.PoolEntry;
 import java.lang.classfile.constantpool.StringEntry;
 import java.lang.classfile.constantpool.Utf8Entry;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Pixiv 出站边界 lint：插件访问 {@code www.pixiv.net} / {@code *.pximg.net} 必须经宿主
@@ -47,39 +52,90 @@ class PixivOutboundBoundaryGuardTest {
         Map<String, Path> modules = new TreeMap<>();
         System.getProperties().stringPropertyNames().stream()
                 .filter(name -> name.endsWith(CLASSES_PROPERTY_SUFFIX))
-                .forEach(name -> {
-                    Path classes = Path.of(System.getProperty(name));
-                    if (Files.isDirectory(classes)) {
-                        modules.put(name.substring(0, name.length() - CLASSES_PROPERTY_SUFFIX.length()), classes);
-                    }
-                });
-        Assumptions.assumeFalse(modules.isEmpty(), "官方插件 target/classes 尚未构建，跳过 Pixiv 出站边界 lint");
+                .forEach(name -> modules.put(name.substring(0, name.length() - CLASSES_PROPERTY_SUFFIX.length()),
+                        Path.of(System.getProperty(name)).toAbsolutePath().normalize()));
+        // 完整回归与 CI 会先构建所有插件；直接运行局部测试时只检查已编译的模块。
+        if (Boolean.getBoolean("pixivdownload.test.requirePluginClasses")) {
+            requirePluginClasses(Path.of("..").toAbsolutePath().normalize(), modules);
+        } else {
+            modules.values().removeIf(classes -> !Files.isDirectory(classes));
+            Assumptions.assumeFalse(modules.isEmpty(), "官方插件 target/classes 尚未构建，跳过 Pixiv 出站边界 lint");
+        }
 
         List<String> violations = new ArrayList<>();
         for (var module : modules.entrySet()) {
-            for (byte[] bytes : classFiles(module.getValue())) {
-                if (violates(bytes)) {
-                    violations.add(module.getKey() + ":" + ClassFile.of().parse(bytes).thisClass().asInternalName().replace('/', '.'));
+            try (Stream<Path> files = Files.walk(module.getValue())) {
+                var classes = files.filter(path -> path.toString().endsWith(".class")).iterator();
+                while (classes.hasNext()) {
+                    Path path = classes.next();
+                    ClassModel model;
+                    try {
+                        model = ClassFile.of().parse(Files.readAllBytes(path));
+                    } catch (IllegalArgumentException invalid) {
+                        throw new IOException("Invalid plugin class file: " + path, invalid);
+                    }
+                    if (violates(model)) {
+                        violations.add(module.getKey() + ":" + model.thisClass().asInternalName().replace('/', '.'));
+                    }
                 }
             }
         }
         assertThat(violations).as("这些插件用通用出站 HTTP 访问 Pixiv，应改用 PixivAjaxClient / PixivMediaClient").isEmpty();
     }
 
+    private static void requirePluginClasses(Path root, Map<String, Path> modules) throws IOException {
+        try (var directories = Files.list(root)) {
+            var plugins = directories.filter(dir -> Files.isRegularFile(dir.resolve("src/main/resources/plugin.properties")))
+                    .sorted().toList();
+            assertThat(plugins).as("plugin descriptors under %s", root).isNotEmpty();
+            for (Path plugin : plugins) {
+                var descriptor = new Properties();
+                try (var reader = Files.newBufferedReader(plugin.resolve("src/main/resources/plugin.properties"),
+                        StandardCharsets.UTF_8)) {
+                    descriptor.load(reader);
+                }
+                String id = descriptor.getProperty("plugin.id");
+                String provider = descriptor.getProperty("plugin.class");
+                assertThat(id).as("plugin.id in %s", plugin).isNotBlank();
+                assertThat(provider).as("plugin.class in %s", plugin).isNotBlank();
+                Path classes = modules.get(id);
+                assertThat(classes).as("%s%s", id, CLASSES_PROPERTY_SUFFIX).isEqualTo(plugin.resolve("target/classes"));
+                assertThat(classes.resolve(provider.replace('.', '/') + ".class"))
+                        .as("compiled provider for %s", id).isRegularFile();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("完整出站检查拒绝漏登、错指或缺少编译入口的插件")
+    void rejectsMissingOrMisdirectedPlugins(@TempDir Path root) throws IOException {
+        Path plugin = root.resolve("fixture");
+        Path classes = Files.createDirectories(plugin.resolve("target/classes"));
+        Path resources = Files.createDirectories(plugin.resolve("src/main/resources"));
+        Files.writeString(resources.resolve("plugin.properties"), "plugin.id=probe\nplugin.class=example.Provider\n",
+                StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> requirePluginClasses(root, Map.of("other", classes)))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("probe.plugin.classes");
+        assertThatThrownBy(() -> requirePluginClasses(root, Map.of("probe", root)))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("probe.plugin.classes");
+        assertThatThrownBy(() -> requirePluginClasses(root, Map.of("probe", classes)))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("probe");
+    }
+
     @Test
     @DisplayName("lint 只拒绝同一个类里通用客户端与 Pixiv 主机同时出现")
     void lintDistinguishesGenericPixivAccessFromHostPortsAndOtherHosts() {
-        assertThat(violates(bytes(GenericClientToPixiv.class))).isTrue();
-        assertThat(violates(bytes(GenericClientWithInlinedPixivConstant.class))).isTrue();
-        assertThat(violates(bytes(HostPortToPixiv.class))).isFalse();
-        assertThat(violates(bytes(GenericClientElsewhere.class))).isFalse();
-        assertThat(violates(bytes(PixivLinkWithoutRequest.class))).isFalse();
+        assertThat(violates(model(GenericClientToPixiv.class))).isTrue();
+        assertThat(violates(model(GenericClientWithInlinedPixivConstant.class))).isTrue();
+        assertThat(violates(model(HostPortToPixiv.class))).isFalse();
+        assertThat(violates(model(GenericClientElsewhere.class))).isFalse();
+        assertThat(violates(model(PixivLinkWithoutRequest.class))).isFalse();
     }
 
-    static boolean violates(byte[] classFile) {
+    private static boolean violates(ClassModel model) {
         boolean genericHttp = false;
         boolean pixivHost = false;
-        for (PoolEntry entry : ClassFile.of().parse(classFile).constantPool()) {
+        for (PoolEntry entry : model.constantPool()) {
             switch (entry) {
                 case ClassEntry type when type.asInternalName().startsWith(GENERIC_HTTP_PACKAGE) -> genericHttp = true;
                 case Utf8Entry text when text.stringValue().contains("L" + GENERIC_HTTP_PACKAGE) -> genericHttp = true;
@@ -95,23 +151,11 @@ class PixivOutboundBoundaryGuardTest {
         return lower.contains("pixiv.net") || lower.contains("pximg.net");
     }
 
-    private static List<byte[]> classFiles(Path root) throws IOException {
-        try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(path -> path.toString().endsWith(".class")).map(path -> {
-                try {
-                    return Files.readAllBytes(path);
-                } catch (IOException failure) {
-                    throw new UncheckedIOException(failure);
-                }
-            }).toList();
-        }
-    }
-
-    private static byte[] bytes(Class<?> type) {
+    private static ClassModel model(Class<?> type) {
         String resource = "/" + type.getName().replace('.', '/') + ".class";
         try (InputStream input = type.getResourceAsStream(resource)) {
             assertThat(input).as(resource).isNotNull();
-            return input.readAllBytes();
+            return ClassFile.of().parse(input.readAllBytes());
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         }

@@ -1,44 +1,48 @@
 package top.sywyar.pixivdownload;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.hash.ArtworkHashService;
 import top.sywyar.pixivdownload.plugin.api.maintenance.MaintenanceTask;
+import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
+import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
+import top.sywyar.pixivdownload.plugin.management.PluginStatusService;
+import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
+import top.sywyar.pixivdownload.plugin.runtime.status.PluginDiagnostic;
+import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus;
+import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatusReport;
+
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/** 使用同一次无外置插件启动，所有断言只读宿主、内置插件状态与路由。 */
+@DirtiesContext
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-absent",
         "setup.browser.auto-open=false"
 })
 class PixivDownloadApplicationTests {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
     @Autowired
     private ApplicationContext applicationContext;
-
-    static {
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, "target/test-runtime/plugins-absent");
-    }
-
-    @AfterAll
-    static void tearDownRuntimeDirs() {
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
+    @Autowired
+    private PluginStatusService pluginStatusService;
+    @Autowired
+    private RequestMappingHandlerMapping requestMappingHandlerMapping;
+    @Autowired
+    private RouteAccessRegistry routeAccessRegistry;
 
     /**
      * 自定义的宿主专用 {@code TaskExecutor} bean 会触发 Spring Boot 的
@@ -63,15 +67,7 @@ class PixivDownloadApplicationTests {
     @Test
     @DisplayName("core-only 不注册 novel 下载 controller")
     void novelControllerAbsentWhenExternalPluginMissing() {
-        RequestMappingHandlerMapping handlerMapping = applicationContext
-                .getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
-        assertThat(mappedPatterns(handlerMapping, "/api/novel/download")).isFalse();
-    }
-
-    private static boolean mappedPatterns(RequestMappingHandlerMapping handlerMapping, String pattern) {
-        return handlerMapping.getHandlerMethods().keySet().stream()
-                .anyMatch(info -> info.getPathPatternsCondition() != null
-                        && info.getPathPatternsCondition().getPatternValues().contains(pattern));
+        assertThat(mappedPatterns()).doesNotContain("/api/novel/download");
     }
 
     @Test
@@ -91,4 +87,61 @@ class PixivDownloadApplicationTests {
                 .contains("database-optimize", "guest-invite-cleanup");
     }
 
+    @Test
+    @DisplayName("core-only 内置插件 STARTED，可选下载工作台不产生缺失诊断")
+    void builtInPluginsAreAllStartedAndCompatible() {
+        PluginStatusReport report = pluginStatusService.report();
+
+        assertThat(report.withStatus(PluginStatus.STARTED)).extracting(PluginDiagnostic::id)
+                .containsExactlyInAnyOrder(
+                        "core", "plugin-market");
+        assertThat(report.withStatus(PluginStatus.MISSING_REQUIRED)).isEmpty();
+        assertThat(report.withStatus(PluginStatus.INCOMPATIBLE)).isEmpty();
+        assertThat(report.withStatus(PluginStatus.FAILED)).isEmpty();
+        assertThat(report.hasUnmetRequirement()).isFalse();
+        assertThat(report.diagnostics().stream().filter(diagnostic -> diagnostic.descriptor() != null).toList())
+                .allSatisfy(diagnostic -> assertThat(diagnostic.descriptor().isSdkCompatible()).isTrue());
+    }
+
+    private Set<String> mappedPatterns() {
+        return requestMappingHandlerMapping.getHandlerMethods().keySet().stream()
+                .filter(info -> info.getPathPatternsCondition() != null)
+                .flatMap(info -> info.getPathPatternsCondition().getPatternValues().stream())
+                .collect(Collectors.toSet());
+    }
+
+    @Test
+    @DisplayName("旧 /api/plugins/catalog/** 已无任何 controller 映射（迁移、不保留兼容桥）")
+    void legacyCatalogMappingsRemoved() {
+        assertThat(mappedPatterns())
+                .as("旧受信 catalog 端点已迁移为 /api/plugin-market/**，不应再有任何 /api/plugins/catalog 映射")
+                .noneMatch(pattern -> pattern.startsWith("/api/plugins/catalog"));
+    }
+
+    @Test
+    @DisplayName("新 /api/plugin-market/** 端点有 handler 映射（仓库 / catalog / 详情 / 安装）")
+    void marketMappingsPresent() {
+        Set<String> patterns = mappedPatterns();
+        assertThat(patterns).contains(
+                "/api/plugin-market/repositories",
+                "/api/plugin-market/catalog",
+                "/api/plugin-market/content/{repositoryId}/{pluginId}/{version}/{kind}",
+                "/api/plugin-market/content/{repositoryId}/{pluginId}/image",
+                "/api/plugin-market/plugins/{repositoryId}/{pluginId}",
+                "/api/plugin-market/{repositoryId}/{pluginId}/{version}/install");
+    }
+
+    @Test
+    @DisplayName("新 /api/plugin-market/** 由 plugin-market 以 ADMIN 声明，GET / POST 均被覆盖")
+    void marketRoutesDeclaredAdmin() {
+        assertThat(routeAccessRegistry.isDeclared("/api/plugin-market/repositories", HttpMethod.GET)).isTrue();
+        assertThat(routeAccessRegistry.isDeclared("/api/plugin-market/content/repository/plugin/3.2.4/readme", HttpMethod.GET)).isTrue();
+        assertThat(routeAccessRegistry.isDeclared("/api/plugin-market/official/demo/1.0.0/install", HttpMethod.POST)).isTrue();
+        assertThat(routeAccessRegistry.routes())
+                .filteredOn(registered -> registered.route().pathPattern().equals("/api/plugin-market/**"))
+                .singleElement().satisfies(registered -> {
+                        assertThat(registered.pluginId()).isEqualTo("plugin-market");
+                        assertThat(registered.route().accessPolicy()).isEqualTo(AccessPolicy.ADMIN);
+                });
+    }
 }

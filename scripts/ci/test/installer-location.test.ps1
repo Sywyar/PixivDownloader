@@ -1,5 +1,6 @@
 param([Parameter(Mandatory = $true)][string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $fixture = Join-Path $repo ('target/installer-location-' + [Guid]::NewGuid().ToString('N'))
 $source = Join-Path $fixture 'source'
@@ -181,7 +182,8 @@ end;
         if ($case -eq 'explicit-moved') { $arguments += "/DIR=`"$moved`"" }
         if ($case -like 'silent-*') { $arguments += '/VERYSILENT' }
         if ($case -eq 'silent-explicit') { $arguments += "/DIR=`"$registered`"" }
-        $process = Start-Process -FilePath (Join-Path $fixture 'PixivDownload-0.0.1-local-win-x64-setup.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        $isolation = Start-InstallerTestProcess -FilePath (Join-Path $fixture 'PixivDownload-0.0.1-local-win-x64-setup.exe') -ArgumentList $arguments
+        $process = $isolation.Child
         try {
             if (-not $process.WaitForExit(30000)) { throw "Location fixture timed out: $case" }
             $text = [IO.File]::ReadAllText($log, [Text.Encoding]::UTF8)
@@ -191,8 +193,7 @@ end;
             if ($case -eq 'data-only' -and [IO.File]::ReadAllText((Join-Path $registered 'config.txt')) -ne 'preserve') { throw 'Existing data changed.' }
             Write-Host "PASS: installation location $case ($language)"
         } finally {
-            if (-not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
-            $process.Dispose()
+            $isolation.Dispose()
             $registry.DeleteSubKeyTree($registryPath, $false)
         }
     }

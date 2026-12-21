@@ -3,29 +3,26 @@ package top.sywyar.pixivdownload.plugin;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.util.TestPropertyValues;
-import org.springframework.context.ApplicationContextInitializer;
-import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
-import org.springframework.test.context.TestExecutionListeners;
-import org.springframework.test.context.TestContext;
-import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.schedule.*;
 import top.sywyar.pixivdownload.plugin.management.PluginManagementService;
 import top.sywyar.pixivdownload.plugin.recovery.RecoveryModeGate;
 import top.sywyar.pixivdownload.plugin.recovery.RecoveryModeService;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
-import top.sywyar.pixivdownload.plugin.runtime.bootstrap.PluginEnabledSnapshot;
 import top.sywyar.pixivdownload.plugin.runtime.descriptor.VersionRequirement;
 import top.sywyar.pixivdownload.plugin.runtime.install.verify.PluginPackageIntegrity;
 import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus;
@@ -34,26 +31,32 @@ import top.sywyar.pixivdownload.plugin.runtime.status.RequiredPluginPolicy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {"setup.browser.auto-open=false", "update.auto-check=false"})
-@ContextConfiguration(initializers = StartupFailureManagementBootTest.Bootstrap.class)
+@ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalSqliteBootstrapInitializer.class)
 @Import(StartupFailureManagementBootTest.Policy.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@TestExecutionListeners(listeners = StartupFailureManagementBootTest.Cleanup.class,
-        mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @DisplayName("真实启动失败包经核心管理修复，保留插件数据与未完成计划")
 class StartupFailureManagementBootTest {
     private static final String REQUIRED = "repair-required", OPTIONAL = "repair-optional";
-    private static final Map<String, String> originalProperties = new LinkedHashMap<>();
-    private static Path home;
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime((home, resources) -> {
+        Path plugins = Files.createDirectories(home.resolve("plugins"));
+        for (String id : List.of(REQUIRED, OPTIONAL)) {
+            Path artifact = PluginTestProvenance.stageRepairProbe(plugins, id, "7.2.0", "");
+            PluginTestProvenance.writeVerifiedLocalUpload(plugins, artifact);
+            Path data = home.resolve("data/" + id + "/saved.txt");
+            Files.createDirectories(data.getParent());
+            Files.writeString(data, "retained plugin data", StandardCharsets.UTF_8);
+        }
+    });
     @Autowired WebApplicationContext context;
     @Autowired PluginRuntimeManager runtime;
     @Autowired PluginManagementService management;
@@ -69,35 +72,10 @@ class StartupFailureManagementBootTest {
         }
     }
 
-    public static class Bootstrap implements ApplicationContextInitializer<ConfigurableApplicationContext> {
-        @Override
-        public void initialize(ConfigurableApplicationContext context) {
-            try {
-                home = Files.createTempDirectory("pixiv-startup-repair-");
-                for (String kind : List.of("config", "state", "data", "plugins")) {
-                    String key = "pixivdownload." + kind + "-dir";
-                    originalProperties.put(key, System.getProperty(key));
-                    String value = home.resolve(kind).toString();
-                    System.setProperty(key, value);
-                    TestPropertyValues.of(key + "=" + value).applyTo(context);
-                    Files.createDirectories(Path.of(value));
-                }
-                for (String id : List.of(REQUIRED, OPTIONAL)) {
-                    Path artifact = PluginTestProvenance.stageRepairProbe(home.resolve("plugins"), id, "7.2.0", "");
-                    PluginTestProvenance.writeVerifiedLocalUpload(home.resolve("plugins"), artifact);
-                    Path data = home.resolve("data/" + id + "/saved.txt");
-                    Files.createDirectories(data.getParent());
-                    Files.writeString(data, "retained plugin data", StandardCharsets.UTF_8);
-                }
-                PluginTestProvenance.stageSqliteProvider(home.resolve("plugins"));
-                PluginTestProvenance.registerBootstrapSession(context, PluginEnabledSnapshot.empty(), PluginTestProvenance.verifier());
-            } catch (Exception failure) { throw new IllegalStateException(failure); }
-        }
-    }
-
     @Test
     @DisplayName("必选失败仍禁止移除且可换包，可选失败可移除，任务及数据始终保留")
     void repairThroughManagementAfterRealStartupFailure() throws Exception {
+        Path home = Path.of(System.getProperty("pixivdownload.test.root"));
         var mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(context.getBean(RecoveryModeGate.class)).build();
         assertThat(runtime.status().orElseThrow().failures())
                 .extracting(top.sywyar.pixivdownload.plugin.runtime.discovery.PluginLoadFailure::source).contains(REQUIRED, OPTIONAL);
@@ -143,16 +121,6 @@ class StartupFailureManagementBootTest {
         for (String id : List.of(REQUIRED, OPTIONAL)) {
             assertThat(Files.readString(home.resolve("data/" + id + "/saved.txt"), StandardCharsets.UTF_8))
                     .isEqualTo("retained plugin data");
-        }
-    }
-
-    public static class Cleanup extends AbstractTestExecutionListener {
-        @Override public int getOrder() { return 0; }
-        @Override public void afterTestClass(TestContext ignored) throws Exception {
-            originalProperties.forEach((key, value) -> {
-                if (value == null) System.clearProperty(key); else System.setProperty(key, value);
-            });
-            if (home != null) org.springframework.util.FileSystemUtils.deleteRecursively(home);
         }
     }
 }
