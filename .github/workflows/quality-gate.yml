@@ -93,9 +93,15 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
-      - name: Check media tools
-        if: matrix.shard == 'general'
-        run: ffmpeg -version && ffprobe -version
+      - name: Prepare media tools
+        if: matrix.shard == 'process'
+        run: &media-tools |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
       - name: Install browser test dependencies
         if: matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -108,7 +114,7 @@ jobs:
       - name: Run Java tests
         env:
           JUNIT_FILTER: ${{ matrix.filter }}
-          APP_MODULES: ${{ matrix.shard == 'general' && 'pixivdownload-app,pixivdownload-plugin-download-workbench' || 'pixivdownload-app' }}
+          APP_MODULES: ${{ matrix.shard == 'archive' && 'pixivdownload-app,pixivdownload-plugin-download-workbench' || 'pixivdownload-app' }}
           GITHUB_TOKEN: ${{ github.token }}
         run: mvn -B -ntp -T 2 -pl "$APP_MODULES" -am -Pci-app-tests process-test-classes "$JUNIT_FILTER" -DfailIfNoTests=true -Dhooks.browser=true -Dhttp.api.official-integration=true "-Dhttp.api.official-root=$GITHUB_WORKSPACE" -DforkCount=2 -Dexec.skip=true -Duser.language=en -Duser.country=US
       - name: Summarize app test results
@@ -141,8 +147,8 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
-      - name: Check media tools
-        run: ffmpeg -version && ffprobe -version
+      - name: Prepare media tools
+        run: *media-tools
       - name: Check unprivileged filesystem access and clean the reactor
         run: |
           test "$(id -u)" != 0

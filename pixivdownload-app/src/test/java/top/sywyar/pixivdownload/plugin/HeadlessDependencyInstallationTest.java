@@ -66,7 +66,8 @@ class HeadlessDependencyInstallationTest {
         try (var session = start(plugins)) {
             var services = new Services(session);
             var id = PluginPackageReader.inspect(desktop).descriptor().id();
-            assertThat(services.install.installTrustedFile(desktop, false, origin(desktop)).accepted()).isTrue();
+            var result = services.install.installTrustedFile(desktop, false, origin(desktop));
+            assertThat(result.accepted()).as("%s", result).isTrue();
             Path jar = session.installer().listInstalled().getFirst().path().toAbsolutePath();
             long size = java.nio.file.Files.size(jar);
             services.management.list();
@@ -131,7 +132,8 @@ class HeadlessDependencyInstallationTest {
         try (var session = PluginBootstrapSession.createContext(plugins, enabled).start()) {
             var coordinator = new ExternalPluginLifecycleCoordinator(session.manager(), mock(PluginLifecycleService.class),
                     session.installer(), mock(RecoveryModeService.class), new PluginDependencyResolver(session.installer()));
-            assertThat(coordinator.installOrUpdate(desktop, false, origin(desktop)).installResult().accepted()).isTrue();
+            var result = coordinator.installOrUpdate(desktop, false, origin(desktop)).installResult();
+            assertThat(result.accepted()).as("%s", result).isTrue();
         }
 
         TestPropertyValues.of(RuntimeFiles.PLUGINS_DIR_PROPERTY + "=" + plugins,

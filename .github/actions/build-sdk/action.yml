@@ -22,8 +22,9 @@ runs:
         staging="$GITHUB_WORKSPACE/target/sdk-staging"
         staging_url="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; console.log(pathToFileURL(process.argv[1]).href)' "$staging")"
         sdk_modules="$(node scripts/ci/sdk-version.mjs --modules)"
+        # skipTests also excludes core-api's private test support from the SDK-only reactor.
         mvn -B -ntp -pl "$sdk_modules" deploy \
-          -Dmaven.test.skip=true -Dexec.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA" \
+          -DskipTests -Dmaven.test.skip=true -Dexec.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA" \
           "-DaltDeploymentRepository=sdk-staging::$staging_url"
 
     - name: Prepare verified sbt launcher

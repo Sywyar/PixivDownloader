@@ -283,4 +283,5 @@ setInterval(()=>{},1000);
     assert.equal(buildArgs[buildArgs.indexOf('-s') + 1], path.join(root, 'user settings.xml'));
     assert.equal(buildArgs[buildArgs.indexOf('-gs') + 1], path.join(root, 'global settings.xml'));
     assert.equal(fs.readdirSync(runtime).some(name => name.startsWith('.staging-')), false);
+    if (shell === 'powershell.exe') t.diagnostic('verified:aot-launchers');
 });

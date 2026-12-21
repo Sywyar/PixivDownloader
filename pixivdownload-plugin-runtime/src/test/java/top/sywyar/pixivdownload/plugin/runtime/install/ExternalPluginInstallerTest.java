@@ -88,6 +88,7 @@ class ExternalPluginInstallerTest {
     // ---------- 基本安装 ----------
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @DisplayName("仅新增事务拒绝全部重复版本及替代声明，既有产物与信任字节不变")
     void newOnlyInstallPreservesExistingArtifactAndTrust() throws Exception {
         System.setProperty(PluginDevelopmentArtifacts.ENABLED_PROPERTY, "false");

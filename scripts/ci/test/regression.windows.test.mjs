@@ -201,7 +201,7 @@ test('Node 入口执行全部真实用例与顶层断言，拒绝漏文件、未
 
     const windows = path.join(scripts, 'test');
     fs.mkdirSync(windows);
-    for (const role of ['windows-proxy', 'compose-launchers', 'regression-launcher']) {
+    for (const role of ['windows-proxy', 'compose-launchers', 'regression-launcher', 'aot-launchers']) {
         fs.writeFileSync(path.join(windows, role + '.windows.test.mjs'),
             "import test from 'node:test'; test('renamed', t => t.diagnostic('verified:" + role + "'));");
     }
@@ -305,7 +305,7 @@ for name, reason in [('StartupSplashTest', 'Assumption failed: requires:native-s
 def path(name):
     return str(r.ROOT / 'scripts/ci/test' / (name + '.test.mjs'))
 scenarios = [dict(file=path(str(i)+'.windows'), verified=key) for i, key in enumerate(
-    ['windows-proxy', 'compose-launchers', 'regression-launcher'])]
+    ['windows-proxy', 'compose-launchers', 'regression-launcher', 'aot-launchers'])]
 passed = [dict(file=e['file'], name='renamed') for e in scenarios]
 def verify(group, markers, skips, valid, cases=passed, **changes):
     counts = dict(tests=len(cases)+len(skips), passed=len(cases), skipped=len(skips), failed=0, cancelled=0, todo=0)

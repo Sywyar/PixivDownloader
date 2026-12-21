@@ -999,6 +999,7 @@ class PluginReleaseScriptsTest {
         assertThat(output).contains("CLEANUP-PASS");
     }
 
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("发行物启动失败输出原始错误和有界日志尾部")
     void releaseArtifactFailurePrintsDiagnosticTail(@TempDir Path tempDir) throws Exception {

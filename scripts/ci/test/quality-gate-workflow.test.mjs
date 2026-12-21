@@ -303,10 +303,12 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     assert.match(appCommand, /-am -Pci-app-tests process-test-classes/u);
     for (const {shard, filter} of app.strategy.matrix.include) {
         const modules = vm.runInNewContext(testStep.env.APP_MODULES.slice(3, -2), {matrix: {shard}});
-        const expected = shard === 'general' ? 'pixivdownload-app,pixivdownload-plugin-download-workbench' : 'pixivdownload-app';
         const args = execFileSync('bash', ['-eu', '-c', `mvn() { printf '%s\n' "$@"; }; ${appCommand}`],
             { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter, APP_MODULES: modules, GITHUB_WORKSPACE: '/repo with spaces' } }).trim().split('\n');
-        assert.equal(args[args.indexOf('-pl') + 1], expected);
+        const projects = args[args.indexOf('-pl') + 1].split(',');
+        assert.ok(projects.includes('pixivdownload-app'));
+        if (shard === 'archive') assert.ok(projects.includes('pixivdownload-plugin-download-workbench'),
+            'OpenAPI recovery loads the workbench media fixture from target/test-classes');
         assert.deepEqual(args.filter(arg => /^-D(?:excludedGroups|groups)=/u.test(arg)), [filter]);
         assert.ok(args.includes('-DfailIfNoTests=true'));
         assert.ok(args.includes('-Dhttp.api.official-integration=true'));

@@ -20,7 +20,7 @@ from surefire_reports import cases_in, check_test_environment, expected, skip_re
 ROOT = Path(__file__).resolve().parents[2]
 # 带平台后缀的文件仍参加跨平台完整组，Windows CI 另选有 Windows 验收职责的文件。
 WINDOWS_FILES = 'scripts/ci/test/*.windows.test.mjs'
-WINDOWS_SCENARIOS = {'compose-launchers', 'windows-proxy', 'regression-launcher'}
+WINDOWS_SCENARIOS = {'compose-launchers', 'windows-proxy', 'regression-launcher', 'aot-launchers'}
 POSIX_SCENARIOS = {'test-js': {'posix-wrapper'}, 'test-i18n': {'posix-tree-link', 'posix-link-mode'}}
 NODE_TESTS = {
     'windows-node': ('node', 'scripts/ci/node-tests.mjs', WINDOWS_FILES),

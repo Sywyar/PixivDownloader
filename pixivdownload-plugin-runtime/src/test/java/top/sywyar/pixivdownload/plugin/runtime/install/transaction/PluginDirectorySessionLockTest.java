@@ -25,6 +25,23 @@ class PluginDirectorySessionLockTest {
     Path temporaryDirectory;
 
     @Test
+    @DisplayName("首次创建插件根时不沿父目录符号链接写入")
+    void rejectsLinkedParentOfMissingRoot() throws Exception {
+        Path outside = Files.createDirectory(temporaryDirectory.resolve("outside"));
+        Path link = temporaryDirectory.resolve("link");
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "requires:symlink " + e.getMessage());
+            return;
+        }
+        try (var lock = new PluginDirectorySessionLock(link.resolve("new/plugins"))) {
+            assertThatThrownBy(lock::acquireForMutation).isInstanceOf(IOException.class);
+            assertThat(outside.resolve("new")).doesNotExist();
+        }
+    }
+
+    @Test
     @DisplayName("锁竞争产生明确诊断且当前会话保持阻断，新会话可在释放后恢复")
     void installerReportsContentionWithoutBypassingRecoveryGate() throws Exception {
         Path plugins = temporaryDirectory.resolve("contended-plugins");
