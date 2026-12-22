@@ -38,7 +38,8 @@ import java.util.UUID;
 /** 按实际内容校验静态资源，更新页面与样式的依赖 URL；不缓存资源或插件 owner。 */
 final class StaticResourceVersioning extends CssLinkResourceTransformer {
 
-    static final Resource CORE_LOCATION = new ClassPathResource("static/");
+    static final Resource CORE_LOCATION =
+            new ClassPathResource("static/", StaticResourceVersioning.class.getClassLoader());
     private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
     private final StaticResourceRegistry registry;
     private final PageContributionRegistry pages;

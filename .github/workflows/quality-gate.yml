@@ -237,7 +237,7 @@ jobs:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
         with:
-          read-only: ${{ github.ref_name != github.event.repository.default_branch }}
+          read-only: 'false'
       - name: Resolve SDK contract predecessor
         env:
           EVENT_BEFORE: ${{ github.event.before }}
@@ -478,7 +478,7 @@ jobs:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
         with:
-          read-only: ${{ github.ref_name != github.event.repository.default_branch }}
+          read-only: 'false'
       - name: Build release artifacts with ProGuard
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -199,11 +199,7 @@ class DesktopConfigurationActionTest {
                     assertEquals(Map.of("baseUrl", destination, "apiKey", remains ? "fixture-draft" : ""), sent.get());
                 }
                 if (!remains && required) {
-                    activate(model, "config.save");
-                    DesktopSnapshotAwaiter.await(model, ignored -> !model.busy() && nodes(model)
-                            .filter(node -> node.id().equals("config.notice"))
-                            .map(DesktopUiNode.Text.class::cast)
-                            .anyMatch(notice -> notice.style() == DesktopUiNode.TextStyle.ERROR));
+                    saveExpectingError(model);
                 } else DesktopConfigurationControllerTest.save(model);
                 assertEquals(!remains && required ? original : destination, config.get("demo.value"));
                 assertEquals(remains ? "fixture-draft" : required ? "fixture-old" : "", credentials.getOrDefault("demo.key", ""));
@@ -225,8 +221,7 @@ class DesktopConfigurationActionTest {
                     reloaded.set(null);
                     activate(model, "config.demo.demo.key.clear.button");
                     assertEquals("fixture-external", credentials.get("demo.key"));
-                    activate(model, "config.save");
-                    awaitOriginConflict(model);
+                    assertEquals("desktop.ui.config.credential-origin-changed", saveExpectingError(model));
                     assertEquals("fixture-external", credentials.get("demo.key"));
                     assertEquals(switched, config.get("demo.value"));
                     assertNull(reloaded.get());
@@ -234,12 +229,12 @@ class DesktopConfigurationActionTest {
                 dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
                         "config.demo.demo.key.input", DesktopUiNode.Value.text("fixture-draft")));
                 if (externalAddress.equals(switched)) {
-                    activate(model, "config.save");
-                    awaitOriginConflict(model);
+                    assertEquals("desktop.ui.config.credential-origin-changed", saveExpectingError(model));
                     assertEquals(switched, config.get("demo.value"));
                     assertEquals("fixture-external", credentials.get("demo.key"));
                     dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE,
                             input(model).id(), DesktopUiNode.Value.text(sameOrigin)));
+                    assertEquals(sameOrigin, input(model).value());
                 }
                 DesktopConfigurationControllerTest.save(model);
                 assertEquals(sameOrigin, config.get("demo.value"));
@@ -261,11 +256,7 @@ class DesktopConfigurationActionTest {
                         "config.demo.demo.key.input", DesktopUiNode.Value.text(row.get(1))));
                 if (rejected) {
                     for (int attempt = 0; attempt < 2; attempt++) {
-                        activate(model, "config.save");
-                        DesktopSnapshotAwaiter.await(model, ignored -> !model.busy() && nodes(model)
-                                .filter(node -> node.id().equals("config.notice"))
-                                .map(DesktopUiNode.Text.class::cast)
-                                .anyMatch(notice -> notice.style() == DesktopUiNode.TextStyle.ERROR));
+                        saveExpectingError(model);
                     }
                 } else DesktopConfigurationControllerTest.save(model);
             }
@@ -303,12 +294,7 @@ class DesktopConfigurationActionTest {
 
             activate(model, clear);
             if (required) {
-                activate(model, "config.save");
-                DesktopSnapshotAwaiter.await(model, ignored -> !model.busy() && nodes(model)
-                        .filter(node -> node.id().equals("config.notice"))
-                        .map(DesktopUiNode.Text.class::cast)
-                        .anyMatch(notice -> notice.style() == DesktopUiNode.TextStyle.ERROR
-                                && notice.text().fallback().contains("desktop.ui.config.required")));
+                assertTrue(saveExpectingError(model).contains("desktop.ui.config.required"));
                 assertEquals("fixture-original", credentials.get("demo.key"));
                 assertNull(reloaded.get());
             } else {
@@ -323,11 +309,16 @@ class DesktopConfigurationActionTest {
         dispatch(model, new DesktopUiNode.Event(DesktopUiNode.EventType.CHANGE, id, DesktopUiNode.Value.text(value)));
     }
 
-    private static void awaitOriginConflict(ComposeDesktopUiModel model) {
-        DesktopSnapshotAwaiter.await(model, ignored -> !model.busy() && nodes(model)
+    private static String saveExpectingError(ComposeDesktopUiModel model) {
+        long before = model.snapshot().revision();
+        activate(model, "config.save");
+        var ready = DesktopSnapshotAwaiter.awaitEnabled(model, "config.save");
+        assertTrue(ready.revision() > before);
+        var notice = ready.document().pages().stream().flatMap(page -> descendants(page.content()))
                 .filter(node -> node.id().equals("config.notice"))
-                .map(DesktopUiNode.Text.class::cast)
-                .anyMatch(notice -> "desktop.ui.config.credential-origin-changed".equals(notice.text().fallback())));
+                .map(DesktopUiNode.Text.class::cast).findFirst().orElseThrow();
+        assertEquals(DesktopUiNode.TextStyle.ERROR, notice.style());
+        return notice.text().fallback();
     }
 
     private static DesktopUiPluginSnapshot scopedSource() {

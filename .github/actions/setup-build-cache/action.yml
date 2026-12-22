@@ -2,7 +2,7 @@ name: Cache build dependencies
 description: Reuse third-party Maven dependencies and input-validated Gradle build outputs
 inputs:
   read-only:
-    description: Restore dependencies without saving runner state
+    description: Only the default branch can save dependencies when this is false
     default: 'true'
   gradle:
     description: Restore and save Gradle state for jobs that use Gradle
@@ -11,7 +11,10 @@ runs:
   using: composite
   steps:
     - name: Cache third-party Maven artifacts
-      if: inputs.read-only == 'false'
+      id: maven_cache
+      if: >-
+        inputs['read-only'] == 'false' && !github.event.pull_request &&
+        github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
@@ -23,7 +26,7 @@ runs:
         restore-keys: |
           maven-dependencies-v1-${{ runner.os }}-${{ runner.arch }}-
     - name: Restore third-party Maven artifacts
-      if: inputs.read-only != 'false'
+      if: steps.maven_cache.outcome != 'success'
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
@@ -42,7 +45,7 @@ runs:
         GRADLE_BUILD_ACTION_CACHE_KEY_JOB: ${{ runner.os == 'Windows' && 'release-artifacts' || 'sdk-build' }}
         GRADLE_BUILD_ACTION_CACHE_KEY_JOB_INSTANCE: compose-build
       with:
-        cache-read-only: ${{ inputs.read-only }}
+        cache-read-only: ${{ steps.maven_cache.outcome != 'success' }}
         # Test task 禁止输出缓存；配置缓存仅在同一 job 内复用，无需向 PR 注入密钥。
         dependency-graph: disabled
         build-scan-publish: false

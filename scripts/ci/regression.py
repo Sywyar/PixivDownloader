@@ -377,6 +377,9 @@ def main():
                 tmp = tempfile.mkdtemp(prefix='pdr-')
                 try:
                     os.environ.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+                    # Kotlin 守护进程会在 Gradle 退出后继续占用本轮临时日志。测试仍由独立 JVM 执行。
+                    os.environ['GRADLE_OPTS'] = (os.environ.get('GRADLE_OPTS', '') +
+                                                 ' -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process')
                     execute(args, modules, selector, mvn, output)
                 finally:
                     # JUnit 不能确认插件进程和日志句柄已释放时，外层也不得删除活跃目录。

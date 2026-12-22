@@ -511,21 +511,27 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
     const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
     const save = action.runs.steps.find(step => step.uses?.startsWith('actions/cache@'));
     assert.deepEqual(restore.with, save.with);
-    for (const value of ['false', 'true']) {
-        const ctx = { inputs: { 'read-only': value } };
-        assert.equal(vm.runInNewContext(save.if.replace('inputs.read-only', "inputs['read-only']"), ctx), value === 'false');
-        assert.equal(vm.runInNewContext(restore.if.replace('inputs.read-only', "inputs['read-only']"), ctx), value === 'true');
+    for (const [ref_type, ref_name, pull_request, writable] of [
+        ['branch', 'main', null, true],
+        ['branch', '123/merge', {}, false],
+        ['branch', 'main', {}, false],
+        ['branch', 'perf/branch', null, false],
+        ['tag', 'main', null, false],
+    ]) {
+        const github = {ref_type, ref_name, event: {pull_request, repository: {default_branch: 'main'}}};
+        for (const value of ['false', 'true']) {
+            const write = vm.runInNewContext(save.if, {github, inputs: {'read-only': value}});
+            assert.equal(write, writable && value === 'false');
+            const steps = {[save.id]: {outcome: write ? 'success' : 'skipped'}};
+            assert.equal(vm.runInNewContext(restore.if, {steps}), !write);
+            assert.equal(vm.runInNewContext(gradle.with['cache-read-only'].slice(3, -2), {steps}), !write);
+        }
     }
-    assert.equal(gradle.with['cache-read-only'], '${{ inputs.read-only }}');
     const { jobs } = load('.github/workflows/quality-gate.yml');
     const cache = job => jobs[job].steps.find(step => step.uses === './.github/actions/setup-build-cache');
     for (const id of Object.keys(jobs).filter(id => cache(id))) {
         const input = cache(id).with?.['read-only'] ?? action.inputs['read-only'].default;
-        for (const ref_name of ['master', '123/merge', 'perf/branch']) {
-            const github = {ref_name, event: {repository: {default_branch: 'master'}}};
-            assert.equal(vm.runInNewContext(input.replace(/^\$\{\{|\}\}$/gu, ''), {github}),
-                ref_name !== 'master' || !['sdk-build', 'release-artifacts'].includes(id));
-        }
+        assert.equal(input, ['sdk-build', 'release-artifacts'].includes(id) ? 'false' : 'true');
     }
     const warm = load('.github/workflows/build-cache.yml').jobs['warm-dependencies'];
     assert.deepEqual(warm.strategy.matrix.os, [jobs['sdk-build']['runs-on'], jobs['release-artifacts']['runs-on']]);

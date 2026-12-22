@@ -1024,9 +1024,8 @@ class DesktopConfigurationControllerTest {
     static void save(ComposeDesktopUiModel model) {
         awaitReady(model);
         activate(model, "config.save");
-        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-            while (model.busy() || pendingCount(model) != 0) Thread.sleep(10);
-        });
+        awaitReady(model);
+        assertEquals(0, pendingCount(model));
     }
 
     static void awaitReady(ComposeDesktopUiModel model) {

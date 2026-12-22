@@ -28,6 +28,11 @@ test('回归入口只接受本轮命中的用例并保留 Maven 真实退出码'
     write('fixture.cjs', `
         const fs = require('node:fs');
         const mode = process.env.MODE;
+        if (mode === 'success') {
+            const options = process.env.GRADLE_OPTS.trim().split(/\\s+/);
+            if (!options.includes('-Dfixture.keep=true') ||
+                !options.includes('-Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process')) process.exit(20);
+        }
         if (mode.startsWith('active')) {
             const marker = require('node:path').join(process.env.TMPDIR, 'plugin-fixture.process-active');
             fs.writeFileSync(marker, '');
@@ -70,7 +75,9 @@ test('回归入口只接受本轮命中的用例并保留 Maven 真实退出码'
         assert.ok(rejected.stderr.includes(key) && !rejected.stderr.includes(options));
         assert.doesNotMatch(rejected.stdout, /\[java\]/u);
     }
-    const success = invoke('success', { MAVEN_OPTS: '-Xmx1g -Dfile.encoding=UTF-8' });
+    const success = invoke('success', {
+        MAVEN_OPTS: '-Xmx1g -Dfile.encoding=UTF-8', GRADLE_OPTS: '-Dfixture.keep=true',
+    });
     assert.equal(success.status, 0, success.stdout + success.stderr);
     assert.match(success.stdout, /1 executed/u);
     assert.match(success.stdout, /focus: exit=0 elapsed=/u);
