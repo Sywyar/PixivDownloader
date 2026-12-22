@@ -34,13 +34,31 @@ public final class PluginSdkUsage {
     private PluginSdkUsage() { }
 
     public static void verify(Path plugin, List<Path> baseline, List<Path> candidate) throws IOException {
+        verifyAll(List.of(plugin), baseline, candidate);
+    }
+
+    static void verifyAll(List<Path> plugins, List<Path> baseline, List<Path> candidate) throws IOException {
+        if (plugins.isEmpty()) throw new IllegalArgumentException("SDK_ARGUMENTS");
         Map<String, Shape> minimum = read(baseline);
         Map<String, Shape> current = read(candidate);
         Set<String> sdkTypes = new HashSet<>(current.keySet());
         sdkTypes.addAll(minimum.keySet());
-        Map<String, Shape> implementation = read(List.of(plugin));
+        for (Path plugin : plugins) {
+            verifyPlugin(plugin, minimum, current, sdkTypes);
+        }
+    }
+
+    private static void verifyPlugin(Path plugin, Map<String, Shape> minimum, Map<String, Shape> current,
+                                     Set<String> sdkTypes) throws IOException {
+        Map<String, Shape> implementation;
+        try {
+            implementation = read(List.of(plugin));
+        } catch (IOException | RuntimeException failure) {
+            throw new IOException(plugin.getFileName() + ": " + failure.getMessage(), failure);
+        }
         for (String name : implementation.keySet()) {
-            if (sdkTypes.contains(name)) throw new IOException("PLUGIN_BUNDLES_SDK: " + name);
+            if (sdkTypes.contains(name)) throw new IOException(
+                    "PLUGIN_BUNDLES_SDK: " + plugin.getFileName() + ": " + name);
         }
         Map<String, Shape> currentHierarchy = new HashMap<>(current);
         currentHierarchy.putAll(implementation);

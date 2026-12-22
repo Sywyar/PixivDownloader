@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -38,6 +39,26 @@ class PluginSdkUsageTest {
         Path newPlugin = jar("uses-public-method.jar", Map.of("fixture/Plugin.class", plugin("newMethod", false)));
         assertThatThrownBy(() -> PluginSdkUsage.verify(newPlugin, List.of(inaccessible), List.of(current)))
                 .hasMessageContaining("newMethod");
+    }
+
+    @Test
+    @DisplayName("批量检查对每个包独立解析同名类，并指出后续不兼容的插件")
+    void checksEachPluginInBatch() throws Exception {
+        String minimum = jar("minimum.jar", Map.of("fixture/Api.class", api(false))).toString();
+        String current = jar("current.jar", Map.of("fixture/Api.class", api(true))).toString();
+        String first = jar("first.jar", Map.of("fixture/Plugin.class", plugin("oldMethod", false))).toString();
+        String second = jar("second plugin.jar", Map.of("fixture/Plugin.class", plugin("newMethod", false))).toString();
+
+        assertThat(SdkTools.execute(new String[]{"verify-sdk-usage", first, minimum, current})).isZero();
+        assertThat(SdkTools.execute(new String[]{"verify-sdk-usage", first, second, current, current})).isZero();
+        assertThatThrownBy(() -> SdkTools.execute(new String[]{"verify-sdk-usage", first, second, minimum, current}))
+                .hasMessageContaining("second plugin.jar").hasMessageContaining("PLUGIN_REQUIRES_NEWER_SDK")
+                .hasMessageContaining("newMethod");
+        assertThatThrownBy(() -> SdkTools.execute(new String[]{"verify-sdk-usage", second, first, minimum, current}))
+                .hasMessageContaining("second plugin.jar").hasMessageContaining("PLUGIN_REQUIRES_NEWER_SDK");
+        String damaged = jar("damaged.jar", Map.of("fixture/Plugin.class", new byte[3])).toString();
+        assertThatThrownBy(() -> SdkTools.execute(new String[]{"verify-sdk-usage", first, damaged, current, current}))
+                .hasMessageContaining("damaged.jar");
     }
 
     @Test

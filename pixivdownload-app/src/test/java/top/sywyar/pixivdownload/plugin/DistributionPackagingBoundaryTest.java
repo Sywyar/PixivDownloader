@@ -33,6 +33,7 @@ import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
 import javax.swing.UIDefaults;
 import javax.swing.UIManager;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -56,6 +57,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -558,7 +560,6 @@ class DistributionPackagingBoundaryTest {
     void bootJarLoadsCommunityContracts() throws Exception {
         Path bootJar = locateBootJar();
         requireAvailable(bootJar != null, "需要本次构建的宿主 boot JAR");
-        Path classes = tempDir.resolve("BOOT-INF/classes");
         try (URLClassLoader loader = bootArtifactClassLoader(bootJar, tempDir)) {
             for (String databaseClass : List.of("org.sqlite.JDBC", "org.postgresql.Driver",
                     "top.sywyar.pixivdownload.databasesqlite.SqliteDatabasePlugin",
@@ -568,7 +569,10 @@ class DistributionPackagingBoundaryTest {
                 assertThatThrownBy(() -> loader.loadClass(databaseClass)).isInstanceOf(ClassNotFoundException.class);
             }
             String consoleClass = "top.sywyar.pixivdownload.common.Utf8ConsoleStreams";
-            assertThat(classes.resolve(consoleClass.replace('.', '/') + ".class")).isRegularFile();
+            try (JarFile archive = new JarFile(bootJar.toFile())) {
+                assertThat(archive.getJarEntry("BOOT-INF/classes/" + consoleClass.replace('.', '/') + ".class"))
+                        .isNotNull().matches(entry -> !entry.isDirectory());
+            }
             assertThat(loader.loadClass(consoleClass).getMethod("install")).isNotNull();
             assertThat(java.util.Collections.list(loader.getResources(consoleClass.replace('.', '/') + ".class")))
                     .hasSize(1);
@@ -757,17 +761,32 @@ class DistributionPackagingBoundaryTest {
 
     private static URLClassLoader bootArtifactClassLoader(Path bootJar, Path directory) throws IOException {
         List<URL> urls = new ArrayList<>();
-        Path classes = directory.resolve("BOOT-INF/classes");
-        Files.createDirectories(classes);
+        Files.createDirectories(directory);
+        // 每个用例独立还原宿主类路径，集中写入一份 JAR，避免逐类创建和删除数千个文件。
+        String prefix = "BOOT-INF/classes/";
+        Path classes = directory.resolve("classes.jar");
         urls.add(classes.toUri().toURL());
-        try (JarFile archive = new JarFile(bootJar.toFile())) {
+        Set<Path> paths = new java.util.HashSet<>();
+        try (JarFile archive = new JarFile(bootJar.toFile());
+             JarOutputStream host = new JarOutputStream(new BufferedOutputStream(Files.newOutputStream(classes)))) {
+            host.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
             for (JarEntry entry : archive.stream().filter(item -> !item.isDirectory()
-                    && (item.getName().startsWith("BOOT-INF/classes/") || item.getName().startsWith("BOOT-INF/lib/"))).toList()) {
+                    && (item.getName().startsWith(prefix) || item.getName().startsWith("BOOT-INF/lib/"))).toList()) {
                 Path output = directory.resolve(entry.getName()).normalize();
                 assertThat(output.startsWith(directory)).isTrue();
-                Files.createDirectories(output.getParent());
-                try (InputStream input = archive.getInputStream(entry)) { Files.copy(input, output); }
-                if (entry.getName().startsWith("BOOT-INF/lib/")) urls.add(output.toUri().toURL());
+                assertThat(directory.relativize(output).toString().replace('\\', '/')).isEqualTo(entry.getName());
+                assertThat(paths.add(output)).as("Duplicate boot entry %s", entry.getName()).isTrue();
+                try (InputStream input = archive.getInputStream(entry)) {
+                    if (entry.getName().startsWith(prefix)) {
+                        host.putNextEntry(new JarEntry(entry.getName().substring(prefix.length())));
+                        input.transferTo(host);
+                        host.closeEntry();
+                    } else {
+                        Files.createDirectories(output.getParent());
+                        Files.copy(input, output);
+                        urls.add(output.toUri().toURL());
+                    }
+                }
             }
         }
         return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());

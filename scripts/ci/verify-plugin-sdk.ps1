@@ -15,6 +15,7 @@ $baselines = @{ candidate = $candidate }
 $versions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 $plugins = @(Get-OfficialDistributionPlugins -IncludeOptional)
 if (-not $plugins.Count) { throw 'No distribution plugins to verify.' }
+$checks = [Collections.Generic.List[object]]::new()
 foreach ($plugin in $plugins) {
     $artifact = Find-ModulePluginArtifact $plugin $ProjectRoot
     $descriptor = Read-PluginDescriptor $artifact
@@ -40,7 +41,13 @@ foreach ($plugin in $plugins) {
         }
         $baselines[$version] = @($modules | ForEach-Object { Join-Path $directory "$_-$version.jar" }) -join [IO.Path]::PathSeparator
     }
-    & java -jar $tool verify-sdk-usage $artifact $baselines[$version] $candidate
-    if ($LASTEXITCODE -ne 0) { throw "Plugin $($plugin.Id) does not satisfy its declared SDK requirement." }
-    Write-Host "Verified $($plugin.Id): plugin.requires=$($descriptor['plugin.requires']); baseline=$version"
+    $checks.Add([pscustomobject]@{ Id = $plugin.Id; Artifact = $artifact; Requires = $requires; Version = $version })
+}
+foreach ($group in ($checks | Group-Object -Property Version -CaseSensitive)) {
+    $artifacts = @($group.Group.Artifact)
+    & java -jar $tool verify-sdk-usage @artifacts $baselines[$group.Name] $candidate
+    if ($LASTEXITCODE -ne 0) { throw "Plugin SDK verification failed for baseline $($group.Name)." }
+    foreach ($check in $group.Group) {
+        Write-Host "Verified $($check.Id): plugin.requires=$($check.Requires); baseline=$($check.Version)"
+    }
 }

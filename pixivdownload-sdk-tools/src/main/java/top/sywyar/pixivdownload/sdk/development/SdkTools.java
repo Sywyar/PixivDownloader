@@ -66,10 +66,11 @@ public final class SdkTools {
             top.sywyar.pixivdownload.sdk.schema.SchemaFiles.check(Path.of(args[1]), Path.of(args[2]));
             return 0;
         }
-        if (args.length == 4 && args[0].equals("verify-sdk-usage")) {
-            PluginSdkUsage.verify(Path.of(args[1]),
-                    Arrays.stream(args[2].split(java.io.File.pathSeparator)).map(Path::of).toList(),
-                    Arrays.stream(args[3].split(java.io.File.pathSeparator)).map(Path::of).toList());
+        if (args.length >= 4 && args[0].equals("verify-sdk-usage")) {
+            int firstSdk = args.length - 2;
+            PluginSdkUsage.verifyAll(Arrays.stream(args, 1, firstSdk).map(Path::of).toList(),
+                    Arrays.stream(args[firstSdk].split(java.io.File.pathSeparator)).map(Path::of).toList(),
+                    Arrays.stream(args[firstSdk + 1].split(java.io.File.pathSeparator)).map(Path::of).toList());
             return 0;
         }
         if (args.length == 4 && args[0].equals("contract-evolution")) {
