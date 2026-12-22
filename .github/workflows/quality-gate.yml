@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   java-tests:
-    needs: [java-unit-tests, sdk-tests, release-artifacts, windows-runtime-tests]
+    needs: [java-unit-tests, sdk-tests, release-artifacts, windows-runtime-tests, windows-compose-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -486,7 +486,7 @@ jobs:
       - name: Verify packaged release boundaries
         uses: ./.github/actions/verify-release-boundaries
         with:
-          verify_compose_tests: 'true'
+          verify_compose_tests: packaged
           additional_tests: AcceptanceProcessTest,StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging,WorkDeletionFileRollbackTest#novelJunctionAbortsFilesAndSoftDelete,DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery,PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail
       - uses: ./.github/actions/record-tests
         with:
@@ -505,6 +505,29 @@ jobs:
           path: build/release-candidates/
           if-no-files-found: error
           retention-days: 1
+
+  windows-compose-tests:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          distribution: temurin
+      - uses: ./.github/actions/setup-build-cache
+      - name: Prepare Compose SDK classpath
+        run: mvn -B -ntp -pl pixivdownload-plugin-gui-compose -am compile
+      - name: Run Compose tests on Windows
+        shell: pwsh
+        run: ./scripts/ci/verify-compose-tests.ps1
+      - uses: ./.github/actions/record-tests
+        with:
+          group: windows-compose
 
   windows-runtime-tests:
     runs-on: windows-latest

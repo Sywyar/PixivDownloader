@@ -414,7 +414,7 @@ test('Each PostgreSQL and Windows run gates Java with an independent case report
     const java = jobs['java-tests'].steps;
     assert.ok(requiredIndex(java, step => step.run?.includes('regression_coverage.py verify')) >
         requiredIndex(java, step => step.uses?.startsWith('actions/download-artifact@') && step.with.pattern === 'cases-*'));
-    for (const owner of ['java-app-tests', 'java-library-tests', 'platform-tests', 'release-artifacts', 'windows-runtime-tests']) {
+    for (const owner of ['java-app-tests', 'java-library-tests', 'platform-tests', 'release-artifacts', 'windows-runtime-tests', 'windows-compose-tests']) {
         const record = jobs[owner].steps.find(step => step.uses === './.github/actions/record-tests');
         assert.equal(record.if, undefined);
         assert.ok(!record['continue-on-error']);
@@ -461,7 +461,7 @@ test('宿主和 SDK 验收使用交付运行时并准备 ProGuard 模块', () =>
     const minimum = fs.readFileSync(path.join(ROOT, 'pom.xml'), 'utf8').match(/<java.version>(\d+)<\/java.version>/u)[1];
     assert.ok(Number(runtime['java-version']) >= Number(minimum));
     for (const job of ['java-app-tests', 'platform-tests', 'java-library-tests', 'sdk-build', 'sdk-consumers', 'sdk-services', 'sdk-pages',
-        'release-artifacts', 'windows-runtime-tests']) {
+        'release-artifacts', 'windows-runtime-tests', 'windows-compose-tests']) {
         assert.equal(javaSetup(jobs[job].steps)['java-version'], runtime['java-version'], job);
         assert.equal(javaSetup(jobs[job].steps)['check-latest'], true, job);
     }
@@ -545,7 +545,7 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
     for (const scope of jobs['sdk-consumers'].strategy.matrix.scope) {
         assert.equal(vm.runInNewContext(expression, { matrix: { scope } }), scope === 'build-tools');
     }
-    for (const job of ['java-app-tests', 'java-library-tests', 'sdk-build', 'release-artifacts', 'windows-runtime-tests']) {
+    for (const job of ['java-app-tests', 'java-library-tests', 'sdk-build', 'release-artifacts', 'windows-runtime-tests', 'windows-compose-tests']) {
         assert.notEqual(cache(job).with?.gradle, 'false');
     }
 });
@@ -597,7 +597,15 @@ test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执
     assert.ok(windows.some(step =>
         step.run === 'python scripts/ci/regression.py dev pixivdownload-test-support'));
     const boundaryCall = artifacts.find(step => step.uses === './.github/actions/verify-release-boundaries');
-    assert.equal(boundaryCall.with.verify_compose_tests, 'true');
+    assert.equal(boundaryCall.if, undefined);
+    assert.equal(boundaryCall.with.verify_compose_tests, 'packaged');
+    const compose = jobs['windows-compose-tests'];
+    assert.match(compose['runs-on'], /^windows-/u);
+    const gradle = requiredIndex(compose.steps, step => step.run === './scripts/ci/verify-compose-tests.ps1');
+    assert.ok(gradle < requiredIndex(compose.steps, step => step.uses === './.github/actions/record-tests'
+        && step.with.group === 'windows-compose'));
+    assert.equal(compose.steps[gradle].if, undefined);
+    assert.ok(!compose.steps[gradle]['continue-on-error']);
     assert.deepEqual(boundaryCall.with.additional_tests.split(',').sort(),
         ['AcceptanceProcessTest', 'DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery',
             'PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail',
@@ -723,7 +731,7 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
           if [ "$MODE" = missing ]; then return 0; fi
           local tests failures errors skipped cases class
           local classes='DistributionPackagingBoundaryTest ExtraBoundaryTest'
-          if [ "$VERIFY_COMPOSE_TESTS" = true ]; then
+          if [[ $VERIFY_COMPOSE_TESTS == true || $VERIFY_COMPOSE_TESTS == packaged ]]; then
             classes+=' HeadlessDependencyInstallationTest PluginCatalogAcquisitionServiceTest'
           fi
           for class in $classes; do
@@ -805,6 +813,11 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
             '-NoProfile -File scripts/ci/verify-plugin-sdk.ps1'];
         assert.deepEqual(calls().slice(0, 2).sort(), prerequisites);
         assert.deepEqual(calls().slice(2), ['mvn']);
+        invoke('success', 'packaged');
+        assert.deepEqual(calls(), [prerequisites[1], 'mvn']);
+        assert.deepEqual(fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u), packaged);
+        assert.throws(() => invoke('sdk_failure', 'packaged'), error => error.status === 13);
+        assert.deepEqual(calls(), [prerequisites[1]]);
         assert.throws(() => invoke('compose_failure', true), error => error.status === 11);
         assert.deepEqual(calls().sort(), prerequisites);
         assert.throws(() => invoke('sdk_failure', true), error => error.status === 13);
@@ -1192,10 +1205,6 @@ test('PR 使用真实已发布 SDK 严格校验，Nightly 保留独立构建合�
     }
     assert.match(pluginVersions.run, /verify-plugin-versions\.ps1 -BaseRef "\$SDK_BASE_SHA"/u);
     assert.ok(sdkSteps.indexOf(pluginVersions) < sdkSteps.indexOf(published));
-    const pluginSdk = qualityGate.jobs['release-artifacts'].steps.find(step => step.uses === './.github/actions/verify-release-boundaries');
-    assert.ok(pluginSdk);
-    assert.equal(pluginSdk.if, undefined);
-    assert.equal(pluginSdk.with.verify_compose_tests, 'true');
     assert.equal(predecessor.env.SDK_PUBLICATION_MODE, undefined);
     assert.equal(published.env.SDK_PUBLICATION_MODE, undefined);
     assert.equal(published.env.GH_TOKEN, '${{ github.token }}');

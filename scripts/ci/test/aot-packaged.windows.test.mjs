@@ -10,7 +10,7 @@ const source = fileURLToPath(new URL('../../aot-packaged.ps1', import.meta.url))
 const shells = process.platform === 'win32' ? ['powershell.exe', 'pwsh'] : ['pwsh'];
 const jvmEnvironment = ['MAVEN_OPTS', 'MAVEN_DEBUG_OPTS', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS'];
 for (const shell of shells) test(`完整 AOT 准备与运行编排保留旧实例并复用产物 (${shell})`, async t => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aot packaged 中文 [test] ')));
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aot packaged 中文 [test] ')));
     const scripts = path.join(root, 'scripts');
     const runtime = path.join(root, 'target/runtime');
     const jar = path.join(root, 'app/target/host.jar');

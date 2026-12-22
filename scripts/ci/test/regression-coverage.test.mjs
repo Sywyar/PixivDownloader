@@ -14,10 +14,12 @@ test('跨平台对账接受条件展开，拒绝遗漏、重复、实例差异�
     const row = (name, state = 'passed', suite = 'SampleTest') => ['module', 'demo.' + suite, name, state];
     const pg = [row('batch[1]'), row('batch[2]'), row('nativePg', 'windows'),
         row('read', 'passed', 'TranslationJobsTest'), row('read', 'passed', 'TranslationPublicationsTest')];
+    const compose = ['pixivdownload-plugin-gui-compose', 'demo.ComposeTest', 'open', 'passed'];
     const groups = {
         general: [row('plain'), row('batch', 'postgres'), row('nativePg', 'postgres'), row('restore', 'recovery')],
         archive: [row('transfer'), row('restore', 'recovered')], process: [row('stop'), row('host', 'release')],
-        libraries: [row('desktop', 'windows'), ...pg.slice(-2)],
+        libraries: [row('desktop', 'windows'), ...pg.slice(-2), compose],
+        'windows-compose': [compose],
         'plugin-boot': [row('boot')], 'plugin-boot-lifecycle': [row('restart')],
         'windows-runtime': [row('cleanup')], windows: [row('desktop'), row('nativePg')],
         release: [row('host')], pg17: pg, pg18: pg,
@@ -44,6 +46,7 @@ test('跨平台对账接受条件展开，拒绝遗漏、重复、实例差异�
         ['archive', [row('transfer')], /Missing recovery.*restore/u],
         ['process', [row('plain')], /Duplicate case/u],
         ['windows-runtime', [], /Empty group/u],
+        ['windows-compose', [row('open')], /Compose invocation mismatch.*ComposeTest/u],
     ]) {
         record(group, rows, 2);
         check(error);

@@ -8,7 +8,7 @@ if ! [[ "$tests" =~ ^$selector(,$selector)*$ ]]; then
 fi
 required=$tests
 args=()
-if [ "${VERIFY_COMPOSE_TESTS:-false}" = true ]; then
+if [[ ${VERIFY_COMPOSE_TESTS:-false} != false ]]; then
   # Test both packaged variants from this installation, including both repair paths.
   shopt -s nullglob
   dir=pixivdownload-plugin-gui-compose/target
@@ -30,15 +30,21 @@ if [ "${VERIFY_COMPOSE_TESTS:-false}" = true ]; then
   tests+=',PluginCatalogAcquisitionServiceTest#repairPackagedCompose'
   required="${tests}[1]+repairPackagedCompose[2]"
 
-  # Both read the completed install. Join both before opening the packaged host.
-  pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1 &
-  compose=$!
+  # Only the standalone Windows job runs Gradle in packaged mode.
+  compose=
+  if [[ $VERIFY_COMPOSE_TESTS != packaged ]]; then
+    pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1 &
+    compose=$!
+  fi
   sdk_status=0
   pwsh -NoProfile -File scripts/ci/verify-plugin-sdk.ps1 || sdk_status=$?
-  compose_status=0
-  wait "$compose" || compose_status=$?
+  compose_status=
+  if [[ -n $compose ]]; then
+    compose_status=0
+    wait "$compose" || compose_status=$?
+  fi
   if (( compose_status || sdk_status )); then
-    echo "Release prerequisites failed: Compose=$compose_status SDK=$sdk_status" >&2
+    echo "Release prerequisites failed ($VERIFY_COMPOSE_TESTS): Compose=${compose_status:-separate} SDK=$sdk_status" >&2
     if (( compose_status )); then exit "$compose_status"; fi
     exit "$sdk_status"
   fi

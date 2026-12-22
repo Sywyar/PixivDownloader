@@ -48,7 +48,7 @@ export async function runReleaseChecks(checks) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    assert.ok(['true', 'false'].includes(process.env.VERIFY_COMPOSE_TESTS ?? 'false'), 'Invalid Compose verification mode');
+    assert.ok(['true', 'packaged', 'false'].includes(process.env.VERIFY_COMPOSE_TESTS ?? 'false'), 'Invalid Compose verification mode');
     const hosts = fs.readdirSync('pixivdownload-app/target').filter(name => /^PixivDownload-.*-boot\.jar$/u.test(name));
     assert.equal(hosts.length, 1, 'Expected exactly one boot JAR');
     assert.ok(process.env.JAVA_HOME, 'JAVA_HOME is required');

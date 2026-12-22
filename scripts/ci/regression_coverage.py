@@ -9,7 +9,8 @@ from surefire_reports import cases_in, skip_reason
 
 BASE = ('general', 'process', 'archive', 'plugin-boot', 'plugin-boot-lifecycle', 'libraries')
 POSTGRES = ('pg17', 'pg18')
-WINDOWS = ('windows', 'release', 'windows-runtime')
+WINDOWS = ('windows', 'release', 'windows-runtime', 'windows-compose')
+COMPOSE = 'pixivdownload-plugin-gui-compose'
 GROUPS = (*BASE, *POSTGRES, *WINDOWS)
 
 
@@ -37,8 +38,8 @@ def collect(group, root):
             continue
         if group in BASE and group != 'libraries' and module.name != 'pixivdownload-app':
             continue
-        gradle = module.name == 'pixivdownload-plugin-gui-compose'
-        if gradle and group not in ('release', 'libraries'):
+        gradle = module.name == COMPOSE
+        if gradle and group not in ('windows-compose', 'libraries'):
             continue
         directory = module / ('build/test-results/test' if gradle else 'target/surefire-reports')
         pattern = '*/TEST-*.xml' if group == 'windows-runtime' else 'TEST-*.xml'
@@ -100,6 +101,10 @@ def reconcile(groups):
         if not passed[group]:
             raise ValueError(f'Empty group: {group}')
         print(f'{group}: {len(passed[group])} passed, {len(seen)-len(passed[group])} conditional')
+    compose = {row for row in base if row[0] == COMPOSE}
+    mismatch = compose ^ passed['windows-compose']
+    if mismatch:
+        raise ValueError(f'Compose invocation mismatch: {sorted(mismatch)}')
     windows = set.union(*(passed[group] for group in WINDOWS))
     for results in (passed, pg_windows):
         mismatch = results['pg17'] ^ results['pg18']
