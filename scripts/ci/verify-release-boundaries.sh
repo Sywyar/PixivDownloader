@@ -30,9 +30,11 @@ if [[ ${VERIFY_COMPOSE_TESTS:-false} != false ]]; then
   tests+=',PluginCatalogAcquisitionServiceTest#repairPackagedCompose'
   required="${tests}[1]+repairPackagedCompose[2]"
 
-  # Only the standalone Windows job runs Gradle in packaged mode.
   compose=
-  if [[ $VERIFY_COMPOSE_TESTS != packaged ]]; then
+  if [[ $VERIFY_COMPOSE_TESTS == packaged ]]; then
+    # Gradle runs on its own Windows runner, so the two packaged fixtures can use separate JVMs.
+    args+=(-DforkCount=2)
+  else
     pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1 &
     compose=$!
   fi

@@ -94,14 +94,13 @@ test('页面验收的冻结产物参数保留完整、分组、发布恢复及�
             const fixtureFs = {
                 existsSync: () => false, mkdirSync() {}, writeFileSync() {},
                 copyFileSync: (from, to) => copied.push([from, to]),
-                readFileSync: () => Buffer.from('fixture bytes'),
                 readdirSync: directory => path.basename(directory) === 'plugins'
                     ? plugins.map(id => `pixivdownload-plugin-${id}-0.0.0-fixture.jar`)
                     : [path.basename(path.dirname(directory)) === 'pixivdownload-app'
                         ? 'PixivDownload-fixture-boot.jar' : `${path.basename(path.dirname(directory))}-0.0.0-fixture.jar`],
             };
             assert.throws(() => vm.runInNewContext(source, {
-                path, fs: fixtureFs, fileURLToPath, parseArgs, createHash, randomBytes, assert,
+                path, fs: fixtureFs, fileURLToPath, parseArgs, randomBytes, assert, sha256: () => 'fixture-digest',
                 process: {...process, argv: [process.execPath, entry, path.join(root, 'target/page-fixture'), ...mode, ...inputs]},
                 createRequire: () => ({resolve: () => 'typescript/bin/tsc'}),
                 spawnSync(command, args) {
@@ -158,7 +157,7 @@ test('页面恢复比较接受无序端点集合，仍拒绝成员、字段及�
         if (change) change(after.configuration.requirements[0]);
         let current = JSON.stringify({file: 'before.json', digest: 'valid'}), invocations = 0, recovery = false;
         const stop = new Error('External acceptance boundary reached');
-        const context = vm.createContext({path, fileURLToPath, parseArgs, createHash, randomBytes, assert,
+        const context = vm.createContext({path, fileURLToPath, parseArgs, randomBytes, assert,
             process: {...process, argv: [process.execPath, entry, path.join(root, 'target/page-recovery-fixture')]},
             console: {log() {}}, fs: {existsSync: () => false, mkdirSync() {}, copyFileSync() {}, appendFileSync() {},
                 readdirSync: () => { if (!recovery) throw stop; return ['before.json']; },

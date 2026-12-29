@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { sha256 } from './sdk-release.mjs';
 import { inspectSdkVersion, SDK_MODULES, SDK_GROUP_ID } from './sdk-version.mjs';
 import { verifyLegacyPlugin } from './sdk-legacy-plugin.mjs';
 
@@ -20,10 +21,9 @@ const credentialKeyFile = path.join(destination, 'credential-protection.key');
 fs.writeFileSync(credentialKeyFile, randomBytes(32).toString('base64'), {mode:0o600, flag:'wx'});
 const environment = {...process.env, PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE:credentialKeyFile};
 const frozen = new Map();
-const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function copy(source, target) {
   fs.mkdirSync(path.dirname(target), {recursive:true}); fs.copyFileSync(source, target);
-  frozen.set(target, hash(target));
+  frozen.set(target, sha256(target));
 }
 function run(command, args, cwd = repo) {
   const result = spawnSync(command, args, {cwd, env:environment, stdio:'inherit', windowsHide:true});
@@ -59,5 +59,5 @@ run('java', ['-Dfile.encoding=UTF-8', `-Djava.io.tmpdir=${temporary}`, '-cp', cl
   path.join(destination, 'workbench-original.jar'), path.join(destination, 'fault-fixtures'),
   path.join(repo, 'pixivdownload-app/src/test/resources/typed-services/remote-http-probe.mjs'),
   path.join(destination, 'legacy-original.jar')]);
-for (const [file, identity] of frozen) assert.equal(hash(file), identity, `Frozen input changed: ${file}`);
+for (const [file, identity] of frozen) assert.equal(sha256(file), identity, `Frozen input changed: ${file}`);
 console.log('SDK_TYPED_SERVICES_FROZEN_INPUTS_VERIFIED');

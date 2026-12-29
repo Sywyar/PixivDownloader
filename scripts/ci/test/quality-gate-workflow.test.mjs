@@ -795,6 +795,7 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         invoke('success');
         const args = fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u);
         assert.ok(args.includes('surefire:test'));
+        assert.ok(!args.some(arg => arg.startsWith('-DforkCount=')));
         assert.ok(!args.includes('test') && !args.includes('verify'));
         assert.ok(args.includes('-Dtest=DistributionPackagingBoundaryTest,ExtraBoundaryTest#one+two'));
         assert.ok(args.includes('-Ddistribution.packaging.require-artifacts=true'));
@@ -838,7 +839,10 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         assert.deepEqual(calls().slice(2), ['mvn']);
         invoke('success', 'packaged');
         assert.deepEqual(calls(), [prerequisites[1], 'mvn']);
-        assert.deepEqual(fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u), packaged);
+        const isolated = fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u);
+        assert.ok(!packaged.some(arg => arg.startsWith('-DforkCount=')));
+        assert.deepEqual(isolated.filter(arg => arg.startsWith('-DforkCount=')), ['-DforkCount=2']);
+        assert.deepEqual(isolated.filter(arg => !arg.startsWith('-DforkCount=')), packaged);
         assert.throws(() => invoke('sdk_failure', 'packaged'), error => error.status === 13);
         assert.deepEqual(calls(), [prerequisites[1]]);
         assert.throws(() => invoke('compose_failure', true), error => error.status === 11);
