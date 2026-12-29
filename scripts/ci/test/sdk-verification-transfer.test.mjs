@@ -103,8 +103,12 @@ test('页面验收的冻结产物参数保留完整、分组、发布恢复及�
                 path, fs: fixtureFs, fileURLToPath, parseArgs, randomBytes, assert, sha256: () => 'fixture-digest',
                 process: {...process, argv: [process.execPath, entry, path.join(root, 'target/page-fixture'), ...mode, ...inputs]},
                 createRequire: () => ({resolve: () => 'typescript/bin/tsc'}),
-                spawnSync(command, args) {
-                    if (command === 'java') { launched.push(...args); throw stop; }
+                spawnSync(command, args, {cwd}) {
+                    if (command === 'java') {
+                        assert.equal(cwd, path.join(root, 'target/page-fixture'));
+                        launched.push(...args);
+                        throw stop;
+                    }
                     return {status: 0};
                 },
             }), error => error === stop);
@@ -168,8 +172,9 @@ test('页面恢复比较接受无序端点集合，仍拒绝成员、字段及�
                     if (file.endsWith('after.json')) return JSON.stringify(after);
                     throw new Error('Unexpected fixture read: ' + file);
                 }},
-            spawnSync(command, args) {
+            spawnSync(command, args, {cwd}) {
                 if (command !== 'java') throw stop;
+                assert.equal(cwd, path.join(root, 'target/page-recovery-fixture/recovery-runtime'));
                 invocations++;
                 if (args.includes('--publication-sha256=' + '0'.repeat(64))) return {status: 1, stdout: '', stderr: ''};
                 if (args.includes('--publication-sha256=valid')) current = JSON.stringify({file: 'after.json'});

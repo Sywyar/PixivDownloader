@@ -17,15 +17,26 @@ runs:
       shell: bash
       env:
         SOURCE_SHA: ${{ inputs.source_sha }}
+        GRADLE_OPTS: ${{ env.GRADLE_OPTS }} -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
       run: |
         set -euo pipefail
         staging="$GITHUB_WORKSPACE/target/sdk-staging"
         staging_url="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; console.log(pathToFileURL(process.argv[1]).href)' "$staging")"
         sdk_modules="$(node scripts/ci/sdk-version.mjs --modules)"
+        # Gradle configuration is independent of the SDK deploy. Wait for both before using the staged files.
+        (cd pixivdownload-plugin-gui-compose && ./gradlew --daemon help) &
+        gradle=$!
+        deploy_status=0
         # skipTests also excludes core-api's private test support from the SDK-only reactor.
         mvn -B -ntp -pl "$sdk_modules" deploy \
           -DskipTests -Dmaven.test.skip=true -Dexec.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA" \
-          "-DaltDeploymentRepository=sdk-staging::$staging_url"
+          "-DaltDeploymentRepository=sdk-staging::$staging_url" || deploy_status=$?
+        gradle_status=0
+        wait "$gradle" || gradle_status=$?
+        if (( deploy_status || gradle_status )); then
+          echo "SDK preparation failed: Maven=$deploy_status Gradle=$gradle_status" >&2
+          exit "$((deploy_status ? deploy_status : gradle_status))"
+        fi
 
     - name: Prepare verified sbt launcher
       shell: bash
@@ -49,6 +60,7 @@ runs:
       env:
         SOURCE_SHA: ${{ inputs.source_sha }}
         GITHUB_TOKEN: ${{ github.token }}
+        GRADLE_OPTS: ${{ env.GRADLE_OPTS }} -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
       run: |
         set -euo pipefail
         # The deploy above already staged sources and Javadocs. Test jobs compile and run the test suites.

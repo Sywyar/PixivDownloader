@@ -67,7 +67,7 @@ run('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', classpath, '-d', classe
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/CaptchaAcceptance.java')]);
 run('java', ['-Dfile.encoding=UTF-8', '-cp', classes + path.delimiter + classpath, 'acceptance.PageEditorAcceptance',
     destination, path.join(repo, 'pixivdownload-app/src/test/resources/page-components/browser.mjs'),
-    ...(phase ? [phase] : captcha ? ['captcha'] : [])]);
+    ...(phase ? [phase] : captcha ? ['captcha'] : [])], destination);
 function verifyRecoveryCli() {
     const root = path.join(destination, 'recovery-runtime'), store = path.join(root, 'data/web-publications');
     fs.mkdirSync(store, {recursive: true}); fs.mkdirSync(path.join(root, 'config'));
@@ -81,7 +81,7 @@ function verifyRecoveryCli() {
         ...['config', 'data', 'state', 'instance', 'plugins'].map(kind => '-Dpixivdownload.' + kind + '-dir=' + path.join(root, kind)),
         '-jar', path.join(destination, 'host.jar'), '--no-gui', '--web-publications'];
     function invoke(extra = [], status = 0) {
-        const result = spawnSync('java', [...args, ...extra], {cwd: repo, env: environment, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024});
+        const result = spawnSync('java', [...args, ...extra], {cwd: root, env: environment, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024});
         fs.appendFileSync(path.join(destination, 'recovery-cli.log'), result.stdout + result.stderr);
         assert.equal(result.status, status, 'real recovery CLI exit');
         return result.stdout;

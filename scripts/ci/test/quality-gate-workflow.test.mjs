@@ -186,11 +186,18 @@ test('Quality Gate preserves required roles and the active event contract', () =
     assert.equal(sdkResolve.env.INPUT_TRUSTED_BASE_SHA, '${{ inputs.trusted_base_sha }}');
     assert.match(sdkResolve.run, /resolve-trusted-base\.mjs/u);
     assert.ok(sdkPackage, 'SDK consumer artifacts must be built');
-    const sdkArguments = execFileSync('bash', ['-e', '-o', 'pipefail', '-c',
-        `mvn() { printf 'MAVEN_ARGUMENT:%s\\n' "$@"; }\n${sdkPackage.run}`], {
-        cwd: ROOT, encoding: 'utf8',
+    const prepare = (deploy = 0, gradle = 0) => execFileSync('bash', ['-e', '-o', 'pipefail', '-c', `
+        mvn() { printf 'MAVEN_ARGUMENT:%s\\n' "$@"; return ${deploy}; }
+        function ./gradlew { return ${gradle}; }
+        ${sdkPackage.run}
+    `], {
+        cwd: ROOT, encoding: 'utf8', stdio: 'pipe',
         env: { ...process.env, GITHUB_WORKSPACE: ROOT.replaceAll('\\', '/'), SOURCE_SHA: 'a'.repeat(40) },
-    }).trim().split('\n').filter(line => line.startsWith('MAVEN_ARGUMENT:'))
+    });
+    assert.throws(() => prepare(9), error => error.status === 9);
+    assert.throws(() => prepare(0, 7), error => error.status === 7);
+    assert.throws(() => prepare(9, 7), error => error.status === 9 && /Maven=9 Gradle=7/u.test(error.stderr));
+    const sdkArguments = prepare().trim().split('\n').filter(line => line.startsWith('MAVEN_ARGUMENT:'))
         .map(line => line.slice('MAVEN_ARGUMENT:'.length));
     assert.deepEqual(sdkArguments[sdkArguments.indexOf('-pl') + 1].split(','), [
         'pixivdownload-sdk-info', 'pixivdownload-plugin-api', 'pixivdownload-core-api',
@@ -214,7 +221,7 @@ test('Quality Gate preserves required roles and the active event contract', () =
     }
 });
 
-test('SDK 门禁必须取得固定旧插件并执行浏览器验收，入口失败不能变成成功', () => {
+test('SDK 门禁必须取得固定旧插件并执行浏览器验收，入口失败不能变成成功', t => {
     const { jobs } = load('.github/workflows/quality-gate.yml');
     const steps = Object.values(jobs).flatMap(executionSteps);
     const fixtures = steps.find(step => /sdk-legacy-plugin\.mjs/.test(step.run || ''));
@@ -227,6 +234,31 @@ test('SDK 门禁必须取得固定旧插件并执行浏览器验收，入口失�
     }
     assert.ok(jobs['sdk-services'].steps.indexOf(fixtures) < jobs['sdk-services'].steps.indexOf(services));
     assert.equal(services.env.SDK_OLD_PLUGIN_JAR, 'target/sdk-legacy-original.jar');
+    assert.equal(services.env.GITHUB_TOKEN, '${{ github.token }}');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-service-'));
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    const plugins = 'target/sdk-runtime-inputs/plugins';
+    fs.mkdirSync(path.join(directory, plugins), {recursive: true});
+    const inputs = ['database-sqlite', 'download-workbench'].map(id => `${plugins}/pixivdownload-plugin-${id}-1.jar`);
+    for (const input of inputs) fs.writeFileSync(path.join(directory, input), '');
+    assert.throws(() => execFileSync('bash', ['-e', '-o', 'pipefail', '-c', `
+        node() {
+            case "$1" in
+                scripts/ci/sdk-version.mjs) echo '{"version":"1.2.3"}' ;;
+                -pe) command node "$@" ;;
+                *) printf '%s\\n' "$@"; return 23 ;;
+            esac
+        }
+        ${services.run}
+    `], {cwd: directory, encoding: 'utf8', stdio: 'pipe'}), error => {
+        assert.equal(error.status, 23);
+        assert.deepEqual(error.stdout.trim().split(/\r?\n/u), [
+            'scripts/ci/sdk-typed-services.mjs', '--build-consumer', 'target/sdk-runtime-inputs/host.jar',
+            'target/sdk-tools.jar', 'target/sdk-staging', 'target/sdk-release/PixivDownloader-Plugin-SDK-1.2.3.zip',
+            ...inputs, 'target/sdk-typed-services',
+        ]);
+        return true;
+    });
     for (const id of ['sdk-services', 'sdk-pages', 'page-bfcache']) {
         const steps = jobs[id].steps;
         const at = steps.findIndex(step => step.uses === './.github/actions/setup-chromium');
@@ -509,7 +541,7 @@ test('SDK 消费者矩阵执行对应入口，未知分组和工具失败阻断�
     assert.throws(() => invoke('unknown'), error => error.status === 1);
 });
 
-test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍保留缓存', () => {
+test('私有仓库消费者不恢复全局缓存，使用 Maven 和 Gradle 的作业仍保留各自依赖', () => {
     const action = load('.github/actions/setup-build-cache/action.yml');
     const gradle = action.runs.steps.find(step => step.uses?.startsWith('gradle/actions/'));
     assert.equal(action.inputs.gradle.default, 'true');
@@ -557,18 +589,19 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
         const depth = jobs[id].steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'] ?? 1;
         assert.equal(depth, 1);
     }
-    const checkCache = (id, matrix, usesGradle) => {
+    const checkCache = (id, matrix, expected) => {
         const actions = jobs[id].steps.filter(step => [mavenOnly, './.github/actions/setup-build-cache'].includes(step.uses)
             && (!step.if || vm.runInNewContext(step.if, {matrix})));
-        assert.deepEqual(actions.map(step => step.uses), [usesGradle ? './.github/actions/setup-build-cache' : mavenOnly]);
+        assert.deepEqual(actions.map(step => step.uses), expected);
     };
-    checkCache('sdk-services', {}, false);
-    checkCache('platform-tests', {}, false);
+    const both = ['./.github/actions/setup-build-cache'];
+    checkCache('sdk-services', {}, []);
+    checkCache('platform-tests', {}, [mavenOnly]);
     for (const scope of jobs['sdk-consumers'].strategy.matrix.scope) {
-        checkCache('sdk-consumers', {scope}, scope === 'build-tools');
+        checkCache('sdk-consumers', {scope}, scope === 'build-tools' ? both : []);
     }
     for (const matrix of jobs['java-app-tests'].strategy.matrix.include) {
-        checkCache('java-app-tests', matrix, !matrix.shard.startsWith('plugin-boot'));
+        checkCache('java-app-tests', matrix, matrix.shard.startsWith('plugin-boot') ? [mavenOnly] : both);
     }
     for (const job of ['java-app-tests', 'java-library-tests', 'sdk-build', 'release-artifacts', 'windows-runtime-tests', 'windows-compose-tests']) {
         assert.notEqual(cache(job).with?.gradle, 'false');

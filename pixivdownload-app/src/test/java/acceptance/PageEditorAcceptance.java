@@ -13,6 +13,7 @@ import top.sywyar.pixivdownload.plugin.lifecycle.ClassifiedPluginLifecycleExcept
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginLifecycleCoordinator;
 import top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleService;
+import top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleState;
 import top.sywyar.pixivdownload.plugin.management.PluginManagementErrorCode;
 import top.sywyar.pixivdownload.plugin.runtime.bootstrap.*;
 import top.sywyar.pixivdownload.plugin.runtime.install.ExternalPluginInstaller;
@@ -82,7 +83,8 @@ public final class PageEditorAcceptance {
             String cookie = login.headers().allValues("set-cookie").stream().filter(value -> value.startsWith("pixiv_session="))
                     .findFirst().orElseThrow().split(";")[0];
             if (args.length > 2 && args[2].equals("captcha")) {
-                CaptchaAcceptance.verify(context, origin, cookie, fixed);
+                CaptchaAcceptance.verify(context, origin, cookie, fixed,
+                        Path.of(args[1]).resolveSibling("captcha-browser.mjs").toString());
                 return;
             }
             if (args.length > 2 && args[2].equals("publication-recovery")) {
@@ -240,7 +242,7 @@ public final class PageEditorAcceptance {
                 check(refused.headers().allValues("Set-Cookie").stream().noneMatch(value -> value.startsWith("pixiv_session=")),
                         "corrupt publication must not issue a session cookie");
             } finally { Files.write(commit, savedCommit); }
-            verifyDrain(context, coordinator, origin, cookie);
+            verifyDrain(context, origin, cookie);
             coordinator.start("page-checklist");
             coordinator.stop("page-editor");
             check(request(origin, "/api/web/page-publications/core:login", null, null).statusCode() == 200, "editor absence retains the formal publication");
@@ -248,6 +250,8 @@ public final class PageEditorAcceptance {
             coordinator.start("page-editor");
             if (group.equals("all")) {
                 verifyCustomComponents(context, origin, cookie, args[1], fixed);
+                // 合并运行还提交了默认与损坏页面的登录请求。保留真实限流窗口，让接下来的预检和提交都能到达 Hook。
+                Thread.sleep(60_000 - System.currentTimeMillis() % 60_000);
                 OperationFormsAcceptance.verifyAccessForms(context, origin, cookie, Path.of(args[1]).resolveSibling("access-browser.mjs").toString(), fixed);
                 System.out.println("PAGE_EDITOR_SIGNED_INSTALL_HTTP_BROWSER_LIFECYCLE_PASSED");
             } else System.out.println("PAGE_EDITOR_GROUP_COMPONENTS_PASSED");
@@ -283,7 +287,7 @@ public final class PageEditorAcceptance {
         return catalog.components().stream().filter(component -> component.definition().type().equals("page-checklist:list")).toList();
     }
 
-    private static void verifyDrain(ConfigurableApplicationContext context, ExternalPluginLifecycleCoordinator coordinator,
+    private static void verifyDrain(ConfigurableApplicationContext context,
                                     String origin, String cookie) throws Exception {
         var child = context.getBean(ExternalPluginContextManager.class).contextFor("page-checklist").orElseThrow();
         Class<?> control = child.getClassLoader().loadClass("example.pages.plugin.ChecklistPlugin");
@@ -303,24 +307,34 @@ public final class PageEditorAcceptance {
                 .header("Origin", origin).header("Cookie", cookie).header("Content-Type", "application/json")
                 .header("X-Pixiv-Contract", identity).header("X-Pixiv-Page-Publication", publication)
                 .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"__block\",\"items\":[]}")).build(), HttpResponse.BodyHandlers.ofString());
-        try {
-            check(entered.await(5, TimeUnit.SECONDS), "business operation entered");
-            try { coordinator.stop("page-checklist"); }
-            catch (top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleException pending) { }
+        stopDuringCall(context, "page-checklist", entered, release, () -> {
             check(child.isActive(), "in-flight business call retains owner");
-            call.cancel(true);
+            check(call.cancel(true), "client cancelled an outstanding request");
             check(child.isActive(), "client cancellation does not fake server drain");
-        } finally { release.countDown(); }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (child.isActive()) {
-            try { coordinator.stop("page-checklist"); }
-            catch (top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleException pending) {
-                if (System.nanoTime() >= deadline) throw pending;
-                Thread.sleep(10);
-            }
-        }
+        });
         check(!child.isActive(), "owner closes after operation exits");
     }
+
+    static void stopDuringCall(ConfigurableApplicationContext context, String owner, CountDownLatch entered,
+                               CountDownLatch release, Runnable verify) throws Exception {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> stopping;
+            try {
+                var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
+                var states = context.getBean(PluginLifecycleState.class);
+                check(entered.await(5, TimeUnit.SECONDS), owner + " business operation entered");
+                check(states.acceptsNewRequests(owner), owner + " serving before stop");
+                stopping = executor.submit(() -> coordinator.stop(owner));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (states.acceptsNewRequests(owner) && !stopping.isDone() && System.nanoTime() < deadline) Thread.sleep(10);
+                check(!states.acceptsNewRequests(owner), owner + " closed admission");
+                verify.run();
+                check(!stopping.isDone(), owner + " must wait for the active operation");
+            } finally { release.countDown(); }
+            stopping.get(10, TimeUnit.SECONDS);
+        }
+    }
+
     static void browser(String script, String origin, String cookie, String phase, Path fixed) throws Exception {
         try (var browser = startBrowser(script, origin, cookie, phase, fixed)) {
             browser.awaitSuccess(300);

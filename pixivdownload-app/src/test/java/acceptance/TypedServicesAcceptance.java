@@ -9,8 +9,11 @@ import top.sywyar.pixivdownload.PixivDownloadApplication;
 import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.plugin.api.service.*;
+import top.sywyar.pixivdownload.plugin.lifecycle.ClassifiedPluginLifecycleException;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginLifecycleCoordinator;
+import top.sywyar.pixivdownload.plugin.lifecycle.PluginRuntimePhase;
+import top.sywyar.pixivdownload.plugin.management.PluginManagementErrorCode;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.bootstrap.*;
 import top.sywyar.pixivdownload.plugin.runtime.install.ExternalPluginInstaller;
@@ -373,7 +376,13 @@ public final class TypedServicesAcceptance {
             replacementCall.interrupt();
             // reload 失败后还会尝试清退同一代并回滚，两次 drain 都必须保留在途租约。
             replacement.join(65_000);
-            check(!replacement.isAlive() && stopFailure.get() != null && replacementCall.isAlive(),
+            check(!replacement.isAlive() && replacementCall.isAlive()
+                            && stopFailure.get() instanceof ClassifiedPluginLifecycleException reload
+                            && reload.code() == PluginManagementErrorCode.RELOAD_ROLLBACK_FAILED
+                            && reload.rollback() != null && !reload.rollback().restored()
+                            && reload.rollback().phase() == PluginRuntimePhase.QUIESCED
+                            && reload.getCause() instanceof ClassifiedPluginLifecycleException drain
+                            && drain.code() == PluginManagementErrorCode.OPERATION_IN_PROGRESS,
                     "drain timeout is not completion: replacementAlive=" + replacement.isAlive()
                             + ", failure=" + stopFailure.get() + ", callAlive=" + replacementCall.isAlive());
             check(p.isActive() && !states.acceptsNewRequests("probe-provider"), "timed-out replacement keeps quiesced context");

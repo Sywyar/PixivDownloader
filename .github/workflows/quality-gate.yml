@@ -403,8 +403,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - uses: ./.github/actions/restore-maven-cache
-        if: matrix.scope != 'build-tools'
       - uses: ./.github/actions/setup-build-cache
         if: matrix.scope == 'build-tools'
       - uses: ./.github/actions/restore-sdk-verification
@@ -434,7 +432,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - uses: ./.github/actions/restore-maven-cache
       - uses: ./.github/actions/restore-sdk-verification
         with:
           artifact_id: ${{ needs.sdk-build.outputs.verification_id }}
@@ -444,24 +441,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/sdk-legacy-plugin.mjs target/sdk-legacy-original.jar
-      - name: Build independent typed service fixture from the original SDK
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          sdk_version="$(node scripts/ci/sdk-version.mjs --repo-root . --json | node -pe 'JSON.parse(require("fs").readFileSync(0).toString("utf8")).version')"
-          node scripts/ci/sdk-consumer.mjs --typed-service-only --repo-root . \
-            --sdk-zip "target/sdk-release/PixivDownloader-Plugin-SDK-$sdk_version.zip" \
-            --sdk-repository target/sdk-staging --work-dir target/sdk-service-consumer
       - name: Verify independent service bindings and generated HTTP with a frozen host
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           SDK_OLD_PLUGIN_JAR: target/sdk-legacy-original.jar
         run: |
           set -euo pipefail
+          sdk_version="$(node scripts/ci/sdk-version.mjs --repo-root . --json | node -pe 'JSON.parse(require("fs").readFileSync(0).toString("utf8")).version')"
           sqlite=(target/sdk-runtime-inputs/plugins/pixivdownload-plugin-database-sqlite-*.jar)
           workbench=(target/sdk-runtime-inputs/plugins/pixivdownload-plugin-download-workbench-*.jar)
           [ "${#sqlite[@]}" -eq 1 ] && [ "${#workbench[@]}" -eq 1 ]
-          node scripts/ci/sdk-typed-services.mjs target/sdk-runtime-inputs/host.jar target/sdk-tools.jar target/sdk-staging \
-            target/sdk-service-consumer/project/examples/typed-service-plugin "${sqlite[0]}" "${workbench[0]}" \
+          node scripts/ci/sdk-typed-services.mjs --build-consumer target/sdk-runtime-inputs/host.jar target/sdk-tools.jar target/sdk-staging \
+            "target/sdk-release/PixivDownloader-Plugin-SDK-$sdk_version.zip" "${sqlite[0]}" "${workbench[0]}" \
             target/sdk-typed-services
 
   sdk-pages:
