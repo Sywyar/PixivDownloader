@@ -307,20 +307,26 @@ process.stdout.write(JSON.stringify({stage: action.runs.steps.find(step => step.
 process.stdout.write(JSON.stringify(process.argv.slice(3)));
 process.exitCode = Number(process.argv[2]);
 '@, [Text.UTF8Encoding]::new($false))
-        function mvn {
-            if ($null -ne $script:mavenArguments) { throw 'Expected one Maven build.' }
-            $script:mavenArguments = & node $probe $result @args
-        }
-        foreach ($result in @(17, 0)) {
-            $script:mavenArguments = $null
-            & $build
-            Assert-Equal $LASTEXITCODE $result
-            $arguments = $script:mavenArguments | ConvertFrom-Json
-            Assert-Equal (@($arguments | Where-Object { $_ -cin @('install', 'verify') }).Count) 1
-            Assert-Equal (@($arguments | Where-Object { $_ -match '^-Dexec\.skip(=true)?$' }).Count) 0
-            foreach ($argument in @('-Pofficial-surveys', '-DskipTests', '-Dcompose.test.skip=true',
-                                    '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true')) {
-                Assert-Equal (@($arguments | Where-Object { $_ -ceq $argument }).Count) 1
+        & {
+            $program = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+            function node {
+                Assert-Equal $args[0] 'scripts/ci/parallel-release-checks.mjs'
+                Assert-Equal $args[1] 'mvn'
+                if ($null -ne $script:mavenArguments) { throw 'Expected one Maven build.' }
+                $maven = $args[2..($args.Count - 1)]
+                $script:mavenArguments = & $program $probe $result @maven
+            }
+            foreach ($result in @(17, 0)) {
+                $script:mavenArguments = $null
+                & $build
+                Assert-Equal $LASTEXITCODE $result
+                $arguments = $script:mavenArguments | ConvertFrom-Json
+                Assert-Equal (@($arguments | Where-Object { $_ -cin @('install', 'verify') }).Count) 1
+                Assert-Equal (@($arguments | Where-Object { $_ -match '^-Dexec\.skip(=true)?$' }).Count) 0
+                foreach ($argument in @('-Pofficial-surveys', '-DskipTests', '-Dcompose.test.skip=true',
+                                        '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true')) {
+                    Assert-Equal (@($arguments | Where-Object { $_ -ceq $argument }).Count) 1
+                }
             }
         }
         $stageRoot = Join-Path $fixture 'catalog-stage'

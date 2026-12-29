@@ -593,7 +593,7 @@ test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执
     // PowerShell 编排测试负责执行此步骤并核对 Maven 实际收到的参数和退出码。
     const build = requiredIndex(artifacts, step => SURVEY_PROFILE.test(step.run));
     const boundaries = artifacts.findIndex(step => /parallel-release-checks\.mjs/u.test(step.run || ''));
-    assert.ok(boundaries > build);
+    assert.equal(boundaries, build);
     assert.equal(artifacts[build].if, undefined);
     assert.equal(artifacts[build]['continue-on-error'], undefined);
     assert.equal(artifacts[build].shell ?? 'pwsh', 'pwsh');
@@ -621,9 +621,8 @@ test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执
     }
     assert.ok(windows.some(step =>
         step.run === 'python scripts/ci/regression.py dev pixivdownload-test-support'));
-    const boundaryCall = artifacts.find(step => step.uses === './.github/actions/verify-release-boundaries');
-    assert.equal(boundaryCall.if, undefined);
-    assert.equal(boundaryCall.with.verify_compose_tests, 'packaged');
+    assert.equal(artifacts[build].env.VERIFY_COMPOSE_TESTS, 'packaged');
+    assert.equal(artifacts[build].env.REQUIRE_PRODUCTION_CREDENTIAL_KEY, 'false');
     const compose = jobs['windows-compose-tests'];
     assert.match(compose['runs-on'], /^windows-/u);
     const gradle = requiredIndex(compose.steps, step => step.run === './scripts/ci/verify-compose-tests.ps1');
@@ -631,7 +630,7 @@ test('QG 覆盖 Compose、SDK 消费者和两种 PowerShell，并在构建后执
         && step.with.group === 'windows-compose'));
     assert.equal(compose.steps[gradle].if, undefined);
     assert.ok(!compose.steps[gradle]['continue-on-error']);
-    assert.deepEqual(boundaryCall.with.additional_tests.split(',').sort(),
+    assert.deepEqual(artifacts[build].env.ADDITIONAL_TESTS.split(',').sort(),
         ['AcceptanceProcessTest', 'DeleteStagingManifestTest#rejectsWindowsJunctionParentDuringRecovery',
             'PluginReleaseScriptsTest#releaseArtifactCleanupHandlesSealedPermissions+releaseArtifactFailurePrintsDiagnosticTail',
             'StagedFileDeletionTest#rejectsWindowsJunctionBeforeStaging',
@@ -726,13 +725,12 @@ test('应用资源构建与 SDK 宿主消费者显式取得内置 GitHub 读取�
 
 test('发行边界命令只执行已编译测试，拒绝旧报告、零测试、失败与跳过', () => {
     const command = fs.readFileSync(path.join(ROOT, 'scripts/ci/verify-release-boundaries.sh'), 'utf8');
-    for (const steps of [load('.github/workflows/quality-gate.yml').jobs['release-artifacts'].steps,
-        load('.github/actions/build-release-java/action.yml').runs.steps]) {
-        const boundary = steps.findIndex(item => item.uses === './.github/actions/verify-release-boundaries');
-        assert.ok(boundary > 0);
-        assert.ok(steps.slice(0, boundary).some(item => /\bmvn\b.*\binstall\b/u.test(item.run || '')),
-            '直接 Surefire 验收前必须安装本次 reactor 依赖，不能依赖 runner 的旧本地缓存');
-    }
+    const packaged = load('.github/workflows/quality-gate.yml').jobs['release-artifacts'].steps;
+    assert.ok(packaged.some(step => /parallel-release-checks\.mjs mvn\b.*\binstall\b/u.test(step.run || '')));
+    const production = load('.github/actions/build-release-java/action.yml').runs.steps;
+    const boundary = requiredIndex(production, item => item.uses === './.github/actions/verify-release-boundaries');
+    assert.ok(production.slice(0, boundary).some(item => /\bmvn\b.*\binstall\b/u.test(item.run || '')),
+        '直接 Surefire 验收前必须安装本次 reactor 依赖，不能依赖 runner 的旧本地缓存');
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'release-boundary-command-'));
     fs.mkdirSync(path.join(fixture, 'scripts/ci'), { recursive: true });
     for (const file of ['summarize-surefire.py', 'surefire_reports.py']) {
@@ -1261,7 +1259,7 @@ test('发行候选只来自同次完整 QG，生产应用继续重建并执行�
     assert.equal(upload.with.overwrite, undefined);
     assert.equal(upload.with.name, 'release-candidates-${{ github.sha }}-${{ github.run_attempt }}');
     assert.equal(qg.jobs['release-artifacts'].outputs.candidate_id, '${{ steps.release-candidate.outputs.artifact-id }}');
-    assert.ok(steps.indexOf(upload) > requiredIndex(steps, step => step.uses === './.github/actions/verify-release-boundaries'));
+    assert.ok(steps.indexOf(upload) > requiredIndex(steps, step => /parallel-release-checks\.mjs mvn\b/u.test(step.run || '')));
     assert.equal(load('.github/workflows/publish-plugins.yml').jobs['quality-gate'].with.export_release_candidates, true);
     const restore = load('.github/actions/restore-release-candidates/action.yml').runs.steps;
     const download = restore.find(step => step.uses?.startsWith('actions/download-artifact@'));

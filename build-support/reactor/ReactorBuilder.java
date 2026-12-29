@@ -1,5 +1,9 @@
 package build;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -13,6 +17,7 @@ import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
 
+import org.apache.maven.execution.BuildSuccess;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.execution.ProjectDependencyGraph;
 import org.apache.maven.lifecycle.internal.BuildThreadFactory;
@@ -63,6 +68,7 @@ public final class ReactorBuilder implements Builder {
         }
         var pool = Executors.newFixedThreadPool(slots, new BuildThreadFactory());
         var done = new ExecutorCompletionService<MavenProject>(pool);
+        String appReady = session.getUserProperties().getProperty("reactor.appReady");
         int running = 0;
         try {
             while (!status.isHalted() && (!ready.isEmpty() || running > 0)) {
@@ -77,7 +83,17 @@ public final class ReactorBuilder implements Builder {
                     running++;
                 }
                 if (running > 0) {
-                    ready.addAll(dependencies.markAsFinished(done.take().get()));
+                    var completed = done.take().get();
+                    if (appReady != null && "top.sywyar.lovepopup".equals(completed.getGroupId())
+                            && "PixivDownload".equals(completed.getArtifactId())
+                            && session.getResult().getBuildSummary(completed) instanceof BuildSuccess) {
+                        try {
+                            Files.createFile(Path.of(appReady));
+                        } catch (IOException failure) {
+                            throw new UncheckedIOException("Cannot signal App installation", failure);
+                        }
+                    }
+                    ready.addAll(dependencies.markAsFinished(completed));
                     running--;
                 }
             }

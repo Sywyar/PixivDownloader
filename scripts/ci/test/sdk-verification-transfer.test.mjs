@@ -35,24 +35,42 @@ test('SDK 冻结归档向独立消费者交接签名工具，缺失时构建失�
         assert.equal(result.status, 0, result.stderr);
         const outputs = Object.fromEntries(fs.readFileSync(path.join(directory, 'outputs.txt'), 'utf8')
             .trim().split(/\r?\n/u).map(line => line.split('=')));
-        const upload = workflow.jobs['sdk-build'].steps.find(step => step.id === 'sdk-verification');
-        assert.equal(upload.with.path, '${{ steps.sdk-archive.outputs.path }}');
-        const file = path.join(directory, outputs.path);
-        assert.equal(outputs.sha256, createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+        const build = workflow.jobs['sdk-build'];
+        const uploads = build.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@') &&
+            step.with.name.startsWith('sdk-verification-'));
+        assert.equal(uploads.length, 4);
+        assert.equal(new Set(uploads.map(step => step.with.name)).size, uploads.length);
+        assert.equal(build.outputs.verification_id, uploads.map(step => '${{ steps.' + step.id + '.outputs.artifact-id }}').join(','));
         const restored = path.join(directory, 'restored');
         const download = path.join(directory, 'temporary/sdk-verification');
         fs.mkdirSync(restored);
         fs.mkdirSync(download, {recursive: true});
-        fs.renameSync(file, path.join(download, path.basename(file)));
+        const parts = uploads.map(step => {
+            assert.equal(step.with['if-no-files-found'], 'error');
+            const file = step.with.path.replace('${{ steps.sdk-archive.outputs.path }}', outputs.path);
+            const dest = path.join(download, path.basename(file));
+            fs.renameSync(path.join(directory, file), dest);
+            return dest;
+        });
         const restore = () => spawnSync('bash', ['-e', '-o', 'pipefail', '-s'], {
             cwd: directory, input: restoreScript, encoding: 'utf8',
             env: {...process.env, RUNNER_TEMP: 'temporary', GITHUB_WORKSPACE: 'restored',
-                INPUT_SHA256: outputs.sha256, SOURCE_SHA: 'a'.repeat(40)},
+                ARTIFACT_ID: '81,82,83,84', INPUT_SHA256: outputs.sha256, SOURCE_SHA: 'a'.repeat(40)},
         });
-        const other = path.join(download, outputs.path.endsWith('.zst') ? 'sdk-verification.tar' : 'sdk-verification.tar.zst');
+        const rejected = () => {
+            assert.notEqual(restore().status, 0);
+            assert.deepEqual(fs.readdirSync(restored), []);
+            assert.ok(!fs.existsSync(path.join(directory, 'validators.log')));
+        };
+        const original = fs.readFileSync(parts[1]);
+        fs.unlinkSync(parts[1]);
+        rejected();
+        fs.copyFileSync(parts[0], parts[1]);
+        rejected();
+        fs.writeFileSync(parts[1], original);
+        const other = path.join(download, 'sdk-verification.tar');
         fs.writeFileSync(other, 'ambiguous');
-        assert.notEqual(restore().status, 0);
-        assert.deepEqual(fs.readdirSync(restored), []);
+        rejected();
         fs.unlinkSync(other);
         const accepted = restore();
         assert.equal(accepted.status, 0, accepted.stderr);
@@ -185,10 +203,17 @@ test('SDK 输入拒绝缺失身份和损坏归档，通过摘要后才解包并�
         cwd: workspace, env: { ...env, ...overrides }, input: script, encoding: 'utf8',
     });
     try {
-        assert.equal(run(steps[0].run).status, 0);
-        for (const invalid of [{ ARTIFACT_ID: '' }, { ARTIFACT_ID: '0' }, { ARTIFACT_ID: '42 43' },
+        const preflight = overrides => run(steps[0].run, { RUNNER_TEMP: bashPath(source), ...overrides });
+        for (const ids of ['42', '81,82,83,84']) {
+            assert.equal(preflight({ ARTIFACT_ID: ids }).status, 0);
+            assert.notEqual(preflight({ ARTIFACT_ID: ids }).status, 0, 'Refuse a non-fresh download directory');
+            fs.rmdirSync(path.join(source, 'sdk-verification'));
+        }
+        for (const invalid of [{ ARTIFACT_ID: '9007199254740993' }, { ARTIFACT_ID: '81,82,83' },
+            { ARTIFACT_ID: '1,2,1,4' }, { ARTIFACT_ID: '1,2,3,4,5' },
+            { ARTIFACT_ID: '0,42,43,44' }, { ARTIFACT_ID: '' }, { ARTIFACT_ID: '0' }, { ARTIFACT_ID: '42 43' },
             { INPUT_SHA256: '' }, { INPUT_SHA256: digest.slice(1) }]) {
-            assert.notEqual(run(steps[0].run, invalid).status, 0);
+            assert.notEqual(preflight(invalid).status, 0);
         }
         const download = steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
         assert.equal(download.with['artifact-ids'], '${{ inputs.artifact_id }}');
