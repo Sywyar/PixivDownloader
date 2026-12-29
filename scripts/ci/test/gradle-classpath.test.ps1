@@ -1,4 +1,4 @@
-# 验证真实 Gradle 任务在配置缓存命中后仍拒绝缺失或变化的 Maven 输入。
+﻿# 验证真实 Gradle 任务在配置缓存命中后仍拒绝缺失或变化的 Maven 输入。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $false
@@ -126,8 +126,15 @@ allprojects { p ->
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $normalized).Hash -eq $firstHash) {
         throw 'Changed class bytes reused the old normalized library'
     }
+    # 普通 JDK 可能没有 jmods。夹具只引用 Object、String 和它们的接口。
+    if ($env:JAVA_HOME -and -not (Test-Path -LiteralPath "$env:JAVA_HOME/jmods/java.base.jmod")) {
+        & "$env:JAVA_HOME/bin/jimage" extract --dir $dependency --include 'glob:/java.base/java/lang/**,glob:/java.base/java/io/**' "$env:JAVA_HOME/lib/modules"
+        if ($LASTEXITCODE) { throw 'Cannot extract Java runtime classes for ProGuard fixture' }
+        $dependency = Join-Path $dependency 'java.base'
+    } else {
+        [IO.Directory]::CreateDirectory($dependency) | Out-Null
+    }
     # 用同一份类文件改名打包，验证新目录恢复的私有库和报告都属于本次输入。
-    [IO.Directory]::CreateDirectory($dependency) | Out-Null
     [IO.File]::WriteAllText($manifest, $dependency, $utf8)
     $source = Join-Path $fixture 'Entry.java'
     [IO.File]::WriteAllText($source, 'public class Entry {

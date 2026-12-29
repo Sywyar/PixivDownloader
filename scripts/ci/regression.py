@@ -477,7 +477,8 @@ def execute(args, modules, selector, mvn, output):
         run(output, 'powershell', 'pwsh', '-NoProfile', '-File', 'scripts/ci/check-powershell.ps1')
         if os.name == 'nt':
             run(output, 'windows', 'powershell', '-NoProfile', '-File', 'scripts/ci/check-powershell.ps1')
-            run(output, 'gradle-classpath', 'pwsh', '-NoProfile', '-File', 'scripts/ci/test/gradle-classpath.test.ps1')
+            run(output, 'gradle-classpath', 'pwsh', '-NoProfile', '-File',
+                'scripts/ci/test/gradle-classpath.test.ps1', env=java_environment(java))
             run(output, 'relocation', 'pwsh', '-NoProfile', '-File',
                 'scripts/ci/test/installation-relocation.test.ps1', '-CompilerPath', compiler)
         print('Separate acceptance: SDK consumers, packaged artifacts, signing, platform and service matrices.')
