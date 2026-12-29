@@ -54,7 +54,8 @@ runs:
       run: |
         set -euo pipefail
         # The deploy above already staged sources and Javadocs. Test jobs compile and run the test suites.
-        mvn -B -ntp -T 2 -pl pixivdownload-app,pixivdownload-official-plugins,pixivdownload-sdk-tools -am verify \
+        python3 scripts/ci/prepare_reactor.py "$RUNNER_TEMP/reactor"
+        mvn -B -ntp -T 2 -b critical "-Dmaven.ext.class.path=$RUNNER_TEMP/reactor" -pl pixivdownload-app,pixivdownload-official-plugins,pixivdownload-sdk-tools -am verify \
           -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true "-Dpixivdownload.source.sha=$SOURCE_SHA"
 
     - name: Verify complete candidate runtime with ephemeral custom signatures

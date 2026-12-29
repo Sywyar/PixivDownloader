@@ -32,6 +32,8 @@ def responsibility(reason):
 def collect(group, root):
     if group not in GROUPS:
         raise ValueError(f'Unknown execution group: {group}')
+    # SQLite and PostgreSQL run the same translation cases. Check the fork's actual database selection.
+    required = {'groups': 'postgres', 'translation.test.database': 'postgresql'} if group in POSTGRES else None
     rows = []
     for module in sorted(root.glob('pixivdownload-*')):
         if group == 'libraries' and module.name == 'pixivdownload-app':
@@ -48,7 +50,8 @@ def collect(group, root):
             reports.extend(directory.glob('*/recovery/TEST-*.xml'))
         for report in sorted(reports):
             recovery = report.parent.name == 'recovery'
-            cases, _, _ = cases_in(report, gradle=gradle, check_skips=group != 'release' and not recovery)
+            cases, _, _ = cases_in(report, gradle=gradle, check_skips=group != 'release' and not recovery,
+                                   required_properties=required)
             for case in cases:
                 reason = skip_reason(case)
                 if reason and gradle:

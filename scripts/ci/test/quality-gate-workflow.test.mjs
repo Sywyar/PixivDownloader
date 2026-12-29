@@ -301,10 +301,28 @@ test('Java tests and ProGuard run independently and both gate the required Java 
     const testStep = app.steps.find(step => step.run === appCommand);
     assert.equal(testStep.env.JUNIT_FILTER, '${{ matrix.filter }}');
     assert.match(appCommand, /-am -Pci-app-tests process-test-classes/u);
-    for (const {shard, filter} of app.strategy.matrix.include) {
-        const modules = vm.runInNewContext(testStep.env.APP_MODULES.slice(3, -2), {matrix: {shard}});
-        const args = execFileSync('bash', ['-eu', '-c', `mvn() { printf '%s\n' "$@"; }; ${appCommand}`],
-            { encoding: 'utf8', env: { ...process.env, JUNIT_FILTER: filter, APP_MODULES: modules, GITHUB_WORKSPACE: '/repo with spaces' } }).trim().split('\n');
+    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"'
+        && step.env.TEST_SHARD === '${{ matrix.shard }}'));
+    const browser = app.steps.find(step => step.run === 'python3 scripts/ci/regression.py browser');
+    assert.ok(app.steps.indexOf(browser) > app.steps.indexOf(testStep));
+    for (const matrix of app.strategy.matrix.include) {
+        const enabled = step => !step.if || vm.runInNewContext(step.if, {matrix});
+        assert.equal(enabled(browser), matrix.shard === 'archive');
+        const prepare = app.steps.slice(0, app.steps.indexOf(testStep)).filter(enabled);
+        const {shard, filter} = matrix;
+        const modules = vm.runInNewContext(testStep.env.APP_MODULES.slice(3, -2), {matrix});
+        const fixtures = prepare.filter(step => step.run?.includes('process-classes')).map(step => step.run);
+        const command = ['mvn() { printf "%s\\n" "$@"; echo; }', ...fixtures, appCommand].join('\n');
+        const calls = execFileSync('bash', ['-eu', '-c', command], {encoding: 'utf8', env: { ...process.env,
+            JUNIT_FILTER: filter, APP_MODULES: modules, GITHUB_WORKSPACE: '/repo with spaces',
+        }}).trim().split('\n\n').map(call => call.split('\n'));
+        const args = calls.pop();
+        const expected = shard === 'plugin-boot' ? [] :
+            [shard === 'plugin-boot-lifecycle' ? 'pixivdownload-plugin-gallery' : 'pixivdownload-official-plugins'];
+        assert.deepEqual(calls.map(call => {
+            assert.ok(call.includes('-am') && call.includes('process-classes'));
+            return call[call.indexOf('-pl') + 1];
+        }), expected);
         const projects = args[args.indexOf('-pl') + 1].split(',');
         assert.ok(projects.includes('pixivdownload-app'));
         if (shard === 'archive') assert.ok(projects.includes('pixivdownload-plugin-download-workbench'),
@@ -314,17 +332,7 @@ test('Java tests and ProGuard run independently and both gate the required Java 
         assert.ok(args.includes('-Dhttp.api.official-integration=true'));
         assert.ok(args.includes('-Dhooks.browser=true'));
         assert.ok(args.includes('-Dhttp.api.official-root=/repo with spaces'));
-    }
-    assert.ok(app.steps.some(step => step.run === 'python3 scripts/ci/summarize-surefire.py pixivdownload-app/target/surefire-reports --shard "$TEST_SHARD"'
-        && step.env.TEST_SHARD === '${{ matrix.shard }}'));
-    assert.ok(app.steps.some(step => step.run?.includes('pixivdownload-official-plugins -am process-classes')));
-    const browser = app.steps.find(step => step.run === 'python3 scripts/ci/regression.py browser');
-    assert.ok(app.steps.indexOf(browser) > app.steps.indexOf(testStep));
-    for (const matrix of app.strategy.matrix.include) {
-        const enabled = step => !step.if || vm.runInNewContext(step.if, {matrix});
-        assert.equal(enabled(browser), matrix.shard === 'archive');
         if (enabled(browser) || ['general', 'process'].includes(matrix.shard)) {
-            const prepare = app.steps.slice(0, app.steps.indexOf(testStep)).filter(enabled);
             assert.ok(prepare.some(step => step.run?.startsWith('npm ci ')));
             assert.ok(prepare.some(step => step.uses === './.github/actions/setup-chromium'));
         }
@@ -508,9 +516,12 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
     assert.equal(vm.runInNewContext(gradle.if, { inputs: { gradle: 'false' } }), false);
     assert.equal(vm.runInNewContext(gradle.if, { inputs: { gradle: 'true' } }), true);
     assert.equal(action.inputs['read-only'].default, 'true');
-    const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+    const mavenOnly = './.github/actions/restore-maven-cache';
+    const restore = action.runs.steps.find(step => step.uses === mavenOnly);
+    const [download] = load(mavenOnly + '/action.yml').runs.steps;
+    assert.ok(download.uses.startsWith('actions/cache/restore@'));
     const save = action.runs.steps.find(step => step.uses?.startsWith('actions/cache@'));
-    assert.deepEqual(restore.with, save.with);
+    assert.deepEqual(download.with, save.with);
     for (const [ref_type, ref_name, pull_request, writable] of [
         ['branch', 'main', null, true],
         ['branch', '123/merge', {}, false],
@@ -546,10 +557,18 @@ test('仅 Maven 的 SDK 验收不初始化 Gradle，实际 Gradle 消费者仍�
         const depth = jobs[id].steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'] ?? 1;
         assert.equal(depth, 1);
     }
-    assert.equal(cache('sdk-services').with.gradle, 'false');
-    const expression = cache('sdk-consumers').with.gradle.replace(/^\$\{\{\s*|\s*\}\}$/gu, '');
+    const checkCache = (id, matrix, usesGradle) => {
+        const actions = jobs[id].steps.filter(step => [mavenOnly, './.github/actions/setup-build-cache'].includes(step.uses)
+            && (!step.if || vm.runInNewContext(step.if, {matrix})));
+        assert.deepEqual(actions.map(step => step.uses), [usesGradle ? './.github/actions/setup-build-cache' : mavenOnly]);
+    };
+    checkCache('sdk-services', {}, false);
+    checkCache('platform-tests', {}, false);
     for (const scope of jobs['sdk-consumers'].strategy.matrix.scope) {
-        assert.equal(vm.runInNewContext(expression, { matrix: { scope } }), scope === 'build-tools');
+        checkCache('sdk-consumers', {scope}, scope === 'build-tools');
+    }
+    for (const matrix of jobs['java-app-tests'].strategy.matrix.include) {
+        checkCache('java-app-tests', matrix, !matrix.shard.startsWith('plugin-boot'));
     }
     for (const job of ['java-app-tests', 'java-library-tests', 'sdk-build', 'release-artifacts', 'windows-runtime-tests', 'windows-compose-tests']) {
         assert.notEqual(cache(job).with?.gradle, 'false');

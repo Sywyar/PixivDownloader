@@ -18,6 +18,8 @@ class PluginManagementBootTest extends PluginBootHarness {
         String gallery = System.getProperty("gallery.plugin.classes");
         if (gallery != null && Files.isRegularFile(Path.of(gallery, "plugin.properties"))) {
             PluginTestArtifacts.zipDirectoryAsJar(Path.of(gallery), root.resolve("input/gallery.jar"));
+        } else if (Boolean.getBoolean("pixivdownload.test.requirePluginClasses")) {
+            throw new IllegalStateException("Missing plugin.properties for gallery.plugin.classes: " + gallery);
         }
         runProcesses("sentinel");
         Path middle;

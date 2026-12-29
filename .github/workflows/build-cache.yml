@@ -19,6 +19,7 @@ on:
       - 'pixivdownload-plugin-gui-compose/src/**'
       - 'build-support/proguard/**'
       - '.github/actions/setup-build-cache/**'
+      - '.github/actions/restore-maven-cache/**'
       - '.github/workflows/build-cache.yml'
 
 permissions:

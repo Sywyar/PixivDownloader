@@ -422,6 +422,7 @@ def execute(args, modules, selector, mvn, output):
     try:
         if full:
             run(output, 'clean', *mvn, 'clean')
+            run(output, 'reactor-test', sys.executable, 'scripts/ci/test/reactor_test.py')
             run(output, 'libraries', *mvn, '-T', '2', '-pl', '!pixivdownload-app', 'test',
                 '-DforkCount=1', '-Dhistory.scale=true')
         elif app:

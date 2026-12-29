@@ -93,6 +93,9 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-build-cache
+        if: &official-fixtures matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
+      - uses: ./.github/actions/restore-maven-cache
+        if: matrix.shard == 'plugin-boot' || matrix.shard == 'plugin-boot-lifecycle'
       - name: Prepare media tools
         if: matrix.shard == 'process'
         run: &media-tools |
@@ -103,11 +106,15 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - name: Install browser test dependencies
-        if: matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
+        if: *official-fixtures
         run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/setup-chromium
-        if: matrix.shard == 'general' || matrix.shard == 'process' || matrix.shard == 'archive'
+        if: *official-fixtures
+      - name: Compile gallery for plugin recovery
+        if: matrix.shard == 'plugin-boot-lifecycle'
+        run: mvn -B -ntp -T 2 -pl pixivdownload-plugin-gallery -am process-classes -Dexec.skip=true
       - name: Compile external plugin test fixtures
+        if: *official-fixtures
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: mvn -B -ntp -T 2 -pl pixivdownload-official-plugins -am process-classes -Dexec.skip=true
@@ -153,10 +160,14 @@ jobs:
         run: |
           test "$(id -u)" != 0
           mvn -B -ntp clean -Dexec.skip=true
+      - name: Check parallel reactor ordering and failure handling
+        run: python3 scripts/ci/test/reactor_test.py
       - name: Run library and plugin tests
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: xvfb-run -a mvn -B -ntp -T 2 -pl '!pixivdownload-app' test -Dhistory.scale=true -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
+        run: |
+          python3 scripts/ci/prepare_reactor.py "$RUNNER_TEMP/reactor"
+          xvfb-run -a mvn -B -ntp -T 2 -b critical "-Dmaven.ext.class.path=$RUNNER_TEMP/reactor" -pl '!pixivdownload-app' test -Dhistory.scale=true -DforkCount=1 -Dexec.skip=true -Duser.language=en -Duser.country=US
       - name: Check library and plugin test reports
         run: python3 scripts/ci/surefire_reports.py --libraries
       - uses: ./.github/actions/record-tests
@@ -187,7 +198,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
-      - uses: ./.github/actions/setup-build-cache
+      - uses: ./.github/actions/restore-maven-cache
       - name: Run database and native platform checks
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -345,9 +356,10 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/restore-maven-cache
+        if: matrix.scope != 'build-tools'
       - uses: ./.github/actions/setup-build-cache
-        with:
-          gradle: ${{ matrix.scope == 'build-tools' }}
+        if: matrix.scope == 'build-tools'
       - uses: ./.github/actions/restore-sdk-verification
         with:
           artifact_id: ${{ needs.sdk-build.outputs.verification_id }}
@@ -375,9 +387,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - uses: ./.github/actions/setup-build-cache
-        with:
-          gradle: 'false'
+      - uses: ./.github/actions/restore-maven-cache
       - uses: ./.github/actions/restore-sdk-verification
         with:
           artifact_id: ${{ needs.sdk-build.outputs.verification_id }}
@@ -479,10 +489,12 @@ jobs:
       - uses: ./.github/actions/setup-build-cache
         with:
           read-only: 'false'
+      - name: Prepare Maven reactor builder
+        run: python scripts/ci/prepare_reactor.py "$env:RUNNER_TEMP/reactor"
       - name: Build release artifacts with ProGuard
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp -T 2 install -Pofficial-surveys -DskipTests '-Dmaven.javadoc.skip=true' '-Dmaven.source.skip=true'
+        run: mvn -B -ntp -T 2 -b critical "-Dmaven.ext.class.path=$env:RUNNER_TEMP/reactor" install -Pofficial-surveys -DskipTests '-Dcompose.test.skip=true' '-Dmaven.javadoc.skip=true' '-Dmaven.source.skip=true'
       - name: Verify packaged release boundaries
         uses: ./.github/actions/verify-release-boundaries
         with:

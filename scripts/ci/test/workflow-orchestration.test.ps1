@@ -318,7 +318,8 @@ process.exitCode = Number(process.argv[2]);
             $arguments = $script:mavenArguments | ConvertFrom-Json
             Assert-Equal (@($arguments | Where-Object { $_ -cin @('install', 'verify') }).Count) 1
             Assert-Equal (@($arguments | Where-Object { $_ -match '^-Dexec\.skip(=true)?$' }).Count) 0
-            foreach ($argument in @('-Pofficial-surveys', '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true')) {
+            foreach ($argument in @('-Pofficial-surveys', '-DskipTests', '-Dcompose.test.skip=true',
+                                    '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true')) {
                 Assert-Equal (@($arguments | Where-Object { $_ -ceq $argument }).Count) 1
             }
         }

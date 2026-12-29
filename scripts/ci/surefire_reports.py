@@ -84,11 +84,15 @@ def skip_reason(case):
     return reason.splitlines()[0] if reason else 'unspecified'
 
 
-def cases_in(report, *, gradle=False, check_skips=False, full=False, focused=False):
+def cases_in(report, *, gradle=False, check_skips=False, full=False, focused=False, required_properties=None):
     root = ET.parse(report).getroot()
     name = report.stem[5:]
     if root.tag != 'testsuite' or not root.get('name') or (not gradle and root.get('name') != name):
         raise ValueError(f'Unexpected suite in {report}')
+    for key, expected in (required_properties or {}).items():
+        values = [p.get('value') for p in root.iterfind('properties/property') if p.get('name') == key]
+        if values != [expected]:
+            raise ValueError(f'Expected {key}={expected} in {report}')
     if check_skips and not gradle:
         for prop in root.iterfind('properties/property'):
             key = prop.get('name')

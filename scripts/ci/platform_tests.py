@@ -85,7 +85,11 @@ def main():
     tag = 'windows' if native else 'postgres'
     projects = ','.join('pixivdownload-' + name for name in MODULES[tag])
     maven = [shutil.which('mvn') or 'mvn', '-B', '-ntp', '-Dexec.skip=true', '-Duser.language=en', '-Duser.country=US']
-    subprocess.run([*maven, '-T', '2', '-pl', 'pixivdownload-official-plugins', '-am', 'process-classes'], check=True)
+    # The transfer JVM loads plugin directories outside the app's Maven dependencies.
+    fixtures = 'pixivdownload-plugin-pixiv-batch-downloader-import'
+    if not native:
+        fixtures += ',pixivdownload-plugin-novel,pixivdownload-plugin-notification'
+    subprocess.run([*maven, '-T', '2', '-pl', fixtures, '-am', 'process-classes'], check=True)
     password = secrets.token_urlsafe(32)
     with (windows_server(password) if native else container(args.target, password)) as (address, client):
         def query(sql):

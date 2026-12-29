@@ -14,8 +14,10 @@
     <description>Gradle-built optional Compose Multiplatform desktop UI provider packaged as a PF4J JAR-with-lib.</description>
 
     <properties>
+        <reactor.weight>60</reactor.weight>
         <skipTests>false</skipTests>
         <maven.test.skip>false</maven.test.skip>
+        <compose.test.skip>false</compose.test.skip>
         <gradle.plugin.skip>false</gradle.plugin.skip>
         <gradle.daemon.argument>--no-daemon</gradle.daemon.argument>
     </properties>
@@ -144,6 +146,7 @@
                         <argument>-PmavenClasspathFile=${project.build.directory}/gradle-sdk-classpath.txt</argument>
                         <argument>-PmavenSkipTests=${skipTests}</argument>
                         <argument>-PmavenTestSkip=${maven.test.skip}</argument>
+                        <argument>-PcomposeTestSkip=${compose.test.skip}</argument>
                         <argument>-PmavenOffline=${settings.offline}</argument>
                     </arguments>
                 </configuration>

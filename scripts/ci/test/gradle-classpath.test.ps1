@@ -15,18 +15,29 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $script:invocation = 0
 
 function Invoke-Verification {
-    param([string]$Task, [bool]$Success, [string]$Expected)
+    param([string[]]$Task, [bool]$Success, [string]$Expected, [switch]$PassThru)
     $script:invocation++
     $log = Join-Path $fixture ("run-$script:invocation.log")
     # Reuse the daemon across fixture calls without keeping a newly started JVM idle for hours.
     & $wrapper --daemon '-Dorg.gradle.daemon.idletimeout=15000' --console=plain --project-cache-dir (Join-Path $fixture 'gradle-state') `
-        --init-script $initScript "-PmavenBuildDirectory=$outputs" "-PmavenClasspathFile=$manifest" $Task *> $log
+        --init-script $initScript "-PmavenBuildDirectory=$outputs" "-PmavenClasspathFile=$manifest" @Task *> $log
     $code = $LASTEXITCODE
     $text = [IO.File]::ReadAllText($log, [Text.Encoding]::UTF8)
     if (($code -eq 0) -ne $Success -or -not $text.Contains($Expected)) {
         throw "Gradle classpath verification failed (exit $code): $text"
     }
     Write-Host "Gradle classpath check $script:invocation passed: $Expected"
+    if ($PassThru) { return $text }
+}
+
+function Assert-MavenTestGraph {
+    param([bool]$CompileTests, [string[]]$Options)
+    $tasks = @('--dry-run', 'mavenTest', 'checkPlugin') + $Options
+    $plan = Invoke-Verification $tasks $true 'BUILD SUCCESSFUL' -PassThru
+    # 检查 Gradle 的标准生命周期，具体产物由实际 check 验收。
+    if ($plan.Contains(':testClasses ') -ne $CompileTests -or -not $plan.Contains(':check ')) {
+        throw "Unexpected Gradle task graph for $Options (compile tests: $CompileTests): $plan"
+    }
 }
 
 function Write-LibraryFixture {
@@ -58,6 +69,10 @@ allprojects { p ->
 '@, $utf8)
     Invoke-Verification help $true 'BUILD SUCCESSFUL'
     Invoke-Verification compilePlugin $false 'Missing Maven-owned SDK classpath'
+    Assert-MavenTestGraph $false '-PmavenTestSkip=true'
+    Assert-MavenTestGraph $false @('-PmavenSkipTests=true', '-PcomposeTestSkip=true')
+    Assert-MavenTestGraph $true '-PmavenSkipTests=true'
+    Assert-MavenTestGraph $true '-PcomposeTestSkip=true'
     [IO.Directory]::CreateDirectory($dependency) | Out-Null
     [IO.File]::WriteAllText($manifest, $dependency, $utf8)
     Invoke-Verification verifyMavenClasspath $true 'BUILD SUCCESSFUL'
@@ -74,10 +89,14 @@ allprojects { p ->
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'ProGuard marker was not regenerated' }
 
     $library = Join-Path $fixture 'probe.jar'
+    $fallback = Join-Path $fixture 'fallback.jar'
     $normalized = Join-Path $outputs 'proguard/library/0/probe.jar'
-    [IO.File]::WriteAllText($manifest, $library, $utf8)
+    # fallback 路径字典序在前，但同名类必须按 Maven classpath 顺序解析。
+    [IO.File]::WriteAllText($manifest, ($library, $fallback -join [IO.Path]::PathSeparator), $utf8)
     Write-LibraryFixture $library 'class-one' '<source>first</source>'
+    Write-LibraryFixture $fallback 'fallback-class' '<source>fallback</source>'
     Invoke-Verification normalizeProguardLibrary0 $true 'BUILD SUCCESSFUL'
+    if (-not (Test-Path -LiteralPath $normalized -PathType Leaf)) { throw 'Maven classpath order was lost' }
     $firstHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $normalized).Hash
     $archive = [IO.Compression.ZipFile]::OpenRead($normalized)
     try {

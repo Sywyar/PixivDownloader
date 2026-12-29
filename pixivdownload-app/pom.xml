@@ -13,6 +13,7 @@
     <description>PixivDownloader</description>
 
     <properties>
+        <reactor.weight>18</reactor.weight>
         <h2.version>2.5.252</h2.version>
         <app.test.phase>test</app.test.phase>
         <pixivdownload.test.requirePluginClasses>false</pixivdownload.test.requirePluginClasses>
