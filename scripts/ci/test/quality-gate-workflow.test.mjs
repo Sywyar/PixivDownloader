@@ -744,12 +744,18 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         : > calls.txt
         pwsh() {
           printf '%s\\n' "$*" >> calls.txt
+          if [[ "$MODE" = packaged_and_compose_failed && "$*" = *verify-compose-tests.ps1* ]]; then
+            # Make Gradle fail only after Maven starts.
+            until [[ -e packaged.started ]]; do (( SECONDS < 5 )) || return 19; sleep 0.05; done
+            return 11
+          fi
           if [[ "$MODE" = compose_failure || "$MODE" = both_failed ]] && [[ "$*" = *verify-compose-tests.ps1* ]]; then return 11; fi
           if [[ "$MODE" = sdk_failure || "$MODE" = both_failed ]] && [[ "$*" = *verify-plugin-sdk.ps1* ]]; then return 13; fi
         }
         mvn() {
           echo mvn >> calls.txt
           printf '%s\\n' "$@" > arguments.txt
+          if [ "$MODE" = packaged_and_compose_failed ]; then touch packaged.started; return 7; fi
           if [ "$MODE" = failure ]; then return 7; fi
           if [ "$MODE" = missing ]; then return 0; fi
           local tests failures errors skipped cases class
@@ -835,8 +841,9 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         const calls = () => fs.readFileSync(path.join(fixture, 'calls.txt'), 'utf8').trim().split('\n');
         const prerequisites = ['-NoProfile -File scripts/ci/verify-compose-tests.ps1',
             '-NoProfile -File scripts/ci/verify-plugin-sdk.ps1'];
-        assert.deepEqual(calls().slice(0, 2).sort(), prerequisites);
-        assert.deepEqual(calls().slice(2), ['mvn']);
+        const parallel = [...prerequisites, 'mvn'];
+        assert.deepEqual(calls().sort(), parallel);
+        assert.ok(calls().indexOf(prerequisites[1]) < calls().indexOf('mvn'));
         invoke('success', 'packaged');
         assert.deepEqual(calls(), [prerequisites[1], 'mvn']);
         const isolated = fs.readFileSync(path.join(fixture, 'arguments.txt'), 'utf8').trim().split(/\r?\n/u);
@@ -846,7 +853,11 @@ test('发行边界命令只执行已编译测试，拒绝旧报告、零测试�
         assert.throws(() => invoke('sdk_failure', 'packaged'), error => error.status === 13);
         assert.deepEqual(calls(), [prerequisites[1]]);
         assert.throws(() => invoke('compose_failure', true), error => error.status === 11);
-        assert.deepEqual(calls().sort(), prerequisites);
+        assert.deepEqual(calls().sort(), parallel);
+        assert.throws(() => invoke('failure', true), error => error.status === 7);
+        assert.throws(() => invoke('packaged_and_compose_failed', true),
+            error => error.status === 11 && /Compose=11 packaged=7/u.test(error.stderr));
+        assert.deepEqual(calls().sort(), parallel);
         assert.throws(() => invoke('sdk_failure', true), error => error.status === 13);
         assert.deepEqual(calls().sort(), prerequisites);
         assert.throws(() => invoke('both_failed', true),

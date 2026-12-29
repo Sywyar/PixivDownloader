@@ -30,26 +30,26 @@ if [[ ${VERIFY_COMPOSE_TESTS:-false} != false ]]; then
   tests+=',PluginCatalogAcquisitionServiceTest#repairPackagedCompose'
   required="${tests}[1]+repairPackagedCompose[2]"
 
-  compose=
   if [[ $VERIFY_COMPOSE_TESTS == packaged ]]; then
     # Gradle runs on its own Windows runner, so the two packaged fixtures can use separate JVMs.
     args+=(-DforkCount=2)
   else
+    # Gradle and Surefire only read the installed JARs and write separate reports.
+    join_compose() {
+      local status=$? compose_status=0
+      wait "$compose" || compose_status=$?
+      if (( compose_status || status )); then
+        echo "Release checks failed: Compose=$compose_status $stage=$status" >&2
+        if (( compose_status )); then exit "$compose_status"; fi
+      fi
+    }
     pwsh -NoProfile -File scripts/ci/verify-compose-tests.ps1 &
     compose=$!
+    stage=SDK
+    trap join_compose EXIT
   fi
-  sdk_status=0
-  pwsh -NoProfile -File scripts/ci/verify-plugin-sdk.ps1 || sdk_status=$?
-  compose_status=
-  if [[ -n $compose ]]; then
-    compose_status=0
-    wait "$compose" || compose_status=$?
-  fi
-  if (( compose_status || sdk_status )); then
-    echo "Release prerequisites failed ($VERIFY_COMPOSE_TESTS): Compose=${compose_status:-separate} SDK=$sdk_status" >&2
-    if (( compose_status )); then exit "$compose_status"; fi
-    exit "$sdk_status"
-  fi
+  pwsh -NoProfile -File scripts/ci/verify-plugin-sdk.ps1
+  stage=packaged
 fi
 
 IFS=',' read -r -a selectors <<< "$tests"

@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.core.db.DatabaseEngine;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.junit.jupiter.api.DisplayName;
@@ -751,10 +752,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 case "submit" -> "state_json NOT LIKE '%\"state\":\"QUEUED\"%'";
                 default -> "concurrency=1";
             };
-            boolean sqlite;
-            try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-                sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
-            }
+            boolean sqlite = isSqlite(fixture);
             fixture.jdbc().execute(sqlite ? "CREATE TRIGGER fixture_save BEFORE " + (action.equals("enqueue") ? "INSERT" : "UPDATE")
                     + " ON " + table + " WHEN NOT (NEW." + check + ") BEGIN SELECT RAISE(ABORT,'fixture_save'); END"
                     : "ALTER TABLE " + table + " ADD CONSTRAINT fixture_save CHECK (" + check + ")");
@@ -820,11 +818,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     private static void rejectRunning(Fixture fixture, java.util.UUID packet) throws Exception {
         String id = packet == null ? "" : "packet_id='" + packet + "' AND ";
-        boolean sqlite;
-        try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-            sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
-        }
-        fixture.jdbc().execute(sqlite
+        fixture.jdbc().execute(isSqlite(fixture)
                 ? "CREATE TRIGGER fixture_dispatch BEFORE UPDATE ON download_packets WHEN "
                 + (packet == null ? "" : "NEW." + id) + "NEW.state_json LIKE '%\"state\":\"RUNNING\"%' BEGIN SELECT RAISE(ABORT,'fixture_dispatch'); END"
                 : "ALTER TABLE download_packets ADD CONSTRAINT fixture_dispatch CHECK (NOT ("
@@ -832,9 +826,13 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     private static void allowRunning(Fixture fixture) throws Exception {
+        fixture.jdbc().execute(isSqlite(fixture)
+                ? "DROP TRIGGER fixture_dispatch" : "ALTER TABLE download_packets DROP CONSTRAINT fixture_dispatch");
+    }
+
+    private static boolean isSqlite(Fixture fixture) throws java.sql.SQLException {
         try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-            fixture.jdbc().execute(connection.getMetaData().getDatabaseProductName().equals("SQLite")
-                    ? "DROP TRIGGER fixture_dispatch" : "ALTER TABLE download_packets DROP CONSTRAINT fixture_dispatch");
+            return DatabaseEngine.detect(connection) == DatabaseEngine.SQLITE;
         }
     }
 
