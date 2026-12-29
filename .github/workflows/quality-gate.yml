@@ -303,16 +303,24 @@ jobs:
         id: sdk-archive
         run: |
           set -euo pipefail
-          tar -cf target/sdk-verification.tar target/sdk-publication-inputs target/sdk-release \
+          archive=target/sdk-verification.tar
+          options=()
+          # 排序后，原始 JAR 和离线包中重复的字节可落到同一 256 MiB 窗口。
+          if command -v zstd >/dev/null && tar --sort=name --version >/dev/null 2>&1; then
+            archive+=.zst
+            options=(--sort=name -I 'zstd -1 -T1 --long=28')
+          fi
+          tar "${options[@]}" -cf "$archive" target/sdk-publication-inputs target/sdk-release \
             build/sdk-development-runtime/ci-repository.yaml target/sbt-launch.jar \
             pixivdownload-plugin-signature/target/pixivdownload-plugin-signature-*.jar
-          echo "sha256=$(sha256sum target/sdk-verification.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          digest=$(sha256sum "$archive")
+          printf 'path=%s\nsha256=%s\n' "$archive" "${digest%% *}" >> "$GITHUB_OUTPUT"
       - name: Upload frozen SDK verification inputs
         id: sdk-verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sdk-verification-${{ github.sha }}-${{ github.run_attempt }}
-          path: target/sdk-verification.tar
+          path: ${{ steps.sdk-archive.outputs.path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1

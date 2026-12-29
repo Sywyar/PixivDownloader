@@ -31,7 +31,14 @@ runs:
       run: |
         set -euo pipefail
         archive="$RUNNER_TEMP/sdk-verification/sdk-verification.tar"
+        # 受保护主线的旧工作流仍交付未压缩的 tar。
+        options=()
+        if [[ -f "$archive.zst" ]]; then
+          [[ ! -e "$archive" ]] || { echo 'Multiple SDK verification archives' >&2; exit 1; }
+          archive+=.zst
+          options=(-I 'zstd --long=28')
+        fi
         printf '%s  %s\n' "$INPUT_SHA256" "$archive" | sha256sum --check --strict
-        tar -xf "$archive" -C "$GITHUB_WORKSPACE"
+        tar "${options[@]}" -xf "$archive" -C "$GITHUB_WORKSPACE"
         node scripts/ci/sdk-publication-inputs.mjs restore "$SOURCE_SHA"
         node scripts/ci/sdk-release.mjs --repo-root . --verify-directory target/sdk-release --source-sha "$SOURCE_SHA"

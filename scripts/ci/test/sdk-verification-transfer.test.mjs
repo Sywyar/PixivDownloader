@@ -13,6 +13,8 @@ import YAML from 'yaml';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const action = YAML.parse(fs.readFileSync(path.join(root, '.github/actions/restore-sdk-verification/action.yml'), 'utf8'));
 const steps = action.runs.steps;
+// 真实执行归档和恢复。记录交给两个校验器的参数，签名与内容另由 SDK 验收检查。
+const restoreScript = 'node() { printf "%s\\n" "$*" >> validators.log; }\n' + steps.at(-1).run;
 
 test('SDK 冻结归档向独立消费者交接签名工具，缺失时构建失败', () => {
     const workflow = YAML.parse(fs.readFileSync(path.join(root, '.github/workflows/quality-gate.yml'), 'utf8'));
@@ -31,12 +33,30 @@ test('SDK 冻结归档向独立消费者交接签名工具，缺失时构建失�
         });
         const result = run();
         assert.equal(result.status, 0, result.stderr);
+        const outputs = Object.fromEntries(fs.readFileSync(path.join(directory, 'outputs.txt'), 'utf8')
+            .trim().split(/\r?\n/u).map(line => line.split('=')));
+        const upload = workflow.jobs['sdk-build'].steps.find(step => step.id === 'sdk-verification');
+        assert.equal(upload.with.path, '${{ steps.sdk-archive.outputs.path }}');
+        const file = path.join(directory, outputs.path);
+        assert.equal(outputs.sha256, createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
         const restored = path.join(directory, 'restored');
+        const download = path.join(directory, 'temporary/sdk-verification');
         fs.mkdirSync(restored);
-        execFileSync('tar', ['-xf', path.join(directory, 'target/sdk-verification.tar'), '-C', restored]);
+        fs.mkdirSync(download, {recursive: true});
+        fs.renameSync(file, path.join(download, path.basename(file)));
+        const restore = () => spawnSync('bash', ['-e', '-o', 'pipefail', '-s'], {
+            cwd: directory, input: restoreScript, encoding: 'utf8',
+            env: {...process.env, RUNNER_TEMP: 'temporary', GITHUB_WORKSPACE: 'restored',
+                INPUT_SHA256: outputs.sha256, SOURCE_SHA: 'a'.repeat(40)},
+        });
+        const other = path.join(download, outputs.path.endsWith('.zst') ? 'sdk-verification.tar' : 'sdk-verification.tar.zst');
+        fs.writeFileSync(other, 'ambiguous');
+        assert.notEqual(restore().status, 0);
+        assert.deepEqual(fs.readdirSync(restored), []);
+        fs.unlinkSync(other);
+        const accepted = restore();
+        assert.equal(accepted.status, 0, accepted.stderr);
         for (const file of files) assert.equal(fs.readFileSync(path.join(restored, file), 'utf8'), `frozen ${file}`);
-        const digest = createHash('sha256').update(fs.readFileSync(path.join(directory, 'target/sdk-verification.tar'))).digest('hex');
-        assert.equal(fs.readFileSync(path.join(directory, 'outputs.txt'), 'utf8').trim(), `sha256=${digest}`);
         fs.unlinkSync(path.join(directory, signature));
         assert.notEqual(run().status, 0, 'Missing signature tool must reject the producer');
     } finally {
@@ -173,13 +193,11 @@ test('SDK 输入拒绝缺失身份和损坏归档，通过摘要后才解包并�
         const download = steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
         assert.equal(download.with['artifact-ids'], '${{ inputs.artifact_id }}');
         assert.equal(download.with['run-id'], undefined);
-        // 这里验证传输顺序；实际 manifest/source/逐文件摘要由 sdk-publication-inputs.test.mjs 覆盖。
-        const script = 'node() { printf "%s\\n" "$*" >> validators.log; }\n' + steps.at(-1).run;
-        const rejected = run(script, { INPUT_SHA256: '0'.repeat(64) });
+        const rejected = run(restoreScript, { INPUT_SHA256: '0'.repeat(64) });
         assert.notEqual(rejected.status, 0);
         assert.equal(fs.existsSync(path.join(workspace, 'input.txt')), false);
         assert.equal(fs.existsSync(path.join(workspace, 'validators.log')), false);
-        const accepted = run(script);
+        const accepted = run(restoreScript);
         assert.equal(accepted.status, 0, accepted.stderr);
         assert.equal(fs.readFileSync(path.join(workspace, 'input.txt'), 'utf8'), 'frozen SDK bytes');
         const calls = fs.readFileSync(path.join(workspace, 'validators.log'), 'utf8');
