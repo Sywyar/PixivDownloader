@@ -78,6 +78,10 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        # 完整抓取停滞时，让 checkout 在作业超时前按原策略重试。
+        env: &checkout-network
+          GIT_HTTP_LOW_SPEED_LIMIT: '1'
+          GIT_HTTP_LOW_SPEED_TIME: '60'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -141,6 +145,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -186,6 +191,7 @@ jobs:
           - { group: windows, target: windows, os: windows-latest, forks: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -231,6 +237,7 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -482,6 +489,7 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -558,6 +566,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -603,6 +612,7 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -646,6 +656,7 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -719,6 +730,7 @@ jobs:
               runId: e.GITHUB_RUN_ID, attempt: e.GITHUB_RUN_ATTEMPT}));'
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -783,6 +795,7 @@ jobs:
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env: *checkout-network
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
