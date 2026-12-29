@@ -353,11 +353,12 @@ val proguardPlugin = tasks.register<ProGuardTask>("proguardPlugin") {
     description = "Shrinks and optimizes the Compose plugin artifact without obfuscation."
     dependsOn(proguardInputJar, verifyMavenClasspath)
     dependsOn(proguardLibraries)
-    // ProGuardTask 已按内容声明 JAR、JDK 库和规则；不要重复添加含绝对路径的输入。
+    // @Classpath 忽略文件名，但私有库按输入名称输出。每个产物已由 outjars 独立声明。
     inputs.property("operatingSystem", System.getProperty("os.name"))
     inputs.property("architecture", System.getProperty("os.arch"))
     inputs.property("javaRuntime", System.getProperty("java.runtime.version"))
-    outputs.dir(proguardRawDirectory)
+    val runtimeJars = proguardRuntimeJars.get()
+    inputs.property("runtimeJarNames", runtimeJars.map(File::getName))
     configuration(baseProguardRules.asFile)
     configuration(composeProguardRules.asFile)
     printconfiguration(proguardReportsDirectory.resolve("configuration.pro"))
@@ -366,7 +367,7 @@ val proguardPlugin = tasks.register<ProGuardTask>("proguardPlugin") {
     val input = proguardInputJar.get().archiveFile.get().asFile
     injars(input)
     outjars(proguardRawDirectory.resolve(input.name))
-    proguardRuntimeJars.get().forEach { runtimeJar ->
+    runtimeJars.forEach { runtimeJar ->
         injars(runtimeJar)
         outjars(proguardRawLibraries.resolve(runtimeJar.name))
     }

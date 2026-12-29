@@ -46,6 +46,35 @@ class DesktopMediaToolsControllerTest {
     }
 
     @Test
+    @DisplayName("取消期间旧的运行状态迟到，无需手动刷新即可重新预览")
+    void cancellationOvertakesStatusRead() throws Exception {
+        var fixture = new Fixture();
+        var reading = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CompletableFuture<Void>();
+        try (var model = DesktopConfigurationControllerTest.model(new HashMap<>(), Map.of(
+                "mediaTools", arguments -> fixture.tools.get(),
+                "mediaTool", arguments -> fixture.source))) {
+            activate(model, "media.sample.1.preview");
+            activate(model, "media.sample.1.start");
+            DesktopSnapshotAwaiter.awaitEnabled(model, "media.sample.1.cancel");
+            fixture.afterStatusRead = () -> {
+                reading.countDown();
+                release.join();
+            };
+            try {
+                assertTrue(reading.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                activate(model, "status.ffmpeg.leave");
+                await(() -> fixture.state.get().state().equals("cancelled"));
+            } finally {
+                release.complete(null);
+            }
+            DesktopSnapshotAwaiter.awaitEnabled(model, "media.sample.1.preview");
+            assertEquals(1, fixture.cancellations.get());
+            assertFalse(button(model, "media.sample.1.start").enabled());
+        }
+    }
+
+    @Test
     @DisplayName("失败文件按页展示，翻页可查看全部身份")
     void failuresCanBePaged() throws Exception {
         var fixture = new Fixture();
@@ -167,6 +196,7 @@ class DesktopMediaToolsControllerTest {
         final AtomicReference<List<DesktopMediaTool>> tools = new AtomicReference<>(List.of(tool));
         final AtomicInteger starts = new AtomicInteger();
         final AtomicInteger cancellations = new AtomicInteger();
+        volatile Runnable afterStatusRead = () -> {};
         final AtomicReference<Runnable> beforeStart = new AtomicReference<>(() -> {});
         final AtomicReference<DesktopMediaTool.Request> request = new AtomicReference<>();
         final AtomicReference<List<DesktopMediaTool.Item>> files = new AtomicReference<>(List.of(
@@ -185,7 +215,11 @@ class DesktopMediaToolsControllerTest {
                 state.set(new DesktopMediaTool.Status("running", 1, 0, 0, List.of()));
                 return new DesktopMediaTool.Result<>(state.get(), null);
             }
-            public DesktopMediaTool.Status status() { return state.get(); }
+            public DesktopMediaTool.Status status() {
+                var current = state.get();
+                afterStatusRead.run();
+                return current;
+            }
             public void cancel() {
                 cancellations.incrementAndGet();
                 state.set(new DesktopMediaTool.Status("cancelled", 1, 0, 0, List.of()));

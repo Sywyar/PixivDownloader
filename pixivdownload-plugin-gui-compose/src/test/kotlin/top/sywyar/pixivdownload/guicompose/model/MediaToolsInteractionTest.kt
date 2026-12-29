@@ -161,8 +161,13 @@ class MediaToolsInteractionTest {
                 onNodeWithTag(prefix + ".cancel").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
                 onNodeWithTag("tools.media.workspace").performKeyInput { pressKey(Key.Escape) }
                 onNodeWithTag("tools.media.workspace").assertDoesNotExist()
-                waitUntil(timeoutMillis = 5_000) { fixture.state.get().state() == "cancelled" }
-                onNodeWithTag("tools.entry.media").performClick()
+                // 活动行消失后入口会上移，等布局更新再按坐标点击。
+                waitUntil(timeoutMillis = 5_000) {
+                    fixture.state.get().state() == "cancelled" &&
+                        onAllNodesWithTag("tools.current.$prefix").fetchSemanticsNodes().isEmpty()
+                }
+                onNodeWithTag("tools.entry.media").performScrollTo().assertIsDisplayed().performClick()
+                onNodeWithTag("tools.media.workspace").assertIsDisplayed()
                 waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(prefix + ".preview").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithTag("tools.media.tab.ffmpeg").performClick()
                 onNodeWithTag("status.ffmpeg.settings").performScrollTo().assertIsDisplayed().assertIsEnabled()

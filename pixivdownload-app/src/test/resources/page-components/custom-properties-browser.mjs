@@ -27,12 +27,19 @@ export async function checkCustomProperties({page, id, version, first}) {
     assert.equal(await focused.evaluate(input => input.isConnected && input.selectionStart === 2 && input.selectionEnd === 5), true,
         'property refresh preserves the field and text selection');
     const preview = page.frameLocator('iframe.gjs-frame').frameLocator('iframe[sandbox]').nth(1);
+    const saveUrl = new URL('/api/page-editor/documents/' + encodeURIComponent('core:login') + '/save', page.url()).href;
     for (const [input, encoded] of [['.5', '0.5'], ['0005', '5'], ['1e2', '100'], ['0', '0'], ['-2', '-2'], ['-0.125', '-0.125']]) {
         await edit(count, input);
         assert.equal((await configuration()).properties.count, encoded);
         await preview.getByText('number:' + encoded, {exact: true}).waitFor();
-        const saved = page.waitForResponse(response => /\/documents\/[^/]+\/save$/.test(response.url()));
-        await page.locator('#save').click(); assert.equal((await saved).status(), 200);
+        const saved = page.waitForResponse(response => response.request().method() === 'POST' && response.url() === saveUrl);
+        await page.locator('#save').click();
+        const response = await saved;
+        if (response.status() !== 200) {
+            const error = await response.json().catch(() => null);
+            const code = /^PAGE_[A-Z_]{1,64}$/.test(error?.code) ? error.code : 'unknown';
+            assert.fail(`saving count ${input} as ${encoded} returned HTTP ${response.status()} (${code})`);
+        }
         await page.waitForFunction(() => document.querySelector('#status')?.dataset.state === 'success'
             && !document.querySelector('#save').disabled);
         await page.reload(); await page.waitForFunction(() => window.pageEditorReady);

@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 
 ### Bug Fixes
 
+- 修复桌面端取消媒体处理后，任务已经停止却仍无法重新预览的问题。
 - 修复 Windows 复用进程 ID 后，清理插件、媒体工具、启动缓存训练或 SDK 调试进程时可能误关其他程序的问题。
 - 在 Windows 上取消媒体处理或遇到进度通知异常时，程序会等 FFmpeg 退出后再释放处理名额。
 - 清理插件临时目录时，不再通过硬链接改动目录外文件的访问权限。

@@ -63,7 +63,15 @@ Push-Location $module
 try {
     # proguardMarker uses Gradle output while normalized libraries use the Maven build directory.
     [IO.File]::WriteAllText($initScript, @'
+settingsEvaluated { s ->
+    s.buildCache.local.directory = new File(new File(s.providers.gradleProperty('mavenClasspathFile').get()).parentFile, 'cache')
+}
 allprojects { p ->
+    def runtime = p.providers.gradleProperty('probeRuntime')
+    if (runtime.present) p.afterEvaluate {
+        p.configurations.runtimeClasspath.setExtendsFrom([p.configurations.create('probeRuntime')])
+        p.dependencies.add('probeRuntime', p.files(runtime.get()))
+    }
     p.layout.buildDirectory.set(new File(p.providers.gradleProperty('mavenBuildDirectory').get(), 'gradle'))
 }
 '@, $utf8)
@@ -117,6 +125,36 @@ allprojects { p ->
     Invoke-Verification normalizeProguardLibrary0 $true 'BUILD SUCCESSFUL'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $normalized).Hash -eq $firstHash) {
         throw 'Changed class bytes reused the old normalized library'
+    }
+    # 用同一份类文件改名打包，验证新目录恢复的私有库和报告都属于本次输入。
+    [IO.Directory]::CreateDirectory($dependency) | Out-Null
+    [IO.File]::WriteAllText($manifest, $dependency, $utf8)
+    $source = Join-Path $fixture 'Entry.java'
+    [IO.File]::WriteAllText($source, 'public class Entry {
+        public static void main(String[] args) {}
+        public static class Dependency { public static void main(String[] args) {} }
+    }', $utf8)
+    & javac $source
+    if ($LASTEXITCODE) { throw 'Cannot compile ProGuard fixture' }
+    & jar --create --file $library -C $fixture 'Entry$Dependency.class'
+    if ($LASTEXITCODE) { throw 'Cannot package runtime fixture' }
+    Copy-Item -LiteralPath $library -Destination $fallback -Force
+    $previous = $null
+    foreach ($jar in $library, $fallback, $fallback) {
+        $outputs = Join-Path $fixture ('outputs-' + $script:invocation)
+        $inputDir = Join-Path $outputs 'proguard/input'
+        [IO.Directory]::CreateDirectory($inputDir) | Out-Null
+        & jar --create --file (Join-Path $inputDir 'plugin-code.jar') -C $fixture 'Entry.class'
+        if ($LASTEXITCODE) { throw 'Cannot package plugin fixture' }
+        $tasks = @('--build-cache', '-x', 'proguardInputJar', 'normalizeProguardLibraries', "-PprobeRuntime=$jar")
+        $expected = if ($jar -eq $previous) { ':proguardPlugin FROM-CACHE' } else { 'BUILD SUCCESSFUL' }
+        Invoke-Verification $tasks $true $expected
+        $previous = $jar
+        $name = [IO.Path]::GetFileName($jar)
+        $report = [IO.File]::ReadAllText((Join-Path $outputs 'proguard/reports/configuration.pro'))
+        if (-not $report.Contains($name) -or -not (Test-Path -LiteralPath (Join-Path $outputs "proguard/normalized-lib/$name") -PathType Leaf)) {
+            throw "ProGuard output does not match $name"
+        }
     }
 } finally {
     Pop-Location
