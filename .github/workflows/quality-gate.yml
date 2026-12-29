@@ -279,6 +279,9 @@ jobs:
           echo "SDK_BASE_SHA=$published_source" >> "$GITHUB_ENV"
       - name: Build and freeze SDK verification inputs
         uses: ./.github/actions/build-sdk
+        env:
+          # Compose 的 ProGuard 默认留一个处理器空闲。两项构建使用托管 runner 的四个处理器。
+          GRADLE_OPTS: &compose-optimizer ${{ env.GRADLE_OPTS }} -Dparallel.threads=4
         with:
           source_sha: ${{ github.sha }}
       - name: Compare SDK public contract
@@ -494,6 +497,7 @@ jobs:
       - name: Build release artifacts with ProGuard
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GRADLE_OPTS: *compose-optimizer
         run: mvn -B -ntp -T 2 -b critical "-Dmaven.ext.class.path=$env:RUNNER_TEMP/reactor" install -Pofficial-surveys -DskipTests '-Dcompose.test.skip=true' '-Dmaven.javadoc.skip=true' '-Dmaven.source.skip=true'
       - name: Verify packaged release boundaries
         uses: ./.github/actions/verify-release-boundaries
