@@ -1353,7 +1353,7 @@ test('SDK 接收仓库 workflow 由主仓库只读编排且不持有跨仓库凭
     assert.match(download.run, /https:\/\/api\.github\.com\/repos\/\$GITHUB_REPOSITORY\/releases/u);
     assert.match(download.run, /https:\/\/github\.com\/\$GITHUB_REPOSITORY\/releases\/download/u);
     assert.match(download.run, /\.artifacts\[\]\.file/u);
-    assert.equal(upload.uses, 'actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9');
+    assert.equal(upload.uses, 'actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf');
     assert.doesNotMatch(JSON.stringify([ci, pages]),
         /secrets\.|github\.token|CROSS_REPO_RELEASE_TOKEN|"pages":"write"|"id-token":"write"/u);
     assert.doesNotMatch(JSON.stringify(pages), /actions\/deploy-pages/u);

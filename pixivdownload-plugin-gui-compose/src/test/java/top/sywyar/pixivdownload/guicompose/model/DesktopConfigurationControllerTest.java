@@ -1021,6 +1021,31 @@ class DesktopConfigurationControllerTest {
         ));
     }
 
+    @Test
+    @DisplayName("后台操作结束时，忙碌状态解除后立即读到的已是新快照")
+    void idleModelAlreadyPublishedItsSnapshot() throws Exception {
+        var finishing = new java.util.concurrent.atomic.AtomicBoolean();
+        var publishing = new java.util.concurrent.CountDownLatch(1);
+        var observed = new java.util.concurrent.CountDownLatch(1);
+        try (var model = model(new HashMap<>(), Map.of(), () -> {
+            // 结束时的快照停在生成途中，留出时间让测试线程读取忙碌状态。
+            if (finishing.getAndSet(false)) {
+                publishing.countDown();
+                try { observed.await(200, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            }
+            return List.of();
+        })) {
+            model.runBusy(() -> finishing.set(true));
+            assertTrue(publishing.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            long working = model.snapshot().revision();
+            assertFalse(model.busy());
+            long idle = model.snapshot().revision();
+            observed.countDown();
+            assertTrue(idle > working);
+        }
+    }
+
     static void save(ComposeDesktopUiModel model) {
         awaitReady(model);
         activate(model, "config.save");

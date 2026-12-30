@@ -99,10 +99,12 @@ final class DeclaredGuiConfigSection implements ConfigSection {
 
         for (GuiConfigSectionSpec section : sections) {
             JPanel sectionBody = content;
-            if (GuiConfigGroups.WORK_STORAGE.equals(section.groupId()) && !ConfigFieldSpec.CORE_OWNER.equals(section.pluginId())) {
+            String owner = section.pluginId();
+            // 宿主分区没有插件归属，始终显示，不随所选存储插件切换。
+            if (GuiConfigGroups.WORK_STORAGE.equals(section.groupId()) && owner != null && !ConfigFieldSpec.CORE_OWNER.equals(owner)) {
                 sectionBody = ctx.newContentPanel();
                 sectionBody.setAlignmentX(Component.LEFT_ALIGNMENT);
-                storagePanels.put(sectionBody, section.pluginId());
+                storagePanels.put(sectionBody, owner);
                 content.add(sectionBody);
             }
             addSectionNotices(sectionBody, section);

@@ -150,7 +150,6 @@ final class DesktopToolsController {
             return;
         }
         owner.setBusy(true);
-        owner.rebuild();
         if (!host.stopBackend(() -> finishFolderStop(true, null), failure -> finishFolderStop(false, failure)))
             finishFolderStop(false, null);
     }
@@ -170,7 +169,6 @@ final class DesktopToolsController {
                         DesktopUiDocument.DialogStyle.WARNING);
             }
             owner.setBusy(false);
-            owner.rebuild();
         }
     }
 
@@ -198,17 +196,14 @@ final class DesktopToolsController {
             owner.rebuild();
             return;
         }
-        owner.setBusy(true);
         folderNotice = host.message("gui.tools.folder-checker.status.restoring");
-        owner.rebuild();
+        owner.setBusy(true);
         if (!host.startBackend(() -> {
-            owner.setBusy(false);
             folderNotice = host.message("gui.tools.folder-checker.status.completed");
-            owner.rebuild();
-        })) {
             owner.setBusy(false);
+        })) {
             folderNotice = host.message("gui.tools.folder-checker.status.closed");
-            owner.rebuild();
+            owner.setBusy(false);
         }
     }
 
@@ -651,7 +646,6 @@ final class DesktopToolsController {
         }
         if (toolsBusy()) return;
         owner.setBusy(true);
-        owner.rebuild();
         owner.executeAsync(() -> {
             try {
                 action.run();
@@ -660,7 +654,6 @@ final class DesktopToolsController {
                 folderNotice = host.message("desktop.ui.action.failed");
             } finally {
                 owner.setBusy(false);
-                owner.rebuild();
             }
         });
     }
@@ -1095,7 +1088,6 @@ final class DesktopToolsController {
         exclusiveToolLogPath = null;
         exclusiveToolProcessedCount = null;
         owner.setBusy(true);
-        owner.rebuild();
         owner.executeAsync(() -> {
             CompletableFuture<Void> acceptedStop = null;
             try {
@@ -1175,7 +1167,6 @@ final class DesktopToolsController {
             exclusiveToolName = "";
             exclusiveToolStartedAt = 0L;
             owner.setBusy(false);
-            owner.rebuild();
         }
     }
 

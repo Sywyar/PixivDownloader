@@ -1,0 +1,48 @@
+name: Source Gate
+
+on:
+  workflow_call:
+    inputs:
+      trusted_base_sha:
+        description: Protected predecessor commit (optional)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      reusable: ${{ steps.evidence.outputs.reusable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1'
+          GIT_HTTP_LOW_SPEED_TIME: '60'
+        with:
+          # 检查器取自受保护主线，待发布源码不能用自己的版本证明自己。
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Look for verified evidence of this source
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/gate-checks.mjs --source "$GITHUB_SHA"
+
+  quality-gate:
+    needs: evidence
+    if: needs.evidence.outputs.reusable != 'true'
+    uses: ./.github/workflows/quality-gate.yml
+    with:
+      trusted_base_sha: ${{ inputs.trusted_base_sha }}

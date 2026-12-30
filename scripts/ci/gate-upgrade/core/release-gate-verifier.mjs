@@ -6,6 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { verifyUpgrade } from './gate-upgrade.mjs';
 import { credentialSources, privilegedCredentials, workflowCredentialBindings } from './gate-credentials.mjs';
@@ -16,6 +17,7 @@ const REPOSITORY_ID = 1089943605;
 const APP_ID = 4837005;
 const PR_WORKFLOW = '.github/workflows/pr-quality-gate.yml';
 const CHECK_WORKFLOW = '.github/workflows/gate-checks.yml';
+const SOURCE_WORKFLOW = '.github/workflows/source-gate.yml';
 const QUALITY_USE = `${REPOSITORY}/.github/workflows/quality-gate.yml@master`;
 const BRANCH = 'refs/heads/master';
 const CORE = [
@@ -30,7 +32,8 @@ const FLOOR = {
         'i18n-check', 'check-shared-snippets'],
     roots: ['refs/tags/i18n-gate-epoch-2-root', 'refs/tags/i18n-gate-epoch-3-root',
         'refs/tags/i18n-gate-epoch-4-root', 'refs/tags/release-gate-epoch-5-root',
-        'refs/tags/release-gate-epoch-6-root', 'refs/tags/release-gate-epoch-7-root', 'refs/tags/release-gate-epoch-8-root'],
+        'refs/tags/release-gate-epoch-6-root', 'refs/tags/release-gate-epoch-7-root',
+        'refs/tags/release-gate-epoch-8-root', 'refs/tags/release-gate-epoch-9-root'],
     workflows: {
         '.github/workflows/release.yml': ['validate-release-tag', 'draft-quality-gate',
             'publish-plugins', 'publish-plugin-artifacts', 'build-jar',
@@ -94,8 +97,8 @@ function exactIdentity(trusted, candidate, label) {
 }
 
 function validateRootPolicy(policy) {
-    if (policy.schemaVersion !== 1 || !Number.isSafeInteger(policy.gateEpoch) || policy.gateEpoch <= 8
-        || !Number.isSafeInteger(policy.contractVersion) || policy.contractVersion < 10 || policy.upgradeProtocol !== 1) {
+    if (policy.schemaVersion !== 1 || !Number.isSafeInteger(policy.gateEpoch) || policy.gateEpoch <= 9
+        || !Number.isSafeInteger(policy.contractVersion) || policy.contractVersion < 11 || policy.upgradeProtocol !== 1) {
         fail('upgradable Gate policy identity is invalid');
     }
     if (policy.rootTag !== `refs/tags/release-gate-epoch-${policy.gateEpoch}-root` || policy.protectedBranch !== BRANCH) {
@@ -276,6 +279,34 @@ export function validatePullRequestCaller(doc) {
     }
 }
 
+// 这里只放宽一种跳过：受保护检查器已证明同一主线源码。其它结果都必须执行完整 Quality Gate。
+export function validateSourceGate(doc) {
+    if (!doc || doc.name !== 'Source Gate' || !same(triggers(doc), ['workflow_call'])
+        || doc.defaults !== undefined || doc.env !== undefined) fail('Source Gate must only be reusable');
+    const { evidence, 'quality-gate': gate } = doc.jobs;
+    const steps = evidence?.steps || [];
+    if (!evidence || Object.keys(evidence).some((key) => !['runs-on', 'timeout-minutes', 'outputs', 'steps'].includes(key))
+        || steps.some((step) => step.if !== undefined || step['continue-on-error'] !== undefined)
+        || !same(evidence.outputs, { reusable: '${{ steps.evidence.outputs.reusable }}' })) {
+        fail('source evidence must run unconditionally');
+    }
+    // 检查器必须来自受保护主线；待发布的 hotfix 不能用自己的版本证明自己。
+    const actual = steps.map(({ name, uses, env, ...step }) => (!uses ? { ...step, env }
+        : { ...step, uses: uses.split('@')[0],
+            env: Object.keys(env || {}).filter((key) => !key.startsWith('GIT_HTTP_LOW_SPEED_')) }));
+    if (!isDeepStrictEqual(actual, [
+        { uses: 'actions/checkout', env: [], with: { ref: BRANCH, 'fetch-depth': 0, 'persist-credentials': false } },
+        { uses: 'actions/setup-node', env: [], with: { 'node-version': steps[1]?.with?.['node-version'] } },
+        { run: 'npm ci --ignore-scripts --no-audit --no-fund', env: undefined },
+        { id: 'evidence', env: { GH_TOKEN: '${{ github.token }}' }, run: 'node scripts/ci/gate-checks.mjs --source "$GITHUB_SHA"' },
+    ])) fail('source evidence must use the protected checker');
+    if (!gate || localWorkflow(gate.uses) !== '.github/workflows/quality-gate.yml' || !same(needs(gate), ['evidence'])
+        || gate.if !== "needs.evidence.outputs.reusable != 'true'"
+        || Object.keys(gate).some((key) => !['needs', 'if', 'uses', 'with'].includes(key))) {
+        fail('missing source evidence must run the full Quality Gate');
+    }
+}
+
 function validateCheckPublisher(doc) {
     if (!doc || doc.name !== 'Gate Checks') fail('missing protected check publisher');
     if (triggers(doc).some((event) => !['workflow_run', 'push'].includes(event))
@@ -406,7 +437,8 @@ function validateWorkflows(repo, ref, policy) {
     validateQualityJobs(policy, quality);
     validatePullRequestCaller(docs.get(PR_WORKFLOW));
     validateCheckPublisher(docs.get(CHECK_WORKFLOW));
-    const providerPaths = new Set([policy.qualityGate.workflow]);
+    validateSourceGate(docs.get(SOURCE_WORKFLOW));
+    const providerPaths = new Set([policy.qualityGate.workflow, SOURCE_WORKFLOW]);
     let changed = true;
     while (changed) {
         changed = false;
@@ -460,7 +492,7 @@ function validateSignatureBoundary(repo, candidate) {
     const markers = ['DouyinX' + 'BogusSigner', 'DouyinA' + 'BogusSigner', 'Douyin' + 'Sm3',
         'generateChrome' + 'Fingerprint', 'Dkdpgh4' + 'ZKs', 'Dkdpgh2' + 'Zms', 'ckdp1h4' + 'ZKs'];
     const result = spawnSync('git', ['-C', repo, 'grep', '-nE', markers.join('|'), candidate, '--', '.',
-        ':(exclude)scripts/hooks/pre-push-guard.sh', ':(exclude)scripts/i18n/test/hooks.test.mjs'],
+        ':(exclude)scripts/hooks/pre-push-guard.sh'],
     { encoding: 'utf8', windowsHide: true });
     if (result.status === 0 && result.stdout.trim()) {
         fail(`detected reverse-engineered Douyin signature code:\n${result.stdout.trim()}`);

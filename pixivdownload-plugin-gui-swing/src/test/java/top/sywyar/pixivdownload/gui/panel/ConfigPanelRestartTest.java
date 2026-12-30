@@ -5,11 +5,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import top.sywyar.pixivdownload.gui.config.ConfigFieldRegistry;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSnapshot;
 import top.sywyar.pixivdownload.gui.config.ConfigFieldSpec;
 import top.sywyar.pixivdownload.gui.config.FieldType;
 import top.sywyar.pixivdownload.gui.config.GuiConfigActionResultRuleSpec;
 import top.sywyar.pixivdownload.gui.config.GuiConfigActionSpec;
+import top.sywyar.pixivdownload.gui.config.GuiConfigContributionSnapshot;
 import top.sywyar.pixivdownload.gui.config.GuiConfigSectionSpec;
 import top.sywyar.pixivdownload.gui.i18n.GuiMessages;
 import top.sywyar.pixivdownload.guiswing.SwingHost;
@@ -29,6 +31,8 @@ import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigActionResultSource;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigSectionLayout;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigCondition;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldLayoutContribution;
+import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigGroupContribution;
 import top.sywyar.pixivdownload.plugin.api.gui.GuiConfigFieldType;
 
 import javax.swing.JButton;
@@ -63,6 +67,9 @@ class ConfigPanelRestartTest {
     Path tempDir;
     private top.sywyar.pixivdownload.plugin.api.gui.DesktopDatabaseSettings databaseSettings;
     private DesktopWorkStorageMigration storageMigration;
+    private List<GuiConfigGroupContribution> coreGroups = List.of();
+    private List<GuiConfigSectionContribution> coreSections = List.of();
+    private List<GuiConfigFieldContribution> coreFields = List.of();
     private java.util.function.Supplier<DesktopUiHost.GuiResponse> reloadResponse = DesktopUiHost.GuiResponse::unreachable;
     private java.util.function.Consumer<Map<?, ?>> actionPayload = body -> {};
     private boolean requireConfigBeforeCredentialLock;
@@ -149,6 +156,45 @@ class ConfigPanelRestartTest {
             top.setSelectedComponent(page);
             assertThat(panel.currentFieldValue("fixture.region")).isEqualTo("cn-shanghai");
             assertThat(panel.currentFieldValue("download.storage-location")).isEqualTo("cloud://fixture");
+        });
+    }
+
+    @Test
+    @DisplayName("宿主声明的存储目标不属于任何插件，切换存储后仍可见，插件分区只跟随自己的存储")
+    void hostStorageSectionStaysVisibleBesidePluginSections() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            String storage = GuiConfigGroups.WORK_STORAGE;
+            coreGroups = List.of(new GuiConfigGroupContribution(storage, "gui.config.group.work-storage", 1));
+            coreSections = List.of(new GuiConfigSectionContribution("work-storage-destination", storage, "", "", null,
+                    GuiConfigSectionLayout.FIELD_LIST, -10,
+                    List.of(new GuiConfigFieldLayoutContribution(DesktopUiHost.WORK_STORAGE_SELECTOR, 0)), List.of(), List.of()));
+            coreFields = List.of(new GuiConfigFieldContribution(DesktopUiHost.WORK_STORAGE_SELECTOR, storage,
+                    "storage.label", "storage.help", null, GuiConfigFieldType.ENUM, "file:/", 1, false,
+                    GuiConfigEffect.PROCESS_RESTART, List.of("file:/", "cloud://fixture", "cloud://other"),
+                    List.of(), List.of(), null, null, true, Map.of()));
+            installHost(Map.of(), new DesktopUiHost.UiLocale("en-US", "English", "en"));
+            var plugin = new GuiConfigSectionSpec("fixture", "fixture/settings", storage, "Work storage", 1,
+                    "Cloud settings", "", "", "", "", "", List.of(), GuiConfigSectionLayout.FIELD_LIST, 1,
+                    List.of(new top.sywyar.pixivdownload.gui.config.GuiConfigFieldLayoutSpec("fixture.region", null, "", 1, "fixture")),
+                    List.of(), List.of(), false, true);
+            var region = ConfigFieldSpec.builder("fixture.region", "Region", FieldType.STRING, "Work storage")
+                    .groupId(storage).ownerPluginId("fixture").build();
+            var contributions = new GuiConfigContributionSnapshot(List.of(), List.of(region), List.of(plugin), List.of());
+
+            var panel = new ConfigPanel(tempDir.resolve("config.yaml"), 6999, path -> path,
+                    ConfigFieldRegistry.snapshot(contributions), null, null, new LinkedHashMap<>());
+
+            var tabs = (JTabbedPane) ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER);
+            var page = (Container) tabs.getComponentAt(tabs.indexOfTab("Work storage"));
+            var destination = fieldRow(page, DesktopUiHost.WORK_STORAGE_SELECTOR);
+            var pluginSection = findLabel(page, "Cloud settings").getParent();
+            for (var selected : List.of("file:/", "cloud://fixture", "cloud://other", "file:/")) {
+                panel.setFieldValue(DesktopUiHost.WORK_STORAGE_SELECTOR, selected);
+                for (Component shown = destination; shown != page; shown = shown.getParent()) {
+                    assertThat(shown.isVisible()).as("%s ancestor %s", selected, shown.getClass()).isTrue();
+                }
+                assertThat(pluginSection.isVisible()).as(selected).isEqualTo(selected.equals("cloud://fixture"));
+            }
         });
     }
 
@@ -1423,7 +1469,9 @@ class ConfigPanelRestartTest {
                     case "databaseSettings" -> Optional.ofNullable(databaseSettings);
                     case "workStorageMigration" -> Optional.ofNullable(storageMigration);
                     case "pluginConfig" -> plugin == null ? config : plugin;
-                    case "coreConfigGroups", "coreConfigSections", "coreConfigFields" -> List.of();
+                    case "coreConfigGroups" -> coreGroups;
+                    case "coreConfigSections" -> coreSections;
+                    case "coreConfigFields" -> coreFields;
                     case "visibleLocales" -> List.of(locale);
                     case "matchLocale" -> Optional.of(locale).filter(ignored ->
                             args != null && args.length > 0 && locale.tag().equalsIgnoreCase(String.valueOf(args[0])));

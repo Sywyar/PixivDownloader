@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "gateEpoch": 9,
-  "contractVersion": 10,
-  "rootTag": "refs/tags/release-gate-epoch-9-root",
+  "gateEpoch": 10,
+  "contractVersion": 11,
+  "rootTag": "refs/tags/release-gate-epoch-10-root",
   "protectedBranch": "refs/heads/master",
   "protectedCore": [
     "scripts/ci/release-gate-trust.mjs",
@@ -113,6 +113,16 @@
       "requiredTriggers": [
         "workflow_call"
       ]
+    },
+    ".github/workflows/source-gate.yml": {
+      "workflowName": "Source Gate",
+      "requiredJobs": [
+        "evidence",
+        "quality-gate"
+      ],
+      "requiredTriggers": [
+        "workflow_call"
+      ]
     }
   },
   "releaseEnvironment": "release",
@@ -168,6 +178,11 @@
         "allowBypass": false
       },
       "refs/tags/release-gate-epoch-9-root": {
+        "allowDeletion": false,
+        "allowNonFastForward": false,
+        "allowBypass": false
+      },
+      "refs/tags/release-gate-epoch-10-root": {
         "allowDeletion": false,
         "allowNonFastForward": false,
         "allowBypass": false

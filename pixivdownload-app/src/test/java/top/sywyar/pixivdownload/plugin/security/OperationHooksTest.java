@@ -14,6 +14,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import top.sywyar.pixivdownload.config.http.AsyncCompletionWebServerCustomizerTest.HeldProtocol;
 import top.sywyar.pixivdownload.plugin.api.operation.*;
 import top.sywyar.pixivdownload.plugin.api.security.*;
 import top.sywyar.pixivdownload.plugin.api.web.WebRouteContribution;
@@ -1196,6 +1197,8 @@ class OperationHooksTest {
         var tomcat = new org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory(0);
         tomcat.setAddress(java.net.InetAddress.getLoopbackAddress());
         tomcat.setBaseDirectory(root.resolve("tomcat").toFile());
+        tomcat.setProtocol(HeldProtocol.class.getName());
+        new top.sywyar.pixivdownload.config.http.AsyncCompletionWebServerCustomizer().customize(tomcat);
         var server = tomcat.getWebServer(servletContext -> {
             servletContext.addListener(interception);
             context.setServletContext(servletContext); context.refresh();
@@ -1473,21 +1476,30 @@ class OperationHooksTest {
                 assertThat(events.get(1).result()).isEqualTo("{}");
             }
             var cancelled = catalog.catalog(null).stream().filter(value -> value.handler().endsWith("#cancelled")).findFirst().orElseThrow();
-            publishAutomatic(cancelled); events.clear();
-            try (var socket = new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), server.getPort())) {
-                socket.setSoLinger(true, 0);
-                socket.getOutputStream().write(("POST /automatic/cancel HTTP/1.1\r\nHost: localhost:" + server.getPort()
-                        + "\r\nContent-Length: 0\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-                socket.getOutputStream().flush();
-                assertThat(automatic.streaming.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(events).hasSize(1);
+            // 第二轮让写出失败落在容器线程最后一次检查错误之后，此时 Tomcat 直接回收请求，不再回调 AsyncListener。
+            for (boolean held : List.of(false, true)) {
+                automatic.streaming = new CountDownLatch(1); automatic.disconnect = new CountDownLatch(1);
+                automatic.streamExited = new CountDownLatch(1);
+                publishAutomatic(cancelled); events.clear();
+                var holding = new CountDownLatch(1);
+                HeldProtocol.beforeNextReturn(held ? () -> { holding.countDown(); awaitQuietly(automatic.streamExited); } : null);
+                try (var socket = new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), server.getPort())) {
+                    socket.setSoLinger(true, 0);
+                    socket.getOutputStream().write(("POST /automatic/cancel HTTP/1.1\r\nHost: localhost:" + server.getPort()
+                            + "\r\nContent-Length: 0\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    socket.getOutputStream().flush();
+                    assertThat(automatic.streaming.await(5, TimeUnit.SECONDS)).isTrue();
+                    if (held) assertThat(holding.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(events).hasSize(1);
+                }
+                automatic.disconnect.countDown();
+                assertThat(automatic.streamExited.await(5, TimeUnit.SECONDS)).isTrue();
+                long cancelledBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (events.size() < 2 && System.nanoTime() < cancelledBy) Thread.sleep(10);
+                assertThat(events).as("container thread held: %s", held).hasSize(2);
+                assertThat(events.get(1).outcome()).isEqualTo(OperationHook.Outcome.CANCELLED);
+                admissions.closeAndDrain(Set.of(cancelled.id()), java.time.Duration.ofSeconds(5)); admissions.reopen(Set.of(cancelled.id()));
             }
-            automatic.disconnect.countDown();
-            assertThat(automatic.streamExited.await(5, TimeUnit.SECONDS)).isTrue();
-            long cancelledBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (events.size() < 2 && System.nanoTime() < cancelledBy) Thread.sleep(10);
-            assertThat(events).hasSize(2);
-            assertThat(events.get(1).outcome()).isEqualTo(OperationHook.Outcome.CANCELLED);
             publishAutomatic(endpoint); events.clear();
             entered = new CountDownLatch(1); released = new CountDownLatch(1);
             int beforeTimeout = automatic.executions.get();
@@ -1530,6 +1542,7 @@ class OperationHooksTest {
                     .doesNotContain("synthetic-private-field", "synthetic-query-secret", "private-fixture-error", token);
             assertThat(org.slf4j.MDC.get("operationVerificationId")).isNull();
         } finally {
+            HeldProtocol.beforeNextReturn(null);
             Locale.setDefault(previous);
             logger.detachAppender(logs);
             logs.stop();
@@ -1539,6 +1552,11 @@ class OperationHooksTest {
                 context.close();
             }
         }
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try { latch.await(10, TimeUnit.SECONDS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
     }
 
     private static java.net.http.HttpRequest prepareRequest(String origin, HookRequestFilter.Preparation preparation) throws IOException {
@@ -1573,7 +1591,7 @@ class OperationHooksTest {
         final AtomicInteger executions = new AtomicInteger();
         final AtomicInteger dynamicCalls = new AtomicInteger();
         final CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
-        final CountDownLatch streaming = new CountDownLatch(1), disconnect = new CountDownLatch(1), streamExited = new CountDownLatch(1);
+        volatile CountDownLatch streaming = new CountDownLatch(1), disconnect = new CountDownLatch(1), streamExited = new CountDownLatch(1);
         volatile CountDownLatch groupedEntered, groupedRelease;
         record Input(String value) { }
         @PostMapping({"/automatic/save", "/automatic/alias"})

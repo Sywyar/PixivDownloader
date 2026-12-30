@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "from": {
-    "epoch": 8,
-    "root": "refs/tags/release-gate-epoch-8-root",
-    "rootCommit": "2b6513c3c0ff278a27eb221346a2637e25e456fa"
+    "epoch": 9,
+    "root": "refs/tags/release-gate-epoch-9-root",
+    "rootCommit": "51c4d3807fa647b05d779330da7fb74783edbb85"
   },
   "to": {
-    "epoch": 9,
-    "root": "refs/tags/release-gate-epoch-9-root"
+    "epoch": 10,
+    "root": "refs/tags/release-gate-epoch-10-root"
   },
   "files": [
     {
@@ -20,7 +20,7 @@
       "path": "scripts/ci/release-gate-verifier.mjs",
       "source": "scripts/ci/gate-upgrade/core/release-gate-verifier.mjs",
       "mode": "100644",
-      "blob": "bae6a95c44ed400aa19e95e13ff5e27c58c93001"
+      "blob": "09ebe9c99d041d228325e3f1877f87de855c65c3"
     },
     {
       "path": "scripts/ci/resolve-trusted-base.mjs",
@@ -44,23 +44,25 @@
       "path": "scripts/ci/release-gate-policy.json",
       "source": "scripts/ci/gate-upgrade/core/release-gate-policy.json",
       "mode": "100644",
-      "blob": "944f4f67a3fb1d05009eca31f576d4ff836914b0"
+      "blob": "462c8a2cdb92be05c0d9890e547c9128f9554b77"
     },
     {
       "path": "package.json",
       "source": "package.json",
       "mode": "100644",
-      "blob": "bf6c317450549986509172480717de12336d9b70"
+      "blob": "eacb3f2d946dd34d2e1fa0f4f3b127fde1254d2a"
     },
     {
       "path": "package-lock.json",
       "source": "package-lock.json",
       "mode": "100644",
-      "blob": "dd931ffe2065fb21e8da5451b977da5facaf2ae5"
+      "blob": "175f84c2bcc38e4dda9aa3df0795d827fa13c4e3"
     }
   ],
   "changes": [
-    "Classify workflow credentials by source and effective permissions",
-    "Admit exact protected predecessor approvals with a reusable upgrade protocol"
+    "Accept the reusable Source Gate as a quality provider only while its protected evidence check and full Quality Gate fallback stay intact",
+    "Require the Source Gate workflow in the release policy and protect the Epoch 10 root",
+    "Remove the signature guard exclusion for a file that no longer exists",
+    "Drop duplicate gate aliases and relocate the hook setup commands in package.json"
   ]
 }

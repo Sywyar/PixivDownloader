@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { runGenerate } from '../generate-static.mjs';
 import { runAcceptCore, validateCliPolicy } from '../accept.mjs';
-import { runDoctor } from '../doctor-hooks.mjs';
+import { runDoctor } from '../../hooks/doctor.mjs';
 import { copyGateSurfaceFiles, repositoryCopies } from './lib/surface-fixture.mjs';
 import staleLock from '../lib/stale-lock.mjs';
 
@@ -317,7 +317,7 @@ test('doctor：真实 CLI 在 bash 可用环境下通过（hooks 已配置、mod
     }
     const root = makeGitRepo();
     try {
-        const doctor = spawnSync('node', [path.join(SCRIPTS_DIR, 'doctor-hooks.mjs')],
+        const doctor = spawnSync('node', [path.join(REPO_ROOT, 'scripts', 'hooks', 'doctor.mjs')],
             { cwd: root, encoding: 'utf8' });
         assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
         assert.match(doctor.stdout + doctor.stderr, /doctor:hooks: OK/);

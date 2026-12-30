@@ -55,14 +55,14 @@ function createBaseline() {
     for (const file of ['.github', 'package.json', 'package-lock.json', 'scripts/ci']) {
         fs.cpSync(path.join(ROOT, file), path.join(repo, file), { recursive: true });
     }
-    const previous = historicalGateFile(ROOT, POLICY_PATH, 8).toString('utf8');
+    const previous = historicalGateFile(ROOT, POLICY_PATH, 9).toString('utf8');
     write(POLICY_PATH, previous);
-    for (const file of JSON.parse(previous).protectedCore) write(file, historicalGateFile(ROOT, file, 8).toString('utf8'));
+    for (const file of JSON.parse(previous).protectedCore) write(file, historicalGateFile(ROOT, file, 9).toString('utf8'));
     fs.rmSync(path.join(repo, '.github/workflows'), { recursive: true });
-    for (const file of historicalWorkflows(ROOT, 8)) write(file, historicalGateFile(ROOT, file, 8).toString('utf8'));
+    for (const file of historicalWorkflows(ROOT, 9)) write(file, historicalGateFile(ROOT, file, 9).toString('utf8'));
     // 固定的旧核心验证准备提交；新协议的 epoch 由测试数据选择。
     const initial = commit('existing protected gate');
-    git('-c', 'tag.gpgsign=false', 'tag', '-a', 'release-gate-epoch-8-root', '-m', 'fixture root', initial);
+    git('-c', 'tag.gpgsign=false', 'tag', '-a', 'release-gate-epoch-9-root', '-m', 'fixture root', initial);
     git('update-ref', 'refs/remotes/origin/master', initial);
     return { repo, initial };
 }

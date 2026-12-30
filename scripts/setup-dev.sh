@@ -34,11 +34,11 @@ fi
 
 if [ "$ok" = true ]; then
     echo "[setup-dev] installing git hooks (local config)..."
-    node scripts/i18n/install-hooks.mjs
+    node scripts/hooks/install.mjs
 fi
 if [ "$ok" = true ]; then
     echo "[setup-dev] verifying hooks config..."
-    node scripts/i18n/doctor-hooks.mjs
+    node scripts/hooks/doctor.mjs
 fi
 if [ "$ok" = true ]; then
     echo "[setup-dev] running i18n tests..."
