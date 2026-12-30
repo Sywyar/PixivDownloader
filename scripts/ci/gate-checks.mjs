@@ -268,13 +268,33 @@ export async function checkEvent({ repo, event, eventName, core, api = github })
     core.verifyAppChecks({ checks, evidence, requiredChecks: evidence.checks });
     return { ...evidence, integrated: integrated.sha };
     } catch (prError) {
-        const full = completePages(api(`${PREFIX}/actions/workflows/quality-gate.yml/runs?event=workflow_dispatch&head_sha=${sha(integrated.sha)}&per_page=100`,
-            { pages: true }), 'workflow_runs').sort((a, b) => b.id - a.id);
-        if (!full.length) fail(`PR evidence unavailable: ${prError.message}; run the existing manual Quality Gate on this master commit`);
-        const recovered = inspectFullRun({ repo, runId: full[0].id, candidate: integrated.sha, api, core });
-        if (recovered.integrated !== integrated.sha) fail('full verification does not cover the protected merge');
-        return recovered;
+        return manualEvidence({ repo, candidate: integrated.sha, api, core, reason: `PR evidence unavailable: ${prError.message}` });
     }
+}
+
+function manualEvidence({ repo, candidate, api, core, reason }) {
+    const full = completePages(api(`${PREFIX}/actions/workflows/quality-gate.yml/runs?event=workflow_dispatch&head_sha=${sha(candidate)}&per_page=100`,
+        { pages: true }), 'workflow_runs').sort((a, b) => b.id - a.id);
+    if (!full.length) fail(`${reason}; run the existing manual Quality Gate on this master commit`);
+    const recovered = inspectFullRun({ repo, runId: full[0].id, candidate, api, core });
+    if (recovered.integrated !== candidate) fail('full verification does not cover the protected merge');
+    return recovered;
+}
+
+// 发布入口只复用同一主线合并已经证明的结果，其它来源由调用方执行完整 Quality Gate。
+export async function sourceEvidence({ repo, candidate, core, api = github }) {
+    const source = sha(candidate);
+    if (git(repo, ['merge-base', source, 'refs/remotes/origin/master']) !== source) {
+        fail('source commit is not in protected master history');
+    }
+    const [, before, head, ...others] = git(repo, ['rev-list', '--parents', '-n', '1', source]).split(' ');
+    if (!head || others.length) fail('source commit is not a two-parent merge');
+    // PR 使用合并前的门禁定义；定义改变后，只有本提交自己的完整运行能证明新内容。
+    const definition = (ref) => git(repo, ['rev-parse', '--verify', `${ref}:${QUALITY}`]);
+    if (definition(before) !== definition(source)) {
+        return manualEvidence({ repo, candidate: source, api, core, reason: 'the merge changed the Quality Gate definition' });
+    }
+    return checkEvent({ repo, event: { ref: 'refs/heads/master', before, after: source }, eventName: 'push', core, api });
 }
 
 export function assertCurrentEvidence(evidence, api = github, core) {
@@ -344,12 +364,26 @@ export function publishChecks(evidence, token, api = github, target = evidence.m
 }
 
 async function main() {
-    if (process.argv.slice(2).some((arg) => arg !== '--publish')) fail('usage: gate-checks.mjs [--publish]');
+    const args = process.argv.slice(2);
+    const source = args[0] === '--source' && args.length === 2 ? args[1] : undefined;
+    if (!source && args.some((arg) => arg !== '--publish')) fail('usage: gate-checks.mjs [--publish | --source <commit>]');
     const repo = process.cwd();
     const policy = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/ci/release-gate-policy.json'), 'utf8'));
     const installedCore = await import(policy.gateEpoch === 5
         ? './gate-admission/release-gate-verifier.mjs' : './release-gate-verifier.mjs');
     const core = { ...installedCore, verifyCandidate: verifyProtectedCandidate };
+    if (source) {
+        // 查询失败不代表源码有问题；保留原因，由完整 Quality Gate 重新判断。
+        let evidence;
+        try { evidence = await sourceEvidence({ repo, candidate: source, core }); }
+        catch (error) {
+            const reason = error.message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::notice title=Full Quality Gate required::${reason}`);
+        }
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, `reusable=${Boolean(evidence)}\n`, 'utf8');
+        if (evidence) console.log(JSON.stringify(evidence));
+        return;
+    }
     const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
     const evidence = await checkEvent({ repo, event, eventName: process.env.GITHUB_EVENT_NAME, core });
     if (process.env.GITHUB_OUTPUT && !process.argv.includes('--publish')) {

@@ -6,7 +6,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import YAML from 'yaml';
 import { historicalGateFile } from './lib/historical-gate.mjs';
 import { fixture } from './lib/gate-fixture.mjs';
 import { verifyUpgrade, selectGateFiles, POLICY_PATH } from '../gate-upgrade.mjs';
@@ -118,6 +119,86 @@ test('历史 hotfix 分支及其标签使用受保护的共同祖先且保留本
     f.write(policy.protectedCore[0], '// modified candidate core\n');
     f.commit('change protected core');
     assert.throws(() => verify('refs/heads/hotfix/test'), /immutable release gate core changed/);
+});
+
+test('主线升级后，旧 Epoch 上的 hotfix 按切出点核对暂存与推送内容', (t) => {
+    const f = fixture(t, 'activated');
+    f.git('update-ref', 'refs/remotes/origin/master', f.merge);
+    f.git('config', 'pixiv.release.trustedGateRef', f.merge);
+    f.git('config', 'pixiv.release.trustedGateEpoch', '17');
+    const env = { ...process.env };
+    delete env.CI;
+    const verify = (...args) => execFileSync(process.execPath, [path.join(ROOT, 'scripts/ci/gate-contract.mjs'),
+        '--repo-root', f.repo, ...args], { cwd: f.repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const staged = ['--candidate-snapshot', 'index'], push = ['--candidate-ref', 'HEAD', '--push-ref', 'refs/heads/hotfix/test'];
+    f.git('switch', '-qc', 'hotfix/test', f.initial);
+    const workflow = '.github/workflows/quality-gate.yml';
+    f.write(workflow, fs.readFileSync(path.join(f.repo, workflow), 'utf8') + '# release fix\n');
+    f.git('add', workflow);
+    assert.match(verify(...staged), /TRUSTED RELEASE GATE 9 OK/);
+    f.commit('release fix');
+    assert.match(verify(...push), /TRUSTED RELEASE GATE 9 OK/);
+    f.write('scripts/ci/release-gate-verifier.mjs', '// modified candidate core\n');
+    f.git('add', '.');
+    assert.throws(() => verify(...staged), /immutable release gate core changed/);
+    f.commit('change protected core');
+    assert.throws(() => verify(...push), /immutable release gate core changed/);
+    f.git('switch', '-qc', 'topic', f.initial);
+    f.git('commit', '--allow-empty', '-qm', 'stale topic');
+    assert.throws(() => verify('--candidate-ref', 'HEAD', '--push-ref', 'refs/heads/topic'), /gate upgrade/);
+});
+
+test('Source Gate 只在受保护检查器给出证据时跳过完整门禁', async (t) => {
+    const f = fixture(t, 'activated'), { merge } = f;
+    const { validateSourceGate } = await import(pathToFileURL(path.join(f.repo, 'scripts/ci/release-gate-verifier.mjs')).href);
+    const file = '.github/workflows/source-gate.yml';
+    const source = () => YAML.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+    assert.doesNotThrow(() => validateSourceGate(source()));
+    const decision = (doc) => doc.jobs.evidence.steps.find(({ id }) => id === 'evidence');
+    for (const [name, mutate] of Object.entries({
+        '独立触发': (doc) => { doc.on.workflow_dispatch = {}; },
+        '替换默认 shell': (doc) => { doc.defaults = { run: { shell: 'true {0}' } }; },
+        '证据作业可跳过': (doc) => { doc.jobs.evidence.if = 'false'; },
+        '证据失败被忽略': (doc) => { decision(doc)['continue-on-error'] = true; },
+        '证据步骤可跳过': (doc) => { decision(doc).if = 'false'; },
+        '替换步骤 shell': (doc) => { decision(doc).shell = 'true {0}'; },
+        '写死证据输出': (doc) => { doc.jobs.evidence.outputs.reusable = 'true'; },
+        '替换检查命令': (doc) => { decision(doc).run = 'echo reusable=true >> "$GITHUB_OUTPUT"'; },
+        '移除检查步骤': (doc) => { delete decision(doc).id; },
+        '使用候选自己的检查器': (doc) => { doc.jobs.evidence.steps[0].with.ref = '${{ github.sha }}'; },
+        '从其它仓库取检查器': (doc) => { doc.jobs.evidence.steps[0].with.repository = 'someone/fork'; },
+        '检查前改写检查器': (doc) => { doc.jobs.evidence.steps.splice(3, 0, { run: 'git checkout "$GITHUB_SHA" -- scripts' }); },
+        '注入 Node 参数': (doc) => { decision(doc).env.NODE_OPTIONS = '--import ./x.mjs'; },
+        '重定向检出来源': (doc) => { doc.jobs.evidence.steps[0].env.GIT_CONFIG_COUNT = '1'; },
+        '条件恒为假': (doc) => { doc.jobs['quality-gate'].if = 'false'; },
+        '条件反转': (doc) => { doc.jobs['quality-gate'].if = "needs.evidence.outputs.reusable == 'false'"; },
+        '门禁不依赖证据': (doc) => { delete doc.jobs['quality-gate'].needs; },
+        '门禁失败被忽略': (doc) => { doc.jobs['quality-gate']['continue-on-error'] = true; },
+        '替换门禁': (doc) => { doc.jobs['quality-gate'].uses = './.github/workflows/build-cache.yml'; },
+        '移除门禁': (doc) => { delete doc.jobs['quality-gate']; },
+    })) {
+        const doc = source();
+        mutate(doc);
+        assert.throws(() => validateSourceGate(doc), /source evidence|Source Gate|full Quality Gate/, name);
+    }
+
+    f.git('reset', '--hard', merge); f.git('update-ref', 'refs/remotes/origin/master', merge);
+    const verify = (message) => verifyProtectedCandidate({ repo: f.repo, trusted: merge, candidate: f.commit(message) });
+    const entry = '.github/workflows/build-stable-ffmpeg.yml';
+    const release = YAML.parse(fs.readFileSync(path.join(f.repo, entry), 'utf8'));
+    release.jobs['quality-gate'].uses = './' + file;
+    release.jobs['quality-gate'].permissions = { contents: 'read', actions: 'read', checks: 'read', 'pull-requests': 'read' };
+    f.write(entry, YAML.stringify(release));
+    const doc = source();
+    doc.jobs.candidates = { needs: 'evidence', if: "needs.evidence.outputs.reusable == 'true'",
+        'runs-on': 'ubuntu-latest', steps: [{ run: 'echo candidate' }] };
+    f.write(file, YAML.stringify(doc));
+    assert.equal(verify('release through reused evidence').gateEpoch, 17);
+    doc.jobs.candidates.steps[0].env = { KEY: '${{ secrets.PRODUCT_KEY }}' };
+    f.write(file, YAML.stringify(doc));
+    assert.throws(() => verify('credentials before verification'), /privileged capabilities/);
+    f.git('rm', '-qf', file);
+    assert.throws(() => verify('remove source gate'), /source-gate\.yml/);
 });
 
 test('候选声明、来源、核心字节、依赖、文件模式和 root 不能替代前驱授权', (t) => {

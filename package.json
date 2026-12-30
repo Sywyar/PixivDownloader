@@ -18,12 +18,8 @@
     "gate:contract": "node scripts/ci/gate-contract.mjs",
     "gate:parity": "node scripts/ci/gate-contract.mjs --candidate-snapshot worktree",
     "gate:signature": "node scripts/ci/gate-contract.mjs --candidate-snapshot worktree --signature",
-    "i18n:trust-gate": "node scripts/ci/trust-gate.mjs",
-    "i18n:gate-contract": "node scripts/ci/gate-contract.mjs",
-    "i18n:gate-parity": "npm run gate:parity",
-    "i18n:gate-signature": "npm run gate:signature",
-    "setup:hooks": "node scripts/i18n/install-hooks.mjs",
-    "doctor:hooks": "node scripts/i18n/doctor-hooks.mjs",
+    "setup:hooks": "node scripts/hooks/install.mjs",
+    "doctor:hooks": "node scripts/hooks/doctor.mjs",
     "doctor:github-gate": "node scripts/ci/doctor-github-ruleset.mjs"
   },
   "devDependencies": {

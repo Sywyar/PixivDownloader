@@ -41,13 +41,13 @@ try {
 
     if ($ok) {
         Write-Host "[setup-dev] installing git hooks (local config only)..." -ForegroundColor Cyan
-        node scripts/i18n/install-hooks.mjs
+        node scripts/hooks/install.mjs
         if ($LASTEXITCODE -ne 0) { $ok = $false }
     }
 
     if ($ok) {
         Write-Host "[setup-dev] verifying hooks config..." -ForegroundColor Cyan
-        node scripts/i18n/doctor-hooks.mjs
+        node scripts/hooks/doctor.mjs
         if ($LASTEXITCODE -ne 0) { $ok = $false }
     }
 

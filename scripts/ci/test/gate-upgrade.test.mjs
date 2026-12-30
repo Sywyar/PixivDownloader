@@ -14,7 +14,7 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 test('升级复用同一协议，旧核心批准准备提交，普通更新继续通过保护', (t) => {
     const { repo, initial, base } = fixture(t, 'approved');
-    assert.equal(verifyProtectedCandidate({ repo, trusted: initial, candidate: base }).gateEpoch, 8);
+    assert.equal(verifyProtectedCandidate({ repo, trusted: initial, candidate: base }).gateEpoch, 9);
     const f = fixture(t, 'activated');
     assert.equal(verifyUpgrade({ repo: f.repo, trusted: base, candidate: f.merge }).to.epoch, 17);
     assert.equal(verifyProtectedCandidate({ repo: f.repo, trusted: base, candidate: f.merge }).gateEpoch, 17);
@@ -30,7 +30,7 @@ test('升级复用同一协议，旧核心批准准备提交，普通更新继�
     assert.equal(JSON.parse(fs.readFileSync(path.join(runner, 'trusted-gate', POLICY_PATH), 'utf8')).gateEpoch, 17);
     f.git('reset', '--hard', f.merge);
     f.git('update-ref', 'refs/remotes/origin/master', f.merge);
-    f.git('config', 'pixiv.release.trustedGateEpoch', '8');
+    f.git('config', 'pixiv.release.trustedGateEpoch', '9');
     f.git('config', 'pixiv.release.trustedGateRef', base);
     const local = { ...process.env }; delete local.CI;
     execFileSync(process.execPath, [path.join(ROOT, 'scripts/ci/trust-gate.mjs'), '--adopt-root', '--ref', f.merge],

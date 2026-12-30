@@ -25,9 +25,9 @@ if (process.argv.length === 3 && process.argv[2] === '--version') {
         return index >= 0 ? args[index + 1] : null;
     };
     const repo = path.resolve(value('--repo-root') || process.cwd());
-    const trusted = git(repo, ['config', '--local', '--get', 'pixiv.release.trustedGateRef']);
-    let candidate = value('--candidate-ref');
     const snapshot = value('--candidate-snapshot');
+    const trusted = snapshotBase(repo, git(repo, ['config', '--local', '--get', 'pixiv.release.trustedGateRef']), snapshot);
+    let candidate = value('--candidate-ref');
     if (!candidate && ['index', 'worktree'].includes(snapshot)) {
         let tree;
         if (snapshot === 'index') tree = git(repo, ['write-tree']);
@@ -50,11 +50,11 @@ if (process.argv.length === 3 && process.argv[2] === '--version') {
     let trustedSha = git(repo, ['rev-parse', '--verify', `${trusted}^{commit}`]);
     const policy = JSON.parse(git(repo, ['show', `${candidateSha}:scripts/ci/release-gate-policy.json`]));
     const localTip = !snapshot && process.env.CI !== 'true';
-    const adoptedEpoch = configuredEpoch(repo);
-    if (localTip && String(policy.gateEpoch) === adoptedEpoch) {
-        trustedSha = releasePushBase(repo, trustedSha, candidateSha, value('--push-ref'), adoptedEpoch);
+    if (localTip && policy.gateEpoch <= Number(configuredEpoch(repo))) {
+        trustedSha = releasePushBase(repo, trustedSha, candidateSha, value('--push-ref'), policy.gateEpoch);
     }
-    if (localTip && String(policy.gateEpoch) !== adoptedEpoch) {
+    const crossesEpoch = epochAt(repo, trustedSha) !== policy.gateEpoch;
+    if (localTip && crossesEpoch) {
         // 推送前按精确 tip 的树核对拟合并对象，保留首次准入的核心、根与双亲校验。
         const tip = candidateSha;
         candidateSha = git(repo, ['commit-tree', `${tip}^{tree}`, '-p', trustedSha, '-p', tip], {}, 'local proposed merge\n');
@@ -65,12 +65,12 @@ if (process.argv.length === 3 && process.argv[2] === '--version') {
             '--repo-root', repo, '--candidate-ref', candidateSha];
         if (candidateSha === trustedSha) verifyArgs.push('--invariants');
         else verifyArgs.push('--trusted-ref', trustedSha);
-        if (snapshot && String(policy.gateEpoch) !== configuredEpoch(repo)) verifyArgs.push('--local-feedback');
+        if (snapshot && crossesEpoch) verifyArgs.push('--local-feedback');
         if (args.includes('--signature')) verifyArgs.push('--signature');
         const result = spawnSync(process.execPath, verifyArgs,
             { cwd: repo, env, stdio: 'inherit', windowsHide: true });
         if (result.status !== 0) throw new Error('protected predecessor rejected the candidate');
-    }, { localFeedback: Boolean(snapshot) && String(policy.gateEpoch) !== configuredEpoch(repo) });
+    }, { localFeedback: Boolean(snapshot) && crossesEpoch });
     console.log(`GATE CONTRACT OK (candidate ${candidateSha})`);
 }
 
@@ -85,15 +85,23 @@ function releasePushBase(repo, anchor, candidate, ref, epoch) {
     }
     if (git(repo, ['merge-base', anchor, candidate]) === anchor) return anchor;
 
-    // 历史发行分支使用正式 Release 的受保护前驱；共享锚点保留在已采用的同一 Epoch。
+    // 历史发行分支使用正式 Release 的受保护前驱，并沿用切出时的 Epoch；共享锚点不回退。
     git(repo, ['merge-base', '--is-ancestor', anchor, 'refs/remotes/origin/master']);
     const { base } = resolveTrustedBase({ repo, candidate, event: 'push', ref });
     git(repo, ['merge-base', '--is-ancestor', base, anchor]);
-    for (const sha of [base, anchor]) {
-        const policy = JSON.parse(git(repo, ['show', sha + ':scripts/ci/release-gate-policy.json']));
-        if (String(policy.gateEpoch) !== epoch) throw new Error('release predecessor must match the adopted gate epoch');
-    }
+    if (epochAt(repo, base) !== epoch) throw new Error('release predecessor must match the candidate gate epoch');
     return base;
+}
+
+// 主线升级后，仍在旧 Epoch 上的发行分支以切出点核对暂存内容。
+function snapshotBase(repo, anchor, snapshot) {
+    if (!snapshot || !/^(?:hotfix|release)\//u.test(git(repo, ['branch', '--show-current']))) return anchor;
+    const base = git(repo, ['merge-base', 'HEAD', anchor]);
+    return epochAt(repo, base) < epochAt(repo, anchor) ? base : anchor;
+}
+
+function epochAt(repo, ref) {
+    return JSON.parse(git(repo, ['show', ref + ':scripts/ci/release-gate-policy.json'])).gateEpoch;
 }
 
 function git(root, args, env = {}, input) {

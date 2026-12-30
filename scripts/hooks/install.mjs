@@ -56,7 +56,7 @@ function main() {
     console.log('install-hooks: running doctor to verify the installation...');
 
     try {
-        execFileSync('node', [path.join(hooksAbs, '..', 'i18n', 'doctor-hooks.mjs')],
+        execFileSync('node', [path.join(hooksAbs, 'doctor.mjs')],
             { cwd: repoRoot, encoding: 'utf8', stdio: ['inherit', 'inherit', 'inherit'] });
     } catch (e) {
         console.error('install-hooks: doctor reported problems after installation; fix them and re-run.');

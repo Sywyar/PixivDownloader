@@ -8,7 +8,7 @@ import { historicalGateFile, historicalWorkflows } from './lib/historical-gate.m
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { prepare } from '../prepare-pr-gate.mjs';
-import { github, completePages, publishChecks, publishCurrentChecks, inspectRun, inspectFullRun, checkEvent, assertCurrentEvidence } from '../gate-checks.mjs';
+import { github, completePages, publishChecks, publishCurrentChecks, inspectRun, inspectFullRun, checkEvent, sourceEvidence, assertCurrentEvidence } from '../gate-checks.mjs';
 import YAML from 'yaml';
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SOURCE_POLICY = JSON.parse(historicalGateFile(SOURCE_ROOT, 'scripts/ci/release-gate-policy.json', 8));
@@ -371,6 +371,90 @@ test('PR listener maintenance and helper jobs do not change the protected execut
     }
     const f = fixture();
     assert.throws(() => verifyRunResults({ ...f, requiredJobs: [...roles, 'new-required-test'], expectedJobs: roles }), /roles/u);
+});
+
+test('发布来源只复用门禁定义未变的主线合并，其它来源要求完整运行', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pixiv source evidence '));
+    const git = (args, input) => execFileSync('git', ['-C', repo, ...args],
+        { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); };
+    const commit = (message) => { git(['add', '-A']); git(['commit', '-qm', message]); return git(['rev-parse', 'HEAD']); };
+    const quality = '.github/workflows/quality-gate.yml';
+    try {
+        git(['init', '-q', '-b', 'master']);
+        git(['config', 'user.name', 'Gate test']); git(['config', 'user.email', 'gate@example.test']);
+        git(['config', 'commit.gpgsign', 'false']); git(['remote', 'add', 'origin', repo]);
+        write('scripts/ci/release-gate-policy.json', JSON.stringify(SOURCE_POLICY));
+        write('.github/workflows/pr-quality-gate.yml', YAML.stringify(fixture().caller));
+        write(quality, YAML.stringify({ name: 'Quality Gate', jobs: Object.fromEntries(roles.map((name) => [name, {}])) }));
+        const base = commit('protected master');
+        const localCore = { ...core, verifyCandidate: () => SOURCE_POLICY };
+        const integrate = (rel, text) => {
+            git(['switch', '-qC', 'topic', base]);
+            write(rel, text);
+            const head = commit('contribution'), tree = git(['rev-parse', 'HEAD^{tree}']);
+            const merge = git(['commit-tree', tree, '-p', base, '-p', head], 'tested merge\n');
+            const source = git(['commit-tree', tree, '-p', base, '-p', head], 'integrated merge\n');
+            git(['update-ref', 'refs/remotes/origin/master', source]);
+            const f = fixture(), manual = [];
+            Object.assign(f.run, { run_attempt: 1, run_started_at: '2026-09-05T08:00:00Z', head_sha: head });
+            f.run.referenced_workflows[0].sha = base;
+            const proof = { ...f.proof, base, head, merge };
+            f.jobs.forEach((job) => { job.head_sha = head; });
+            const full = { ...f.run, id: 456, workflow_id: 998, event: 'workflow_dispatch', head_sha: source, path: quality, referenced_workflows: [] };
+            const fullJobs = f.jobs.map((job) => ({ ...job, run_id: 456, head_sha: source, name: job.name.replace('quality-gate / ', '') }));
+            const api = (endpoint) => {
+                if (endpoint.endsWith('/workflows/999')) return f.workflow;
+                if (endpoint.endsWith('/workflows/998')) return { id: 998, name: 'Quality Gate', path: quality };
+                if (endpoint.includes('/workflows/quality-gate.yml/runs')) return [{ total_count: manual.length, workflow_runs: manual }];
+                if (endpoint.includes('/workflows/pr-quality-gate.yml/runs')) return [{ total_count: 1, workflow_runs: [f.run] }];
+                if (endpoint.endsWith('/logs')) return `GATE_EXECUTION ${JSON.stringify(proof)}`;
+                if (/\/runs\/123(?:\/attempts\/1)?$/u.test(endpoint)) return f.run;
+                if (/\/runs\/456(?:\/attempts\/1)?$/u.test(endpoint)) return full;
+                if (endpoint.includes('/runs/123/')) return [{ total_count: f.jobs.length, jobs: f.jobs }];
+                if (endpoint.includes('/runs/456/')) return [{ total_count: fullJobs.length, jobs: fullJobs }];
+                for (const id of [merge, source]) if (endpoint.endsWith(`/git/commits/${id}`)) {
+                    return { sha: id, tree: { sha: tree }, parents: [{ sha: base }, { sha: head }] };
+                }
+                if (endpoint.includes(`/commits/${source}/pulls`)) return [[{ number: 42, merged_at: '2026-09-05T09:00:00Z', merge_commit_sha: source,
+                    base: { ref: 'master', repo: { id: 1089943605 } }, head: { sha: head, ref: 'feature', repo: { id: 12345 } } }]];
+                if (endpoint.includes('/check-runs?')) return [{ total_count: roles.length, check_runs: roles.map((name, id) => ({
+                    id: id + 1000, name, head_sha: merge, status: 'completed', conclusion: 'success', app: { id: 4837005 },
+                    details_url: 'https://github.com/Sywyar/PixivDownloader/actions/runs/123/attempts/1' })) }];
+                throw new Error(`unexpected source API request: ${endpoint}`);
+            };
+            return { source, head, run: f.run, verifyManually: () => manual.push(full),
+                inspect: (candidate = source) => sourceEvidence({ repo, candidate, core: localCore, api }) };
+        };
+        const ordinary = integrate('feature.txt', 'feature\n');
+        const reused = await ordinary.inspect();
+        assert.equal(reused.integrated, ordinary.source);
+        assert.equal(reused.runId, 123);
+        await assert.rejects(ordinary.inspect(base), /two-parent merge/u);
+        await assert.rejects(ordinary.inspect(ordinary.head), /two-parent merge/u);
+        ordinary.run.conclusion = 'failure';
+        await assert.rejects(ordinary.inspect(), /PR evidence unavailable/u);
+        ordinary.verifyManually();
+        assert.equal((await ordinary.inspect()).verification, 'same-commit-full-quality-gate');
+
+        const changed = integrate(quality, fs.readFileSync(path.join(repo, quality), 'utf8') + '# changed definition\n');
+        await assert.rejects(changed.inspect(), /changed the Quality Gate definition/u);
+        changed.verifyManually();
+        assert.equal((await changed.inspect()).runId, 456);
+
+        git(['switch', '-qC', 'hotfix/test', base]);
+        git(['commit', '--allow-empty', '-qm', 'release fix']);
+        const hotfix = git(['rev-parse', 'HEAD']);
+        await assert.rejects(changed.inspect(hotfix), /not in protected master history/u);
+        const output = path.join(repo, 'github-output');
+        const check = (...args) => spawnSync(process.execPath, [path.join(SOURCE_ROOT, 'scripts/ci/gate-checks.mjs'), ...args],
+            { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output } });
+        const result = check('--source', hotfix);
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /^::notice title=Full Quality Gate required::.*protected master history$/mu);
+        assert.equal(fs.readFileSync(output, 'utf8'), 'reusable=false\n');
+        for (const args of [['--source'], ['--source', hotfix, '--publish']]) assert.equal(check(...args).status, 1);
+    } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
 test('protected predecessor admits only its approved core, permits ordinary root repairs, and verifies real execution', async () => {
