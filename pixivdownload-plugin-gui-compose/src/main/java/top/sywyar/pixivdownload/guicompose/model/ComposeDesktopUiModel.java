@@ -878,12 +878,15 @@ public final class ComposeDesktopUiModel implements DesktopUiModel, AutoCloseabl
         return pluginStatus.summary();
     }
 
-    boolean busy() {
+    /** 返回 {@code false} 时，当前快照已经不是忙碌期间的内容。 */
+    synchronized boolean busy() {
         return busy;
     }
 
-    void setBusy(boolean value) {
+    /** 忙碌标记与据此生成的快照一起生效。 */
+    synchronized void setBusy(boolean value) {
         busy = value;
+        rebuild();
     }
 
     DesktopUiHost.BackendSnapshot backendSnapshot() {
@@ -892,16 +895,14 @@ public final class ComposeDesktopUiModel implements DesktopUiModel, AutoCloseabl
 
     void runBusy(Runnable action) {
         if (busy || closed) return;
-        busy = true;
-        rebuild();
+        setBusy(true);
         executeAsync(() -> {
             try {
                 action.run();
             } catch (RuntimeException failure) {
                 statusNotice = safeMessage(failure);
             } finally {
-                busy = false;
-                rebuild();
+                setBusy(false);
             }
         });
     }
