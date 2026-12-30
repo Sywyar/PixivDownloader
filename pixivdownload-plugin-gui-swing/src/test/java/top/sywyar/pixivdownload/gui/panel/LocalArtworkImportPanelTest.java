@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class LocalArtworkImportPanelTest {
     @Test @DisplayName("原生窗口按 ID 扫描、预览与取消，窄矮窗口保留操作按钮")
     void nativeWorkflow() throws Exception {
-        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "需要桌面窗口环境");
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires:desktop 需要桌面窗口环境");
         var phase = new AtomicReference<>(Phase.READY);
         var opened = new AtomicReference<java.net.URI>();
         var scanFailure = new AtomicReference<VariableException>();

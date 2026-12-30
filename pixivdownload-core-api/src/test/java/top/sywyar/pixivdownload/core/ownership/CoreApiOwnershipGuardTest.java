@@ -1,9 +1,6 @@
 package top.sywyar.pixivdownload.core.ownership;
 
-import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaModifier;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
@@ -107,6 +104,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.core.ownership.CoreApiClasses.CLASSES;
 
 /**
  * core-api 所有权白名单。新增公开类型必须先说明为何由核心长期拥有，再归入明确类别；
@@ -114,10 +112,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @DisplayName("core-api 所有权边界")
 class CoreApiOwnershipGuardTest {
-
-    private static final JavaClasses CLASSES = new ClassFileImporter()
-            .withImportOption(new ImportOption.DoNotIncludeTests())
-            .importPackages("top.sywyar.pixivdownload");
 
     private static final Map<String, Set<String>> APPROVED_TYPES_BY_OWNER = Map.ofEntries(
             Map.entry("数据库可用状态与未执行语义", types("top.sywyar.pixivdownload.core.database",

@@ -206,6 +206,8 @@ final class DesktopMediaToolsController implements AutoCloseable {
             state.cancelling = true;
         }
         state.revision++;
+        // 已在途的状态查询会因版本过期而退出，取消后仍需读取真实终态。
+        scheduleRefresh(state);
         LOG.info("Desktop media cancellation requested: owner={}, publication={}", state.tool.identity().pluginId(), state.tool.identity().publication());
         owner.rebuild();
         owner.executeAsync(() -> {

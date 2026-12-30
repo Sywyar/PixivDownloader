@@ -16,6 +16,7 @@ import java.sql.SQLException;
 
 import static org.assertj.core.api.Assertions.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class PostgresOfflineToolsTest {
     @TempDir Path directory;

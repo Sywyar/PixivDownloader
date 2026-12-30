@@ -4,10 +4,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -17,30 +13,17 @@ class DesktopSnapshotAwaiterTest {
     @Test
     @DisplayName("忙碌标记先清除时仍等待可交互快照发布")
     void waitsForPublishedReadySnapshot() throws Exception {
-        var executor = Executors.newSingleThreadExecutor();
         try (var model = DesktopConfigurationControllerTest.model(new HashMap<>())) {
-            var started = new CountDownLatch(1);
-            java.util.concurrent.Future<DesktopUiSnapshot> waiting;
-            synchronized (model) {
-                model.setBusy(true);
-                model.rebuild();
-                model.setBusy(false);
-                waiting = executor.submit(() -> {
-                    started.countDown();
-                    DesktopConfigurationControllerTest.awaitReady(model);
-                    return model.snapshot();
-                });
-                try {
-                    assertTrue(started.await(5, TimeUnit.SECONDS));
-                    assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS));
-                } finally {
-                    model.rebuild();
+            model.setBusy(true);
+            model.rebuild();
+            var ready = DesktopSnapshotAwaiter.await(model, snapshot -> {
+                if (model.busy()) {
+                    model.setBusy(false);
+                    model.executeAsync(model::rebuild);
                 }
-            }
-            assertTrue(DesktopUiEventProtocol.index(waiting.get(5, TimeUnit.SECONDS).document())
-                    .get("config.reload").enabled());
-        } finally {
-            executor.shutdownNow();
+                return DesktopSnapshotAwaiter.enabled(snapshot, "config.reload");
+            });
+            assertTrue(DesktopUiEventProtocol.index(ready.document()).get("config.reload").enabled());
         }
     }
 

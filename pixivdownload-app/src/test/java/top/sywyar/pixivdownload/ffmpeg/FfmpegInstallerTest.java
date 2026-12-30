@@ -2,9 +2,12 @@ package top.sywyar.pixivdownload.ffmpeg;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import acceptance.AcceptanceProcess;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.i18n.MessageBundles;
 import top.sywyar.pixivdownload.plugin.signature.OfficialArtifactTrustRoots;
@@ -99,7 +102,7 @@ class FfmpegInstallerTest {
                 "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 FfmpegInstallerTest.class.getName(), mode).directory(root.toFile())
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try {
+        try (var stdin = child.getOutputStream()) {
             assertThat(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             assertThat(child.exitValue()).as(Files.readString(log)).isEqualTo(expectedExit);
         } finally { if (child.isAlive()) child.destroyForcibly().waitFor(); }
@@ -432,6 +435,8 @@ class FfmpegInstallerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
+    @EnabledOnOs(OS.WINDOWS)
     @DisplayName("软件目录是链接或 Junction 时拒绝安装而不写入被指向的目录")
     void rejectsManagedDirectoryBehindReparsePoint(@TempDir Path tempDir) throws Exception {
         Path plain = Files.createDirectories(tempDir.resolve("plain/tools/ffmpeg"));
@@ -441,7 +446,8 @@ class FfmpegInstallerTest {
         Path outsideDir = Files.createDirectories(tempDir.resolve("outside"));
         Path outsideFile = Files.writeString(outsideDir.resolve("ffmpeg"), "third-party");
         Path junction = tempDir.resolve("linked-ffmpeg");
-        Assumptions.assumeTrue(createJunction(junction, outsideDir), "当前 Windows 环境无法创建 Junction");
+        AcceptanceProcess.run("mklink", new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                junction.getFileName().toString(), outsideDir.getFileName().toString()).directory(tempDir.toFile()), 10);
         try {
             assertThatThrownBy(() -> FfmpegInstaller.requirePlainManagedDirectory(junction))
                     .isInstanceOf(IOException.class)
@@ -456,11 +462,14 @@ class FfmpegInstallerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
+    @EnabledOnOs(OS.WINDOWS)
     @DisplayName("已有祖先目录是 Junction 时拒绝安装，不顺着链接创建目录")
     void rejectsReparsePointInAncestorChain(@TempDir Path tempDir) throws Exception {
         Path realTools = Files.createDirectories(tempDir.resolve("real-tools"));
         Path linkTools = tempDir.resolve("tools");
-        Assumptions.assumeTrue(createJunction(linkTools, realTools), "当前 Windows 环境无法创建 Junction");
+        AcceptanceProcess.run("mklink", new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                linkTools.getFileName().toString(), realTools.getFileName().toString()).directory(tempDir.toFile()), 10);
         try {
             assertThatThrownBy(() -> FfmpegInstaller.requirePlainManagedDirectory(
                     linkTools.resolve("ffmpeg")))
@@ -484,7 +493,7 @@ class FfmpegInstallerTest {
 
         Path symlink = tempDir.resolve("linked-ffmpeg");
         Assumptions.assumeTrue(createDirectorySymlink(symlink, realTools),
-                "当前环境无法创建目录符号链接");
+                "requires:symlink 当前环境无法创建目录符号链接");
 
         try {
             // 目标本身就是目录符号链接：必须拒绝，且文案只说符号链接、不混入 Junction。
@@ -512,7 +521,7 @@ class FfmpegInstallerTest {
         Path outsideFile = Files.writeString(realTools.resolve("ffmpeg"), "third-party");
         Path symlink = tempDir.resolve("链接 tools (v2)");
         Assumptions.assumeTrue(createDirectorySymlink(symlink, realTools),
-                "当前环境无法创建目录符号链接");
+                "requires:symlink 当前环境无法创建目录符号链接");
 
         try {
             assertThatThrownBy(() -> FfmpegInstaller.requirePlainManagedDirectory(symlink))
@@ -539,17 +548,6 @@ class FfmpegInstallerTest {
         return Files.isSymbolicLink(link);
     }
 
-    private static boolean createJunction(Path link, Path target) throws IOException, InterruptedException {
-        if (!FfmpegLocator.isWindows()) {
-            return false;
-        }
-        Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J",
-                link.toString(), target.toString())
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectErrorStream(true)
-                .start();
-        return process.waitFor() == 0;
-    }
 
     private static void assertAsset(String osName, String osArch, String asset) {
         assertThat(FfmpegInstaller.assetName(osName, osArch)).contains(asset);

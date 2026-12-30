@@ -25,7 +25,7 @@ class AutomaticBackfillNoticeTest {
     @Test
     @DisplayName("原生非模态提示等待引导和已有对话框，按执行去重且关闭释放窗口")
     void noticeLifecycle() throws Exception {
-        assumeFalse(GraphicsEnvironment.isHeadless());
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires:desktop");
         var locale = new DesktopUiHost.UiLocale("en-US", "English", "_en");
         var host = (DesktopUiHost) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{DesktopUiHost.class}, (proxy, method, args) -> {

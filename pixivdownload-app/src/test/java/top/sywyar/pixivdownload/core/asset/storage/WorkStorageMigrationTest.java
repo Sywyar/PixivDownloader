@@ -80,6 +80,7 @@ class WorkStorageMigrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     void relativeStorageRootFindsRegistrationsWithDifferentDirectoryCase() {
         var config = new DownloadConfig();
@@ -873,6 +874,7 @@ class WorkStorageMigrationTest {
     }
 }
 
+@org.junit.jupiter.api.Tag("postgres")
 @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class PostgresWorkStorageMigrationTest extends WorkStorageMigrationTest {
     private PostgresTestDatabase database;

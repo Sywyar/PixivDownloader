@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.plugin;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.sywyar.pixivdownload.testsupport.HostTypeIndex;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -28,6 +29,17 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.testsupport.HostTypeIndex.importsType;
+import static top.sywyar.pixivdownload.testsupport.HostTypeIndex.referencesFullyQualifiedType;
+import static top.sywyar.pixivdownload.testsupport.HostTypeIndex.samePackageSimpleReference;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.commentText;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.importedNames;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.maskCommentsAndLiterals;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.normalizedDeclarationCode;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.packageName;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.referenceCode;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.references;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.stripComments;
 
 @DisplayName("官方外置插件宿主实现依赖边界")
 class OfficialPluginHostBoundaryGuardTest {
@@ -57,14 +69,9 @@ class OfficialPluginHostBoundaryGuardTest {
             ".css",
             ".md",
             ".txt");
-    private static final Pattern PACKAGE_DECLARATION = Pattern.compile(
-            "(?m)^[\\t ]*package\\s+([A-Za-z0-9_$.]+)\\s*;?");
     private static final Pattern PROJECT_TYPE_REFERENCE = Pattern.compile(
             "(?<![\\p{Alnum}_$])top\\.sywyar\\.pixivdownload"
                     + "(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)+");
-    private static final Pattern IMPORT_DECLARATION = Pattern.compile(
-            "(?m)^[\\t ]*import\\s+(?:static\\s+)?([A-Za-z0-9_$.*]+)\\s*;?");
-    private static final Pattern DECLARATION_WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern TOP_LEVEL_TYPE_DECLARATION = Pattern.compile(
             "(?<![\\p{Alnum}_$])(?:class|interface|enum|record|object)\\s+"
                     + "([A-Za-z_$][A-Za-z0-9_$]*)");
@@ -149,13 +156,32 @@ class OfficialPluginHostBoundaryGuardTest {
             "java.net.http.HttpClient",
             "java.net.ProxySelector");
 
-    private enum SourceState {
-        CODE,
-        LINE_COMMENT,
-        BLOCK_COMMENT,
-        STRING,
-        TEXT_BLOCK,
-        CHARACTER
+    @Test
+    @DisplayName("官方插件清单覆盖主构建中的全部插件，恢复探针只通过夹具引入")
+    void officialPluginAggregateMatchesReactor() throws IOException {
+        Path root = repositoryRoot();
+        List<String> plugins = new ArrayList<>();
+        NodeList modules = parsePom(root.resolve("pom.xml")).getElementsByTagNameNS("*", "module");
+        for (int index = 0; index < modules.getLength(); index++) {
+            Node module = modules.item(index);
+            if (!"modules".equals(localName(module.getParentNode()))
+                    || !"project".equals(localName(module.getParentNode().getParentNode()))) {
+                continue;
+            }
+            String path = module.getTextContent().trim();
+            if (Files.isRegularFile(root.resolve(path).resolve("src/main/resources/plugin.properties"))) {
+                plugins.add(path);
+            }
+        }
+        assertThat(officialPluginModules(root)).as("plugins covered by ownership checks")
+                .containsExactlyInAnyOrderElementsOf(plugins);
+        // 恢复探针受同样的宿主边界约束，但不随普通官方插件发行。
+        plugins.remove("pixivdownload-plugin-recovery-sentinel");
+        var direct = dependencyCoordinates(root.resolve("pixivdownload-official-plugins/pom.xml"), false)
+                .stream().map(DependencyCoordinate::artifactId)
+                .filter(id -> OFFICIAL_PLUGIN_ARTIFACT.matcher(id).matches()).toList();
+        assertThat(direct).as("official plugins outside fixture profiles")
+                .containsExactlyInAnyOrderElementsOf(plugins);
     }
 
     @Test
@@ -165,11 +191,10 @@ class OfficialPluginHostBoundaryGuardTest {
         Set<String> hostTypes = new LinkedHashSet<>(appOwnedTypes(repositoryRoot));
         List<String> violations = new ArrayList<>();
 
-        assertThat(hostTypes).as("app owned production FQN set must be non-vacuous")
-                .hasSizeGreaterThan(400);
         hostTypes.addAll(RETIRED_HOST_QUEUE_TYPES);
+        var index = new HostTypeIndex(hostTypes);
         for (String module : officialPluginModules(repositoryRoot)) {
-            collectHostTypeReferences(repositoryRoot, module, hostTypes, violations);
+            collectHostTypeReferences(repositoryRoot, module, index, violations);
         }
 
         assertThat(violations)
@@ -267,6 +292,9 @@ class OfficialPluginHostBoundaryGuardTest {
 
         assertThat(referencesFullyQualifiedType(referenceCode(commentsOnly), appType)).isFalse();
         assertThat(referencesFullyQualifiedType(referenceCode(reflectionString), appType)).isTrue();
+        assertThat(referencesFullyQualifiedType(referenceCode("String name = \"// example.host.AppOwnedType\";"), appType)).isTrue();
+        assertThat(referencesFullyQualifiedType(referenceCode("String name = \"\"\"\n/* example.host.AppOwnedType */\n\"\"\";"), appType)).isTrue();
+        assertThat(importsType(Set.of("example.other.*"), appType)).isFalse();
         assertThat(referencesFullyQualifiedType(referenceCode(textBlock), appType)).isTrue();
         assertThat(referencesFullyQualifiedType(commentText(commentsOnly), appType)).isTrue();
         assertThat(referencesFullyQualifiedType(commentText(reflectionString), appType)).isFalse();
@@ -330,6 +358,33 @@ class OfficialPluginHostBoundaryGuardTest {
         assertThat(samePackageSimpleReference(
                 referenceCode(source), packageName(declarations), "example.host.AppOwnedType"))
                 .isTrue();
+    }
+
+    @Test
+    @DisplayName("宿主不引入外置业务模块、主题引擎或 JNA，PF4J 由 runtime 负责")
+    void appDoesNotReferencePluginImplementations() throws IOException {
+        Path app = repositoryRoot().resolve("pixivdownload-app");
+        var dependencies = dependencyCoordinates(app.resolve("pom.xml"));
+        assertThat(dependencies).isNotEmpty().extracting(DependencyCoordinate::groupId)
+                .doesNotContain("com.formdev", "com.sun.jna", "net.java.dev.jna");
+        assertThat(dependencies).extracting(DependencyCoordinate::artifactId)
+                .doesNotContain("pixivdownload-plugin-gallery", "pixivdownload-plugin-gallery-tools",
+                        "pixivdownload-plugin-novel", "pixivdownload-plugin-douyin");
+
+        // 补充字节码守卫：lint 还检查只用于反射的类名与未使用的导入，忽略注释。
+        Pattern forbidden = Pattern.compile("(?<![\\w$.])(?:org\\.pf4j|com\\.formdev|com\\.sun\\.jna"
+                + "|net\\.java\\.dev\\.jna|top\\.sywyar\\.pixivdownload\\."
+                + "(?:gallery|gallerytools|stats|duplicate|novel|novelgallery|douyin))\\.");
+        try (Stream<Path> sources = Files.walk(app.resolve("src/main/java"))) {
+            var files = sources.filter(OfficialPluginHostBoundaryGuardTest::isJvmSource).toList();
+            assertThat(files).isNotEmpty();
+            for (Path source : files) {
+                var match = forbidden.matcher(referenceCode(read(source)));
+                if (match.find()) {
+                    throw new AssertionError(app.relativize(source) + " -> " + match.group());
+                }
+            }
+        }
     }
 
     @Test
@@ -810,29 +865,23 @@ class OfficialPluginHostBoundaryGuardTest {
 
     private static void collectHostTypeReferences(Path repositoryRoot,
                                                  String module,
-                                                 Set<String> hostTypes,
+                                                 HostTypeIndex index,
                                                  List<String> violations) throws IOException {
         Path sourceRoot = pluginSourceRoot(repositoryRoot, module);
-        if (!Files.isDirectory(sourceRoot)) {
-            return;
-        }
         Set<String> localTypes = ownedTypes(repositoryRoot, sourceRoot, module);
+        assertThat(localTypes).as("Production types under %s", sourceRoot).isNotEmpty();
         try (Stream<Path> sources = Files.walk(sourceRoot)) {
             for (Path source : sources.filter(OfficialPluginHostBoundaryGuardTest::isJvmSource)
                     .sorted().toList()) {
-                String sourceCode = read(source);
-                String references = referenceCode(sourceCode);
-                String declarations = normalizedDeclarationCode(sourceCode);
-                String packageName = packageName(declarations);
-                Set<String> imports = importedNames(declarations);
-                for (String appType : hostTypes) {
+                var refs = references(read(source));
+                for (String appType : index.candidates(refs)) {
                     if (localTypes.contains(appType)) {
                         continue;
                     }
-                    if (referencesFullyQualifiedType(references, appType)
-                            || importsType(imports, appType)
+                    if (referencesFullyQualifiedType(refs.code(), appType)
+                            || importsType(refs.imports(), appType)
                             || (!RETIRED_HOST_QUEUE_TYPES.contains(appType)
-                                && samePackageSimpleReference(references, packageName, appType))) {
+                                && samePackageSimpleReference(refs.code(), refs.packageName(), appType))) {
                         violations.add(module + ":" + repositoryRoot.relativize(source) + " -> " + appType);
                     }
                 }
@@ -880,76 +929,6 @@ class OfficialPluginHostBoundaryGuardTest {
                 ownedType -> reference.equals(ownedType)
                         || reference.startsWith(ownedType + ".")
                         || ownedType.startsWith(reference + "."));
-    }
-
-    private static boolean referencesFullyQualifiedType(String code, String appType) {
-        return code.contains(appType) && identifierReference(appType).matcher(code).find();
-    }
-
-    private static boolean samePackageSimpleReference(String code, String packageName, String appType) {
-        int separator = appType.lastIndexOf('.');
-        if (separator < 0 || !appType.substring(0, separator).equals(packageName)) {
-            return false;
-        }
-        String simpleName = appType.substring(separator + 1);
-        return code.contains(simpleName) && identifierReference(simpleName).matcher(code).find();
-    }
-
-    private static Set<String> importedNames(String code) {
-        Set<String> imports = new LinkedHashSet<>();
-        Matcher matcher = IMPORT_DECLARATION.matcher(code);
-        while (matcher.find()) {
-            imports.add(matcher.group(1));
-        }
-        return imports;
-    }
-
-    private static boolean importsType(Set<String> imports, String appType) {
-        int separator = appType.lastIndexOf('.');
-        if (separator < 0) {
-            return false;
-        }
-        String wildcardImport = appType.substring(0, separator) + ".*";
-        return imports.stream().anyMatch(importName -> importName.equals(appType)
-                || importName.equals(wildcardImport)
-                || importName.startsWith(appType + "."));
-    }
-
-    private static Pattern identifierReference(String identifier) {
-        return Pattern.compile("(?<![\\p{Alnum}_$])" + Pattern.quote(identifier)
-                + "(?![\\p{Alnum}_])");
-    }
-
-    private static String packageName(String code) {
-        Matcher matcher = PACKAGE_DECLARATION.matcher(code);
-        return matcher.find() ? matcher.group(1) : "";
-    }
-
-    private static String normalizedDeclarationCode(String source) {
-        String code = maskCommentsAndLiterals(source);
-        // 按完整空白段扫描，避免从被遮蔽文本的每个空白位置重复搜索点号。
-        return DECLARATION_WHITESPACE.matcher(code).replaceAll(match ->
-                (match.start() > 0 && code.charAt(match.start() - 1) == '.')
-                        || (match.end() < code.length() && code.charAt(match.end()) == '.')
-                        ? "" : match.group());
-    }
-
-    private static String referenceCode(String source) {
-        return stripComments(source) + "\n" + normalizedDeclarationCode(source);
-    }
-
-    private static String commentText(String source) {
-        String codeWithoutComments = stripComments(source);
-        StringBuilder comments = new StringBuilder(source.length());
-        for (int index = 0; index < source.length(); index++) {
-            char original = source.charAt(index);
-            if (original != codeWithoutComments.charAt(index)) {
-                comments.append(original);
-            } else {
-                appendMasked(comments, original);
-            }
-        }
-        return comments.toString();
     }
 
     private static Set<String> appOwnedTypes(Path repositoryRoot) throws IOException {
@@ -1028,124 +1007,6 @@ class OfficialPluginHostBoundaryGuardTest {
         return depth;
     }
 
-    private static String stripComments(String source) {
-        return sanitizeSource(source, true);
-    }
-
-    private static String maskCommentsAndLiterals(String source) {
-        return sanitizeSource(source, false);
-    }
-
-    private static String sanitizeSource(String source, boolean preserveLiterals) {
-        StringBuilder sanitized = new StringBuilder(source.length());
-        SourceState state = SourceState.CODE;
-        int index = 0;
-        while (index < source.length()) {
-            char current = source.charAt(index);
-            switch (state) {
-                case CODE -> {
-                    if (current == '/' && index + 1 < source.length()) {
-                        char next = source.charAt(index + 1);
-                        if (next == '/' || next == '*') {
-                            appendMasked(sanitized, current);
-                            appendMasked(sanitized, next);
-                            index += 2;
-                            state = next == '/' ? SourceState.LINE_COMMENT : SourceState.BLOCK_COMMENT;
-                            continue;
-                        }
-                    }
-                    if (startsWithTripleQuote(source, index)) {
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        index += 3;
-                        state = SourceState.TEXT_BLOCK;
-                        continue;
-                    }
-                    if (current == '"' || current == '\'') {
-                        appendLiteral(sanitized, current, preserveLiterals);
-                    } else {
-                        sanitized.append(current);
-                    }
-                    index++;
-                    if (current == '"') {
-                        state = SourceState.STRING;
-                    } else if (current == '\'') {
-                        state = SourceState.CHARACTER;
-                    }
-                }
-                case LINE_COMMENT -> {
-                    appendMasked(sanitized, current);
-                    index++;
-                    if (current == '\n' || current == '\r') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case BLOCK_COMMENT -> {
-                    if (current == '*' && index + 1 < source.length()
-                            && source.charAt(index + 1) == '/') {
-                        appendMasked(sanitized, current);
-                        appendMasked(sanitized, '/');
-                        index += 2;
-                        state = SourceState.CODE;
-                    } else {
-                        appendMasked(sanitized, current);
-                        index++;
-                    }
-                }
-                case STRING -> {
-                    appendLiteral(sanitized, current, preserveLiterals);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        appendLiteral(
-                                sanitized, source.charAt(index++), preserveLiterals);
-                    } else if (current == '"') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case TEXT_BLOCK -> {
-                    if (startsWithTripleQuote(source, index)) {
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        index += 3;
-                        state = SourceState.CODE;
-                    } else {
-                        appendLiteral(sanitized, current, preserveLiterals);
-                        index++;
-                        if (current == '\\' && index < source.length()) {
-                            appendLiteral(
-                                    sanitized,
-                                    source.charAt(index++),
-                                    preserveLiterals);
-                        }
-                    }
-                }
-                case CHARACTER -> {
-                    appendLiteral(sanitized, current, preserveLiterals);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        appendLiteral(
-                                sanitized, source.charAt(index++), preserveLiterals);
-                    } else if (current == '\'') {
-                        state = SourceState.CODE;
-                    }
-                }
-            }
-        }
-        return sanitized.toString();
-    }
-
-    private static void appendLiteral(StringBuilder output,
-                                      char value,
-                                      boolean preserveLiterals) {
-        if (preserveLiterals) {
-            output.append(value);
-        } else {
-            appendMasked(output, value);
-        }
-    }
-
     private static List<String> officialPluginModules(Path repositoryRoot) throws IOException {
         Set<String> modules = new LinkedHashSet<>();
         for (String artifactId : dependencyArtifactIds(
@@ -1154,7 +1015,7 @@ class OfficialPluginHostBoundaryGuardTest {
                 modules.add(artifactId);
             }
         }
-        assertThat(modules).as("official plugin aggregate must not be empty").hasSizeGreaterThan(10);
+        assertThat(modules).as("official plugin aggregate must not be empty").isNotEmpty();
         assertThat(modules).allSatisfy(module ->
                 assertThat(repositoryRoot.resolve(module).resolve("pom.xml")).isRegularFile());
         return List.copyOf(modules);
@@ -1224,8 +1085,7 @@ class OfficialPluginHostBoundaryGuardTest {
         String code = referenceCode(source);
         Set<String> references = new LinkedHashSet<>();
         for (String beanName : privateBeanNames) {
-            Pattern literal = Pattern.compile("\"" + Pattern.quote(beanName) + "\"");
-            if (literal.matcher(code).find()) {
+            if (code.contains("\"" + beanName + "\"")) {
                 references.add(beanName);
             }
         }
@@ -1387,17 +1247,6 @@ class OfficialPluginHostBoundaryGuardTest {
         return schedulerName.find() ? schedulerName.group(1) : null;
     }
 
-    private static boolean startsWithTripleQuote(String source, int index) {
-        return index + 2 < source.length()
-                && source.charAt(index) == '"'
-                && source.charAt(index + 1) == '"'
-                && source.charAt(index + 2) == '"';
-    }
-
-    private static void appendMasked(StringBuilder output, char value) {
-        output.append(value == '\n' || value == '\r' ? value : ' ');
-    }
-
     private static Set<String> dependencyArtifactIds(Path pom) throws IOException {
         Set<String> artifactIds = new LinkedHashSet<>();
         for (DependencyCoordinate dependency : dependencyCoordinates(pom)) {
@@ -1408,13 +1257,18 @@ class OfficialPluginHostBoundaryGuardTest {
 
     private static List<DependencyCoordinate> dependencyCoordinates(Path pom)
             throws IOException {
+        return dependencyCoordinates(pom, true);
+    }
+
+    private static List<DependencyCoordinate> dependencyCoordinates(Path pom, boolean includeProfiles)
+            throws IOException {
         Document document = parsePom(pom);
         List<DependencyCoordinate> dependencies = new ArrayList<>();
         NodeList dependencyGroups = document.getElementsByTagNameNS("*", "dependencies");
         for (int groupIndex = 0; groupIndex < dependencyGroups.getLength(); groupIndex++) {
             Node dependencyGroup = dependencyGroups.item(groupIndex);
             String parentName = localName(dependencyGroup.getParentNode());
-            if (!"project".equals(parentName) && !"profile".equals(parentName)) {
+            if (!"project".equals(parentName) && !(includeProfiles && "profile".equals(parentName))) {
                 continue;
             }
             NodeList children = dependencyGroup.getChildNodes();

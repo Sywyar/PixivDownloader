@@ -1,6 +1,6 @@
 package top.sywyar.pixivdownload.config;
 
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -29,22 +29,13 @@ class InstallIdentityTest {
     /** 外形合法、version 为 4 但 variant 非 RFC 4122（Microsoft variant）的 UUID。 */
     private static final String VARIANT_NOT_2 = "11111111-2222-4333-ccc4-555555555555";
 
-    @TempDir
-    Path tempDir;
-
+    @AutoClose private InstallationFixture installation;
     private Path dataDir;
 
     @BeforeEach
-    void setUp() {
+    void setUp(@TempDir Path tempDir) {
         dataDir = tempDir.resolve("data");
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, dataDir.toString());
-        InstallIdentity.resetForTests();
-    }
-
-    @AfterEach
-    void tearDown() {
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        InstallIdentity.resetForTests();
+        installation = new InstallationFixture(dataDir);
     }
 
     @Test

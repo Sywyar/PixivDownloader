@@ -2,14 +2,15 @@ package top.sywyar.pixivdownload.plugin;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
@@ -22,6 +23,7 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.json.JsonMapper;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.download.DownloadLifecycleRegistry;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistry;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistryTestAccess;
@@ -31,7 +33,6 @@ import top.sywyar.pixivdownload.plugin.api.schedule.capability.ScheduleCapabilit
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledSourceDescriptor;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledSourceExecutor;
 import top.sywyar.pixivdownload.plugin.api.schedule.source.ScheduledSourcePresentation;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.plugin.api.download.submission.DownloadSubmissionHandler;
 import top.sywyar.pixivdownload.plugin.lifecycle.capability.runtime.ExternalCapabilityOwner;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
@@ -62,40 +63,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 框架内部端点（如 Spring Boot 的 {@code /error}、actuator 的独立 handler mapping）不属业务路由、由内联分支
  * 或 ERROR dispatch 旁路处理，列入豁免集合。
  */
-@SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "setup.browser.auto-open=false", "update.auto-check=false"
-})
+@org.springframework.test.annotation.DirtiesContext
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
+@SpringBootTest(properties = {"setup.browser.auto-open=false", "update.auto-check=false"})
 @DisplayName("全 URL 声明守卫：controller / 静态资源 / 顶层 HTML 均已声明 AccessPolicy")
 class RouteDeclarationCoverageTest {
 
     /** 框架内部端点：非业务路由，由 ERROR dispatch / 独立 handler 旁路 AuthFilter，不要求 route 声明。 */
     private static final Set<String> FRAMEWORK_EXEMPT = Set.of("/error");
 
-    private static final Map<String, String> originalProperties = new LinkedHashMap<>();
-
-    static {
-        Map.of(
-                RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config",
-                RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state",
-                RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data").forEach((key, value) -> {
-            originalProperties.put(key, System.getProperty(key));
-            System.setProperty(key, value);
-        });
-    }
-
-    @AfterAll
-    static void tearDownRuntimeDirs() {
-        originalProperties.forEach((key, value) -> {
-            if (value == null) {
-                System.clearProperty(key);
-            } else {
-                System.setProperty(key, value);
-            }
-        });
-    }
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
     @Autowired
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
@@ -118,6 +96,8 @@ class RouteDeclarationCoverageTest {
                 .andExpect(status().isOk()).andReturn();
         var api = new JsonMapper().readTree(response.getResponse().getContentAsByteArray());
         var schemes = api.path("components").path("securitySchemes");
+        assertThat(schemes.requiredAt("/programKey/type").asString()).isEqualTo("http");
+        assertThat(schemes.requiredAt("/programKey/scheme").asString()).isEqualTo("bearer");
         assertThat(schemes.path("adminSessionCookie").path("name").asString()).isEqualTo(
                 top.sywyar.pixivdownload.config.InstanceCookies.name(response.getRequest(), "pixiv_session"));
         assertThat(schemes.path("guestInviteCookie").path("name").asString()).isEqualTo(
@@ -423,7 +403,9 @@ class RouteDeclarationCoverageTest {
                 .path("paths").has(path)).isFalse();
     }
 
-    @Test void submissionCatalogFollowsProviderPublicationWithoutAMappingChange() throws Exception {
+    @Test
+    @DisplayName("提交能力发布与撤销同步刷新权限、请求示例与输入结构")
+    void submissionCatalogFollowsProviderPublicationWithoutAMappingChange() throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
         var request = get("/api/openapi.json").param("lang", "en-US");
         var registry = context.getBean(DownloadLifecycleRegistry.class);
@@ -438,21 +420,43 @@ class RouteDeclarationCoverageTest {
             var handler = org.mockito.Mockito.mock(DownloadSubmissionHandler.class);
             registry.register(owner, new DownloadLifecycleRegistry.Contribution(List.of(), List.of(), List.of(),
                     Map.of("fixture", handler, "legacy-example", handler), Map.of("fixture", schema)));
-            mvc.perform(request).andExpect(status().isOk())
-                    .andExpect(jsonPath("$['x-download-submissions']['legacy-example']['x-input-schema-available']").value(false))
-                    .andExpect(jsonPath("$['x-download-submissions'].fixture['x-program-permission']").value("reference-submission:downloads.create"))
-                    .andExpect(jsonPath("$['x-download-submissions'].fixture.properties.workType.const").value("fixture"))
-                    .andExpect(jsonPath("$.components.schemas['DownloadSubmission.fixture'].properties.workType.const").value("fixture"))
-                    .andExpect(jsonPath("$.paths['/api/download/tasks'].post.requestBody.content['application/json'].examples.fixture.value.workId").value("12"));
+            var catalog = JsonMapper.shared().readTree(mvc.perform(request).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsByteArray());
+            var types = catalog.required("x-download-submissions");
+            var available = types.requiredAt("/legacy-example/x-input-schema-available");
+            assertThat(catalog.requiredAt("/components/schemas/DownloadSubmission.legacy-example/properties/workType/const")
+                    .asString()).isEqualTo("legacy-example");
+            assertThat(catalog.requiredAt("/paths/~1api~1download~1tasks/post/requestBody/content/application~1json/schema")
+                    .findValuesAsString("$ref")).contains("#/components/schemas/DownloadSubmission.fixture",
+                            "#/components/schemas/DownloadSubmission.legacy-example");
+            assertThat(available.isBoolean()).isTrue();
+            assertThat(available.asBoolean()).isFalse();
+            assertThat(types.requiredAt("/fixture/x-program-permission").asString())
+                    .isEqualTo("reference-submission:downloads.create");
+            assertThat(types.requiredAt("/fixture/properties/workType/const").asString()).isEqualTo("fixture");
+            assertThat(catalog.requiredAt("/components/schemas/DownloadSubmission.fixture/properties/workType/const")
+                    .asString()).isEqualTo("fixture");
+            assertThat(catalog.requiredAt("/paths/~1api~1download~1tasks/post/requestBody/content/application~1json"
+                    + "/examples/fixture/value/workId").stringValue()).isEqualTo("12");
         } finally {
             registry.withdraw(owner);
         }
-        mvc.perform(request).andExpect(status().isOk())
-                .andExpect(jsonPath("$['x-download-submissions'].fixture").doesNotExist())
-                .andExpect(jsonPath("$.paths['/api/download/tasks'].post.requestBody.content['application/json'].examples.fixture").doesNotExist());
+        var withdrawn = JsonMapper.shared().readTree(mvc.perform(request).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray());
+        var media = withdrawn.requiredAt("/paths/~1api~1download~1tasks/post/requestBody/content/application~1json");
+        var definitions = withdrawn.requiredAt("/components/schemas");
+        for (String type : List.of("fixture", "legacy-example")) {
+            assertThat(withdrawn.required("x-download-submissions").has(type)).isFalse();
+            assertThat(media.path("examples").has(type)).isFalse();
+            assertThat(definitions.has("DownloadSubmission." + type)).isFalse();
+            assertThat(media.required("schema").findValuesAsString("$ref"))
+                    .doesNotContain("#/components/schemas/DownloadSubmission." + type);
+        }
     }
 
-    @Test void scheduleCatalogFollowsActivePublicationsWithoutExposingActivationTokens() throws Exception {
+    @Test
+    @DisplayName("计划来源换代与撤销同步刷新文档且不泄露激活令牌")
+    void scheduleCatalogFollowsActivePublicationsWithoutExposingActivationTokens() throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
         var request = get("/api/openapi.json").param("lang", "en-US");
         var registry = context.getBean(ScheduleCapabilityRegistry.class);
@@ -513,12 +517,14 @@ class RouteDeclarationCoverageTest {
                 {"$id":"urn:example:reference:second","type":"object","examples":[{"changed":true}]}
                 """);
         try {
-            var response = mvc.perform(request).andExpect(status().isOk())
-                    .andExpect(jsonPath(path + ".definitionVersion").value(2)).andReturn().getResponse();
-            var updated = json.readTree(json.readTree(response.getContentAsByteArray())
-                    .at("/x-schedule-sources/reference-source/inputSchemaJson").asString());
+            var source = json.readTree(mvc.perform(request).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsByteArray()).requiredAt("/x-schedule-sources/reference-source");
+            var version = source.required("definitionVersion");
+            assertThat(version.isIntegralNumber()).isTrue();
+            assertThat(version.longValue()).isEqualTo(2);
+            var updated = json.readTree(source.required("inputSchemaJson").asString());
             assertThat(updated.path("$id").asString()).isEqualTo("urn:example:reference:second");
-            assertThat(updated.at("/examples/0/changed").asBoolean()).isTrue();
+            assertThat(updated.at("/examples/0/changed").booleanValue()).isTrue();
         } finally {
             ScheduleCapabilityRegistryTestAccess.withdraw(registry, next).orElseThrow();
         }
@@ -547,7 +553,9 @@ class RouteDeclarationCoverageTest {
                 ScheduleOwnerBundle.prepare(owner, descriptors, executors, List.of(), List.of(), List.of()));
     }
 
-    @Test void programKeyLastUseDocumentsInstanceLifetimeInEachLocale() throws Exception {
+    @Test
+    @DisplayName("每种语言的密钥最后使用时间、归档删除结果和已提交数量都与对应资源一致")
+    void localizedKeyLifetimeAndArchiveOutcomes() throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
         var bundles = Map.of("zh-CN", "", "en-US", "_en", "zh-Hant", "_zh-Hant", "ja-JP", "_ja", "ko-KR", "_ko");
         for (var locale : bundles.entrySet()) {
@@ -564,23 +572,14 @@ class RouteDeclarationCoverageTest {
                 assertThat(field.required("description").asString()).as("%s in %s", model, locale.getKey())
                         .contains("Unix", "null").isEqualTo(expected);
             }
-        }
-    }
 
-    @Test
-    void documentsArchiveDeletionOutcomeAndCommittedCountsInEveryLocale() throws Exception {
-        var mvc = MockMvcBuilders.webAppContextSetup(context).build();
-        var bundles = Map.of("zh-CN", "", "en-US", "_en", "zh-Hant", "_zh-Hant", "ja-JP", "_ja", "ko-KR", "_ko");
-        String model = "top.sywyar.pixivdownload.quota.response.";
-        String result = model + "ArchiveStatusResponse.SourceDeletion";
-        for (var locale : bundles.entrySet()) {
+            String model = "top.sywyar.pixivdownload.quota.response.";
+            String result = model + "ArchiveStatusResponse.SourceDeletion";
             var labels = new java.util.Properties();
-            var bundle = new ClassPathResource("i18n/http/core-archives" + locale.getValue() + ".properties");
-            try (var reader = new java.io.InputStreamReader(bundle.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)) {
+            var archiveBundle = new ClassPathResource("i18n/http/core-archives" + locale.getValue() + ".properties");
+            try (var reader = new java.io.InputStreamReader(archiveBundle.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)) {
                 labels.load(reader);
             }
-            var spec = JsonMapper.shared().readTree(mvc.perform(get("/api/openapi.json").param("lang", locale.getKey()))
-                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
             var schemas = spec.requiredAt("/components/schemas");
             for (String owner : List.of("ArchiveStatusResponse", "AdminArchiveTasksResponse.Task")) {
                 assertThat(schemas.required(model + owner).requiredAt("/properties/sourceDeletion").toString())

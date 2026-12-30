@@ -11,7 +11,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import top.sywyar.pixivdownload.common.Utf8ConsoleStreams;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.i18n.MessageBundles;
 import top.sywyar.pixivdownload.setup.SetupConfig;
+import top.sywyar.pixivdownload.setup.SetupService;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -123,19 +125,30 @@ class CliSetupCommandTest {
             case "empty" -> "\n\n";
             default -> "";
         };
-        int expectedExit = switch (scenario) {
-            case "eof", "mismatch", "empty", "short" -> 2;
-            case "uninitialized", "write-failure" -> 1;
-            case "wrong-old" -> command.equals("change-password") ? 1 : 0;
-            case "same" -> command.equals("change-password") ? 2 : 0;
-            default -> 0;
+        record Rejection(int exit, String diagnostic) {}
+        boolean change = command.equals("change-password");
+        Rejection rejection = switch (scenario) {
+            case "eof", "empty" -> new Rejection(2, MessageBundles.get(Locale.US, "cli.error.password-required"));
+            case "mismatch" -> new Rejection(2, MessageBundles.get(Locale.US, "cli.error.password-mismatch"));
+            case "short" -> new Rejection(2, MessageBundles.get(Locale.US, "cli.error.password-too-short",
+                    SetupService.MIN_PASSWORD_LENGTH));
+            case "uninitialized" -> new Rejection(1, MessageBundles.get(Locale.US, "cli.change-password.setup-incomplete"));
+            case "write-failure" -> new Rejection(1, MessageBundles.get(Locale.US, "cli.error.unexpected", ""));
+            case "wrong-old" -> change
+                    ? new Rejection(1, MessageBundles.get(Locale.US, "cli.change-password.invalid-current")) : null;
+            case "same" -> change
+                    ? new Rejection(2, MessageBundles.get(Locale.US, "cli.change-password.same-password")) : null;
+            default -> null;
         };
 
         List<String> arguments = new ArrayList<>(List.of("--" + command,
                 "--old-password=" + (scenario.equals("wrong-old") ? "incorrect" : previousPassword)));
         if (supplied != null) arguments.add("--new-password=" + supplied);
-        assertThat(runCommand(arguments, input)).isEqualTo(expectedExit);
-        if (expectedExit != 0) {
+        assertThat(runCommand(arguments, input)).isEqualTo(rejection == null ? 0 : rejection.exit());
+        if (rejection != null) {
+            String output = Files.readString(temp.resolve("command.log"), StandardCharsets.UTF_8);
+            assertThat(output.contains(rejection.diagnostic()))
+                    .as("Expected CLI diagnostic: %s", rejection.diagnostic()).isTrue();
             assertThat(Files.readAllBytes(file)).isEqualTo(before);
             return;
         }
@@ -172,7 +185,7 @@ class CliSetupCommandTest {
                 "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US",
                 "-Dpixivdownload.config-dir=" + temp.resolve("config"),
                 "-Dpixivdownload.state-dir=" + temp.resolve("state"), "-cp",
-                System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                acceptance.ProcessClasspath.current(),
                 CommandProbe.class.getName()));
         command.addAll(arguments);
         Path output = temp.resolve("command.log");

@@ -138,6 +138,7 @@
         <pixivdownload.jar.classesDirectory>${project.build.outputDirectory}</pixivdownload.jar.classesDirectory>
         <!-- jacoco prepare-agent 会覆写该属性注入 agent；无 jacoco 的模块则解析为空串 -->
         <argLine></argLine>
+        <regression.reports>surefire-reports</regression.reports>
     </properties>
 
     <!--
@@ -372,6 +373,13 @@ obfuscate=false
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <reportsDirectory>${project.build.directory}/${regression.reports}</reportsDirectory>
+                    <!-- Maven JVM 的选择条件可能来自参数文件，未必作为 test 传给测试进程。 -->
+                    <systemPropertyVariables>
+                        <regression.test>${test}</regression.test>
+                        <regression.includesFile>${surefire.includesFile}</regression.includesFile>
+                        <regression.excludesFile>${surefire.excludesFile}</regression.excludesFile>
+                    </systemPropertyVariables>
                     <argLine>@{argLine} -Dfile.encoding=UTF-8</argLine>
                 </configuration>
             </plugin>
@@ -379,6 +387,24 @@ obfuscate=false
     </build>
 
     <profiles>
+        <!-- 仅显式双 JVM 回归使用独立 javac，在测试启动前释放编译内存。 -->
+        <profile>
+            <id>ci-fork-compiler</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <fork>true</fork>
+                            <compilerArgs>
+                                <arg>-J-Dstdout.encoding=UTF-8</arg>
+                                <arg>-J-Dstderr.encoding=UTF-8</arg>
+                            </compilerArgs>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <profile>
             <id>aot</id>
             <properties>

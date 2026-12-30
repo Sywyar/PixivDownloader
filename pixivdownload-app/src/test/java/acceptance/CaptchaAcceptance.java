@@ -22,7 +22,7 @@ import static acceptance.PageEditorAcceptance.*;
 /** 同一独立插件的本地计算、图片交互与官方在线测试服务，基础产物由既有入口冻结。 */
 final class CaptchaAcceptance {
     private static final tools.jackson.databind.ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
-    static void verify(ConfigurableApplicationContext context, String origin, String cookie, Path fixed) throws Exception {
+    static void verify(ConfigurableApplicationContext context, String origin, String cookie, Path fixed, String script) throws Exception {
         var sensitive = new java.util.ArrayList<>(List.of("Isolated-page-password-2026",
                 "XXXX.DUMMY.TOKEN.XXXX", "1x0000000000000000000000000000000AA"));
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
@@ -56,11 +56,10 @@ final class CaptchaAcceptance {
                     .contextFor("captcha").orElseThrow();
             check("true".equals(child.getEnvironment().getProperty("captcha.turnstile-test-mode")),
                     "saved configuration is loaded through the production hot-reload path");
-            String script = Path.of("pixivdownload-app/src/test/resources/page-components/captcha-browser.mjs").toAbsolutePath().toString();
             var proxy = context.getBean(ProxyConfig.class);
             boolean enabled = proxy.isEnabled(); String host = proxy.getHost(); int port = proxy.getPort();
             var denied = new AtomicInteger();
-            try (var server = new ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())) {
+            try (var server = new ServerSocket(0, 8, java.net.InetAddress.ofLiteral("127.0.0.1"))) {
                 var thread = new Thread(() -> {
                     while (!server.isClosed()) {
                         try (var socket = server.accept()) {

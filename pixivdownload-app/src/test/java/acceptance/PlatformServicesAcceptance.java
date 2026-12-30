@@ -13,6 +13,7 @@ import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.plugin.api.credential.*;
 import top.sywyar.pixivdownload.plugin.api.service.*;
 import top.sywyar.pixivdownload.plugin.lifecycle.*;
+import top.sywyar.pixivdownload.plugin.runtime.task.PluginRuntimeTaskRegistry;
 import static acceptance.TypedServicesAcceptance.*;
 
 /** 在固定宿主之外构建的业务契约通过实际安装、HTTP、私库与生命周期验收。 */
@@ -21,21 +22,22 @@ public final class PlatformServicesAcceptance {
     private PlatformServicesAcceptance() { }
 
     public static void run(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie) throws Exception {
-        try { exercise(context, fixtures, origin, cookie); }
-        finally {
+        try (var client = HttpClient.newHttpClient()) {
+            exercise(context, fixtures, origin, cookie, client);
+        } finally {
             var contexts = context.getBean(ExternalPluginContextManager.class);
             if(contexts.contextFor("independent-jobs").isPresent())
                 ((CountDownLatch)control(contexts, "jobs").getField("release").get(null)).countDown();
         }
     }
-    private static void exercise(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie) throws Exception {
+    private static void exercise(ConfigurableApplicationContext context, Path fixtures, String origin, String cookie,
+                                 HttpClient client) throws Exception {
         try {
             Class.forName("acceptance.business.Business");
             throw new AssertionError("unknown business contract leaked into host classpath");
         } catch(ClassNotFoundException expected) { }
         var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
         var contexts = context.getBean(ExternalPluginContextManager.class);
-        var client = HttpClient.newHttpClient();
         var collector = contexts.contextFor("independent-collector").orElseThrow();
         var binding = collector.getBean(ServiceBinding.class);
         await(() -> binding.state() == ServiceBinding.State.ACTIVE, "empty collection binds");
@@ -110,12 +112,23 @@ public final class PlatformServicesAcceptance {
         control(contexts, "jobs").getField("entered").set(null, new CountDownLatch(1));
         invoke(client, origin, cookie, "display", "start", "hold");
         check(((CountDownLatch)control(contexts, "jobs").getField("entered").get(null)).await(5, TimeUnit.SECONDS), "held job entered");
-        try { coordinator.stop("independent-jobs"); } catch(PluginLifecycleException pending) { }
-        check(jobContext.isActive(), "child retained until actual job exit");
-        check(post(client, origin, "/api/independent/display", "{\"operation\":\"start\",\"value\":\"late\"}", cookie).statusCode() == 503, "quiesced jobs reject new commands");
-        ((CountDownLatch)control(contexts, "jobs").getField("release").get(null)).countDown();
-        stopEventually(coordinator, "independent-jobs");
-        check(!jobContext.isActive(), "job child closes after real drain");
+        var tasks = context.getBean(PluginRuntimeTaskRegistry.class);
+        var release = (CountDownLatch) control(contexts, "jobs").getField("release").get(null);
+        // 在 stop 等待实际退出期间验证拒绝新请求。超时和回滚由 provider 替换场景验证。
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var stopping = executor.submit(() -> coordinator.stop("independent-jobs"));
+            try {
+                await(() -> !tasks.acceptsNewTasks("independent-jobs"), "job submission closed");
+                check(post(client, origin, "/api/independent/display", "{\"operation\":\"start\",\"value\":\"late\"}", cookie).statusCode() == 503,
+                        "quiesced jobs reject new commands");
+                check(tasks.activeTaskCount("independent-jobs") > 0 && jobContext.isActive() && !stopping.isDone(),
+                        "child retained until actual job exit");
+            } finally {
+                release.countDown();
+            }
+            stopping.get(10, TimeUnit.SECONDS);
+        }
+        check(tasks.activeTaskCount("independent-jobs") == 0 && !jobContext.isActive(), "job child closes after real drain");
         System.out.println("PASS frozen unknown collector/storage/display, third validator, two sinks, no-GUI credentials, independent jobs");
     }
 
@@ -154,38 +167,39 @@ public final class PlatformServicesAcceptance {
     static void verifyLogin(ConfigurableApplicationContext context, Path fixtures, String origin) throws Exception {
         var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
         var contexts = context.getBean(ExternalPluginContextManager.class);
-        var client = HttpClient.newBuilder().cookieHandler(new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build();
-        var mode = contexts.contextFor("neutral-login").orElseThrow().getClassLoader()
-            .loadClass("acceptance.login.LoginParticipant").getField("mode");
-        mode.set(null, "reject"); denied(login(client, origin, Map.of()), 403);
-        mode.set(null, "fail"); denied(login(client, origin, Map.of()), 503);
-        mode.set(null, "challenge");
-        var browser = new ProcessBuilder("node", System.getProperty("acceptance.loginBrowser"));
-        browser.environment().put("PAGE_ORIGIN", origin);
-        var browserProcess = browser.inheritIO().start();
-        if (!browserProcess.waitFor(90, TimeUnit.SECONDS)) browserProcess.destroyForcibly();
-        check(!browserProcess.isAlive() && browserProcess.exitValue() == 0, "neutral challenge browser");
-        var challenge = login(client, origin, Map.of());
-        denied(challenge, 409);
-        var proof = Map.<String, Object>of("token", JSON.readTree(challenge.body()).path("token").asString(),
-            "proofs", Map.of("neutral-policy", "neutral-proof"));
-        var approved = login(client, origin, proof);
-        check(approved.statusCode() == 200 && !approved.headers().allValues("set-cookie").isEmpty(), "verified login creates session");
-        denied(login(client, origin, proof), 409);
-        challenge = login(client, origin, Map.of());
-        var stale = Map.<String, Object>of("token", JSON.readTree(challenge.body()).path("token").asString(),
-            "proofs", Map.of("neutral-policy", "neutral-proof"));
-        stopEventually(coordinator, "neutral-login");
-        denied(login(client, origin, Map.of()), 503);
-        coordinator.start("neutral-login");
-        denied(login(client, origin, stale), 409);
-        activate(coordinator, fixtures.resolve("neutral-login-duplicate.jar"));
-        denied(login(client, origin, Map.of()), 503);
-        stopEventually(coordinator, "neutral-login-duplicate");
-        coordinator.unload("neutral-login-duplicate");
-        contexts.contextFor("neutral-login").orElseThrow().getClassLoader()
-            .loadClass("acceptance.login.LoginParticipant").getField("mode").set(null, "approve");
-        check(login(client, origin, Map.of()).statusCode() == 200, "login recovers after ambiguity withdrawn");
-        System.out.println("PASS actual login allow/reject/challenge/proof/replay/failure/absence/ambiguity/stale without unauthorized cookies");
+        var cookies = new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL);
+        try (var client = HttpClient.newBuilder().cookieHandler(cookies).build()) {
+            var mode = contexts.contextFor("neutral-login").orElseThrow().getClassLoader()
+                .loadClass("acceptance.login.LoginParticipant").getField("mode");
+            mode.set(null, "reject"); denied(login(client, origin, Map.of()), 403);
+            mode.set(null, "fail"); denied(login(client, origin, Map.of()), 503);
+            mode.set(null, "challenge");
+            var browser = new ProcessBuilder("node", System.getProperty("acceptance.loginBrowser"));
+            browser.environment().put("PAGE_ORIGIN", origin);
+            AcceptanceProcess.run("Neutral login challenge browser", browser, 90);
+            var challenge = login(client, origin, Map.of());
+            denied(challenge, 409);
+            var proof = Map.<String, Object>of("token", JSON.readTree(challenge.body()).path("token").asString(),
+                "proofs", Map.of("neutral-policy", "neutral-proof"));
+            var approved = login(client, origin, proof);
+            check(approved.statusCode() == 200 && approved.headers().allValues("set-cookie").stream()
+                    .anyMatch(value -> value.startsWith("pixiv_session=")), "verified login creates session");
+            denied(login(client, origin, proof), 409);
+            challenge = login(client, origin, Map.of());
+            var stale = Map.<String, Object>of("token", JSON.readTree(challenge.body()).path("token").asString(),
+                "proofs", Map.of("neutral-policy", "neutral-proof"));
+            stopEventually(coordinator, "neutral-login");
+            denied(login(client, origin, Map.of()), 503);
+            coordinator.start("neutral-login");
+            denied(login(client, origin, stale), 409);
+            activate(coordinator, fixtures.resolve("neutral-login-duplicate.jar"));
+            denied(login(client, origin, Map.of()), 503);
+            stopEventually(coordinator, "neutral-login-duplicate");
+            coordinator.unload("neutral-login-duplicate");
+            contexts.contextFor("neutral-login").orElseThrow().getClassLoader()
+                .loadClass("acceptance.login.LoginParticipant").getField("mode").set(null, "approve");
+            check(login(client, origin, Map.of()).statusCode() == 200, "login recovers after ambiguity withdrawn");
+            System.out.println("PASS actual login allow/reject/challenge/proof/replay/failure/absence/ambiguity/stale without unauthorized cookies");
+        }
     }
 }

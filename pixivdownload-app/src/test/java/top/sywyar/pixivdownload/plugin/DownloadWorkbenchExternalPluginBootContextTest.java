@@ -5,6 +5,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -12,7 +15,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.download.queue.QueueOperationRegistry;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistry;
 import top.sywyar.pixivdownload.core.schedule.capability.SchedulePlanningLease;
@@ -47,33 +50,29 @@ import top.sywyar.pixivdownload.scripts.UserscriptRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAsHotReloadJar;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config-external-download-workbench",
-        "pixivdownload.state-dir=target/test-runtime/state-external-download-workbench",
-        "pixivdownload.data-dir=target/test-runtime/data-external-download-workbench",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-download-workbench",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalDownloadWorkbenchJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("外置 download-workbench 经真实上下文接入宿主稳定能力")
 class DownloadWorkbenchExternalPluginBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stageExternalDownloadWorkbenchJar(root.resolve("plugins")));
 
     private static final String PLUGIN_ID = "download-workbench";
     private static final String WORKBENCH_CLASSES_PROPERTY =
             "download-workbench.plugin.classes";
-    private static final Path PLUGINS_DIR =
-            Path.of("target/test-runtime/plugins-external-download-workbench");
     private static final Set<String> SOURCE_TYPES = Set.of(
             "user-new",
             "user-request",
@@ -97,26 +96,10 @@ class DownloadWorkbenchExternalPluginBootContextTest {
             "page-batch",
             "import-batch",
             "experience-toolbox");
-    private static final boolean STAGED = stageExternalDownloadWorkbenchJar();
-
-    static {
-        if (STAGED) {
-            System.setProperty(
-                    RuntimeFiles.CONFIG_DIR_PROPERTY,
-                    "target/test-runtime/config-external-download-workbench");
-            System.setProperty(
-                    RuntimeFiles.STATE_DIR_PROPERTY,
-                    "target/test-runtime/state-external-download-workbench");
-            System.setProperty(
-                    RuntimeFiles.DATA_DIR_PROPERTY,
-                    "target/test-runtime/data-external-download-workbench");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @SuppressWarnings("unused")
-    static boolean externalDownloadWorkbenchJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(WORKBENCH_CLASSES_PROPERTY);
     }
 
     @Autowired
@@ -163,19 +146,10 @@ class DownloadWorkbenchExternalPluginBootContextTest {
     private ConfigurableApplicationContext applicationContext;
 
     @AfterAll
-    void releasePluginsAndCleanup() {
-        try {
-            if (pluginRuntimeManager != null
-                    && lifecycleCoordinator != null
-                    && pluginRuntimeManager.loadedDescriptor(PLUGIN_ID).isPresent()) {
-                lifecycleCoordinator.unload(PLUGIN_ID);
-            }
-        } finally {
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-            System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
+    void unloadWorkbench() {
+        if (pluginRuntimeManager != null && lifecycleCoordinator != null
+                && pluginRuntimeManager.loadedDescriptor(PLUGIN_ID).isPresent()) {
+            lifecycleCoordinator.unload(PLUGIN_ID);
         }
     }
 
@@ -579,12 +553,8 @@ class DownloadWorkbenchExternalPluginBootContextTest {
                 .classLoader();
     }
 
-    private static boolean stageExternalDownloadWorkbenchJar() {
-        String configured = System.getProperty(WORKBENCH_CLASSES_PROPERTY);
-        if (configured == null || configured.isBlank()) {
-            return false;
-        }
-        Path workbenchClasses = Path.of(configured);
+    private static void stageExternalDownloadWorkbenchJar(Path plugins) throws IOException {
+        Path workbenchClasses = Path.of(System.getProperty(WORKBENCH_CLASSES_PROPERTY));
         if (!Files.isDirectory(workbenchClasses)) {
             throw new IllegalStateException(
                     "Configured download-workbench classes directory does not exist: "
@@ -595,38 +565,9 @@ class DownloadWorkbenchExternalPluginBootContextTest {
                     "Configured download-workbench classes directory has no plugin.properties: "
                             + workbenchClasses);
         }
-        try {
-            deleteRecursively(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("download-workbench-plugin.jar");
-            zipDirectoryAsHotReloadJar(workbenchClasses, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            return true;
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "Could not stage the configured download-workbench classes", failure);
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        try {
-            deleteRecursively(root);
-        } catch (IOException ignored) {
-            // best-effort
-        }
-    }
-
-    private static void deleteRecursively(Path root) throws IOException {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            List<Path> paths = walk
-                    .sorted(Comparator.comparingInt(Path::getNameCount).reversed())
-                    .toList();
-            for (Path path : paths) {
-                Files.deleteIfExists(path);
-            }
-        }
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("download-workbench-plugin.jar");
+        zipDirectoryAsHotReloadJar(workbenchClasses, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
     }
 }

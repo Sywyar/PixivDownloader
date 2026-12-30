@@ -1,8 +1,8 @@
-INSERT INTO startup_repairs(repair_id) VALUES('fixture-storage-migration');
+INSERT INTO startup_repairs(repair_id) VALUES('fixture-repair');
 INSERT INTO download_directories(claim_id,work_type,work_id,directory) VALUES('artwork-fixture','ARTWORK',5000000001,'{77}/插画');
 INSERT INTO novel_storage_files(novel_id,relative_path) VALUES(5000000001,'cover.jpg');
-INSERT INTO work_storage_locations(target_path,location_uri,object_key,windows_path_key) VALUES('{77}/小说/cover.jpg','fixture://novels/cover.jpg','novels/cover.jpg',NULL);
-INSERT INTO work_storage_cleanup(entry_id,work_kind,work_id,logical_uri,source_uri,source_key,target_uri,target_key,sha256,logical_path,original_path_key,logical_path_key) VALUES('fixture-cleanup','novel',5000000001,'fixture://old/cover.jpg','fixture://old','cover.jpg','fixture://novels','novels/cover.jpg','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{77}/小说/cover.jpg','{77}/旧目录/cover.jpg','{77}/小说/cover.jpg');
+INSERT INTO work_storage_locations(target_path,location_uri,object_key,windows_path_key) VALUES('{77}/小说/cover.jpg','fixture://novels','novels/cover.jpg',NULL);
+INSERT INTO work_storage_cleanup(entry_id,work_kind,work_id,logical_uri,source_uri,source_key,target_uri,target_key,sha256,logical_path,original_path_key,logical_path_key) VALUES('fixture-cleanup','NOVEL',5000000001,'file:///D:/fixture/作品/小说/cover.jpg','fixture://old','cover.jpg','fixture://novels','novels/cover.jpg','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{77}/小说/cover.jpg','D:/fixture/作品/小说/cover.jpg','{77}/小说/cover.jpg');
 INSERT INTO path_prefixes VALUES(77,'D:/fixture/作品');
 INSERT INTO file_name_templates VALUES(1,'{artwork_id}_p{page}');
 INSERT INTO file_author_names VALUES(88,'作者');
@@ -30,6 +30,10 @@ INSERT INTO guest_invite_authors VALUES(104,99);
 INSERT INTO guest_invite_novel_tags VALUES(104,101);
 INSERT INTO guest_invite_novel_authors VALUES(104,99);
 INSERT INTO guest_invite_access_stats VALUES(104,1700000000000,3);
+INSERT INTO work_storage_locations(target_path,location_uri,object_key) VALUES('{77}/小说/既有正文.txt','s3://fixture','target/novel.txt');
+INSERT INTO work_storage_cleanup(entry_id,work_kind,work_id,logical_uri,source_uri,source_key,target_uri,target_key,sha256,logical_path,original_path_key,logical_path_key)
+VALUES('cleanup-fixture','NOVEL',5000000001,'file:///D:/fixture/作品/小说/既有正文.txt','s3://old','source/novel.txt','s3://fixture','target/novel.txt','e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855','{77}/小说/既有正文.txt','D:/fixture/作品/小说/既有正文.txt','{77}/小说/既有正文.txt');
+INSERT INTO novel_storage_files(novel_id,relative_path) VALUES(5000000001,'既有正文.txt');
 INSERT INTO novel_series VALUES(105,'系列',99,1700000000123,'介绍','png','{77}/小说封面');
 INSERT INTO novel_series_tags VALUES(105,101);
 INSERT INTO novel_series_title_translations(series_id,lang_code,title,description,created_time) VALUES(105,'en','Series',NULL,1700000000123);

@@ -29,7 +29,8 @@ class NovelLocalContentTest {
                 + "<p>第一段 &amp; 🌸<br/>换行</p><script>hidden</script></body></html>", true);
         byte[] before = Files.readAllBytes(file);
         String body = NovelLocalContent.read(file, "epub");
-        assertTrue(body.indexOf("第一段 & 🌸") < body.indexOf("最后一段"));
+        int first = body.indexOf("第一段 & 🌸");
+        assertTrue(first >= 0 && first < body.indexOf("最后一段"));
         assertTrue(body.contains("[chapter:章节]"));
         assertTrue(body.contains("🌸\n换行"));
         assertFalse(body.contains("Ignored title"));

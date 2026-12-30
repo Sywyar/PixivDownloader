@@ -11,6 +11,9 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,29 +33,39 @@ class PixivImageDownloaderTest {
     @Test
     @DisplayName("同目标并发下载使用独立暂存，失败任务不清理成功任务的文件")
     void concurrentTransfersDoNotShareStaging() throws Exception {
-        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
-        var ready = new java.util.concurrent.CountDownLatch(2);
+        var ready = new CountDownLatch(2);
         var paths = java.util.concurrent.ConcurrentHashMap.<Path>newKeySet();
         PixivImageDownloader downloader = (source, referer, target, cookie, observer) -> {
             paths.add(target);
             Files.write(target, PNG_BYTES);
             observer.onContentType("image/png");
             ready.countDown();
-            try { if (!ready.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("Transfer did not start"); }
-            catch (InterruptedException interrupted) { throw new IOException(interrupted); }
+            try {
+                if (!ready.await(5, TimeUnit.SECONDS)) throw new IOException("Transfer did not start");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            }
             return !source.getPath().contains("fail");
         };
+        var workers = Executors.newFixedThreadPool(2);
         try {
             var successful = workers.submit(() -> downloader.downloadImage(URI.create("https://i.pximg.net/image.png"),
                     URI.create("https://www.pixiv.net/"), tempDir.resolve("shared"), null, new PixivImageTransferObserver() {}));
             var failed = workers.submit(() -> downloader.downloadImage(URI.create("https://i.pximg.net/fail.png"),
                     URI.create("https://www.pixiv.net/"), tempDir.resolve("shared"), null, new PixivImageTransferObserver() {}));
-            assertThat(successful.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("png");
-            assertThat(failed.get(10, java.util.concurrent.TimeUnit.SECONDS)).isNull();
-            assertThat(paths).hasSize(2);
-            assertThat(tempDir.resolve("shared.png")).hasBinaryContent(PNG_BYTES);
-            for (Path path : paths) assertThat(path).doesNotExist();
-        } finally { workers.shutdownNow(); }
+            assertThat(successful.get(10, TimeUnit.SECONDS)).isEqualTo("png");
+            assertThat(failed.get(10, TimeUnit.SECONDS)).isNull();
+        } finally {
+            workers.shutdownNow();
+            assertThat(workers.awaitTermination(5, TimeUnit.SECONDS)).as("Transfer workers terminated").isTrue();
+        }
+        assertThat(paths).hasSize(2);
+        for (Path path : paths) assertThat(path).doesNotExist();
+        Path result = tempDir.resolve("shared.png");
+        assertThat(result).hasBinaryContent(PNG_BYTES);
+        Files.delete(result);
+        assertThat(tempDir).isEmptyDirectory();
     }
 
     @ParameterizedTest

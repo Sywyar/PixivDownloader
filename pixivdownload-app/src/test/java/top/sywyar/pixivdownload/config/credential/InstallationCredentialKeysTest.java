@@ -166,6 +166,7 @@ class InstallationCredentialKeysTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("真实 Windows 当前用户 DPAPI 可往返并拒绝篡改，存储文件仅允许所有者访问")
     void windowsDpapiRoundTripAndTampering() throws Exception {

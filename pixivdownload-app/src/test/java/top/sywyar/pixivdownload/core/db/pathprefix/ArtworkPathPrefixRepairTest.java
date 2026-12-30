@@ -121,6 +121,7 @@ class ArtworkPathPrefixRepairTest {
                 .containsExactly("{" + storedId + "}", "{" + rootId + "}/42");
     }
 
+    @org.junit.jupiter.api.Tag("postgres")
     @Test @EnabledIfEnvironmentVariable(named="PIXIV_TEST_POSTGRES_URL", matches=".+")
     void postgresRepairsReferencesInTheSameTransaction() throws Exception {
         try (var pg = new PostgresTestDatabase()) {
@@ -179,6 +180,7 @@ class ArtworkPathPrefixRepairTest {
         verifyAbsentOwner(sqlite);
     }
 
+    @org.junit.jupiter.api.Tag("postgres")
     @Test @EnabledIfEnvironmentVariable(named="PIXIV_TEST_POSTGRES_URL", matches=".+")
     void postgresPreservesOnlyReferencesActuallyUsedByAnAbsentOwner() throws Exception {
         try (var pg = new PostgresTestDatabase()) {

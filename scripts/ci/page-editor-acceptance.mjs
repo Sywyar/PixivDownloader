@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash, randomBytes} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
+import {sha256} from './sdk-release.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const destination = path.resolve(process.argv[2] || path.join(repo, 'target/page-editor-acceptance'));
@@ -24,9 +25,8 @@ const credentialKeyFile = path.join(destination, 'credential-protection.key');
 fs.writeFileSync(credentialKeyFile, randomBytes(32).toString('base64'), {mode: 0o600, flag: 'wx'});
 const environment = {...process.env, PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE: credentialKeyFile};
 const frozen = {};
-const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function copy(source, target) {
-    fs.mkdirSync(path.dirname(target), {recursive: true}); fs.copyFileSync(source, target); frozen[target] = hash(target);
+    fs.mkdirSync(path.dirname(target), {recursive: true}); fs.copyFileSync(source, target); frozen[target] = sha256(target);
 }
 function artifact(module) {
     if (frozenInputs && module === 'pixivdownload-app') return path.join(frozenInputs, 'host.jar');
@@ -61,12 +61,13 @@ if (captcha) fs.copyFileSync(captcha, path.join(destination, 'fixture/captcha.ja
 const classes = path.join(destination, 'acceptance-classes'); fs.mkdirSync(classes);
 const classpath = [host, path.join(host, 'BOOT-INF/classes'), path.join(host, 'BOOT-INF/lib/*')].join(path.delimiter);
 run('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', classpath, '-d', classes,
+    path.join(repo, 'pixivdownload-app/src/test/java/acceptance/AcceptanceProcess.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/PageEditorAcceptance.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/OperationFormsAcceptance.java'),
     path.join(repo, 'pixivdownload-app/src/test/java/acceptance/CaptchaAcceptance.java')]);
 run('java', ['-Dfile.encoding=UTF-8', '-cp', classes + path.delimiter + classpath, 'acceptance.PageEditorAcceptance',
     destination, path.join(repo, 'pixivdownload-app/src/test/resources/page-components/browser.mjs'),
-    ...(phase ? [phase] : captcha ? ['captcha'] : [])]);
+    ...(phase ? [phase] : captcha ? ['captcha'] : [])], destination);
 function verifyRecoveryCli() {
     const root = path.join(destination, 'recovery-runtime'), store = path.join(root, 'data/web-publications');
     fs.mkdirSync(store, {recursive: true}); fs.mkdirSync(path.join(root, 'config'));
@@ -80,7 +81,7 @@ function verifyRecoveryCli() {
         ...['config', 'data', 'state', 'instance', 'plugins'].map(kind => '-Dpixivdownload.' + kind + '-dir=' + path.join(root, kind)),
         '-jar', path.join(destination, 'host.jar'), '--no-gui', '--web-publications'];
     function invoke(extra = [], status = 0) {
-        const result = spawnSync('java', [...args, ...extra], {cwd: repo, env: environment, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024});
+        const result = spawnSync('java', [...args, ...extra], {cwd: root, env: environment, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024});
         fs.appendFileSync(path.join(destination, 'recovery-cli.log'), result.stdout + result.stderr);
         assert.equal(result.status, status, 'real recovery CLI exit');
         return result.stdout;
@@ -115,5 +116,5 @@ function verifyRecoveryCli() {
     console.log('PAGE_PUBLICATION_REAL_CLI_RECOVERY_WITHOUT_DATABASE_PASSED');
 }
 verifyRecoveryCli();
-for (const [file, identity] of Object.entries(frozen)) assert.equal(hash(file), identity, 'Frozen artifact modified: ' + file);
+for (const [file, identity] of Object.entries(frozen)) assert.equal(sha256(file), identity, 'Frozen artifact modified: ' + file);
 console.log('PAGE_EDITOR_FROZEN_INPUTS_VERIFIED');

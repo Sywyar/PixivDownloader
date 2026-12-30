@@ -30,7 +30,7 @@ public final class PluginProjectLocator {
                 ":(glob)**/" + PluginProjectMarker.FILE_NAME)
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var projects = new ArrayList<Project>();
-        try (var input = process.getInputStream()) {
+        try (var stdin = process.getOutputStream(); var input = process.getInputStream()) {
             var record = new ByteArrayOutputStream();
             int next;
             while ((next = input.read()) != -1) {

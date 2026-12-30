@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.plugin.runtime;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -269,18 +270,20 @@ class PluginRuntimeManagerTest {
     @TempDir
     Path tempDir;
 
-    @AfterEach
-    void clearProbeMarker() {
+    private final java.util.Map<String, String> previousProperties = new java.util.HashMap<>();
+
+    @BeforeEach
+    void isolateProbeProperties() {
+        for (String key : List.of("bootstrap.probe.marker", IsolatedPluginSession.RESTART_ATTEMPTS_PROPERTY,
+                IsolatedPluginSession.RESTART_INITIAL_DELAY_PROPERTY, IsolatedPluginSession.RESTART_MAX_DELAY_PROPERTY)) {
+            previousProperties.put(key, System.getProperty(key));
+        }
         System.clearProperty("bootstrap.probe.marker");
-        List.of(
-                IsolatedPluginSession.INITIALIZE_TIMEOUT_PROPERTY,
-                IsolatedPluginSession.COMMAND_TIMEOUT_PROPERTY,
-                IsolatedPluginSession.SHUTDOWN_TIMEOUT_PROPERTY,
-                IsolatedPluginSession.RESTART_ATTEMPTS_PROPERTY,
-                IsolatedPluginSession.RESTART_INITIAL_DELAY_PROPERTY,
-                IsolatedPluginSession.RESTART_MAX_DELAY_PROPERTY,
-                IsolatedPluginSession.STDERR_MAX_BYTES_PROPERTY
-        ).forEach(System::clearProperty);
+    }
+
+    @AfterEach
+    void restoreProbeProperties() {
+        previousProperties.forEach(PluginRuntimeManagerTest::restoreProperty);
     }
 
     @ParameterizedTest
@@ -414,7 +417,13 @@ class PluginRuntimeManagerTest {
                 new top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager(plugins, () -> true);
         LinkedBlockingQueue<top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager.WorkerEvent> events =
                 new LinkedBlockingQueue<>();
-        manager.addWorkerListener(events::add);
+        var crashPhase = new AtomicReference<PluginRuntimePackagePhase>();
+        manager.addWorkerListener(event -> {
+            // 恢复调度在通知返回后开始，测试线程可能稍后才取到崩溃事件。
+            if (event.type() == top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager.WorkerEventType.CRASHED)
+                crashPhase.set(manager.packagePhases().get(PROBE_ID));
+            events.add(event);
+        });
         try {
             manager.loadPlugin(jar);
             manager.startPlugin(PROBE_ID);
@@ -430,8 +439,7 @@ class PluginRuntimeManagerTest {
             assertThat(crashed.pluginId()).isEqualTo(PROBE_ID);
             assertThat(crashed.generation()).isEqualTo(manager.generation(PROBE_ID).orElseThrow());
             assertThat(crashed.crashCount()).isEqualTo(1);
-            assertThat(manager.packagePhases().get(PROBE_ID))
-                    .isEqualTo(PluginRuntimePackagePhase.CRASHED);
+            assertThat(crashPhase.get()).isEqualTo(PluginRuntimePackagePhase.CRASHED);
             assertThat(manager.status().orElseThrow().failures()).last().satisfies(failure -> {
                 assertThat(failure.status())
                         .isEqualTo(top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus.CRASHED);
@@ -473,10 +481,13 @@ class PluginRuntimeManagerTest {
             for (int cycle = 1; cycle <= 100; cycle++) {
                 manager.startPlugin(PROBE_ID);
                 assertThat(manager.isolatedWorkerAliveForTest(PROBE_ID)).as("start cycle %s", cycle).isTrue();
+                var worker = ProcessHandle.of(manager.isolatedWorkerPidForTest(PROBE_ID)).orElseThrow();
+                assertThat(worker.isAlive()).as("worker start cycle %s", cycle).isTrue();
                 assertThat(manager.packagePhases().get(PROBE_ID)).isEqualTo(PluginRuntimePackagePhase.STARTED);
 
                 manager.stopPlugin(PROBE_ID);
                 assertThat(manager.isolatedWorkerAliveForTest(PROBE_ID)).as("stop cycle %s", cycle).isFalse();
+                assertThat(worker.isAlive()).as("worker %s after stop cycle %s", worker.pid(), cycle).isFalse();
                 assertThat(manager.packagePhases().get(PROBE_ID)).isEqualTo(PluginRuntimePackagePhase.STOPPED);
                 assertThat(manager.generation(PROBE_ID)).contains(generation);
             }

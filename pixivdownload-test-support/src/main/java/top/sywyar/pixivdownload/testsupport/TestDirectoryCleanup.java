@@ -1,14 +1,18 @@
 package top.sywyar.pixivdownload.testsupport;
 
 import java.io.IOException;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.DosFileAttributes;
-import java.util.Locale;
+
+import static com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ;
+import static com.sun.nio.file.ExtendedOpenOption.NOSHARE_WRITE;
 
 /** 资源关闭后清理测试目录；Windows 延迟删除或临时条目消退时有限等待。 */
 public final class TestDirectoryCleanup {
-    private static final boolean WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
+    private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 
     private TestDirectoryCleanup() {}
 
@@ -24,15 +28,8 @@ public final class TestDirectoryCleanup {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                // 与 JUnit 一致，清除测试普通文件的只读属性；不改 ACL 或链接目标。
-                if (WINDOWS && attrs.isRegularFile() && attrs instanceof DosFileAttributes dos && dos.isReadOnly()) {
-                    try {
-                        Files.setAttribute(file, "dos:readonly", false, LinkOption.NOFOLLOW_LINKS);
-                    } catch (NoSuchFileException disappeared) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                }
-                deleteFile(file);
+                deleteFile(file, WINDOWS && attrs.isRegularFile()
+                        && attrs instanceof DosFileAttributes dos && dos.isReadOnly());
                 return FileVisitResult.CONTINUE;
             }
 
@@ -64,9 +61,12 @@ public final class TestDirectoryCleanup {
         }
     }
 
-    static void deleteFile(Path file) throws IOException {
+    static void deleteFile(Path file, boolean readOnly) throws IOException {
         try {
-            Files.deleteIfExists(file);
+            if (readOnly) deleteReadOnlyFile(file);
+            else Files.deleteIfExists(file);
+        } catch (NoSuchFileException disappeared) {
+            return;
         } catch (FileSystemException failure) {
             if (!WINDOWS || failure instanceof AccessDeniedException) throw failure;
             // 已进入删除中的文件可能暂时报占用；只等待它消失，不重试删除活跃文件。
@@ -79,6 +79,58 @@ public final class TestDirectoryCleanup {
                 }
             }
             throw failure;
+        }
+    }
+
+    private static void deleteReadOnlyFile(Path file) throws IOException {
+        // 硬链接共享只读位。取得删除句柄后，在测试文件名失效前恢复原属性。
+        var attributes = Files.getFileAttributeView(file, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        attributes.setReadOnly(false);
+        SeekableByteChannel handle;
+        try {
+            handle = Files.newByteChannel(file, StandardOpenOption.READ,
+                    StandardOpenOption.DELETE_ON_CLOSE, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException failure) {
+            try {
+                attributes.setReadOnly(true);
+            } catch (IOException restore) {
+                failure.addSuppressed(restore);
+            }
+            throw failure;
+        }
+        try (handle) {
+            attributes.setReadOnly(true);
+        } catch (IOException failure) {
+            throw new IOException("Cannot restore read-only test file or close its handle: " + file, failure);
+        }
+        if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new FileSystemException(file.toString(), null, "Read-only test file still present after close");
+        }
+    }
+
+    /** Windows can signal process exit before the inherited redirect handle has been released. */
+    public static void awaitLogRelease(ProcessHandle process, Path log) throws IOException {
+        if (process.isAlive()) throw new IllegalStateException("Log owner is still alive: " + process.pid());
+        awaitReadable(log, StandardOpenOption.READ, NOSHARE_WRITE, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** After the last fixture owner closes, check that no reader or writer is still holding the file. */
+    public static void awaitExclusiveAccess(Path file) throws IOException {
+        awaitReadable(file, StandardOpenOption.READ, NOSHARE_READ, NOSHARE_WRITE, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static void awaitReadable(Path file, OpenOption... options) throws IOException {
+        if (!WINDOWS) return;
+        FileSystemException first = null;
+        for (int attempt = 0; ; attempt++) {
+            try (var ignored = Files.newByteChannel(file, options)) {
+                return;
+            } catch (FileSystemException failure) {
+                if (failure.getClass() != FileSystemException.class) throw failure;
+                if (first == null) first = failure;
+                if (attempt == 9) throw first;
+                awaitDeletion();
+            }
         }
     }
 

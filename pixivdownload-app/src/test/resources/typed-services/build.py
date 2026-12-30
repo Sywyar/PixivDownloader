@@ -62,20 +62,33 @@ for id in ["remote-ledger-provider","remote-ledger-consumer"]:
 print("Independent remote contract and generated adapter compiled against fixed SDK and host")
 bad=remote/"Bad.java"
 bad.write_text('import acceptance.remotecontract.RemoteLedger; class Bad { void wrong(RemoteLedger service) { service.record(true); } }',encoding="utf-8")
-rejected=subprocess.run(["javac","-proc:none","-encoding","UTF-8","-cp",remote_cp,str(bad)],capture_output=True)
-if rejected.returncode==0: raise RuntimeError("wrong Java consumer type compiled")
+rejected = subprocess.run(["javac", "-XDrawDiagnostics", "-J-Dstderr.encoding=UTF-8", "-proc:none",
+                           "-encoding", "UTF-8", "-cp", remote_cp, str(bad)], capture_output=True)
+errors = [line for line in rejected.stderr.splitlines() if b"compiler.err." in line]
+if (rejected.returncode != 1 or len(errors) != 1 or not errors[0].startswith(bad.name.encode("utf-8") + b":")
+        or b"compiler.err.cant.apply.symbol" not in errors[0]
+        or b"compiler.misc.inconvertible.types: boolean," not in errors[0]):
+    sys.stderr.buffer.write(rejected.stderr)
+    raise RuntimeError(f"Expected javac to reject the boolean argument in {bad.name}, exit={rejected.returncode}")
 tsc=pathlib.Path(sys.argv[4]).resolve()
 probe=generated/"web/type-probe.mts"
 probe.write_text('import {createClient, type __proto___Request, type routes_Request} from "./generated/acceptance.remotecontract.RemoteLedger.mjs";\ncreateClient().record({sequence:1,text:"ok",numbers:[],labels:{},mode:"NORMAL"});\nconst named: __proto___Request & routes_Request = {["__proto__"]:"safe"};\ncreateClient().__proto__(named);\ncreateClient().routes(named);\n',encoding="utf-8")
-arguments=["node",str(tsc),"--noEmit","--strict","--target","es2022","--module","nodenext",str(probe)]
+arguments=["node",str(tsc),"--pretty","false","--noEmit","--strict","--target","es2022","--module","nodenext",str(probe)]
 probe.write_text(probe.read_text(encoding="utf-8")+'''import {createClient as valuesClient, wireValues as w} from "./generated/acceptance.remotecontract.encoded.RemoteLedger.mjs";
 valuesClient().roundTrip({sequence:w.int64(9223372036854775807n),id:w.uuid("12345678-1234-5678-1234-567812345678"),
   instant:w.instant(-1n,1),duration:w.duration(1n,1),score:w.float32(-0),ratio:w.float64(Number.MIN_VALUE)});
 ''',encoding="utf-8")
 subprocess.run(arguments,check=True)
-probe.write_text(probe.read_text(encoding="utf-8").replace("sequence:1","sequence:\"wrong\""),encoding="utf-8")
-rejected=subprocess.run(arguments,capture_output=True)
-if rejected.returncode==0 or b"TS2322" not in rejected.stdout: raise RuntimeError("wrong frontend consumer type was not rejected")
+before, after = probe.read_text(encoding="utf-8").split("sequence:1")
+probe.write_text(before + 'sequence:"wrong"' + after, encoding="utf-8")
+rejected = subprocess.run(arguments, capture_output=True)
+# TS2322 must point at the property changed after the successful compilation.
+row, column = before.count("\n") + 1, len(before.rsplit("\n", 1)[-1]) + 1
+location = f"{probe.name}({row},{column})".encode("utf-8")
+if (rejected.returncode not in (1, 2) or len(re.findall(rb"\bTS\d+:", rejected.stdout)) != 1
+        or not re.search(rb"(?:^|[/\\])" + re.escape(location) + rb":[^:\r\n]*\bTS2322:", rejected.stdout)):
+    sys.stderr.buffer.write(rejected.stdout + rejected.stderr)
+    raise RuntimeError(f"Expected TS2322 at {probe.name}:{row}:{column}, exit={rejected.returncode}")
 probe.unlink()
 print("Independent Java and frontend wrong-type consumers rejected by real compilers")
 

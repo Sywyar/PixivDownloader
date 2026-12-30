@@ -15,11 +15,12 @@ import top.sywyar.pixivdownload.plugin.runtime.lifecycle.PluginRuntimeOperationE
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.zip.ZipFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -159,7 +160,7 @@ class PluginArtifactMaterializerTest {
                 PluginPackageFixtures.pluginProperties(
                         "probe", "1.0.0", "1.0", "com.example.Probe")));
         entries.put("classes/", new byte[0]);
-        // 用隐式目录越过物化预算，避免为同一边界同步写入数万个文件。
+        // 使用真实归档和默认预算，超限判断必须先于写入。
         for (int index = 0; index < fileEntryCount; index++) {
             entries.put("classes/group-" + index + "/" + "d/".repeat(directoriesPerFile - 1) + "Marker.class",
                     new byte[]{1});
@@ -181,24 +182,53 @@ class PluginArtifactMaterializerTest {
                     snapshot, inspection, PluginPackageIntegrity.sha256Hex(snapshot.snapshotArtifact())))
                     .isInstanceOf(PluginRuntimeOperationException.class)
                     .hasRootCauseMessage("plugin artifact load tree exceeds the supported entry count");
-            try (var paths = Files.walk(loadPath)) {
-                assertThat(paths.count())
-                        .isEqualTo((long) usage.entryCount() + (long) fileEntryCount * directoriesPerFile + 1L);
-            }
+            assertThat((long) usage.entryCount() + (long) fileEntryCount * directoriesPerFile + 1L)
+                    .isGreaterThan(PluginArtifactSnapshot.MAX_WORKSPACE_ENTRIES);
+            assertThat(loadPath).isEmptyDirectory();
         } finally {
-            deleteTree(workspace);
             snapshot.close();
         }
+        assertThat(workspace).doesNotExist();
+        assertThat(artifact).isRegularFile();
     }
 
-    private static void deleteTree(Path root) throws IOException {
-        if (!Files.exists(root)) {
-            return;
+    @Test
+    @DisplayName("共享父目录只计算一次，加载根也占预算，恰好到上限时允许物化计划")
+    void countsSharedParentsAtTheActualLoadTreeLimit() throws IOException {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("classes/", new byte[0]);
+        int remaining = PluginArtifactSnapshot.MAX_WORKSPACE_ENTRIES - 2;
+        int group = 0;
+        while (remaining > 0) {
+            int depth = Math.min(remaining, 25);
+            entries.put("classes/group-" + group++ + "/d".repeat(depth - 1), new byte[0]);
+            remaining -= depth;
         }
-        try (var paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
+        Path archive = tempDir.resolve("boundary.zip");
+        PluginPackageFixtures.writeZip(archive, entries);
+        try (var zip = new ZipFile(archive.toFile())) {
+            PluginArtifactMaterializer.checkLoadTreeBudget(zip, tempDir, true);
+            // JAR 的内容还会置于 classes 下，恰好多出一级。
+            assertThatThrownBy(() -> PluginArtifactMaterializer.checkLoadTreeBudget(zip, tempDir, false))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("plugin artifact load tree exceeds the supported entry count");
+        }
+        // 用真实 ZIP 文件系统单独覆盖封存阶段的遍历，包含没有单独创建条目的父目录。
+        try (var tree = FileSystems.newFileSystem(archive)) {
+            assertThat(PluginArtifactSnapshot.collectLoadTreePaths(tree.getPath("/")))
+                    .hasSize(PluginArtifactSnapshot.MAX_WORKSPACE_ENTRIES);
+        }
+        entries.put("classes/overflow", new byte[0]);
+        PluginPackageFixtures.writeZip(archive, entries);
+        try (var zip = new ZipFile(archive.toFile())) {
+            assertThatThrownBy(() -> PluginArtifactMaterializer.checkLoadTreeBudget(zip, tempDir, true))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("plugin artifact load tree exceeds the supported entry count");
+        }
+        try (var tree = FileSystems.newFileSystem(archive)) {
+            assertThatThrownBy(() -> PluginArtifactSnapshot.collectLoadTreePaths(tree.getPath("/")))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("plugin artifact load tree exceeds the supported entry count");
         }
     }
 }

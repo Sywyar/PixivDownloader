@@ -1,13 +1,16 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import org.springframework.test.annotation.DirtiesContext;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.api.stream.PluginStreamRegistrar;
 import top.sywyar.pixivdownload.plugin.api.task.PluginRuntimeTask;
@@ -39,33 +42,18 @@ import top.sywyar.pixivdownload.plugin.registry.PluginSource;
  * PF4J 运行时骨架经 {@link PluginRuntimeConfiguration} 装配并暴露 {@link PluginRuntimeStatus}；
  * 且内置插件注册不因新接线而改变（download-workbench / gallery / stats / duplicate 等外置插件不在 core-only 活动快照）。
  *
- * <p>插件目录指向 {@code target/test-runtime/plugins-absent}（保证不存在、且不会被创建），
+ * <p>插件目录指向本次测试独立的空路径（保证不存在、且不会被创建），
  * 复刻验收点「无 plugins/ 目录启动不报错并输出缺失诊断」。
  */
+@DirtiesContext
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-absent",
         "setup.browser.auto-open=false"
 })
 @DisplayName("PF4J 运行时骨架的真实上下文：无插件目录照常启动 + 内置插件语义不变")
 class PluginRuntimeBootContextTest {
-
-    static {
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, "target/test-runtime/plugins-absent");
-    }
-
-    @AfterAll
-    static void tearDownRuntimeDirs() {
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
 
     @Autowired
     private PluginRuntimeManager pluginRuntimeManager;
@@ -95,7 +83,8 @@ class PluginRuntimeBootContextTest {
         assertThat(pluginRuntimeStatus.directoryPresent()).isFalse();
         assertThat(pluginRuntimeStatus.loadedPluginIds()).isEmpty();
         assertThat(pluginRuntimeStatus.hasFailures()).isFalse();
-        assertThat(pluginRuntimeStatus.directory().getFileName()).isEqualTo(Path.of("plugins-absent"));
+        assertThat(pluginRuntimeStatus.directory())
+                .isEqualTo(Path.of(System.getProperty("pixivdownload.test.root"), "plugins"));
         assertThat(Files.exists(pluginRuntimeStatus.directory())).isFalse();
         // 骨架已就绪：缺失目录路径不构造 PF4J 实例
         assertThat(pluginRuntimeManager.isPhysicalRuntimeInitialized()).isFalse();

@@ -8,10 +8,12 @@ final class DesktopSnapshotAwaiter {
     private DesktopSnapshotAwaiter() {}
 
     static DesktopUiSnapshot awaitEnabled(ComposeDesktopUiModel model, String nodeId) {
-        return await(model, snapshot -> {
-            var node = DesktopUiEventProtocol.index(snapshot.document()).get(nodeId);
-            return node != null && node.enabled();
-        });
+        return await(model, snapshot -> enabled(snapshot, nodeId));
+    }
+
+    static boolean enabled(DesktopUiSnapshot snapshot, String nodeId) {
+        var node = DesktopUiEventProtocol.index(snapshot.document()).get(nodeId);
+        return node != null && node.enabled();
     }
 
     static DesktopUiSnapshot await(ComposeDesktopUiModel model, Predicate<DesktopUiSnapshot> ready) {

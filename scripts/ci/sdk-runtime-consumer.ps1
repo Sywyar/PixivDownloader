@@ -15,7 +15,7 @@ Set-StrictMode -Version Latest
 $BuiltProject = [IO.Path]::GetFullPath($BuiltProject)
 $WorkDirectory = [IO.Path]::GetFullPath($WorkDirectory)
 if (Test-Path -LiteralPath $WorkDirectory) { throw 'SDK runtime consumer directory must be new.' }
-[IO.Directory]::CreateDirectory($WorkDirectory) | Out-Null
+New-Item -ItemType Directory -Path $WorkDirectory | Out-Null
 $credentialKeyFile = Join-Path $WorkDirectory 'credential-protection.key'
 [IO.File]::WriteAllText($credentialKeyFile,
     [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)), [Text.Encoding]::ASCII)
@@ -26,6 +26,7 @@ $cache = Join-Path $WorkDirectory 'cache'
 [IO.Directory]::CreateDirectory($cache) | Out-Null
 $metadata = [IO.File]::ReadAllText((Join-Path $BuiltProject 'sdk-project.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
 $runtime = $metadata.developmentRuntime
+if ($runtime.archive.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid SDK runtime archive digest.' }
 $cachedArchive = Join-Path $cache "$($runtime.archive.sha256).zip"
 if ($RuntimeArchive) { [IO.File]::Copy([IO.Path]::GetFullPath($RuntimeArchive), $cachedArchive) }
 $Username = 'sdk-runtime-test'
@@ -34,6 +35,47 @@ $tools = Join-Path $BuiltProject 'tools/sdk-tools.jar'
 $java = (Get-Command java).Source
 $processes = @()
 $sessions = @()
+
+function Remove-SdkTestPreparationCache([string]$Project, [string]$Digest) {
+    # Both hosts have exited. Keep the shared SDK archive, logs and per-project state.
+    $root = [IO.DirectoryInfo]::new((Join-Path $Project ".dev/state/$Digest/state/plugin-preparation-cache"))
+    for ($parent = $root.Parent; $null -ne $parent; $parent = $parent.Parent) {
+        if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unsafe SDK test directory: $($parent.FullName)"
+        }
+    }
+    if (-not $root.Parent.GetFileSystemInfos($root.Name).Count) { return }
+    $directories = [Collections.Generic.List[IO.DirectoryInfo]]::new()
+    $directories.Add($root)
+    for ($i = 0; $i -lt $directories.Count; $i++) {
+        $directory = $directories[$i]
+        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unsafe SDK test cache directory: $($directory.FullName)"
+        }
+        foreach ($entry in $directory.EnumerateFileSystemInfos()) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unsafe SDK test cache entry: $($entry.FullName)"
+            }
+            if ($entry -is [IO.DirectoryInfo]) { $directories.Add($entry) }
+        }
+    }
+    # Only restore parent deletion rights. Never change file ACLs, including through hard links.
+    if ($IsWindows) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.WindowsIdentity]::GetCurrent().User, 'DeleteSubdirectoriesAndFiles', 'Allow')
+    }
+    foreach ($directory in $directories) {
+        if ($IsWindows) {
+            $acl = [IO.FileSystemAclExtensions]::GetAccessControl($directory, [Security.AccessControl.AccessControlSections]::Access)
+            $acl.AddAccessRule($rule)
+            [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
+        } else {
+            [IO.File]::SetUnixFileMode($directory.FullName, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+        }
+    }
+    $root.Delete($true)
+    if (Test-Path -LiteralPath $root.FullName) { throw "SDK test cache still exists: $($root.FullName)" }
+}
 
 function Invoke-SdkJava([string[]]$Arguments, [string]$Directory, [string]$Log, [switch]$Background) {
     $info = [Diagnostics.ProcessStartInfo]::new($java)
@@ -194,6 +236,9 @@ try {
         # Unix observes a non-child process asynchronously; share the original stop budget.
         $remaining = [int][Math]::Max(0, 60000 - $shutdown.ElapsedMilliseconds)
         if (-not $session.Host.WaitForExit($remaining)) { throw 'SDK left a running host behind.' }
+    }
+    foreach ($session in $sessions) {
+        Remove-SdkTestPreparationCache $session.Project $runtime.archive.sha256
     }
     Write-Host "PASS: SDK examples use the expected official plugin states, independent state, shared cache and normal stop (development=$Development)."
 } finally {

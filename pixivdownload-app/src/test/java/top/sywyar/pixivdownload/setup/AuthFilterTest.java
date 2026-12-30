@@ -2137,7 +2137,7 @@ class AuthFilterTest {
 
         @Test
         @DisplayName("匿名请求不能读取下钻定义")
-        void anonymousRequestRejected() throws Exception {
+        void anonymousRequestRejectedForDrilldown() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             request.setMethod("GET");
@@ -2152,7 +2152,7 @@ class AuthFilterTest {
 
         @Test
         @DisplayName("solo 模式未登录访问应 401（声明路由不放宽未登录可达面）")
-        void soloUnauthorizedRejected() throws Exception {
+        void soloUnauthorizedRejectedForDrilldown() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             when(setupService.isValidSession(any())).thenReturn(false);
@@ -2169,7 +2169,7 @@ class AuthFilterTest {
 
         @Test
         @DisplayName("有效邀请会话可以读取下钻定义")
-        void invitedGuestAllowed() throws Exception {
+        void invitedGuestAllowedForDrilldown() throws Exception {
             when(setupService.isSetupComplete()).thenReturn(true);
 
             when(rateLimitService.isAllowedForInvite(any())).thenReturn(true);

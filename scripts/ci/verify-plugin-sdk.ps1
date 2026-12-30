@@ -12,12 +12,23 @@ if (-not $dependencyVersion) { throw 'Maven dependency plugin version is missing
 $modules = @('pixivdownload-sdk-info', 'pixivdownload-plugin-api', 'pixivdownload-core-api')
 $candidate = @($modules | ForEach-Object { Find-ModuleJar $_ $ProjectRoot }) -join [IO.Path]::PathSeparator
 $baselines = @{ candidate = $candidate }
-foreach ($plugin in @(Get-OfficialDistributionPlugins -IncludeOptional)) {
+$versions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$plugins = @(Get-OfficialDistributionPlugins -IncludeOptional)
+if (-not $plugins.Count) { throw 'No distribution plugins to verify.' }
+$checks = [Collections.Generic.List[object]]::new()
+foreach ($plugin in $plugins) {
     $artifact = Find-ModulePluginArtifact $plugin $ProjectRoot
     $descriptor = Read-PluginDescriptor $artifact
-    $version = & node (Join-Path $PSScriptRoot 'plugin-version-policy.mjs') --sdk-baseline $descriptor['plugin.requires'] $sdkVersion
-    if ($LASTEXITCODE -ne 0) { throw "Invalid SDK requirement for $($plugin.Id)." }
-    $version = [string]$version
+    $requires = [string]$descriptor['plugin.requires']
+    if ($descriptor['plugin.id'] -cne $plugin.Id -or [string]::IsNullOrWhiteSpace($requires)) {
+        throw "Invalid plugin descriptor for $($plugin.Id)."
+    }
+    if (-not $versions.ContainsKey($requires)) {
+        $resolved = & node (Join-Path $PSScriptRoot 'plugin-version-policy.mjs') --sdk-baseline $requires $sdkVersion
+        if ($LASTEXITCODE -ne 0 -or -not $resolved) { throw "Invalid SDK requirement for $($plugin.Id)." }
+        $versions.Add($requires, $resolved)
+    }
+    $version = $versions[$requires]
     if (-not $baselines.ContainsKey($version)) {
         $directory = Join-Path $ProjectRoot "target/plugin-sdk-baselines/$version"
         foreach ($module in $modules) {
@@ -30,7 +41,13 @@ foreach ($plugin in @(Get-OfficialDistributionPlugins -IncludeOptional)) {
         }
         $baselines[$version] = @($modules | ForEach-Object { Join-Path $directory "$_-$version.jar" }) -join [IO.Path]::PathSeparator
     }
-    & java -jar $tool verify-sdk-usage $artifact $baselines[$version] $candidate
-    if ($LASTEXITCODE -ne 0) { throw "Plugin $($plugin.Id) does not satisfy its declared SDK requirement." }
-    Write-Host "Verified $($plugin.Id): plugin.requires=$($descriptor['plugin.requires']); baseline=$version"
+    $checks.Add([pscustomobject]@{ Id = $plugin.Id; Artifact = $artifact; Requires = $requires; Version = $version })
+}
+foreach ($group in ($checks | Group-Object -Property Version -CaseSensitive)) {
+    $artifacts = @($group.Group.Artifact)
+    & java -jar $tool verify-sdk-usage @artifacts $baselines[$group.Name] $candidate
+    if ($LASTEXITCODE -ne 0) { throw "Plugin SDK verification failed for baseline $($group.Name)." }
+    foreach ($check in $group.Group) {
+        Write-Host "Verified $($check.Id): plugin.requires=$($check.Requires); baseline=$($check.Version)"
+    }
 }

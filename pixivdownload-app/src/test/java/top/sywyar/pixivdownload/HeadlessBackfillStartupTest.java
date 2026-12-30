@@ -60,8 +60,10 @@ class HeadlessBackfillStartupTest {
         var application = PixivDownloadApplication.buildHeadlessApplication();
         var target = mock(DatabaseTarget.class);
         when(target.available()).thenReturn(!missingTarget);
+        when(target.displayName()).thenReturn("selected-database");
+        DataSource pool = missingTarget ? mock(DataSource.class) : new UnavailableDataSource();
         var runner = mock(DesktopBackfillRunner.class);
-        try (var context = context(application, target, new UnavailableDataSource(), runner)) {
+        try (var context = context(application, target, pool, runner)) {
             assertDoesNotThrow(() -> context.publishEvent(ready(application, context)));
             verify(runner, never()).checkAtStartup(any());
         }

@@ -4,6 +4,7 @@ import org.springframework.stereotype.Component;
 import top.sywyar.pixivdownload.core.ffmpeg.FfmpegCommandResolver;
 import top.sywyar.pixivdownload.core.ffmpeg.FfmpegProcessGate;
 import top.sywyar.pixivdownload.core.ffmpeg.FfmpegRunner;
+import top.sywyar.pixivdownload.plugin.runtime.process.OwnedProcessTree;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -71,7 +72,6 @@ public final class FfmpegRunnerAdapter implements FfmpegRunner {
             } catch (IOException unavailable) {
                 throw new FfmpegRunner.UnavailableException(argv.get(0), unavailable);
             }
-            if (progress != null) progress.accept(Phase.RUNNING);
             process.getOutputStream().close();
             Process running = process;
             ByteArrayOutputStream captured = new ByteArrayOutputStream();
@@ -79,12 +79,13 @@ public final class FfmpegRunnerAdapter implements FfmpegRunner {
             var readFailure = new AtomicReference<IOException>();
             readers.add(readOutput(running.getInputStream(), captured, outputLine == null ? null : lines, readFailure));
             if (outputLine != null) readers.add(readOutput(running.getErrorStream(), captured, null, readFailure));
+            if (progress != null) progress.accept(Phase.RUNNING);
             long deadline = System.nanoTime() + timeout.toNanos();
             long drainDeadline = Long.MAX_VALUE;
             while (true) {
                 // Windows 进程枚举会消耗排空预算；退出后只排管道，finally 仍复核并回收进程树。
                 if (drainDeadline == Long.MAX_VALUE) {
-                    running.descendants().forEach(child -> descendants.put(child.pid(), child));
+                    OwnedProcessTree.descendants(running).forEach(child -> descendants.put(child.pid(), child));
                 }
                 checkCancelled(cancelled);
                 for (int i = 0; outputLine != null && i < 64; i++) {
@@ -122,17 +123,14 @@ public final class FfmpegRunnerAdapter implements FfmpegRunner {
             if (process == null) {
                 permit.close();
             } else {
-                process.descendants().forEach(child -> descendants.put(child.pid(), child));
-                descendants.put(process.pid(), process.toHandle());
-                List<ProcessHandle> handles = new ArrayList<>(descendants.values());
-                for (ProcessHandle handle : handles) {
-                    if (handle.isAlive()) handle.destroyForcibly();
+                OwnedProcessTree.descendants(process).forEach(child -> descendants.put(child.pid(), child));
+                for (var child : descendants.values()) {
+                    if (child.isAlive()) child.destroyForcibly();
                 }
-                // 即使等待方被中断，也只能在所有已观察到的进程退出后归还共享额度。
-                CompletableFuture<Void> exited = CompletableFuture.allOf(
-                        CompletableFuture.allOf(handles.stream().map(ProcessHandle::onExit).toArray(CompletableFuture[]::new)),
-                        process.onExit());
-                exited.thenRun(permit::close);
+                if (process.isAlive()) process.toHandle().destroyForcibly();
+                var childrenExited = CompletableFuture.allOf(descendants.values().stream()
+                        .map(ProcessHandle::onExit).toArray(CompletableFuture[]::new));
+                var exited = CompletableFuture.allOf(childrenExited, processExit(process)).thenRun(permit::close);
                 boolean interrupted = Thread.interrupted();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 try {
@@ -152,6 +150,12 @@ public final class FfmpegRunnerAdapter implements FfmpegRunner {
                 }
             }
         }
+    }
+
+    // 只在异常清退时异步等待。即使调用方已超时，也要等原进程退出才能归还额度。
+    private static CompletableFuture<Void> processExit(Process process) {
+        if (!process.isAlive()) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.runAsync(() -> OwnedProcessTree.awaitExit(process), Thread::startVirtualThread);
     }
 
     private static Thread readOutput(InputStream stream, ByteArrayOutputStream captured,

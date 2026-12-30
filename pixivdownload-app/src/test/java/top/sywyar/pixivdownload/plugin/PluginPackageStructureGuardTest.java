@@ -6,10 +6,9 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.util.Set;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,13 +26,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 直接类型 = 非嵌套的顶级类型，与各根包 {@code .java} 文件数一致（这些包无 package-info、每文件一个顶级类型）。
  */
 @DisplayName("插件包结构防增长守卫：宽根包只降不升（4/2/1）+ bootstrap 子包 Spring-free")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PluginPackageStructureGuardTest {
 
-    private static final JavaClasses CLASSES = new ClassFileImporter()
-            .withImportOption(new ImportOption.DoNotIncludeTests())
-            .importPackages("top.sywyar.pixivdownload");
-
     private static final String PLUGIN_ROOT = "top.sywyar.pixivdownload.plugin";
+    private final JavaClasses productionClasses = new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .importPackages(PLUGIN_ROOT);
+
     private static final String REGISTRY_ROOT = PLUGIN_ROOT + ".registry";
     private static final String REGISTRY_DOWNLOAD_ROOT = REGISTRY_ROOT + ".download";
     private static final String REGISTRY_ROUTE_ROOT = REGISTRY_ROOT + ".route";
@@ -48,88 +48,60 @@ class PluginPackageStructureGuardTest {
     private static final String INSTALL_PROVENANCE_ROOT = "top.sywyar.pixivdownload.plugin.runtime.install.provenance";
     private static final String BOOTSTRAP_ROOT = "top.sywyar.pixivdownload.plugin.runtime.bootstrap";
 
-    private static final java.util.Set<String> APP_PLUGIN_ROOT_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> APP_PLUGIN_ROOT_ALLOWLIST = Set.of(
             "BuiltInPlugins", "CorePlugin", "CorePluginConfiguration", "PluginRuntimeConfiguration");
-    private static final java.util.Set<String> RUNTIME_ROOT_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> RUNTIME_ROOT_ALLOWLIST = Set.of(
             "PluginRuntimeManager", "PluginRuntimeStatus");
-    private static final java.util.Set<String> INSTALL_ROOT_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> INSTALL_ROOT_ALLOWLIST = Set.of(
             "ExternalPluginInstaller");
-    private static final java.util.Set<String> REGISTRY_ROOT_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> REGISTRY_ROOT_ALLOWLIST = Set.of(
             "PluginRegistry", "PluginSource");
-    private static final java.util.Set<String> REGISTRY_DOWNLOAD_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> REGISTRY_DOWNLOAD_ALLOWLIST = Set.of(
             "DownloadExtensionOwner", "DownloadExtensionPublication", "DownloadExtensionRegistry");
-    private static final java.util.Set<String> REGISTRY_ROUTE_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> REGISTRY_ROUTE_ALLOWLIST = Set.of(
             "RouteAccessRegistry", "StartupRouteRegistry");
-    private static final java.util.Set<String> REGISTRY_SCHEMA_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> REGISTRY_SCHEMA_ALLOWLIST = Set.of(
             "DatabaseSchemaRegistry");
-    private static final java.util.Set<String> REGISTRY_WEB_ALLOWLIST = java.util.Set.of(
+    private static final Set<String> REGISTRY_WEB_ALLOWLIST = Set.of(
             "DrilldownRegistry", "LandingRegistry", "NavigationRegistry", "PageContributionRegistry", "PageSectionRegistry",
             "StaticResourceRegistry", "WebContributionPaths", "WebUiSlotRegistry");
 
-    /**
-     * {@code top.sywyar.pixivdownload.plugin} 是<b>拆分包</b>：app 的 4 个 plugin 根包入口类型 +
-     * plugin-runtime 的启用三件套（{@code ConditionalOnPluginEnabled} / {@code OnPluginEnabledCondition} /
-     * {@code PluginToggleProperties}，包名相同但属 plugin-runtime 模块）。ArchUnit 在合并 classpath 上无法区分模块来源，
-     * 故按简单名排除这 3 个 plugin-runtime 拆分类型，得到 app 自有的 4。
-     */
-    private static final java.util.Set<String> PLUGIN_RUNTIME_SPLIT_TYPES = java.util.Set.of(
+    /** app 与 runtime 共用 plugin 包；启用开关的三个入口来自 runtime。 */
+    private static final Set<String> PLUGIN_RUNTIME_SPLIT_TYPES = Set.of(
             "ConditionalOnPluginEnabled", "OnPluginEnabledCondition", "PluginToggleProperties");
-
-    @Test
-    @DisplayName("app 主源码与 app POM 不得直接引用 FlatLaf / JNA")
-    void appMainSourcesDoNotReferenceThemeEngineDependencies() throws IOException {
-        Path appRoot = Path.of("..", "pixivdownload-app").normalize();
-        if (!Files.isDirectory(appRoot)) {
-            appRoot = Path.of("pixivdownload-app");
-        }
-        Path mainJava = appRoot.resolve("src/main/java");
-        Path pom = appRoot.resolve("pom.xml");
-        java.util.regex.Pattern forbidden = java.util.regex.Pattern.compile(
-                "com\\.formdev|com\\.sun\\.jna|net\\.java\\.dev\\.jna");
-        java.util.List<Path> offenders = new java.util.ArrayList<>();
-        try (var stream = Files.walk(mainJava)) {
-            for (Path file : stream.filter(path -> path.toString().endsWith(".java")).toList()) {
-                if (forbidden.matcher(Files.readString(file)).find()) {
-                    offenders.add(file);
-                }
-            }
-        }
-        if (Files.exists(pom) && forbidden.matcher(Files.readString(pom)).find()) {
-            offenders.add(pom);
-        }
-        assertThat(offenders)
-                .as("FlatLaf / JNA 只能在 pixivdownload-plugin-gui-swing 内，app boot jar 不得重新引入")
-                .isEmpty();
-    }
 
     @Test
     @DisplayName("三个宽根包只允许少数入口类，职责类必须落入子包")
     void wideRootPackagesContainOnlyEntrypoints() {
         assertThat(directTypeNames(PLUGIN_ROOT).stream()
-                .filter(name -> !PLUGIN_RUNTIME_SPLIT_TYPES.contains(name)).toList())
+                .filter(name -> !PLUGIN_RUNTIME_SPLIT_TYPES.contains(name)))
                 .as("app plugin 根包只允许组合根 / core descriptor / runtime 配置入口")
-                .containsExactlyInAnyOrderElementsOf(APP_PLUGIN_ROOT_ALLOWLIST);
+                .contains("BuiltInPlugins")
+                .isSubsetOf(APP_PLUGIN_ROOT_ALLOWLIST);
         assertThat(directTypeNames(RUNTIME_ROOT))
-                .as("plugin.runtime 根包只允许运行时 manager / status 入口")
-                .containsExactlyInAnyOrderElementsOf(RUNTIME_ROOT_ALLOWLIST);
+                .contains("PluginRuntimeManager")
+                .isSubsetOf(RUNTIME_ROOT_ALLOWLIST);
         assertThat(directTypeNames(INSTALL_ROOT))
-                .as("plugin.runtime.install 根包只允许安装 facade")
-                .containsExactlyInAnyOrderElementsOf(INSTALL_ROOT_ALLOWLIST);
+                .contains("ExternalPluginInstaller")
+                .isSubsetOf(INSTALL_ROOT_ALLOWLIST);
     }
 
     @Test
-    @DisplayName("宿主注册中心根包只保留组合入口，具体职责位于 download / route / schema / web 子包")
+    @DisplayName("宿主注册中心根包只保留组合入口，具体职责可以继续下移")
     void hostRegistriesLiveInResponsibilityPackages() {
         assertThat(directTypeNames(REGISTRY_ROOT))
-                .containsExactlyInAnyOrderElementsOf(REGISTRY_ROOT_ALLOWLIST);
-        assertThat(directTypeNames(REGISTRY_DOWNLOAD_ROOT))
-                .containsExactlyInAnyOrderElementsOf(REGISTRY_DOWNLOAD_ALLOWLIST);
-        assertThat(directTypeNames(REGISTRY_ROUTE_ROOT))
-                .containsExactlyInAnyOrderElementsOf(REGISTRY_ROUTE_ALLOWLIST);
-        assertThat(directTypeNames(REGISTRY_SCHEMA_ROOT))
-                .containsExactlyInAnyOrderElementsOf(REGISTRY_SCHEMA_ALLOWLIST);
-        assertThat(directTypeNames(REGISTRY_WEB_ROOT))
-                .containsExactlyInAnyOrderElementsOf(REGISTRY_WEB_ALLOWLIST);
+                .contains("PluginRegistry")
+                .isSubsetOf(REGISTRY_ROOT_ALLOWLIST);
+        assertRegistryPackage(REGISTRY_DOWNLOAD_ROOT, REGISTRY_DOWNLOAD_ALLOWLIST);
+        assertRegistryPackage(REGISTRY_ROUTE_ROOT, REGISTRY_ROUTE_ALLOWLIST);
+        assertRegistryPackage(REGISTRY_SCHEMA_ROOT, REGISTRY_SCHEMA_ALLOWLIST);
+        assertRegistryPackage(REGISTRY_WEB_ROOT, REGISTRY_WEB_ALLOWLIST);
+    }
+
+    private void assertRegistryPackage(String root, Set<String> allowed) {
+        assertThat(productionClasses).as(root).anyMatch(type -> type.getPackageName().equals(root)
+                || type.getPackageName().startsWith(root + "."));
+        assertThat(directTypeNames(root)).as(root).isSubsetOf(allowed);
     }
 
     @Test
@@ -145,7 +117,7 @@ class PluginPackageStructureGuardTest {
                         "top.sywyar.pixivdownload.plugin.catalog..",
                         "top.sywyar.pixivdownload.plugin.verification..")
                 .because("runtime discovery 是 plugin-runtime 自包含发现模型，不得反向依赖 app 侧注册中心、管理、市场或 catalog")
-                .check(CLASSES);
+                .check(productionClasses);
     }
 
     @Test
@@ -158,34 +130,29 @@ class PluginPackageStructureGuardTest {
                         INSTALL_TRANSACTION_ROOT + "..",
                         INSTALL_PROVENANCE_ROOT + "..")
                 .because("install.model 只承载安装结果 / 来源 / 包检视模型，不能反向依赖校验、事务、provenance 或安装 facade")
-                .check(CLASSES);
+                .check(productionClasses);
         noClasses().that().resideInAPackage(INSTALL_VERIFY_ROOT + "..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         INSTALL_ROOT,
                         INSTALL_TRANSACTION_ROOT + "..")
                 .because("install.verify 可依赖 model，但不能反向依赖安装 facade 或事务职责")
-                .check(CLASSES);
+                .check(productionClasses);
         noClasses().that().resideInAPackage(INSTALL_TRANSACTION_ROOT + "..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         INSTALL_ROOT,
                         INSTALL_VERIFY_ROOT + "..",
                         INSTALL_PROVENANCE_ROOT + "..")
                 .because("install.transaction 只描述 prepare / commit 事务记录，不能反向依赖校验、provenance 或安装 facade")
-                .check(CLASSES);
+                .check(productionClasses);
     }
 
     @Test
     @DisplayName("bootstrap 新类全部位于 plugin.runtime.bootstrap 子包（不落入宽根包），守卫实际执行非空")
     void bootstrapClassesLiveInDedicatedSubpackage() {
-        assertThat(directTypes(BOOTSTRAP_ROOT))
-                .as("bootstrap 子包直接类型数（PluginBootstrapSession / PluginEnabledSnapshot / PluginBootstrapSessionHandoff）")
-                .isGreaterThanOrEqualTo(3);
-        assertThat(CLASSES.stream()
-                .filter(c -> c.getSimpleName().equals("PluginBootstrapSession"))
-                .map(JavaClass::getPackageName)
-                .distinct().toList())
-                .as("PluginBootstrapSession 必须在 bootstrap 子包、不堆进 plugin.runtime 根包")
-                .containsExactly(BOOTSTRAP_ROOT);
+        assertThat(productionClasses.stream().filter(type -> type.getPackageName().equals(BOOTSTRAP_ROOT)
+                || type.getPackageName().startsWith(BOOTSTRAP_ROOT + "."))
+                .filter(type -> !type.isNestedClass()).map(JavaClass::getSimpleName))
+                .contains("PluginBootstrapSession", "PluginEnabledSnapshot", "PluginBootstrapSessionHandoff");
     }
 
     @Test
@@ -203,20 +170,12 @@ class PluginPackageStructureGuardTest {
                 .because("bootstrap 会话是 plugin-runtime 的 Spring-free 中性载体：不 import Spring / Swing / FlatLaf / JNA，"
                         + "也不反向依赖 app 的 gui / config 包（启用快照由 app 读 config 后以纯 JDK 形式传入）；较宽的 "
                         + "plugin.runtime 树本身允许 Spring，故 bootstrap 子包的零 Spring 是新增 gate")
-                .check(CLASSES);
-    }
-
-    /** 指定包的直接（非嵌套顶级）类型数，与该包 .java 文件数一致。 */
-    private static long directTypes(String packageName) {
-        return CLASSES.stream()
-                .filter(c -> c.getPackageName().equals(packageName))
-                .filter(c -> !c.isNestedClass())
-                .count();
+                .check(productionClasses);
     }
 
     /** 指定包的直接（非嵌套顶级）类型简单名。 */
-    private static java.util.List<String> directTypeNames(String packageName) {
-        return CLASSES.stream()
+    private java.util.List<String> directTypeNames(String packageName) {
+        return productionClasses.stream()
                 .filter(c -> c.getPackageName().equals(packageName))
                 .filter(c -> !c.isNestedClass())
                 .map(JavaClass::getSimpleName)

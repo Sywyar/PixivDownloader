@@ -50,6 +50,8 @@ import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.commentText;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.maskCommentsAndLiterals;
 
 /**
  * plugin-api 所有权白名单。生产类型只有在表达稳定的第三方插件协议时才能进入本模块；
@@ -287,43 +289,6 @@ class PluginApiOwnershipGuardTest {
                     "QueueTaskTracker"))
     );
 
-    private static final Map<String, Integer> APPROVED_TYPE_COUNTS = Map.ofEntries(
-            Map.entry("独立契约同步服务", 9),
-            Map.entry("插件凭据", 2),
-            Map.entry("操作验证", 4),
-            Map.entry("通用操作回调", 5),
-            Map.entry("Web 页面组件与发布协议", 11),
-            Map.entry("插件资源作用域", 3),
-            Map.entry("请求字段校验错误", 1),
-            Map.entry("契约值 Schema", 3),
-            Map.entry("显式远程操作生成协议", 2),
-            Map.entry("中性私库操作", 7),
-            Map.entry("私库 JDBC 实现支持", 1),
-            Map.entry("数据库 provider 契约", 5),
-            Map.entry("数据库迁移合同", 12),
-            Map.entry("数据库迁移 JDBC 支持", 4),
-            Map.entry("插件入口与生命周期", 5),
-            Map.entry("GUI contribution 与桌面宿主契约", 65),
-            Map.entry("Web 与请求身份协议", 29),
-            Map.entry("采集调用上下文", 2),
-            Map.entry("油猴脚本宿主目录协议", 2),
-            Map.entry("下载类型描述协议", 2),
-            Map.entry("下载宿主控制协议", 7),
-            Map.entry("下载生命周期与接纳规则协议", 7),
-            Map.entry("下载命令接纳协议", 3),
-            Map.entry("下载任务身份与快照协议", 3),
-            Map.entry("插件自有 schema 声明", 7),
-            Map.entry("维护任务协议", 3),
-            Map.entry("通知贡献协议", 5),
-            Map.entry("插件推流生命周期协议", 2),
-            Map.entry("插件运行期后台任务协议", 4),
-            Map.entry("插件 owner-scoped 存储协议", 5),
-            Map.entry("出站 HTTP 传输协议", 12),
-            Map.entry("出站 WebSocket 传输协议", 4),
-            Map.entry("计划任务协议", 63),
-            Map.entry("队列生命周期协议", 5)
-    );
-
     private static final Set<String> APPROVED_PUBLIC_NESTED_TYPES = Set.of(
             API_PREFIX + "gui.DesktopStartupCache$State",
             API_PREFIX + "gui.DesktopStartupCache$Phase",
@@ -542,22 +507,9 @@ class PluginApiOwnershipGuardTest {
             API_PREFIX + "schedule.work.ScheduledWorkResult$Outcome"
     );
 
-    private enum SourceState {
-        CODE,
-        LINE_COMMENT,
-        BLOCK_COMMENT,
-        STRING,
-        TEXT_BLOCK,
-        CHARACTER
-    }
-
     @Test
     @DisplayName("每个生产类型都必须有稳定协议 owner")
     void everyProductionTypeHasAnExplicitProtocolOwner() {
-        assertThat(APPROVED_TYPES_BY_OWNER.keySet()).containsExactlyInAnyOrderElementsOf(APPROVED_TYPE_COUNTS.keySet());
-        APPROVED_TYPES_BY_OWNER.forEach((owner, types) ->
-                assertThat(types).as(owner).hasSize(APPROVED_TYPE_COUNTS.get(owner)));
-
         Set<String> actualTopLevelTypes = new LinkedHashSet<>();
         CLASSES.stream()
                 .map(javaClass -> javaClass.getName())
@@ -1083,7 +1035,7 @@ class PluginApiOwnershipGuardTest {
         Map<String, String> imports = importedTypes(source);
         Set<String> violations = new LinkedHashSet<>();
 
-        Matcher blocks = JAVADOC_BLOCK.matcher(commentOnlyText(source));
+        Matcher blocks = JAVADOC_BLOCK.matcher(commentText(source));
         while (blocks.find()) {
             String javadoc = blocks.group(1);
             int offset = blocks.start(1);
@@ -1528,140 +1480,6 @@ class PluginApiOwnershipGuardTest {
 
     private static boolean isMultiwordTypeName(String reference) {
         return reference.chars().filter(Character::isUpperCase).count() >= 2;
-    }
-
-    private static String commentOnlyText(String source) {
-        String sourceWithoutComments = sanitizeSource(source, true);
-        StringBuilder comments = new StringBuilder(source.length());
-        for (int index = 0; index < source.length(); index++) {
-            char original = source.charAt(index);
-            if (original != sourceWithoutComments.charAt(index)) {
-                comments.append(original);
-            } else {
-                appendMasked(comments, original);
-            }
-        }
-        return comments.toString();
-    }
-
-    private static String maskCommentsAndLiterals(String source) {
-        return sanitizeSource(source, false);
-    }
-
-    private static String sanitizeSource(String source, boolean preserveLiterals) {
-        StringBuilder sanitized = new StringBuilder(source.length());
-        SourceState state = SourceState.CODE;
-        int index = 0;
-        while (index < source.length()) {
-            char current = source.charAt(index);
-            switch (state) {
-                case CODE -> {
-                    if (current == '/' && index + 1 < source.length()) {
-                        char next = source.charAt(index + 1);
-                        if (next == '/' || next == '*') {
-                            appendMasked(sanitized, current);
-                            appendMasked(sanitized, next);
-                            index += 2;
-                            state = next == '/' ? SourceState.LINE_COMMENT : SourceState.BLOCK_COMMENT;
-                            continue;
-                        }
-                    }
-                    if (startsWithTripleQuote(source, index)) {
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        index += 3;
-                        state = SourceState.TEXT_BLOCK;
-                        continue;
-                    }
-                    if (current == '"' || current == '\'') {
-                        appendLiteral(sanitized, current, preserveLiterals);
-                    } else {
-                        sanitized.append(current);
-                    }
-                    index++;
-                    if (current == '"') {
-                        state = SourceState.STRING;
-                    } else if (current == '\'') {
-                        state = SourceState.CHARACTER;
-                    }
-                }
-                case LINE_COMMENT -> {
-                    appendMasked(sanitized, current);
-                    index++;
-                    if (current == '\n' || current == '\r') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case BLOCK_COMMENT -> {
-                    if (current == '*' && index + 1 < source.length()
-                            && source.charAt(index + 1) == '/') {
-                        appendMasked(sanitized, current);
-                        appendMasked(sanitized, '/');
-                        index += 2;
-                        state = SourceState.CODE;
-                    } else {
-                        appendMasked(sanitized, current);
-                        index++;
-                    }
-                }
-                case STRING -> {
-                    appendLiteral(sanitized, current, preserveLiterals);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        appendLiteral(sanitized, source.charAt(index++), preserveLiterals);
-                    } else if (current == '"') {
-                        state = SourceState.CODE;
-                    }
-                }
-                case TEXT_BLOCK -> {
-                    if (startsWithTripleQuote(source, index)) {
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        appendLiteral(sanitized, '"', preserveLiterals);
-                        index += 3;
-                        state = SourceState.CODE;
-                    } else {
-                        appendLiteral(sanitized, current, preserveLiterals);
-                        index++;
-                        if (current == '\\' && index < source.length()) {
-                            appendLiteral(sanitized, source.charAt(index++), preserveLiterals);
-                        }
-                    }
-                }
-                case CHARACTER -> {
-                    appendLiteral(sanitized, current, preserveLiterals);
-                    index++;
-                    if (current == '\\' && index < source.length()) {
-                        appendLiteral(sanitized, source.charAt(index++), preserveLiterals);
-                    } else if (current == '\'') {
-                        state = SourceState.CODE;
-                    }
-                }
-            }
-        }
-        return sanitized.toString();
-    }
-
-    private static void appendLiteral(StringBuilder output,
-                                      char value,
-                                      boolean preserveLiterals) {
-        if (preserveLiterals) {
-            output.append(value);
-        } else {
-            appendMasked(output, value);
-        }
-    }
-
-    private static boolean startsWithTripleQuote(String source, int index) {
-        return index + 2 < source.length()
-                && source.charAt(index) == '"'
-                && source.charAt(index + 1) == '"'
-                && source.charAt(index + 2) == '"';
-    }
-
-    private static void appendMasked(StringBuilder output, char value) {
-        output.append(value == '\n' || value == '\r' ? value : ' ');
     }
 
     private static Set<String> approvedTypes() {

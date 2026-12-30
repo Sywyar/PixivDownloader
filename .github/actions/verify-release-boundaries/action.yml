@@ -9,7 +9,7 @@ inputs:
     description: Comma-separated Surefire test selectors to run against the same build
     default: ''
   verify_compose_tests:
-    description: Run Compose tests and compiled plugin SDK checks alongside AOT acceptance
+    description: Use 'packaged' for both Compose JARs and compiled plugin SDK checks, or 'true' to also run Gradle tests
     default: 'false'
 
 runs:

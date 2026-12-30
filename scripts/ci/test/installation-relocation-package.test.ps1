@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 if (-not $ConfirmIsolatedMachine) { throw 'Run this test only in a disposable Windows VM with -ConfirmIsolatedMachine.' }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator required.' }
@@ -53,12 +54,12 @@ function Assert-Shortcut([string]$Path, [string]$Directory, [string]$Arguments) 
 }
 function Invoke-Installer([string]$Executable, [string[]]$Extra, [string]$Label, [switch]$Reject) {
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $TestRoot + '\' + $Label + '.log"')) + $Extra
-    $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $isolation = Start-InstallerTestProcess -FilePath $Executable -ArgumentList $arguments
+    $process = $isolation.Child
     try {
-        $null = $process.Handle
-        if (-not $process.WaitForExit(600000)) { Stop-Process -Id $process.Id -Force; throw "Installer timed out: $Label" }
+        if (-not $process.WaitForExit(600000)) { throw "Installer timed out: $Label" }
         Assert-True (($process.ExitCode -eq 0) -ne [bool]$Reject) "Unexpected exit $($process.ExitCode): $Label"
-    } finally { $process.Dispose() }
+    } finally { $isolation.Dispose() }
 }
 function File-Inventory([string]$Directory) {
     $inventory = @{}

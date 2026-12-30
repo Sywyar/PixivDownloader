@@ -148,7 +148,7 @@ class WorkDeletionFileRollbackTest {
         try {
             Files.createSymbolicLink(linkedDirectory, outsideDir);
         } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
-            Assumptions.assumeTrue(false, "当前文件系统不支持测试符号链接: " + unavailable.getMessage());
+            Assumptions.assumeTrue(false, "requires:symlink 当前文件系统不支持测试符号链接: " + unavailable.getMessage());
         }
         when(novelMetadataRepository.getNovel(8L)).thenReturn(new NovelMetadataRow(
                 8L, "小说", dir.toString(), 1, "txt", 1000L, 0, false, 88L, null, null, null,

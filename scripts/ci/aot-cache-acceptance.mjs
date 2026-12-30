@@ -16,20 +16,16 @@ const options = { jar, javaHome, cacheDir };
 const common = ['--jar', jar, '--java-home', javaHome, '--cache-dir', cacheDir];
 // 隔离真实实例和 JVM 注入参数；验收日志直接写文件，不缓存整个 JVM 输出。
 const env = isolatedEnvironment(process.env);
-function output(name) {
-    const log = path.join(work, name + '.log');
-    assert.ok(fs.statSync(log).size <= 1024 * 1024, name + ' startup log exceeds inspection budget');
-    return fs.readFileSync(log, 'utf8');
-}
-function tail(name) {
-    const file = fs.openSync(path.join(work, name + '.log'), 'r');
+const setupPassword = randomUUID();
+function tail(log) {
+    const file = fs.openSync(log, 'r');
     try {
         const size = fs.fstatSync(file).size, bytes = Buffer.alloc(Math.min(size, 8192));
         fs.readSync(file, bytes, 0, bytes.length, Math.max(0, size - bytes.length));
-        return bytes.toString('utf8');
+        return bytes.toString('utf8').replaceAll(setupPassword, '[redacted]');
     } finally { fs.closeSync(file); }
 }
-function invoke(name, command, args, extraEnvironment = {}) {
+function invoke(name, command, args, expected, extraEnvironment = {}) {
     const log = path.join(work, `${name}.log`);
     const descriptor = fs.openSync(log, 'wx');
     const start = performance.now();
@@ -39,61 +35,62 @@ function invoke(name, command, args, extraEnvironment = {}) {
         stdio: ['ignore', descriptor, descriptor], windowsHide: true }); }
     finally { fs.closeSync(descriptor); }
     if (result.status !== 0) {
-        console.error(tail(name));
+        console.error(tail(log));
     }
-    assert.equal(result.status, 0, `${name} failed; inspect ${log}: ${result.error?.message ?? result.signal ?? result.status}`);
-    return Math.round(performance.now() - start);
+    assert.equal(result.status, 0, `${name} failed: ${result.error?.message ?? result.signal ?? result.status}`);
+    const elapsed = Math.round(performance.now() - start);
+    if (expected.length) {
+        assert.ok(fs.statSync(log).size <= 1024 * 1024, name + ' startup log exceeds inspection budget');
+        const text = fs.readFileSync(log, 'utf8');
+        for (const pattern of expected) {
+            if (!pattern.test(text)) assert.fail(`${name}: missing ${pattern}\n${tail(log)}`);
+        }
+    }
+    return elapsed;
 }
-const prepareMs = invoke('prepare', process.execPath, [tool, 'prepare', ...common]);
+// onRefresh 在常规 Started 日志之前退出。仅配置实例的 setup 不启动 Web 上下文。
+const initialized = /Root WebApplicationContext: initialization completed/;
+const mapped = [initialized, /Mapped static\s+region/];
+const recorded = [initialized, /AOT distribution: cache ready/];
+const verified = [...mapped, /AOT distribution: using verified cache/];
+const unavailable = [initialized, /cache unavailable/];
+const prepareMs = invoke('prepare', process.execPath, [tool, 'prepare', ...common], [initialized]);
 const validated = validateCache(options);
 const flags = ['-Djava.awt.headless=true', '-Dpixivdownload.instance-dir=instance'];
 invoke('setup', validated.java, [...flags, '-jar', validated.jar, '--setup', '--username=aot-acceptance',
-    `--password=${randomUUID()}`, '--mode=solo', '--proxy-enabled=false']);
+    `--password=${setupPassword}`, '--mode=solo', '--proxy-enabled=false'], []);
 const normalMs = invoke('normal', validated.java, [...flags, '-Dspring.context.exit=onRefresh',
-    '-jar', validated.jar, '--no-gui', '--server.port=0']);
-const cachedMs = invoke('cached', process.execPath, [tool, 'run', ...common, '--strict', '--', '--no-gui', '--server.port=0'],
+    '-jar', validated.jar, '--no-gui', '--server.port=0'], [initialized]);
+const cachedMs = invoke('cached', process.execPath, [tool, 'run', ...common, '--strict', '--', '--no-gui', '--server.port=0'], mapped,
     { JAVA_TOOL_OPTIONS: [...flags, '-Dspring.context.exit=onRefresh'].join(' ') });
-// onRefresh 在常规 Started 日志之前退出；同时核对上下文初始化与 JVM 映射。
-for (const name of ['normal', 'cached']) {
-    const text = output(name);
-    assert.ok(/Root WebApplicationContext: initialization completed/.test(text), `${name} did not initialize the context`);
-    if (name === 'cached') assert.ok(/Mapped static\s+region/.test(text), 'JVM did not map the AOT cache');
-}
 validateCache(options);
 const launcher = 'top.sywyar.pixivdownload.startup.DistributionLauncher';
 const distributedFlags = [...flags, '-Dspring.context.exit=onRefresh', '-Xlog:aot=info'];
 const distributed = [...distributedFlags, '-cp', validated.jar, launcher, 'run', '--no-gui', '--server.port=0'];
-invoke('distribution-record', validated.java, distributed);
+invoke('distribution-record', validated.java, distributed, recorded);
 const distributedCache = path.join(work, 'state/aot/application.aot');
 assert.ok(fs.statSync(distributedCache).size > 0, 'Java distribution must prepare its cache');
-const distributionCachedMs = invoke('distribution-cached', validated.java, distributed);
-const distributedOutput = output('distribution-cached');
-assert.match(distributedOutput, /AOT distribution: using verified cache/);
-assert.match(distributedOutput, /Mapped static\s+region/);
+const distributionCachedMs = invoke('distribution-cached', validated.java, distributed, verified);
 invoke('distribution-strict', validated.java, [...distributedFlags, '-XX:AOTMode=on', `-XX:AOTCache=${distributedCache}`,
-    '-cp', validated.jar, 'top.sywyar.pixivdownload.gui.GuiLauncher', '--no-gui', '--server.port=0']);
+    '-cp', validated.jar, 'top.sywyar.pixivdownload.gui.GuiLauncher', '--no-gui', '--server.port=0'], mapped);
 fs.writeFileSync(distributedCache, 'damaged cache', 'utf8');
 fs.writeFileSync(path.join(work, 'state/aot/recording.aot'), 'interrupted recording', 'utf8');
 fs.writeFileSync(path.join(work, 'state/aot/recording.aot.config'), 'interrupted configuration', 'utf8');
-invoke('distribution-repair', validated.java, distributed);
-assert.match(tail('distribution-repair'), /AOT distribution: cache ready/);
-invoke('distribution-jvm-options', validated.java, distributed, {JAVA_TOOL_OPTIONS: '-XX:AOTMode=off'});
-assert.match(output('distribution-jvm-options'), /without managed cache/);
-invoke('distribution-environment-record', validated.java, distributed, {JAVA_TOOL_OPTIONS: '-Daot.acceptance.environment=true'});
-invoke('distribution-environment-cached', validated.java, distributed, {JAVA_TOOL_OPTIONS: '-Daot.acceptance.environment=true'});
-assert.match(output('distribution-environment-cached'), /AOT distribution: using verified cache/);
-assert.match(output('distribution-environment-cached'), /Mapped static\s+region/);
+invoke('distribution-repair', validated.java, distributed, recorded);
+invoke('distribution-jvm-options', validated.java, distributed, [initialized, /without managed cache/],
+    {JAVA_TOOL_OPTIONS: '-XX:AOTMode=off'});
+const changedEnvironment = {JAVA_TOOL_OPTIONS: '-Daot.acceptance.environment=true'};
+invoke('distribution-environment-record', validated.java, distributed, recorded, changedEnvironment);
+invoke('distribution-environment-cached', validated.java, distributed, verified, changedEnvironment);
 const cacheRoot = path.dirname(distributedCache), savedCache = path.join(work, 'saved-cache');
 fs.renameSync(cacheRoot, savedCache);
 try {
     fs.writeFileSync(cacheRoot, 'occupied by a file', 'utf8');
-    invoke('distribution-cache-unavailable', validated.java, distributed);
-    assert.match(output('distribution-cache-unavailable'), /cache unavailable/);
+    invoke('distribution-cache-unavailable', validated.java, distributed, unavailable);
     assert.equal(fs.readFileSync(cacheRoot, 'utf8'), 'occupied by a file');
     fs.unlinkSync(cacheRoot);
     fs.symlinkSync(savedCache, cacheRoot, process.platform === 'win32' ? 'junction' : 'dir');
-    invoke('distribution-linked-cache', validated.java, distributed);
-    assert.match(output('distribution-linked-cache'), /cache unavailable/);
+    invoke('distribution-linked-cache', validated.java, distributed, unavailable);
     assert.ok(!fs.existsSync(path.join(savedCache, 'recording.aot')));
 } finally {
     if (fs.existsSync(cacheRoot)) fs.unlinkSync(cacheRoot);
@@ -107,8 +104,7 @@ try {
     let lockOutput = '';
     await Promise.race([new Promise(resolve => holder.stdout.on('data', chunk => {lockOutput += chunk; if (lockOutput.includes('LOCKED')) resolve();})),
         holderExit.then(() => {throw new Error('Cache lock fixture exited before acquiring the lock');})]);
-    invoke('distribution-concurrent', validated.java, distributed);
-    assert.match(output('distribution-concurrent'), /another process is preparing/);
+    invoke('distribution-concurrent', validated.java, distributed, [initialized, /another process is preparing/]);
 } finally { holder.stdin.end('\n'); await holderExit; }
 const report = { sourceSha256: JSON.parse(fs.readFileSync(path.join(cacheDir, 'manifest.json'), 'utf8')).sourceSha256,
     prepareMs, normalMs, cachedMs, distributionCachedMs, cacheBytes: fs.statSync(validated.cache).size };

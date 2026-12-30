@@ -129,7 +129,7 @@ class GuiLauncherLoggingTest {
     @DisplayName("密钥命令的一次性秘密只输出到终端，不进入文本或HTML日志")
     void programKeySecretStaysOutOfLogs() throws Exception {
         var server = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+                new java.net.InetSocketAddress(java.net.InetAddress.ofLiteral("127.0.0.1"), 0), 0);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             exchange.getRequestBody().readAllBytes();

@@ -55,6 +55,7 @@ final class ApiOperationDocumentation implements OperationCustomizer {
     }
 
     @Override public Operation customize(Operation operation, HandlerMethod handler) {
+        ApiReferenceCache.checkRendering();
         var declaredOperation = handler.getMethodAnnotation(io.swagger.v3.oas.annotations.Operation.class);
         if (declaredOperation != null && !declaredOperation.operationId().isBlank()) {
             operation.addExtension(EXPLICIT_ID, declaredOperation.operationId());

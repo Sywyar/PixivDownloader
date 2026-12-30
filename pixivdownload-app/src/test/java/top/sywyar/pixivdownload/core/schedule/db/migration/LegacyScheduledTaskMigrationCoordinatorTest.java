@@ -409,6 +409,7 @@ class LegacyScheduledTaskMigrationCoordinatorTest {
         }
     }
 
+    @org.junit.jupiter.api.Tag("postgres")
     @ParameterizedTest
     @CsvSource({
             "sqlite, none", "sqlite, payload", "sqlite, missing", "sqlite, extra",
@@ -495,7 +496,7 @@ class LegacyScheduledTaskMigrationCoordinatorTest {
         if (engine.equals("sqlite")) {
             return openFixture("readback.db");
         }
-        Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null);
+        Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null, "requires:postgres");
         PostgresTestDatabase postgres = new PostgresTestDatabase();
         try {
             JdbcTemplate jdbc = new JdbcTemplate(postgres.pool());

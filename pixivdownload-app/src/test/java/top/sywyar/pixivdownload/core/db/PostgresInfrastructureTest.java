@@ -21,9 +21,28 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.*;
 import static top.sywyar.pixivdownload.core.db.schema.SchemaSpecs.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 PostgreSQL 连接与 schema")
 class PostgresInfrastructureTest {
+    @Test
+    @DisplayName("常驻主库预备真实连接，淘汰后无需借用即可补充新会话")
+    void mainPoolReplenishesIdleSessions() throws Exception {
+        try (var database = new PostgresTestDatabase();
+             var pool = DatabaseProviderTestFixtures.resolve(database.properties(), "unused")
+                     .openPool(DatabasePoolProperties.MINIMUM_POOL_SIZE)) {
+            var sessions = pool.getHikariPoolMXBean();
+            var jdbc = new JdbcTemplate(pool);
+            assertThat(sessions.getIdleConnections()).isPositive();
+            var original = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+            assertThat(original).isPositive();
+            sessions.softEvictConnections();
+            org.awaitility.Awaitility.await().until(() -> sessions.getIdleConnections() > 0);
+            assertThat(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class))
+                    .isPositive().isNotEqualTo(original);
+        }
+    }
+
     @Test
     @DisplayName("全部内置声明建库、重启、自省、生成键和安全补列")
     void builtInSchemaSurvivesRestartAndEvolution() throws Exception {

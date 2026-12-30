@@ -2,7 +2,7 @@ package top.sywyar.pixivdownload.plugin;
 
 import com.sun.net.httpserver.HttpServer;
 import tools.jackson.databind.json.JsonMapper;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 
 import javax.tools.ToolProvider;
 import java.io.ByteArrayOutputStream;
@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,35 +34,18 @@ final class MultimodalInferenceFixture implements AutoCloseable {
     private final Path root;
     private HttpServer server;
 
-    private MultimodalInferenceFixture(Path root) {
+    MultimodalInferenceFixture(Path root) {
         this.root = root;
     }
 
-    static MultimodalInferenceFixture stage(String name, boolean withAi) {
-        for (String property : List.of("multimodal-inference-contract.plugin.classes", "ai.plugin.classes",
-                "multimodal-inference-api.classes")) {
-            String configured = System.getProperty(property);
-            if (configured == null || !Files.isDirectory(Path.of(configured))) {
-                return null;
-            }
-        }
-        var fixture = new MultimodalInferenceFixture(Path.of("target/test-runtime", name));
-        try {
-            fixture.prepare(withAi);
-            return fixture;
-        } catch (IOException failure) {
-            fixture.close();
-            throw new ExceptionInInitializerError(failure);
-        }
+    static boolean classesAvailable(boolean withAi) {
+        return SpringTestRuntime.classesAvailable("multimodal-inference-contract.plugin.classes")
+                && SpringTestRuntime.classesAvailable("multimodal-inference-api.classes")
+                && (!withAi || SpringTestRuntime.classesAvailable("ai.plugin.classes"));
     }
 
-    private void prepare(boolean withAi) throws IOException {
-        delete(root);
+    void prepare(boolean withAi) throws IOException {
         Path plugins = Files.createDirectories(root.resolve("plugins"));
-        System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, root.resolve("config").toString());
-        System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, root.resolve("state").toString());
-        System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, root.resolve("data").toString());
-        System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, plugins.toString());
         install(plugins, "multimodal-inference-contract",
                 Path.of(System.getProperty("multimodal-inference-contract.plugin.classes")));
         if (withAi) {
@@ -183,30 +165,10 @@ final class MultimodalInferenceFixture implements AutoCloseable {
         return classes;
     }
 
-    private static void delete(Path path) throws IOException {
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (var walk = Files.walk(path)) {
-            for (Path entry : walk.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     @Override
     public void close() {
         if (server != null) {
             server.stop(0);
-        }
-        for (String property : List.of(RuntimeFiles.CONFIG_DIR_PROPERTY, RuntimeFiles.STATE_DIR_PROPERTY,
-                RuntimeFiles.DATA_DIR_PROPERTY, RuntimeFiles.PLUGINS_DIR_PROPERTY)) {
-            System.clearProperty(property);
-        }
-        try {
-            delete(root);
-        } catch (IOException ignored) {
-            // 测试临时目录由 target 清理兜底。
         }
     }
 }

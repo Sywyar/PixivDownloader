@@ -63,7 +63,7 @@ class PreparationFingerprintTest {
         Path outside = Files.write(temporary.resolve("outside"), new byte[]{7});
         try { Files.createSymbolicLink(root.resolve("escape"), outside); }
         catch (UnsupportedOperationException | IOException | SecurityException unavailable) {
-            Assumptions.abort("当前文件系统不能创建符号链接");
+            Assumptions.abort("requires:symlink 当前文件系统不能创建符号链接");
         }
         assertThatThrownBy(() -> PreparationFingerprint.capture(root, false, false, null, 1, 2))
                 .isInstanceOf(IOException.class).hasMessage("PREPARATION_PATH_INVALID");

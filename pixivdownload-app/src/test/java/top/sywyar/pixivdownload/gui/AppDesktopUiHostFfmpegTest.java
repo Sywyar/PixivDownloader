@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import top.sywyar.pixivdownload.ffmpeg.FfmpegLocator;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 
 import java.io.IOException;
@@ -32,10 +31,11 @@ public class AppDesktopUiHostFfmpegTest {
         assertThat(nextEvent.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     }
 
+    @org.junit.jupiter.api.Tag("windows")
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @Test
     @DisplayName("未安装 FFmpeg 时打开目录不沿 Junction 祖先创建文件夹")
     void openingMissingFfmpegDirectoryRejectsJunctionAncestor(@TempDir Path tempDir) throws Exception {
-        Assumptions.assumeTrue(FfmpegLocator.isWindows());
         Path installationRoot = Files.createDirectories(tempDir.resolve("Program Files/PixivDownload"));
         Path realTools = Files.createDirectory(tempDir.resolve("FormatFactory (x86)"));
         Path linkedTools = installationRoot.resolve("tools");
@@ -44,7 +44,11 @@ public class AppDesktopUiHostFfmpegTest {
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectErrorStream(true)
                 .start();
-        Assumptions.assumeTrue(mklink.waitFor() == 0 && Files.isDirectory(linkedTools));
+        try (var stdin = mklink.getOutputStream()) {
+            Assumptions.assumeTrue(mklink.waitFor() == 0 && Files.isDirectory(linkedTools));
+        } finally {
+            if (mklink.isAlive()) mklink.destroyForcibly();
+        }
         String oldDirectory = System.getProperty("user.dir");
         try {
             System.setProperty("user.dir", installationRoot.toString());

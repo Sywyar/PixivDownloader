@@ -21,29 +21,79 @@ async function start(name, mode, port = 0) {
         '-cp', classpath, 'top.sywyar.pixivdownload.plugin.security.CookieIsolationBrowserServer', directory, String(port)];
     const argsPath = path.join(directory, 'java.args');
     await fs.writeFile(argsPath, args.map(argument).join('\n'), 'utf8');
-    const log = await fs.open(path.join(directory, 'server.log'), 'w');
-    const process = spawn(java, ['@' + argsPath], {cwd: repository, stdio: ['ignore', log.fd, log.fd], windowsHide: true});
-    await log.close(); live.add(process);
-    process.once('exit', () => live.delete(process));
+    const logs = process.argv[4] ? path.join(process.argv[4], name) : directory;
+    if (logs !== directory) await fs.mkdir(logs, {recursive: true});
+    const logPath = path.join(logs, port ? `server-restart-${launches.length}.log` : 'server.log');
+    const log = await fs.open(logPath, 'w');
+    const instance = {name, mode, logPath};
+    try {
+        const child = spawn(java, ['@' + argsPath], {cwd: directory, stdio: ['ignore', log.fd, log.fd], windowsHide: true});
+        instance.child = child;
+        child.on('error', error => { instance.failure = error; });
+        instance.closed = new Promise(resolve => child.once('close', () => resolve(true)));
+        live.add(instance);
+    } finally { await cleanup(log.close()); }
     const deadline = Date.now() + 120_000;
     while (true) {
-        if (process.exitCode !== null) throw new Error(`Fixture ${name} exited: ${await fs.readFile(path.join(directory, 'server.log'), 'utf8')}`);
+        if (instance.failure) throw instance.failure;
+        if (exited(instance.child)) {
+            instance.failure = unexpectedExit(instance);
+            throw instance.failure;
+        }
         try {
             port = Number(await fs.readFile(path.join(directory, 'port.txt'), 'utf8'));
             if (port > 0) break;
         } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        assert.ok(Date.now() < deadline, `Fixture readiness: ${name}`);
+        assert.ok(Date.now() < deadline, `Fixture readiness: ${name}; log: ${logPath}`);
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    launches.push({name, developerMode: mode ?? 'unset', port, pid: process.pid});
-    return {name, mode, port, process, origin: 'http://localhost:' + port,
-        cookie: original => mode === 'true' ? `pixiv_dev_${port}_${original}` : original};
+    launches.push({name, developerMode: mode ?? 'unset', port, pid: instance.child.pid});
+    return Object.assign(instance, {port, origin: 'http://localhost:' + port,
+        cookie: original => mode === 'true' ? `pixiv_dev_${port}_${original}` : original});
+}
+
+const exited = child => child.exitCode !== null || child.signalCode !== null;
+function unexpectedExit({name, child, logPath}) {
+    return new Error(`Fixture ${name} exited before stop: ${child.signalCode ?? child.exitCode}; log: ${logPath}`);
+}
+
+async function closedWithin(instance, milliseconds) {
+    let timer;
+    try {
+        return await Promise.race([instance.closed, new Promise(resolve => { timer = setTimeout(resolve, milliseconds); })]);
+    } finally { clearTimeout(timer); }
 }
 
 async function stop(instance) {
-    if (instance.process.exitCode !== null) return;
-    const exited = new Promise(resolve => instance.process.once('exit', resolve));
-    instance.process.kill(); await exited;
+    if (!live.delete(instance)) return;
+    const {child, name} = instance;
+    let failure;
+    try {
+        if (exited(child) || !child.kill()) failure = instance.failure ?? unexpectedExit(instance);
+    } catch (error) { failure = error; }
+    if (!await closedWithin(instance, 10_000)) {
+        failure ??= instance.failure ?? new Error(`Fixture ${name} did not stop within 10 seconds`);
+        try {
+            if (!exited(child)) child.kill('SIGKILL');
+            if (!await closedWithin(instance, 5_000)) throw new Error(`Fixture ${name} pid=${child.pid} did not close after SIGKILL`);
+        } catch (error) { throw new AggregateError([failure, error], 'Fixture termination failed'); }
+    }
+    if (failure || instance.failure) throw failure ?? instance.failure;
+}
+
+const failures = new Set();
+async function cleanup(...tasks) {
+    for (const result of await Promise.allSettled(tasks)) {
+        if (result.status === 'rejected') failures.add(result.reason);
+    }
+}
+
+// 两个实例的目录、端口和进程独立。任一启动失败也要等另一个登记完毕，才能清理 live。
+async function pair(first, second) {
+    const states = await Promise.allSettled([first, second]);
+    const errors = states.filter(item => item.status === 'rejected').map(item => item.reason);
+    if (errors.length) throw new AggregateError(errors, 'Cookie fixture pair failed');
+    return states.map(item => item.value);
 }
 
 async function restart(instance, mode = instance.mode) {
@@ -94,7 +144,7 @@ async function language(page, value) {
 }
 
 async function isolatedPair(label, firstMode) {
-    let a = await start(label + '/a', firstMode), b = await start(label + '/b', 'true');
+    let [a, b] = await pair(start(label + '/a', firstMode), start(label + '/b', 'true'));
     const context = await browser.newContext({locale: 'en-US'});
     try {
         const pa = await pageAt(context, a), pb = await pageAt(context, b);
@@ -180,16 +230,18 @@ async function isolatedPair(label, firstMode) {
         assert.equal((await call(pa, '/api/auth/check', undefined, {'X-Session-Token': credential.value})).body.valid, false);
         await context.addCookies([credential]);
         await login(pa, true); await login(pb, false);
-        a = await restart(a); b = await restart(b);
+        const previous = [a.child, b.child];
+        [a, b] = await pair(restart(a), restart(b));
+        assert.ok(previous.every(exited), 'Both original servers must exit before checking persisted sessions');
         await valid(pa, true); await valid(pb, false);
         results.push({scenario: label, passed: ['legacy-uuid-grants-no-access', 'login', 'cookie-attributes', 'logout-both-directions', 'invite-priority-and-revocation',
             'challenge-interleaving', 'header-ticket-replay', 'concurrent-native-forms', 'language-api-and-static-fallback',
             'csrf-missing-and-cross-port-origin', 'header-priority', 'restart-long-and-short-sessions']});
-    } finally { await context.close(); await stop(a); await stop(b); }
+    } finally { await cleanup(context.close(), stop(a), stop(b)); }
 }
 
 async function normalPair() {
-    let a = await start('normal/a', null), b = await start('normal/b', 'false');
+    const [a, b] = await pair(start('normal/a', null), start('normal/b', 'false'));
     const context = await browser.newContext({locale: 'en-US'});
     try {
         const pa = await pageAt(context, a), pb = await pageAt(context, b);
@@ -201,7 +253,7 @@ async function normalPair() {
         await language(pa, 'zh-CN'); assert.equal((await call(pb, '/api/cookie-fixture/locale')).body.lang, 'zh-CN');
         assert.ok((await context.cookies()).every(cookie => !cookie.name.startsWith('pixiv_dev_')));
         results.push({scenario: 'normal-unset-and-false', passed: ['original-login-overwrite', 'original-logout-clearing', 'original-ticket-cleanup', 'original-language-sharing', 'original-names']});
-    } finally { await context.close(); await stop(a); await stop(b); }
+    } finally { await cleanup(context.close(), stop(a), stop(b)); }
 }
 
 async function toggleMode() {
@@ -211,23 +263,28 @@ async function toggleMode() {
         const page = await pageAt(context, instance); await login(page);
         const legacy = (await context.cookies()).find(cookie => cookie.name === 'pixiv_session');
         instance = await restart(instance, 'true'); await valid(page, false); await login(page);
-        assert.equal((await context.cookies()).find(cookie => cookie.name === 'pixiv_session').value, legacy.value);
+        assert.ok((await context.cookies()).find(cookie => cookie.name === 'pixiv_session').value === legacy.value, 'Legacy session changed');
         await logout(page);
-        assert.equal((await context.cookies()).find(cookie => cookie.name === 'pixiv_session').value, legacy.value);
+        assert.ok((await context.cookies()).find(cookie => cookie.name === 'pixiv_session').value === legacy.value, 'Legacy session changed');
         instance = await restart(instance, 'false'); await valid(page, true);
         results.push({scenario: 'mode-toggle', passed: ['no-legacy-adoption', 'no-legacy-migration-or-deletion', 'legacy-session-restored']});
-    } finally { await context.close(); await stop(instance); }
+    } finally { await cleanup(context.close(), stop(instance)); }
 }
 
+const version = browser.version();
 try {
-    await isolatedPair('development-pair', 'true');
-    await isolatedPair('mixed-pair', 'false');
-    await normalPair(); await toggleMode();
+    for (const scenario of [() => isolatedPair('development-pair', 'true'), () => isolatedPair('mixed-pair', 'false'), normalPair, toggleMode]) {
+        await scenario();
+        if (failures.size) break;
+    }
     assert.deepEqual(errors, []);
-    const report = {browser: await browser.version(), fixture: 'production servlet components with controlled invite store and proof provider', launches, results, pageErrors: errors};
-    await fs.writeFile(path.join(root, 'result.json'), JSON.stringify(report, null, 2), 'utf8');
-    console.log(JSON.stringify(report, null, 2));
+} catch (error) {
+    failures.add(error);
 } finally {
-    await browser.close();
-    for (const process of live) process.kill();
+    await cleanup(browser.close(), ...Array.from(live, stop));
 }
+if (failures.size === 1) throw failures.values().next().value;
+if (failures.size) throw new AggregateError(failures, 'Cookie isolation verification or cleanup failed');
+const report = {browser: version, fixture: 'production servlet components with controlled invite store and proof provider', launches, results, pageErrors: errors};
+await fs.writeFile(path.join(root, 'result.json'), JSON.stringify(report, null, 2), 'utf8');
+console.log(JSON.stringify(report, null, 2));

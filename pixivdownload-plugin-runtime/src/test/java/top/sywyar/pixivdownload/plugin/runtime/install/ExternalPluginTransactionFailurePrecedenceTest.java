@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static top.sywyar.pixivdownload.plugin.runtime.install.PluginInstallFixture.installInitial;
 import top.sywyar.pixivdownload.plugin.runtime.install.model.PluginPackageOrigin;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.CommittedPluginTransaction;
 import top.sywyar.pixivdownload.plugin.runtime.install.transaction.PluginRemovalAttempt;
@@ -104,7 +105,7 @@ class ExternalPluginTransactionFailurePrecedenceTest extends ExternalPluginTrans
     void fatalRemovalTerminalUpdatesReceiptBeforeRethrow() {
         Path plugins = temp.resolve("plugins-fatal-removal");
         ExternalPluginInstaller baseline = newInstaller(plugins);
-        installFully(baseline, packageFile("fatal-removal.zip", "1.0.0"));
+        installInitial(baseline, packageFile("fatal-removal.zip", "1.0.0"));
         baseline.close();
         VirtualMachineError fatal = new VirtualMachineError("fatal after removal") { };
         ExternalPluginInstaller installer = new ExternalPluginInstaller(plugins) {
@@ -279,7 +280,7 @@ class ExternalPluginTransactionFailurePrecedenceTest extends ExternalPluginTrans
     void removalRecoveryFailureKeepsOriginalFatal() {
         Path plugins = temp.resolve("plugins-removal-recovery-fatal");
         ExternalPluginInstaller baseline = newInstaller(plugins);
-        installFully(baseline, packageFile("removal-recovery-fatal.zip", "1.0.0"));
+        installInitial(baseline, packageFile("removal-recovery-fatal.zip", "1.0.0"));
         baseline.close();
         AtomicBoolean recovering = new AtomicBoolean();
         VirtualMachineError originalFatal = new VirtualMachineError("removal original fatal") { };
@@ -348,7 +349,7 @@ class ExternalPluginTransactionFailurePrecedenceTest extends ExternalPluginTrans
     void removalCleanupFailureKeepsOriginalFatal() {
         Path plugins = temp.resolve("plugins-removal-cleanup-fatal");
         ExternalPluginInstaller baseline = newInstaller(plugins);
-        installFully(baseline, packageFile("removal-cleanup-fatal.zip", "1.0.0"));
+        installInitial(baseline, packageFile("removal-cleanup-fatal.zip", "1.0.0"));
         baseline.close();
         AtomicBoolean cleaning = new AtomicBoolean();
         VirtualMachineError originalFatal = new VirtualMachineError("removal original fatal") { };

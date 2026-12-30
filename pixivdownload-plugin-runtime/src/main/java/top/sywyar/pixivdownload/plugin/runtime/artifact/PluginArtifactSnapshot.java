@@ -102,7 +102,7 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
                 result.loadDirectory = workspace.resolve("load");
             return result;
         } catch (IOException | RuntimeException e) {
-            deleteWorkspaceQuietly(workspace);
+            deleteSnapshotWorkspace(workspace, MAX_WORKSPACE_ENTRIES);
             throw new PluginRuntimeOperationException("failed to freeze plugin artifact " + original, e);
         }
     }
@@ -145,7 +145,7 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
                         continue;
                     }
                     if (hasOwnedMarker(normalized)) {
-                        deleteWorkspaceQuietly(normalized);
+                        deleteSnapshotWorkspace(normalized, MAX_WORKSPACE_ENTRIES);
                     } else {
                         log.warn("Retaining unowned plugin artifact workspace candidate {}", normalized);
                     }
@@ -273,7 +273,7 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
         if (closed) {
             return;
         }
-        closed = preparationCache.release(preparationTicket, workspace) || deleteWorkspaceQuietly(workspace);
+        closed = preparationCache.release(preparationTicket, workspace) || deleteSnapshotWorkspace(workspace, MAX_WORKSPACE_ENTRIES);
     }
 
     private Path requireMaterializedPath(Path path) throws IOException {
@@ -374,6 +374,15 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
     }
 
     public static boolean deleteWorkspaceQuietly(Path root) {
+        return deleteWorkspaceQuietly(root, null, MAX_WORKSPACE_ENTRIES);
+    }
+
+    // 加载树在准入时独立计数。只有本代快照或已核验所有权的遗留快照才有这份预算。
+    static boolean deleteSnapshotWorkspace(Path root, int limit) {
+        return root == null || deleteWorkspaceQuietly(root, root.resolve("load"), Math.min(limit, MAX_WORKSPACE_ENTRIES));
+    }
+
+    private static boolean deleteWorkspaceQuietly(Path root, Path load, int limit) {
         if (root == null) {
             return true;
         }
@@ -388,13 +397,17 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
             UserPrincipal owner = PluginRuntimeFileSecurity.owner(root);
             PluginRuntimeFileSecurity.secureWritableDirectory(root, owner);
             List<WorkspaceEntry> entries = new ArrayList<>();
+            int loadEntries = 0;
+            int otherEntries = 0;
             try (var walk = Files.walk(root)) {
                 var iterator = walk.iterator();
                 while (iterator.hasNext()) {
-                    if (entries.size() >= MAX_WORKSPACE_ENTRIES) {
-                        throw new IOException("plugin artifact workspace exceeds the supported entry count");
-                    }
                     Path entry = iterator.next().toAbsolutePath().normalize();
+                    boolean inLoad = load != null && entry.startsWith(load);
+                    if ((inLoad ? ++loadEntries : ++otherEntries) > limit) {
+                        throw new IOException("plugin artifact " + (inLoad ? "load tree" : "workspace")
+                                + " exceeds the supported entry count");
+                    }
                     if (!entry.startsWith(root)) {
                         throw new IOException("plugin artifact workspace traversal escaped its root: " + entry);
                     }
@@ -404,17 +417,16 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
                             || !attributes.isDirectory() && !attributes.isRegularFile()) {
                         throw new IOException("plugin artifact workspace contains an unsafe entry: " + entry);
                     }
+                    // 清理只需要父目录的删除权限。修改文件权限会同时影响目录外的硬链接。
                     if (attributes.isDirectory()) {
                         PluginRuntimeFileSecurity.secureWritableDirectory(entry, owner);
-                    } else {
-                        PluginRuntimeFileSecurity.secureWritableFile(entry, owner);
                     }
                     entries.add(new WorkspaceEntry(entry, attributes.fileKey(), attributes.creationTime(),
                             attributes.isDirectory()));
                 }
             }
-            entries.sort(Comparator.comparingInt((WorkspaceEntry entry) -> entry.path().getNameCount()).reversed());
-            for (WorkspaceEntry entry : entries) {
+            // Files.walk 先返回目录，反向遍历即可先删子项。
+            for (WorkspaceEntry entry : entries.reversed()) {
                 BasicFileAttributes current = attributesIfPresent(entry.path());
                 if (current == null) {
                     continue;
@@ -439,6 +451,16 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
     private record WorkspaceEntry(Path path, Object fileKey, FileTime creationTime, boolean directory) {
     }
 
+    static List<Path> collectLoadTreePaths(Path root) throws IOException {
+        try (var walk = Files.walk(root)) {
+            var paths = walk.limit(MAX_WORKSPACE_ENTRIES + 1L).sorted().toList();
+            if (paths.size() > MAX_WORKSPACE_ENTRIES) {
+                throw new IOException("plugin artifact load tree exceeds the supported entry count");
+            }
+            return paths;
+        }
+    }
+
     private record LoadTreeManifest(Path root, List<LoadTreeEntry> entries) {
 
         private static LoadTreeManifest capture(Path root, UserPrincipal owner,
@@ -450,17 +472,8 @@ public final class PluginArtifactSnapshot implements AutoCloseable {
                     || !rootAttributes.isDirectory() && !rootAttributes.isRegularFile()) {
                 throw new IOException("plugin artifact load path is not plain: " + normalizedRoot);
             }
-            List<Path> paths;
-            if (rootAttributes.isDirectory()) {
-                try (var walk = Files.walk(normalizedRoot)) {
-                    paths = walk.limit(MAX_WORKSPACE_ENTRIES + 1L).sorted().toList();
-                }
-            } else {
-                paths = List.of(normalizedRoot);
-            }
-            if (paths.size() > MAX_WORKSPACE_ENTRIES) {
-                throw new IOException("plugin artifact load tree exceeds the supported entry count");
-            }
+            List<Path> paths = rootAttributes.isDirectory()
+                    ? collectLoadTreePaths(normalizedRoot) : List.of(normalizedRoot);
             List<LoadTreeEntry> entries = new ArrayList<>(paths.size());
             ByteBuffer buffer = ByteBuffer.allocate(8192);
             for (Path path : paths) {

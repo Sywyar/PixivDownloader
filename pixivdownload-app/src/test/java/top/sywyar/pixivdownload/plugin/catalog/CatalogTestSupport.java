@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import top.sywyar.pixivdownload.plugin.catalog.error.PluginCatalogErrorCode;
 import top.sywyar.pixivdownload.plugin.catalog.error.PluginCatalogException;
 import top.sywyar.pixivdownload.plugin.catalog.repository.PluginCatalogClientProvider;
+import top.sywyar.pixivdownload.plugin.catalog.repository.PluginRepository;
 import top.sywyar.pixivdownload.plugin.catalog.repository.RepositoryProxyPolicy;
 import top.sywyar.pixivdownload.plugin.signature.SignatureMetadata;
 import top.sywyar.pixivdownload.plugin.signature.internal.envelope.EnvelopeV1Codec;
@@ -28,6 +29,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -42,7 +44,9 @@ final class CatalogTestSupport {
 
     /** 测试客户端保留仓库重定向策略，允许回环 HTTP 夹具；不验证真实代理或外站连通性。 */
     static PluginCatalogClientProvider policyFaithful() {
-        return repository -> {
+        // 单个夹具内复用连接，完整的不可变仓库配置变化时新建客户端。
+        var clients = new ConcurrentHashMap<PluginRepository, PluginCatalogHttpClient>();
+        return input -> clients.computeIfAbsent(input, repository -> {
             RepositoryProxyPolicy policy = repository.proxyPolicy();
             if (policy == RepositoryProxyPolicy.DIRECT_STRICT) {
                 return new PluginCatalogHttpClient(false, true,
@@ -59,13 +63,13 @@ final class CatalogTestSupport {
             }
             throw new PluginCatalogException(PluginCatalogErrorCode.PROXY_POLICY_UNSUPPORTED,
                     "unsupported proxy policy for repository " + repository.repositoryId());
-        };
+        });
     }
 
     /** 启动一个 loopback HTTP 桩（端口随机）。 */
     static HttpServer startServer() {
         try {
-            HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), 0), 0);
             server.start();
             return server;
         } catch (IOException e) {

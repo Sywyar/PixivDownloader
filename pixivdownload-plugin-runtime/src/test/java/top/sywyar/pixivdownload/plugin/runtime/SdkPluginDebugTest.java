@@ -91,52 +91,26 @@ class SdkPluginDebugTest {
         listening.get("port").setValue(Integer.toString(port));
         listening.get("localAddress").setValue("127.0.0.1");
         listening.get("timeout").setValue("30000");
-        if (connect) listener.startListening(listening);
-        var executor = Executors.newSingleThreadExecutor();
         var manager = new PluginRuntimeManager(plugins, () -> false);
-        VirtualMachine vm = null;
-        try {
+        var executor = Executors.newSingleThreadExecutor();
+        try (AutoCloseable stopManager = manager::shutdown;
+             AutoCloseable stopExecutor = () -> {
+                 executor.shutdownNow();
+                 assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+             };
+             AutoCloseable stopListener = () -> { if (connect) listener.stopListening(listening); }) {
+            if (connect) listener.startListening(listening);
             manager.loadPlugin(installed);
             var initialized = executor.submit(() -> manager.initializePlugin(ID));
             if (selection.startsWith("matching")) {
-                vm = connect ? listener.accept(listening) : attach(port);
-                var prepare = vm.eventRequestManager().createClassPrepareRequest();
-                prepare.addClassFilter(IsolatedStaticProbeFeaturePlugin.class.getName());
-                prepare.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                prepare.enable();
-                vm.resume();
-                boolean hit = false;
-                long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-                while (!hit && System.nanoTime() < deadline) {
-                    var events = vm.eventQueue().remove(1000);
-                    if (events == null) {
-                        continue;
-                    }
-                    for (var event : events) {
-                        if (event instanceof ClassPrepareEvent loaded) {
-                            var location = loaded.referenceType().methodsByName("routes").get(0)
-                                    .allLineLocations().get(0);
-                            var breakpoint = vm.eventRequestManager().createBreakpointRequest(location);
-                            breakpoint.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                            breakpoint.enable();
-                        } else if (event instanceof BreakpointEvent breakpoint) {
-                            assertThat(breakpoint.location().sourceName())
-                                    .isEqualTo("IsolatedStaticProbeFeaturePlugin.java");
-                            assertThat(breakpoint.location().method().name()).isEqualTo("routes");
-                            hit = true;
-                        }
-                    }
-                    events.resume();
-                }
-                assertThat(hit).as("真实插件源码断点").isTrue();
-                vm.dispose();
-                vm = null;
+                verifyBreakpoint(connect ? listener.accept(listening) : attach(port));
             }
             var inventory = initialized.get(30, TimeUnit.SECONDS).inventory();
             assertThat(inventory.installations().get(0).plugin().routes())
                     .hasSize(IsolatedStaticProbeFeaturePlugin.MAX_CONTRIBUTIONS);
             long pid = manager.isolatedWorkerPidForTest(ID);
             assertThat(pid).isPositive().isNotEqualTo(ProcessHandle.current().pid());
+            var worker = ProcessHandle.of(pid).orElseThrow();
             if (!selection.startsWith("matching")) {
                 try (ServerSocket unused = new ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))) {
                     assertThat(unused.getLocalPort()).isEqualTo(port);
@@ -144,15 +118,41 @@ class SdkPluginDebugTest {
             }
             manager.startPlugin(ID);
             manager.shutdown();
-            assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
-        } finally {
-            if (connect) listener.stopListening(listening);
-            if (vm != null) {
-                vm.dispose();
+            assertThat(worker.isAlive()).isFalse();
+        }
+    }
+
+    private static void verifyBreakpoint(VirtualMachine vm) throws Exception {
+        try (AutoCloseable detach = vm::dispose) {
+            var prepare = vm.eventRequestManager().createClassPrepareRequest();
+            prepare.addClassFilter(IsolatedStaticProbeFeaturePlugin.class.getName());
+            prepare.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+            prepare.enable();
+            vm.resume();
+            boolean hit = false;
+            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (!hit && System.nanoTime() < deadline) {
+                var events = vm.eventQueue().remove(1000);
+                if (events == null) {
+                    continue;
+                }
+                for (var event : events) {
+                    if (event instanceof ClassPrepareEvent loaded) {
+                        var location = loaded.referenceType().methodsByName("routes").get(0)
+                                .allLineLocations().get(0);
+                        var breakpoint = vm.eventRequestManager().createBreakpointRequest(location);
+                        breakpoint.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+                        breakpoint.enable();
+                    } else if (event instanceof BreakpointEvent breakpoint) {
+                        assertThat(breakpoint.location().sourceName())
+                                .isEqualTo("IsolatedStaticProbeFeaturePlugin.java");
+                        assertThat(breakpoint.location().method().name()).isEqualTo("routes");
+                        hit = true;
+                    }
+                }
+                events.resume();
             }
-            executor.shutdownNow();
-            assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
-            manager.shutdown();
+            assertThat(hit).as("真实插件源码断点").isTrue();
         }
     }
 

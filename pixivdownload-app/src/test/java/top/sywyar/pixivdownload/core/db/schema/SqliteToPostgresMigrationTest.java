@@ -18,6 +18,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.*;
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 @DisplayName("真实 SQLite 到 PostgreSQL 停机迁移")
 class SqliteToPostgresMigrationTest {
@@ -256,18 +257,20 @@ class SqliteToPostgresMigrationTest {
     void refusesActiveSourceWriterAndConcurrentTargetMigration() throws Exception {
         Path source = directory.resolve("busy.db");
         try (var input = source(source); var statement = input.createStatement();
-             var destination = new PostgresTestDatabase(); var targetLock = destination.pool().getConnection()) {
+             var destination = new PostgresTestDatabase()) {
             statement.execute("BEGIN IMMEDIATE");
             assertThatThrownBy(() -> migrate(source, "source-busy.db", destination, Set.of()))
                     .isInstanceOf(IllegalStateException.class);
             statement.execute("ROLLBACK");
             assertThat(directory.resolve("source-busy.db")).doesNotExist();
-            targetLock.setAutoCommit(false);
-            try (var lock = targetLock.createStatement()) {
-                lock.execute("SELECT pg_advisory_xact_lock(hashtextextended(current_database() || '.' || current_schema(),0))");
-                assertThatThrownBy(() -> migrate(source, "target-busy.db", destination, Set.of()))
-                        .isInstanceOf(IllegalStateException.class);
-            } finally { targetLock.rollback(); }
+            try (var targetLock = destination.pool().getConnection()) {
+                targetLock.setAutoCommit(false);
+                try (var lock = targetLock.createStatement()) {
+                    lock.execute("SELECT pg_advisory_xact_lock(hashtextextended(current_database() || '.' || current_schema(),0))");
+                    assertThatThrownBy(() -> migrate(source, "target-busy.db", destination, Set.of()))
+                            .isInstanceOf(IllegalStateException.class);
+                } finally { targetLock.rollback(); }
+            }
             assertThat(directory.resolve("target-busy.db")).doesNotExist();
             assertThat(new JdbcTemplate(destination.pool()).queryForObject(
                     "SELECT count(*) FROM pg_tables WHERE schemaname=current_schema()", Integer.class)).isZero();

@@ -22,7 +22,7 @@ class LocalImportPresetEditorTest {
     @DisplayName("原生路径编辑器保留取消和单元格提交语义，工具入口独立保存")
     @SuppressWarnings("unchecked")
     void editsPathsWithExplicitSave(boolean persistent) throws Exception {
-        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "需要桌面窗口环境");
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires:desktop 需要桌面窗口环境");
         var labels = new Properties();
         try (var reader = Files.newBufferedReader(Path.of("../pixivdownload-app/src/main/resources/i18n/messages_en.properties"))) { labels.load(reader); }
         var original = List.of(new Preset("D:/作品/{artwork_id}/"), new Preset("E:/{artwork_id}/"), new Preset("F:/作者/{author_id}/{artwork_id}/"));

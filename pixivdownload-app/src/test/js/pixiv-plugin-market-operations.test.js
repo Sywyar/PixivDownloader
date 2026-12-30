@@ -43,7 +43,7 @@ function fixture() {
         }}};
     const context = {document, AbortController, window: {PixivPluginMarket: market,
         addEventListener(type, fn) { pageEvents[type] = fn; }},
-        setTimeout(fn, delay) { assert.equal(delay, 2000); timers.set(++timerId, fn); return timerId; },
+        setTimeout(fn, delay) { timers.set(++timerId, {fn, delay}); return timerId; },
         clearTimeout(id) { timers.delete(id); }};
     for (const name of ['data', 'operations'])
         vm.runInNewContext(fs.readFileSync(path.join(__dirname,
@@ -138,6 +138,7 @@ test('离页丢弃迟到响应，返回查询原操作；安装结束时合并�
     assert.equal(f.timers.size, 0);
     assert.equal(phases.length, phaseCount);
     f.pageEvents.pageshow(); assert.equal(f.requests, 4);
+    assert.match(f.host.textContent, /sample/, '返回后显示上次有效记录，不能发布离页前的迟到结果');
     f.market.operations.settled('original');
     assert.equal(f.pending.length, 1);
     f.pending.shift().resolve([running]); await flush();
@@ -157,6 +158,7 @@ test('隐藏和离页立即释放操作查询，恢复不等待旧响应且旧�
     assert.doesNotMatch(f.host.textContent, /hidden-result/);
     assert.equal(first.signal.aborted, true);
     f.document.hidden = false; f.events.visibilitychange();
+    assert.doesNotMatch(f.host.textContent, /hidden-result/);
     const second = f.pending.shift();
     f.pageEvents.pagehide();
     f.pageEvents.pageshow();
@@ -164,9 +166,18 @@ test('隐藏和离页立即释放操作查询，恢复不等待旧响应且旧�
     const current = f.pending.shift();
     second.reject(new Error('late failure')); await flush();
     assert.equal(second.signal.aborted, true);
+    f.language('ja-JP');
     assert.doesNotMatch(f.host.textContent, /operations.query-failed/);
     assert.equal(f.requests, 3);
     current.resolve([running]); await flush();
     assert.match(f.host.textContent, /sample/);
     assert.equal(f.timers.size, 1);
+    const [[id, timer]] = f.timers;
+    assert.equal(timer.delay, 2000, '恢复后继续按两秒间隔查询安装进度');
+    f.timers.delete(id);
+    timer.fn();
+    assert.equal(f.requests, 4);
+    assert.equal(f.timers.size, 0);
+    f.pending.shift().resolve([{...running, finished: true, result: {accepted: true}}]); await flush();
+    assert.equal(f.timers.size, 0);
 });

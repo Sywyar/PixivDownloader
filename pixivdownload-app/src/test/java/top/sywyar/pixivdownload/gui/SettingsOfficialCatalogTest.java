@@ -41,16 +41,24 @@ class SettingsOfficialCatalogTest {
             assertThat(discovery.failures()).isEmpty();
             assertThat(discovery.discovered()).isNotEmpty();
             var registry = new PluginRegistry(List.of(new CorePlugin()), new PluginToggleProperties(), discovery);
+            record Declaration(String owner, String key, boolean sensitive) {}
+            var expected = registry.registeredPlugins().stream().flatMap(plugin ->
+                    plugin.plugin().guiConfigContributions().stream().flatMap(group -> group.fields().stream())
+                            .map(field -> new Declaration(plugin.id(), field.key(), field.sensitive()))).toList();
+            assertThat(expected).isNotEmpty();
             var snapshots = GuiLauncher.buildDesktopUiPluginSnapshots(GuiLauncher.buildDesktopUiPluginSources(registry));
             var host = new AppDesktopUiHost(0, new String[0], session, mock(DatabaseTarget.class));
             var service = new SettingsApiService(host, () -> snapshots, registry, mock(DatabaseSettingsService.class, RETURNS_DEEP_STUBS));
-            var expected = new HashSet<String>();
-            snapshots.forEach(plugin -> plugin.configContributions().forEach(contribution -> contribution.fields()
-                    .forEach(field -> expected.add(plugin.id() + "/" + field.key()))));
             var fields = service.fields(owner -> true);
             assertThat(fields.stream().filter(field -> field.owner() != null)
-                    .map(field -> field.owner() + "/" + field.key()).toList()).containsExactlyInAnyOrderElementsOf(expected);
-            assertThat(fields.stream().filter(SettingsApiService.Field::sensitive)).allMatch(field -> field.value() == null);
+                    .map(field -> new Declaration(field.owner(), field.key(), field.sensitive())))
+                    .containsExactlyInAnyOrderElementsOf(expected);
+            for (var field : fields) {
+                if (field.sensitive()) {
+                    assertThat(field.value() == null && field.defaultValue() == null)
+                            .as("Secret field %s/%s", field.owner(), field.key()).isTrue();
+                }
+            }
             if (Files.exists(root.resolve("config"))) {
                 try (var files = Files.walk(root.resolve("config"))) {
                     assertThat(files.filter(Files::isRegularFile).toList()).isEmpty();

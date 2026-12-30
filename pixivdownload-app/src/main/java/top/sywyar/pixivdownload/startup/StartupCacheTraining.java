@@ -4,6 +4,7 @@ import top.sywyar.pixivdownload.common.PlainFilePathGuard;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.plugin.api.database.migration.MigrationFiles;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopStartupCache.Phase;
+import top.sywyar.pixivdownload.plugin.runtime.process.OwnedProcessTree;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -122,7 +123,7 @@ public final class StartupCacheTraining {
         });
         Thread shutdown = new Thread(() -> terminate(child), "startup-training-child-shutdown");
         Runtime.getRuntime().addShutdownHook(shutdown);
-        try {
+        try (var stdin = child.getOutputStream()) {
             int code = child.waitFor();
             output.join();
             if (code != 0) {
@@ -149,10 +150,10 @@ public final class StartupCacheTraining {
 
     private static void terminate(Process child) {
         if (!child.isAlive()) return;
-        var descendants = child.descendants().toList();
+        var descendants = OwnedProcessTree.descendants(child);
         descendants.reversed().forEach(ProcessHandle::destroyForcibly);
         child.destroyForcibly();
-        child.onExit().join();
+        OwnedProcessTree.awaitExit(child);
         descendants.forEach(handle -> handle.onExit().join());
     }
 

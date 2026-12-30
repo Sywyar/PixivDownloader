@@ -8,6 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { historicalGateFile } from './lib/historical-gate.mjs';
+import { fixture } from './lib/gate-fixture.mjs';
+import { verifyUpgrade, selectGateFiles, POLICY_PATH } from '../gate-upgrade.mjs';
+import { verifyProtectedCandidate } from '../trusted-gate-runner.mjs';
+import { credentialSources, effectivePermissions, privilegedCredentials, workflowCredentialBindings } from '../gate-credentials.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const CONTRACT = path.join(ROOT, 'scripts', 'ci', 'gate-contract.mjs');
@@ -85,4 +89,99 @@ test('Epoch 5 adoption accepts the required Merge commit and verifies both Epoch
         fs.rmSync(root, { recursive: true, force: true });
         fs.rmSync(remote, { recursive: true, force: true });
     }
+});
+
+test('历史 hotfix 分支及其标签使用受保护的共同祖先且保留本地锚点', (t) => {
+    const f = fixture(t);
+    const policy = f.json(POLICY_PATH);
+    f.git('commit', '--allow-empty', '-qm', 'advance protected master');
+    const anchor = f.git('rev-parse', 'HEAD');
+    f.git('update-ref', 'refs/remotes/origin/master', anchor);
+    f.git('config', 'pixiv.release.trustedGateRef', anchor);
+    f.git('config', 'pixiv.release.trustedGateEpoch', String(policy.gateEpoch));
+    f.git('switch', '-qc', 'hotfix/test', f.initial);
+    f.git('commit', '--allow-empty', '-qm', 'release fix');
+    f.git('tag', '-a', 'v1.0.1', '-m', 'release fixture');
+    const env = { ...process.env };
+    delete env.CI;
+    const verify = (ref) => execFileSync(process.execPath, [path.join(ROOT, 'scripts/ci/gate-contract.mjs'),
+        '--repo-root', f.repo, '--candidate-ref', 'HEAD', '--push-ref', ref], {
+        cwd: f.repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const ref of ['refs/heads/hotfix/test', 'refs/tags/v1.0.1']) {
+        assert.match(verify(ref), /GATE CONTRACT OK/);
+    }
+    assert.equal(f.git('config', '--get', 'pixiv.release.trustedGateRef'), anchor);
+    assert.throws(() => verify('refs/heads/topic'), /protected predecessor/);
+    f.git('tag', 'v1.0.2');
+    assert.throws(() => verify('refs/tags/v1.0.2'), /protected predecessor/);
+    f.write(policy.protectedCore[0], '// modified candidate core\n');
+    f.commit('change protected core');
+    assert.throws(() => verify('refs/heads/hotfix/test'), /immutable release gate core changed/);
+});
+
+test('候选声明、来源、核心字节、依赖、文件模式和 root 不能替代前驱授权', (t) => {
+    const f = fixture(t, 'activated'), { base, root, merge } = f;
+    const options = { repo: f.repo, trusted: base, candidate: merge };
+    assert.doesNotThrow(() => verifyUpgrade(options));
+    assert.throws(() => selectGateFiles({ repo: f.repo, trusted: root, candidate: merge }), /protected predecessor/);
+    assert.throws(() => verifyUpgrade({ ...options, trusted: f.initial }), /approval|source|match/);
+    for (const file of ['scripts/ci/release-gate-verifier.mjs', 'scripts/ci/gate-credentials.mjs', 'package-lock.json']) {
+        f.git('reset', '--hard', root);
+        f.write(file, fs.readFileSync(path.join(f.repo, file), 'utf8') + '\n');
+        const tampered = f.commit('tampered candidate');
+        assert.throws(() => verifyUpgrade({ ...options, candidate: tampered }), /approved bytes/);
+    }
+    f.git('reset', '--hard', root);
+    f.git('update-index', '--chmod=+x', 'scripts/ci/release-gate-verifier.mjs');
+    f.git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'tampered executable mode');
+    assert.throws(() => verifyUpgrade({ ...options, candidate: 'HEAD' }), /approved bytes/);
+    f.git('tag', '-d', 'release-gate-epoch-17-root');
+    f.git('-c', 'tag.gpgsign=false', 'tag', 'release-gate-epoch-17-root', root);
+    assert.throws(() => verifyUpgrade(options), /annotated/);
+});
+
+test('内置令牌别名、混合秘密、字面量、OIDC 与运行时令牌按来源分类', () => {
+    for (const value of ['${{ github.token }}', '${{ secrets.GITHUB_TOKEN }}', "${{ GiThUb['ToKeN'] }}", "${{ secrets['GITHUB_TOKEN'] }}"]) {
+        assert.deepEqual([...credentialSources(value)], ['github']);
+        assert.equal(privilegedCredentials(value, { contents: 'read' }), false);
+    }
+    for (const value of ["${{ github.token || secrets.PAT }}", "${{ secrets['PAT'] }}", '${{ toJSON(secrets) }}', '${{ secrets[inputs.name] }}']) {
+        assert.equal(privilegedCredentials(value, { contents: 'read' }), true);
+    }
+    assert.deepEqual([...credentialSources("${{ format('secrets github.token {0}', github.repository) }} GITHUB_TOKEN")], []);
+    assert.equal(privilegedCredentials('${{ github.token }}', 'read-all', { contents: 'write' }), true);
+    assert.equal(privilegedCredentials('${{ github.token }}', { contents: 'write' }, { contents: 'read' }), false);
+    assert.equal(privilegedCredentials({}, { 'id-token': 'write' }), true);
+    assert.equal(privilegedCredentials('${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}', {}), true);
+    assert.equal(privilegedCredentials('${{ env.ACTIONS_RUNTIME_TOKEN }}', {}), true);
+    assert.deepEqual(effectivePermissions({ contents: 'write' }, {}, { contents: 'read' }), { contents: 'none', 'id-token': 'none' });
+    assert.equal(effectivePermissions('write-all', undefined, { contents: 'read' }).contents, 'read');
+    const doc = { jobs: {
+        mint: { steps: [{ id: 'app', uses: 'actions/create-github-app-token@' + 'a'.repeat(40) }],
+            outputs: { credential: '${{ steps.app.outputs.token }}', ordinary: '${{ steps.app.outputs.app-slug }}' } },
+        consume: { env: { TOKEN: "${{ needs['mint'].outputs.credential }}" } },
+    } };
+    const bindings = workflowCredentialBindings(doc).get('consume');
+    assert.equal(privilegedCredentials(doc.jobs.consume, { contents: 'read' }, undefined, bindings), true);
+    assert.equal(privilegedCredentials('${{ needs.mint.outputs.ordinary }}', {}, undefined, bindings), false);
+    assert.equal(privilegedCredentials('${{ steps.unknown.outputs.token }}', {}), false);
+});
+
+test('真实 workflow 审查允许只读内置令牌，并拒绝 composite 隐藏秘密和未门控写权限', (t) => {
+    const f = fixture(t, 'activated'), { merge } = f;
+    f.git('reset', '--hard', merge); f.git('update-ref', 'refs/remotes/origin/master', merge);
+    const action = '.github/actions/gate-credential-fixture/action.yml';
+    const workflow = '.github/workflows/gate-credential-fixture.yml';
+    f.write(action, "name: fixture\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo ok\n      env:\n        GH_TOKEN: ${{ secrets['GITHUB_TOKEN'] }}\n");
+    f.write(workflow, "name: fixture\non: workflow_dispatch\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/gate-credential-fixture\n");
+    const allowed = f.commit('read-only composite');
+    assert.equal(verifyProtectedCandidate({ repo: f.repo, trusted: merge, candidate: allowed }).gateEpoch, 17);
+    f.write(action, fs.readFileSync(path.join(f.repo, action), 'utf8').replace("secrets['GITHUB_TOKEN']", 'secrets.PAT'));
+    const denied = f.commit('secret composite');
+    assert.throws(() => verifyProtectedCandidate({ repo: f.repo, trusted: merge, candidate: denied }), /privileged capabilities/);
+    f.git('reset', '--hard', allowed);
+    f.write(workflow, fs.readFileSync(path.join(f.repo, workflow), 'utf8').replace('contents: read', 'contents: write'));
+    const writeToken = f.commit('write token');
+    assert.throws(() => verifyProtectedCandidate({ repo: f.repo, trusted: merge, candidate: writeToken }), /privileged capabilities/);
 });

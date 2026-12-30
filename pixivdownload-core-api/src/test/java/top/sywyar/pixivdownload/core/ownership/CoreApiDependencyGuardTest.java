@@ -1,8 +1,5 @@
 package top.sywyar.pixivdownload.core.ownership;
 
-import com.tngtech.archunit.core.domain.JavaClasses;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.sywyar.pixivdownload.config.DebugSettings;
@@ -83,20 +80,15 @@ import top.sywyar.pixivdownload.web.LocalRequestTrust;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.core.ownership.CoreApiClasses.CLASSES;
 
 /**
  * core-api 边界守卫：证明本模块只承载核心 owned 的稳定语义端口、纯 JDK 值模型与中性纯算法，保持 Spring-free，
  * 并与 {@code plugin.api} 的框架洁净守卫正交。
  *
- * <p>本守卫在 {@code pixivdownload-core-api} 模块内自包含运行：{@link ClassFileImporter} 只扫描本模块 main
- * classpath 上的 {@code top.sywyar.pixivdownload..} 类（app / 插件类不在本模块 classpath 上），与主程序的
- * {@code PluginApiDependencyGuardTest} 正交、各自从自己模块的 classpath 断言。
+ * <p>按 core-api 的生产输出定位全部受检类型，规则仍核对这些类型指向模块外的依赖。
  */
 class CoreApiDependencyGuardTest {
-
-    private static final JavaClasses CLASSES = new ClassFileImporter()
-            .withImportOption(new ImportOption.DoNotIncludeTests())
-            .importPackages("top.sywyar.pixivdownload");
 
     @Test
     @DisplayName("core-api 必须自包含：只依赖 JDK 与本模块纯契约包")

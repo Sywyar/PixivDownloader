@@ -1,7 +1,10 @@
 param([Parameter(Mandatory = $true)][string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo ('target/installer-setup-mode-' + [Guid]::NewGuid().ToString('N'))
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $source = Join-Path $fixture 'source'
 $image = Join-Path $fixture 'image'
 $encoding = New-Object Text.UTF8Encoding($true)
@@ -118,7 +121,8 @@ function Test-SetupMode([string]$Language, [string]$Layout, [string]$Prompt, [st
     $argsList = @("/LANG=$Language", '/NORESTART', "/DIR=`"$installDir`"", "/LOG=`"$log`"", "/ACTION=$Action")
     if ($Silent) { $argsList += '/VERYSILENT', '/SUPPRESSMSGBOXES' }
     if ($Accept) { $argsList += "/ACCEPTSOLO=$Accept" }
-    $process = Start-Process -FilePath $program -ArgumentList $argsList -PassThru -WindowStyle Hidden
+    $isolation = Start-InstallerTestProcess -FilePath $program -ArgumentList $argsList
+    $process = $isolation.Child
     try {
         if (-not $process.WaitForExit(45000)) { throw "Setup mode timed out: $log" }
         $text = [IO.File]::ReadAllText($log, [Text.Encoding]::UTF8).Replace("`r`n", "`n")
@@ -145,8 +149,7 @@ function Test-SetupMode([string]$Language, [string]$Layout, [string]$Prompt, [st
         if (Compare-Object $before @(Get-InstallFiles $installDir)) { throw "Selected installation files changed: $log" }
         Write-Host "PASS: legacy setup mode $name"
     } finally {
-        if (-not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
-        $process.Dispose()
+        $isolation.Dispose()
     }
 }
 
@@ -173,3 +176,7 @@ Test-SetupMode en 'state' 'LegacyMultiWarning' 'no' $true '0'
 Test-SetupMode en 'state' 'LegacyMultiWarning' 'no' $true '1'
 Test-SetupMode en 'broken' 'SetupModeUnknown' 'no' $true
 Test-SetupMode en 'broken' 'SetupModeUnknown' 'no' $true '1'
+    $passed = $true
+} finally {
+    Remove-InstallerTestFixture $fixture $passed
+}

@@ -35,35 +35,42 @@ function commit(root, message) {
     return git(root, ['rev-parse', 'HEAD']);
 }
 
-function fixture() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pixiv release gate v5 '));
+function createBaseline() {
+    const root = path.join(historical, 'baseline');
+    fs.mkdirSync(root);
     git(root, ['init', '-q']);
     git(root, ['config', 'user.email', 'test@example.com']);
     git(root, ['config', 'user.name', 'test']);
     copy(root, POLICY_REL);
-    const policy = JSON.parse(historicalGateFile(ROOT, POLICY_REL).toString('utf8'));
+    const policy = JSON.parse(fs.readFileSync(path.join(root, POLICY_REL), 'utf8'));
     for (const rel of policy.protectedCore) copy(root, rel);
     for (const rel of historicalWorkflows(ROOT)) {
         copy(root, rel);
     }
     copy(root, 'package.json');
-    try {
-        fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'),
-            process.platform === 'win32' ? 'junction' : 'dir');
-    } catch {
-        fs.cpSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'), { recursive: true });
-    }
     const base = commit(root, 'trusted root');
     git(root, ['tag', 'release-gate-epoch-5-root', base]);
     git(root, ['update-ref', 'refs/remotes/origin/master', base]);
     return { root, base };
 }
 
+// 只复用未变异的历史提交，每个用例独占工作区、索引和引用。
+const baseline = createBaseline();
+function fixture() {
+    const root = fs.mkdtempSync(path.join(historical, 'case '));
+    fs.cpSync(baseline.root, root, { recursive: true });
+    return { root, base: baseline.base };
+}
+
 function verify(root, candidate, trusted, extra = []) {
-    return spawnSync(process.execPath, [VERIFIER, '--repo-root', root,
+    const result = spawnSync(process.execPath, [VERIFIER, '--repo-root', root,
         '--candidate-ref', candidate, '--trusted-ref', trusted, ...extra], {
         cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+        env: { ...process.env, TRUSTED_GATE_PACKAGE_JSON: path.join(ROOT, 'package.json') },
     });
+    assert.ifError(result.error);
+    assert.ok(Number.isInteger(result.status), `Verifier terminated by ${result.signal}`);
+    return result;
 }
 
 function mutatePolicy(root, mutate) {
@@ -84,16 +91,17 @@ test('Epoch 5 root policy and immutable core pass the self-protection suite', ()
 });
 
 test('candidate cannot shrink the immutable core or historical root registry', () => {
-    for (const mutate of [
-        (policy) => policy.protectedCore.pop(),
-        (policy) => delete policy.ruleset.roots['refs/tags/i18n-gate-epoch-2-root'],
+    for (const [reason, mutate] of [
+        [/immutable core declaration/u, (policy) => policy.protectedCore.pop()],
+        [/historical root/u, (policy) => delete policy.ruleset.roots['refs/tags/i18n-gate-epoch-2-root']],
     ]) {
         const f = fixture();
         try {
             mutatePolicy(f.root, mutate);
             const candidate = commit(f.root, 'weaken policy');
             const result = verify(f.root, candidate, f.base);
-            assert.notEqual(result.status, 0);
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, reason);
         } finally {
             fs.rmSync(f.root, { recursive: true, force: true });
         }
@@ -202,13 +210,13 @@ test('secret source names in ordinary workflows can change without another Epoch
 });
 
 test('top-level writes, inherited secrets and modified trusted core fail closed', () => {
-    for (const mutate of [
-        (root) => {
+    for (const [reason, mutate] of [
+        [/shared-snippets-check\.yml.*privileged/u, (root) => {
             const workflow = path.join(root, '.github', 'workflows', 'shared-snippets-check.yml');
             fs.writeFileSync(workflow, fs.readFileSync(workflow, 'utf8')
                 .replace('contents: read', 'contents: write'), 'utf8');
-        },
-        (root) => {
+        }],
+        [/manual-secrets\.yml.*secrets: inherit/u, (root) => {
             const workflow = path.join(root, '.github', 'workflows', 'manual-secrets.yml');
             fs.writeFileSync(workflow, [
                 'name: Secret pass-through',
@@ -221,8 +229,8 @@ test('top-level writes, inherited secrets and modified trusted core fail closed'
                 '    secrets: inherit',
                 '',
             ].join('\n'), 'utf8');
-        },
-        (root) => {
+        }],
+        [/bracket-secret\.yml.*privileged/u, (root) => {
             const workflow = path.join(root, '.github', 'workflows', 'bracket-secret.yml');
             fs.writeFileSync(workflow, [
                 'name: Bracket secret',
@@ -237,22 +245,24 @@ test('top-level writes, inherited secrets and modified trusted core fail closed'
                 '      - run: echo publish',
                 '',
             ].join('\n'), 'utf8');
-        },
-        (root) => fs.appendFileSync(path.join(root, 'scripts', 'ci', 'release-gate-verifier.mjs'),
-            '\n// candidate change\n', 'utf8'),
-        (root) => {
+        }],
+        [/immutable release gate core changed.*release-gate-verifier/u, (root) => fs.appendFileSync(path.join(root, 'scripts', 'ci', 'release-gate-verifier.mjs'),
+            '\n// candidate change\n', 'utf8')],
+        [/no longer executes the protected predecessor verifier/u, (root) => {
             const workflow = path.join(root, '.github', 'workflows', 'quality-gate.yml');
             fs.writeFileSync(workflow, fs.readFileSync(workflow, 'utf8')
                 .replaceAll('release-gate-verifier.mjs', 'candidate.mjs'), 'utf8');
-        },
-        (root) => fs.appendFileSync(path.join(root, 'scripts', 'ci', 'resolve-trusted-base.mjs'),
-            '\n// candidate change\n', 'utf8'),
+        }],
+        [/immutable release gate core changed.*resolve-trusted-base/u, (root) => fs.appendFileSync(path.join(root, 'scripts', 'ci', 'resolve-trusted-base.mjs'),
+            '\n// candidate change\n', 'utf8')],
     ]) {
         const f = fixture();
         try {
             mutate(f.root);
             const candidate = commit(f.root, 'weaken authority');
-            assert.notEqual(verify(f.root, candidate, f.base).status, 0);
+            const result = verify(f.root, candidate, f.base);
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, reason);
         } finally {
             fs.rmSync(f.root, { recursive: true, force: true });
         }

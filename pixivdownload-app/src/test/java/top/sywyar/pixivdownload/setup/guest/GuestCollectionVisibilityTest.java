@@ -41,6 +41,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @DisplayName("访客收藏夹持久化与真实数据库查询")
+@org.junit.jupiter.api.Tag("postgres")
 class GuestCollectionVisibilityTest {
     private DataSource source;
     private SingleConnectionDataSource sqlite;
@@ -54,7 +55,7 @@ class GuestCollectionVisibilityTest {
 
     void setUp(String engine) throws Exception {
         if (engine.equals("postgresql")) {
-            Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null);
+            Assumptions.assumeTrue(System.getenv("PIXIV_TEST_POSTGRES_URL") != null, "requires:postgres");
             postgres = new PostgresTestDatabase();
             source = postgres.pool();
         } else {

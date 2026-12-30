@@ -224,65 +224,70 @@ final class PostgresMigrationSchema {
                 + (column.defaultValue() == null ? "" : " DEFAULT " + column.defaultValue());
     }
 
-
-
+    private record ColumnRef(String table, String name) {}
 
     static Map<String, PhysicalDatabaseSchema.TableSpec> readActualTables(Connection connection) throws SQLException {
         String schema = connection.getSchema();
         if (schema == null) throw new SQLException("DATABASE_PRODUCT_UNSUPPORTED", "0A000");
-        Map<String, PhysicalDatabaseSchema.TableSpec> result = new LinkedHashMap<>();
         var metadata = connection.getMetaData();
-        String escapedSchema = metadataPattern(schema, metadata.getSearchStringEscape());
-        try (var tables = metadata.getTables(connection.getCatalog(), escapedSchema, "%", new String[]{"TABLE"})) {
+        String catalog = connection.getCatalog();
+        String escape = metadata.getSearchStringEscape();
+        String escapedSchema = metadataPattern(schema, escape);
+        Map<String, List<PhysicalDatabaseSchema.ColumnSpec>> columns = new LinkedHashMap<>();
+        // pgjdbc 会把视图、外表和分区表的整套列也装入内存。混合 schema 按实际表名取列。
+        boolean mixed = false;
+        String[] types = {"TABLE", "VIEW", "MATERIALIZED VIEW", "FOREIGN TABLE", "PARTITIONED TABLE"};
+        try (var tables = metadata.getTables(catalog, escapedSchema, "%", types)) {
             while (tables.next()) {
-                String name = tables.getString("TABLE_NAME");
-                Set<String> nonBinaryText = nonBinaryTextColumns(connection, schema, name);
-                Map<String, String> identities = identityModes(connection, schema, name);
-                Map<String, Integer> primary = new LinkedHashMap<>();
-                try (var keys = metadata.getPrimaryKeys(connection.getCatalog(), schema, name)) {
-                    while (keys.next()) primary.put(keys.getString("COLUMN_NAME"), keys.getInt("KEY_SEQ"));
+                if ("TABLE".equals(tables.getString("TABLE_TYPE"))) {
+                    columns.put(tables.getString("TABLE_NAME"), new ArrayList<>());
+                } else {
+                    mixed = true;
                 }
-                List<PhysicalDatabaseSchema.ColumnSpec> columns = new ArrayList<>();
-                try (var cols = metadata.getColumns(connection.getCatalog(), escapedSchema,
-                        metadataPattern(name, metadata.getSearchStringEscape()), "%")) {
-                    while (cols.next()) {
-                        String column = cols.getString("COLUMN_NAME");
-                        String type = switch (cols.getString("TYPE_NAME")) {
-                            case "int8" -> "BIGINT";
-                            case "float8" -> "DOUBLE PRECISION";
-                            default -> nonBinaryText.contains(column) ? "<unsupported collation>" : cols.getString("TYPE_NAME");
-                        };
-                        String defaultValue = cols.getString("COLUMN_DEF");
-                        if (identities.containsKey(column)) {
-                            defaultValue = "<identity:" + identities.get(column) + ">";
-                        } else if (defaultValue != null) {
-                            defaultValue = defaultValue.replaceFirst("::(?:text|bigint|double precision)$", "");
-                        }
-                        columns.add(new PhysicalDatabaseSchema.ColumnSpec(column, type,
-                                cols.getInt("NULLABLE") == java.sql.DatabaseMetaData.columnNoNulls,
-                                defaultValue, primary.getOrDefault(column, 0)));
-                    }
-                }
-                result.put(name, new PhysicalDatabaseSchema.TableSpec(name, columns, readIndexes(connection, schema, name)));
             }
         }
-        return result;
-    }
+        Map<String, PhysicalDatabaseSchema.TableSpec> result = new LinkedHashMap<>();
+        if (columns.isEmpty()) return result;
 
-    private static Map<String, String> identityModes(Connection connection, String schema, String table) throws SQLException {
-        Map<String, String> result = new LinkedHashMap<>();
-        try (var statement = connection.prepareStatement("""
-                SELECT a.attname, a.attidentity FROM pg_catalog.pg_attribute a
-                JOIN pg_catalog.pg_class t ON t.oid = a.attrelid
-                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-                WHERE n.nspname = ? AND t.relname = ? AND NOT a.attisdropped AND a.attidentity <> ''
-                """)) {
-            statement.setString(1, schema);
-            statement.setString(2, table);
-            try (var rows = statement.executeQuery()) {
-                while (rows.next()) result.put(rows.getString(1), rows.getString(2));
+        Map<ColumnRef, Integer> primary = new LinkedHashMap<>();
+        try (var keys = metadata.getPrimaryKeys(catalog, schema, null)) {
+            while (keys.next()) {
+                var key = new ColumnRef(keys.getString("TABLE_NAME"), keys.getString("COLUMN_NAME"));
+                primary.put(key, keys.getInt("KEY_SEQ"));
             }
         }
+        var attributes = readAttributes(connection, schema);
+        var patterns = mixed
+                ? columns.keySet().stream().map(name -> metadataPattern(name, escape)).toList()
+                : List.of("%");
+        for (String pattern : patterns) {
+            try (var cols = metadata.getColumns(catalog, escapedSchema, pattern, "%")) {
+                while (cols.next()) {
+                    String table = cols.getString("TABLE_NAME");
+                    if (!columns.containsKey(table)) continue;
+                    var key = new ColumnRef(table, cols.getString("COLUMN_NAME"));
+                    String identity = attributes.get(key);
+                    String type = switch (cols.getString("TYPE_NAME")) {
+                        case "int8" -> "BIGINT";
+                        case "float8" -> "DOUBLE PRECISION";
+                        default -> "".equals(identity)
+                                ? "<unsupported collation>" : cols.getString("TYPE_NAME");
+                    };
+                    String defaultValue = cols.getString("COLUMN_DEF");
+                    if (identity != null && !identity.isEmpty()) {
+                        defaultValue = "<identity:" + identity + ">";
+                    } else if (defaultValue != null) {
+                        defaultValue = defaultValue.replaceFirst("::(?:text|bigint|double precision)$", "");
+                    }
+                    columns.get(table).add(new PhysicalDatabaseSchema.ColumnSpec(key.name(), type,
+                            cols.getInt("NULLABLE") == java.sql.DatabaseMetaData.columnNoNulls,
+                            defaultValue, primary.getOrDefault(key, 0)));
+                }
+            }
+        }
+        var indexes = readIndexes(connection, schema);
+        columns.forEach((table, specs) -> result.put(table, new PhysicalDatabaseSchema.TableSpec(
+                table, specs, indexes.getOrDefault(table, List.of()))));
         return result;
     }
 
@@ -290,34 +295,38 @@ final class PostgresMigrationSchema {
         return name.replace(escape, escape + escape).replace("_", escape + "_").replace("%", escape + "%");
     }
 
-    private static Set<String> nonBinaryTextColumns(Connection connection, String schema, String table) throws SQLException {
-        Set<String> result = new HashSet<>();
+    // 仅返回自增列和排序规则不兼容的文本列。后者的 attidentity 为空字符串。
+    private static Map<ColumnRef, String> readAttributes(Connection connection, String schema) throws SQLException {
+        Map<ColumnRef, String> result = new LinkedHashMap<>();
         try (var statement = connection.prepareStatement("""
-                SELECT a.attname FROM pg_catalog.pg_attribute a
+                SELECT t.relname, a.attname, a.attidentity
+                FROM pg_catalog.pg_attribute a
                 JOIN pg_catalog.pg_class t ON t.oid = a.attrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-                JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
-                JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace
-                WHERE n.nspname = ? AND t.relname = ? AND NOT a.attisdropped
-                  AND a.atttypid = 'pg_catalog.text'::regtype
-                  AND NOT (cn.nspname = 'pg_catalog' AND c.collname = 'C')
+                LEFT JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
+                LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace
+                WHERE n.nspname = ? AND t.relkind = 'r' AND NOT a.attisdropped
+                  AND (a.attidentity <> '' OR (a.atttypid = 'pg_catalog.text'::regtype
+                       AND NOT (cn.nspname = 'pg_catalog' AND c.collname = 'C')))
                 """)) {
             statement.setString(1, schema);
-            statement.setString(2, table);
             try (var rows = statement.executeQuery()) {
-                while (rows.next()) result.add(rows.getString(1));
+                while (rows.next()) {
+                    var key = new ColumnRef(rows.getString(1), rows.getString(2));
+                    result.put(key, rows.getString(3));
+                }
             }
         }
         return result;
     }
 
-    private static List<PhysicalDatabaseSchema.IndexSpec> readIndexes(Connection connection, String schema,
-                                                                    String table) throws SQLException {
-        List<PhysicalDatabaseSchema.IndexSpec> result = new ArrayList<>();
+    private static Map<String, List<PhysicalDatabaseSchema.IndexSpec>> readIndexes(
+            Connection connection, String schema) throws SQLException {
+        Map<String, List<PhysicalDatabaseSchema.IndexSpec>> result = new LinkedHashMap<>();
         String sql = """
                 SELECT idx.relname, i.indisunique, c.contype, a.attname, k.ordinality,
                        i.indpred IS NOT NULL OR i.indexprs IS NOT NULL
-                         OR i.indnkeyatts <> i.indnatts OR i.indoption[k.ordinality - 1] <> 0 AS special
+                         OR i.indnkeyatts <> i.indnatts OR i.indoption[k.ordinality - 1] <> 0 AS special, t.relname
                 FROM pg_catalog.pg_index i
                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
@@ -325,30 +334,31 @@ final class PostgresMigrationSchema {
                 LEFT JOIN pg_catalog.pg_constraint c ON c.conindid = i.indexrelid AND c.contype = 'u'
                 CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ordinality)
                 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                WHERE n.nspname = ? AND t.relname = ? AND NOT i.indisprimary
+                WHERE n.nspname = ? AND t.relkind = 'r' AND NOT i.indisprimary
                 ORDER BY idx.relname, k.ordinality
                 """;
         try (var statement = connection.prepareStatement(sql)) {
             statement.setString(1, schema);
-            statement.setString(2, table);
             try (var rows = statement.executeQuery()) {
                 String name = null;
+                List<PhysicalDatabaseSchema.IndexSpec> tableIndexes = null;
                 boolean unique = false;
                 PhysicalDatabaseSchema.IndexOrigin origin = null;
                 List<String> columns = new ArrayList<>();
                 while (rows.next()) {
                     String next = rows.getString(1);
                     if (name != null && !name.equals(next)) {
-                        result.add(new PhysicalDatabaseSchema.IndexSpec(name, origin, unique, columns));
+                        tableIndexes.add(new PhysicalDatabaseSchema.IndexSpec(name, origin, unique, columns));
                         columns = new ArrayList<>();
                     }
                     name = next;
+                    tableIndexes = result.computeIfAbsent(rows.getString(7), ignored -> new ArrayList<>());
                     unique = rows.getBoolean(2);
                     origin = "u".equals(rows.getString(3)) ? PhysicalDatabaseSchema.IndexOrigin.UNIQUE_CONSTRAINT
                             : PhysicalDatabaseSchema.IndexOrigin.CREATE_INDEX;
                     columns.add(rows.getBoolean(6) ? "<unsupported>" : rows.getString(4));
                 }
-                if (name != null) result.add(new PhysicalDatabaseSchema.IndexSpec(name, origin, unique, columns));
+                if (name != null) tableIndexes.add(new PhysicalDatabaseSchema.IndexSpec(name, origin, unique, columns));
             }
         }
         return result;

@@ -11,12 +11,15 @@ on:
       - '**/*.gradle.kts'
       - '**/gradle.properties'
       - '**/gradle-wrapper.properties'
+      - 'LICENSE'
+      - 'PLUGIN-LINKING-EXCEPTION.txt'
       - 'pixivdownload-sdk-info/src/main/**'
       - 'pixivdownload-plugin-api/src/main/**'
       - 'pixivdownload-core-api/src/main/**'
       - 'pixivdownload-plugin-gui-compose/src/**'
       - 'build-support/proguard/**'
       - '.github/actions/setup-build-cache/**'
+      - '.github/actions/restore-maven-cache/**'
       - '.github/workflows/build-cache.yml'
 
 permissions:
@@ -62,6 +65,6 @@ jobs:
       - name: Resolve third-party Maven dependencies
         shell: bash
         run: mvn -B -ntp dependency:go-offline -DexcludeReactor=true -DexcludeGroupIds=io.github.sywyar.pixivdownloader,top.sywyar.lovepopup
-      - name: Warm Compose compilation and ProGuard outputs
+      - name: Warm managed test dependencies and Compose outputs
         shell: bash
-        run: mvn -B -ntp -pl pixivdownload-plugin-gui-compose -am verify -DskipTests -Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dgradle.daemon.argument=--daemon
+        run: mvn -B -ntp -pl pixivdownload-test-support,pixivdownload-plugin-gui-compose -am verify -DskipTests -Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dgradle.daemon.argument=--daemon

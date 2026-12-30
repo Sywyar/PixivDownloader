@@ -606,12 +606,15 @@ class ToolsWorkspaceLayoutTest {
                 onNodeWithTag("tools.entry.folder").performClick()
                 onNodeWithTag("tools.folder.db").assertIsDisplayed()
                 onNodeWithTag("tools.folder.check").performClick()
-                waitUntil(timeoutMillis = 5_000) { !model.busy() }
-                onNodeWithTag("artwork.123").performScrollTo().performClick().assertIsSelected()
+                // busy 在发布新快照之前复位，等实际渲染的可交互行。
+                val artwork = hasTestTag("artwork.123") and isEnabled()
+                waitUntilExactlyOneExists(artwork, timeoutMillis = 5_000)
+                onNode(artwork).performScrollTo().performClick().assertIsSelected()
                 onNodeWithTag("tools.folder.new-path").performScrollTo().performTextReplacement(temp.toString())
                 screenshot("actual-folder")
                 onNodeWithTag("tools.folder.update").assertIsDisplayed().performClick()
-                waitUntil(timeoutMillis = 5_000) { !model.busy() }
+                waitUntilExactlyOneExists(artwork and isNotSelected(), timeoutMillis = 5_000)
+                assertFalse(model.busy())
                 assertEquals(listOf("update:123:$temp"), calls)
                 onNodeWithTag("tools.back").performClick()
                 onNodeWithTag("tools.sheet").assertDoesNotExist()

@@ -84,13 +84,6 @@ class MaintenanceTaskPublicationBoundaryTest {
                 .doesNotContain("duplicate.log.hash.")
                 .contains("core.hash.log.artwork-failed", "core.hash.log.source-missing",
                         "core.hash.log.decode-failed", "core.hash.log.page-failed");
-
-        Path downloadExecutor = appRoot.resolveSibling("pixivdownload-plugin-download-workbench")
-                .resolve("src/main/java/top/sywyar/pixivdownload/download/ArtworkDownloadExecutor.java");
-        assertThat(Files.readString(downloadExecutor, StandardCharsets.UTF_8))
-                .doesNotContain("duplicate.log.hash.", "core.hash.log.artwork-failed")
-                .contains("Artwork hash indexing failed: artwork={} attempt={} reason={}",
-                        "artworkId, attempt.attemptId(), failureReason(e)");
     }
 
     private static Path appRoot() {

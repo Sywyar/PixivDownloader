@@ -2,6 +2,7 @@ package top.sywyar.pixivdownload.plugin.runtime.artifact;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -22,11 +23,17 @@ public final class PluginRuntimeLayout {
     /** 已存在目录解析为稳定真实路径，从而安全支持 portable 根目录本身是 symlink / junction。 */
     public static Path resolveExistingPluginsRoot(Path pluginsRoot) {
         Path normalized = Objects.requireNonNull(pluginsRoot, "pluginsRoot").toAbsolutePath().normalize();
-        if (!Files.isDirectory(normalized)) {
-            return normalized;
-        }
         try {
-            return normalized.toRealPath();
+            if (Files.isDirectory(normalized)) {
+                return normalized.toRealPath();
+            }
+            // 首次安装也要展开已有父目录的 Windows 短文件名。未创建的路径仍由目录锁逐层检查。
+            Path parent = normalized.getParent();
+            while (parent != null && Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
+                parent = parent.getParent();
+            }
+            return parent == null ? normalized
+                    : parent.toRealPath(LinkOption.NOFOLLOW_LINKS).resolve(parent.relativize(normalized));
         } catch (IOException | SecurityException failure) {
             return normalized;
         }

@@ -14,6 +14,8 @@ import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -36,6 +38,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 class ImageClassifierTest {
     @TempDir Path root;
     private ImageClassifier frame;
+    private final Clipboard clipboard = new Clipboard("classifier");
     private final CountDownLatch release = new CountDownLatch(1);
     private final List<Thread> workers = new CopyOnWriteArrayList<>();
     private final AtomicInteger queries = new AtomicInteger();
@@ -48,7 +51,7 @@ class ImageClassifierTest {
 
     @BeforeEach
     void requireDesktop() {
-        assumeFalse(GraphicsEnvironment.isHeadless(), "需要桌面图形环境创建真实窗口");
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires:desktop 需要桌面图形环境创建真实窗口");
     }
 
     @AfterEach
@@ -298,28 +301,48 @@ class ImageClassifierTest {
         release.countDown();
         openWindow(new CountDownLatch(0), false);
         awaitUi(() -> frame.getTitle().contains("Current artwork"));
-        var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
-        var original = clipboard.getContents(null);
-        try {
-            JLabel[] status = new JLabel[1];
-            String[] expected = new String[1];
-            SwingUtilities.invokeAndWait(() -> {
-                status[0] = components(frame).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast)
-                        .filter(label -> label.getText() != null && label.getText().contains(GuiMessages.get(
-                                "gui.image-classifier.status.tag.r18"))).findFirst().orElseThrow();
-                status[0].dispatchEvent(new MouseEvent(status[0], MouseEvent.MOUSE_CLICKED,
-                        System.currentTimeMillis(), 0, 1, 1, 1, false));
-                if (close) frame.dispose();
-                else button("gui.image-classifier.button.next-group").doClick(0);
-            });
-            if (!close) awaitUi(() -> queries.get() == 2 && status[0].getText().contains(
-                    GuiMessages.get("gui.image-classifier.status.tag.r18")));
-            SwingUtilities.invokeAndWait(() -> expected[0] = status[0].getText());
-            Thread.sleep(1900);
-            SwingUtilities.invokeAndWait(() -> assertEquals(expected[0], status[0].getText()));
-        } finally {
-            if (original != null) clipboard.setContents(original, null);
-        }
+
+        JLabel[] status = new JLabel[1];
+        SwingUtilities.invokeAndWait(() -> {
+            var label = components(frame).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                    .filter(item -> item.getText() != null && item.getText().contains(GuiMessages.get(
+                            "gui.image-classifier.status.tag.r18"))).findFirst().orElseThrow();
+            status[0] = label;
+            String original = label.getText();
+            copyId(label);
+            assertNotEquals(original, label.getText());
+            // 一次性计时器已经到期，EDT 先处理了排在恢复回调前面的第二次点击。
+            frame.copyFeedbackTimer.stop();
+            copyId(label);
+            frame.copyFeedbackTimer.stop();
+            deliverFeedback();
+            assertEquals(original, label.getText());
+            copyId(label);
+            if (close) frame.dispose();
+            else button("gui.image-classifier.button.next-group").doClick(0);
+        });
+        assertEquals("42", clipboard.getData(DataFlavor.stringFlavor));
+        if (!close) awaitUi(() -> queries.get() == 2 && status[0].getText().contains(
+                GuiMessages.get("gui.image-classifier.status.tag.r18")));
+        SwingUtilities.invokeAndWait(() -> {
+            assertFalse(frame.copyFeedbackTimer.isRunning());
+            String expected = status[0].getText();
+            // 主动投递已经失效的回调，断言它不会清空或恢复旧提示。
+            deliverFeedback();
+            assertEquals(expected, status[0].getText());
+        });
+    }
+
+    private void copyId(JLabel label) {
+        label.dispatchEvent(new MouseEvent(label, MouseEvent.MOUSE_CLICKED,
+                System.currentTimeMillis(), 0, 1, 1, 1, false));
+        assertTrue(frame.copyFeedbackTimer.isRunning());
+    }
+
+    private void deliverFeedback() {
+        var timer = frame.copyFeedbackTimer;
+        var event = new java.awt.event.ActionEvent(timer, java.awt.event.ActionEvent.ACTION_PERFORMED, null);
+        for (var listener : timer.getActionListeners()) listener.actionPerformed(event);
     }
 
     private JTextField folderField() {
@@ -401,7 +424,9 @@ class ImageClassifierTest {
                 });
         SwingHost.install(new DesktopUiContext(false, 6999, root.toString(), root.resolve("config.yaml"), host,
                 List.of(), List::of, text -> text.fallback(), () -> "system"));
-        SwingUtilities.invokeAndWait(() -> frame = new ImageClassifier(false));
+        SwingUtilities.invokeAndWait(() -> frame = new ImageClassifier(false) {
+            @Override Clipboard clipboard() { return clipboard; }
+        });
     }
 
     private void awaitQuery(CountDownLatch started) {

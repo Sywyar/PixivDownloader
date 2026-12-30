@@ -14,6 +14,12 @@ public class HttpOperationHookConfiguration implements WebMvcConfigurer {
         var executor = new org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor();
         executor.setCorePoolSize(8); executor.setMaxPoolSize(8); executor.setQueueCapacity(64);
         executor.setThreadNamePrefix("operation-hook-");
+        // A lazily started timeout scheduler can outlive the web application that submitted the first hook.
+        executor.setThreadFactory(task -> {
+            var thread = executor.createThread(task);
+            thread.setContextClassLoader(HttpOperationHookConfiguration.class.getClassLoader());
+            return thread;
+        });
         executor.setWaitForTasksToCompleteOnShutdown(true);
         return executor;
     }

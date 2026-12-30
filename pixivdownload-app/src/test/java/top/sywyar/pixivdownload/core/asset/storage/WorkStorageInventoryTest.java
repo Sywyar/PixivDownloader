@@ -1,8 +1,10 @@
 package top.sywyar.pixivdownload.core.asset.storage;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
+import top.sywyar.pixivdownload.config.InstallationFixture;
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
@@ -27,8 +29,10 @@ class WorkStorageInventoryTest {
     @TempDir Path root;
 
     @Test
+    @DisplayName("逐页核对已保存的作品标识，任一来源过期时所有存储位置保持不变")
     void pagesPersistedIdentitiesAndSwitchesAllLocationsOrNone() throws Exception {
-        try (var ds = DatabaseProviderTestFixtures.openPool(root.resolve("works.db"), 2)) {
+        try (var installation = new InstallationFixture(root.resolve("data"));
+             var ds = DatabaseProviderTestFixtures.openPool(root.resolve("works.db"), 2)) {
             var registry = DatabaseSchemaRegistry.forBuiltInPlugins();
             var main = DatabaseProviderTestFixtures.main(ds, registry);
             var sql = new JdbcTemplate(ds);

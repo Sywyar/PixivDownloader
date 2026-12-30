@@ -7,7 +7,6 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -21,19 +20,7 @@ class EnvironmentExportServiceTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"context", "web", "restart-false", "restart-throws"})
     @DisplayName("无头 context 真正关闭后导出加密归档，重启在完成之后，篡改产物拒绝下载")
     void exportsInIsolatedProcess(String mode) throws Exception {
-        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Dfile.encoding=UTF-8", "-Dpixivdownload.plugin-dev.enabled=false"));
-        for (String directory : List.of("config", "state", "data", "instance", "plugins"))
-            command.add("-Dpixivdownload." + directory + "-dir=" + root.resolve(directory));
-        command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                EnvironmentExportTestEntry.class.getName(), root.toString(), mode));
-        Path log = root.resolve("export.log");
-        var process = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        try {
-            boolean exited = process.waitFor(60, TimeUnit.SECONDS);
-            assertThat(exited).as(Files.readString(log)).isTrue();
-            assertThat(process.exitValue()).as(Files.readString(log)).isZero();
-        } finally { if (process.isAlive()) process.destroyForcibly().waitFor(); }
+        EnvironmentTransferTestEntry.assertExit(root, mode, EnvironmentExportTestEntry.class, root.toString(), mode).isZero();
     }
 
     @Test

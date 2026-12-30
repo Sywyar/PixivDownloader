@@ -68,7 +68,7 @@ class CliProgramKeysTest {
     void startServer() throws IOException {
         previousLocale = Locale.getDefault();
         Locale.setDefault(Locale.ENGLISH);
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), 0), 0);
         server.createContext("/", exchange -> {
             String route = exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath();
             calls.add(route);

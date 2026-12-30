@@ -55,9 +55,13 @@ runs:
           fi
         fi
 
-        sdk_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$current_json")"
-        release_id="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).releaseId)' "$current_json")"
-        prerelease="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).prerelease))' "$current_json")"
+        identity="$(node -e '
+          const { version, releaseId, prerelease } = JSON.parse(process.argv[1]);
+          if (![version, releaseId].every(value => typeof value === "string" && /^\S+$/u.test(value))
+              || typeof prerelease !== "boolean") throw new Error("Invalid SDK identity");
+          process.stdout.write([version, releaseId, prerelease].join(" "));
+        ' "$current_json")"
+        read -r sdk_version release_id prerelease <<< "$identity"
         if [ "$publish" = true ] && [ "$prerelease" = false ]; then
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$REQUESTED_ARGS" = -f ]; then
             :

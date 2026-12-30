@@ -13,7 +13,7 @@ const IDENTITY = inspectSdkVersion(ROOT);
 const workflow = YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows/publish-sdk.yml'), 'utf8'));
 const publication = YAML.parse(fs.readFileSync(path.join(ROOT,
     workflow.jobs.publish.steps.find(step => step.uses === './.github/actions/publish-sdk').uses, 'action.yml'), 'utf8'));
-const script = publication.runs.steps.find(step => step.name === 'Check immutable publication state').run;
+const script = publication.runs.steps.find(step => step.id === 'state').run;
 
 test('SDK 上传使用仓库 Maven Wrapper 并保留参数和失败退出码', () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-publication-wrapper-'));
@@ -24,7 +24,7 @@ test('SDK 上传使用仓库 Maven Wrapper 并保留参数和失败退出码', (
         fs.writeFileSync(entry, [
             'mvn() { echo "Unexpected system Maven" >&2; return 99; }',
             'node() { printf "%s" "$SDK_TEST_MODULES"; }',
-            publication.runs.steps.find(step => step.name === 'Publish SDK artifacts to Maven Central').run,
+            publication.runs.steps.find(step => step.if?.includes('steps.state.outputs.publish_central')).run,
         ].join('\n'), 'utf8');
         const modules = SDK_ARTIFACTS.map(([artifact]) => artifact).join(',');
         const source = 'b'.repeat(40);
@@ -104,6 +104,7 @@ test('SDK 发行计划支持主线与 hotfix 的可信前驱，并保留复用�
             { published: 'a'.repeat(40), expected: false },
             { mode: 'recover-release', published: 'error', expected: true },
             { published: 'error', expected: null },
+            { identity: { ...stable, prerelease: 'false' }, expected: null },
             { ref: 'refs/tags/v2.3.4-beta.1', expected: null },
             { ref: 'refs/tags/v2.3.4-beta.1', published: 'a'.repeat(40), expected: false },
             { event: 'workflow_dispatch', ref: 'refs/heads/master', expected: null },
@@ -165,7 +166,9 @@ test(`SDK 发布与恢复按精确身份判断 Central 和冻结附件：${versi
             '    if [[ "$SDK_TEST_TAG" == true ]]; then printf "{}"; return; fi',
             '    printf "HTTP 404" >&2; return 1',
             '  fi',
-            '  if [[ "$*" == *"/releases?per_page=100"* ]]; then printf "%s" "$SDK_TEST_RELEASES"; return; fi',
+            '  if [[ "$*" == *"/releases?per_page=100"* ]]; then',
+            '    printf "%s" "$SDK_TEST_RELEASES"; return "$SDK_TEST_EXIT"',
+            '  fi',
             '  printf "Unexpected external request" >&2; return 1',
             '}',
             script,
@@ -180,6 +183,8 @@ test(`SDK 发布与恢复按精确身份判断 Central 和冻结附件：${versi
             ['publish', 'complete', 'published', true, true, true],
             ['publish', 'complete', 'absent', false, false],
             ['publish', 'complete', 'duplicate', true, false],
+            ['publish', 'complete', 'unknown', true, false],
+            ['publish', 'complete', 'failed-read', true, false],
             ['publish', 'partial', 'draft', true, false],
             ['publish', 'unavailable', 'absent', false, false],
             ['publish', 'empty', 'absent', true, false],
@@ -195,6 +200,7 @@ test(`SDK 发布与恢复按精确身份判断 Central 和冻结附件：${versi
             const output = path.join(work, 'output.txt');
             fs.writeFileSync(output, '', 'utf8');
             const frozen = { tag_name: identity.releaseId, draft: release !== 'published' };
+            if (release === 'unknown') delete frozen.draft;
             const releases = release === 'absent' ? [] : [frozen];
             if (release === 'duplicate') releases.push(frozen);
             const result = spawnSync('bash', [entry.replaceAll('\\', '/')], {
@@ -203,6 +209,7 @@ test(`SDK 发布与恢复按精确身份判断 Central 和冻结附件：${versi
                     RELEASE_ID: identity.releaseId, SDK_REPOSITORY: 'fixture/sdk',
                     CENTRAL_BASE_URL: 'https://invalid.example/maven', GITHUB_OUTPUT: output.replaceAll('\\', '/'),
                     SDK_TEST_CENTRAL: central, SDK_TEST_TAG: String(tag),
+                    SDK_TEST_EXIT: release === 'failed-read' ? '17' : '0',
                     SDK_TEST_FIRST: SDK_ARTIFACTS[0][0], SDK_TEST_RELEASES: JSON.stringify([[], releases]) },
             });
             const label = [mode, central, release, tag].join('/');

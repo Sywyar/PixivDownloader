@@ -9,8 +9,10 @@ import top.sywyar.pixivdownload.plugin.runtime.lifecycle.PluginRuntimeOperationE
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -58,13 +60,10 @@ public final class PluginArtifactMaterializer {
             if (restored != null) {
                 loadPath = restored;
                 materialized = !loadPath.equals(frozen);
-            } else if (inspection.format() == PluginPackageFormat.EXPLODED_DIRECTORY) {
+            } else if (inspection.format() == PluginPackageFormat.EXPLODED_DIRECTORY
+                    || inspection.containsPrivateLibraries()) {
                 loadPath = snapshot.createLoadDirectory();
-                extractExplodedZip(snapshot, frozen, loadPath);
-                materialized = true;
-            } else if (inspection.containsPrivateLibraries()) {
-                loadPath = snapshot.createLoadDirectory();
-                extractJarAsDirectory(snapshot, frozen, loadPath);
+                extract(snapshot, frozen, loadPath, inspection.format() == PluginPackageFormat.EXPLODED_DIRECTORY);
                 materialized = true;
             } else {
                 loadPath = frozen;
@@ -86,54 +85,53 @@ public final class PluginArtifactMaterializer {
         }
     }
 
-    private static void extractExplodedZip(PluginArtifactSnapshot snapshot, Path zip, Path target)
+    private static void extract(PluginArtifactSnapshot snapshot, Path frozen, Path target, boolean exploded)
             throws IOException {
-        try (ZipFile zipFile = new ZipFile(zip.toFile())) {
-            Set<String> entryNames = new HashSet<>();
-            var entries = zipFile.entries();
+        try (ZipFile zip = new ZipFile(frozen.toFile())) {
+            checkLoadTreeBudget(zip, target, exploded);
+            var entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                String entryName = ZipSafety.requireUniqueEntryName(entry.getName(), entryNames);
+                if (!exploded && entry.isDirectory()) continue;
+                Path output = outputPath(target, ZipSafety.requireSafeEntryName(entry.getName()), exploded);
                 if (entry.isDirectory()) {
-                    snapshot.createMaterializedDirectory(safeResolve(target, entryName));
-                    continue;
-                }
-                try (InputStream in = zipFile.getInputStream(entry)) {
-                    snapshot.copyMaterializedEntry(in, safeResolve(target, entryName));
+                    snapshot.createMaterializedDirectory(output);
+                } else {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        snapshot.copyMaterializedEntry(in, output);
+                    }
                 }
             }
         }
     }
 
-    private static void extractJarAsDirectory(PluginArtifactSnapshot snapshot, Path jar, Path target)
-            throws IOException {
-        try (ZipFile zipFile = new ZipFile(jar.toFile())) {
-            Set<String> entryNames = new HashSet<>();
-            var entries = zipFile.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String entryName = ZipSafety.requireUniqueEntryName(entry.getName(), entryNames);
-                if (entry.isDirectory()) {
-                    continue;
-                }
-                try (InputStream in = zipFile.getInputStream(entry)) {
-                    copyJarEntry(snapshot, in, entryName, target);
+    private record Child(int parent, Path name) {}
+
+    // 写入前计入隐式目录。仅保留路径分量，不持有每个 ZipEntry 的扩展字段和注释。
+    // 封存仍独立核对实际文件系统，包括归档路径和本机文件名语义存在差异的情形。
+    static void checkLoadTreeBudget(ZipFile zip, Path target, boolean exploded) throws IOException {
+        Map<Child, Integer> nodes = new HashMap<>();
+        Set<String> names = new HashSet<>();
+        var entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            String name = ZipSafety.requireUniqueEntryName(entry.getName(), names);
+            if (!exploded && entry.isDirectory()) continue;
+            int parent = 0;
+            for (Path component : target.relativize(outputPath(target, name, exploded))) {
+                parent = nodes.computeIfAbsent(new Child(parent, component), ignored -> nodes.size() + 1);
+                // 节点 0 是 load 根目录，也占用一项。
+                if (nodes.size() >= PluginArtifactSnapshot.MAX_WORKSPACE_ENTRIES) {
+                    throw new IOException("plugin artifact load tree exceeds the supported entry count");
                 }
             }
         }
     }
 
-    private static void copyJarEntry(PluginArtifactSnapshot snapshot, InputStream in,
-                                     String entryName, Path target) throws IOException {
-        Path output;
-        if ("plugin.properties".equals(entryName)) {
-            output = target.resolve("plugin.properties");
-        } else if (isLibEntry(entryName)) {
-            output = safeResolve(target, entryName);
-        } else {
-            output = safeResolve(target.resolve("classes"), entryName);
-        }
-        snapshot.copyMaterializedEntry(in, output);
+    private static Path outputPath(Path target, String name, boolean exploded) {
+        Path base = exploded || "plugin.properties".equals(name) || isLibEntry(name)
+                ? target : target.resolve("classes");
+        return safeResolve(base, name);
     }
 
     private static boolean isLibEntry(String entryName) {

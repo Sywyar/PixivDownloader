@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { runGenerate } from '../generate-static.mjs';
 import { runAcceptCore, validateCliPolicy } from '../accept.mjs';
 import { runDoctor } from '../doctor-hooks.mjs';
-import { copyGateSurfaceFiles } from './lib/surface-fixture.mjs';
+import { copyGateSurfaceFiles, repositoryCopies } from './lib/surface-fixture.mjs';
 import staleLock from '../lib/stale-lock.mjs';
 
 const SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,15 +65,8 @@ function hasBash() {
     }
 }
 
-/** 与 hooks.test.mjs 同构的临时仓库夹具（C1 = enforcement start 无 policy；C2 = policy；anchor = C2）。 */
-function makeGitRepo(base = os.tmpdir()) {
-    const dir = path.join(base, 'pixiv harden repo ' + Date.now() + '-' + Math.random().toString(36).slice(2));
-    fs.mkdirSync(dir, { recursive: true });
-    git(['init', '-q'], dir);
-    git(['config', 'user.email', 't@example.com'], dir);
-    git(['config', 'user.name', 'test'], dir);
-    git(['config', 'core.autocrlf', 'false'], dir);
-    fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\nnode_modules/\n', 'utf8');
+function makeGitRepo() {
+    const dir = copyRepository();
     try {
         if (process.platform === 'win32') {
             fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
@@ -83,8 +76,20 @@ function makeGitRepo(base = os.tmpdir()) {
     } catch (e) {
         // node_modules 不可链接时静默跳过：contract 需要 yaml 的场景会因 NODE_PATH 兜底
     }
-    fs.cpSync(path.join(REPO_ROOT, 'scripts', 'i18n'), path.join(dir, 'scripts', 'i18n'), { recursive: true });
-    fs.rmSync(path.join(dir, 'scripts', 'i18n', 'test'), { recursive: true, force: true });
+    return dir;
+}
+
+const copyRepository = repositoryCopies(base => {
+    const dir = fs.mkdtempSync(path.join(base, 'initial '));
+    git(['init', '-q'], dir);
+    git(['config', 'user.email', 't@example.com'], dir);
+    git(['config', 'user.name', 'test'], dir);
+    git(['config', 'core.autocrlf', 'false'], dir);
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\nnode_modules/\n', 'utf8');
+    fs.cpSync(path.join(REPO_ROOT, 'scripts', 'i18n'), path.join(dir, 'scripts', 'i18n'), {
+        recursive: true,
+        filter: source => source !== path.join(REPO_ROOT, 'scripts', 'i18n', 'test'),
+    });
     fs.rmSync(path.join(dir, 'scripts', 'i18n', 'gate-policy.json'), { force: true });
     fs.cpSync(path.join(REPO_ROOT, 'scripts', 'hooks'), path.join(dir, 'scripts', 'hooks'), { recursive: true });
     // 当前 verifier baseline：anchor 必须携带完整 gate bundle（scripts/ci + workflow + package）
@@ -121,7 +126,7 @@ function makeGitRepo(base = os.tmpdir()) {
     git(['config', '--local', 'pixiv.i18n.trustedGateEpoch', String(policy.gateEpoch)], dir);
     git(['config', '--local', 'pixiv.i18n.trustedGateRef', anchor], dir);
     return dir;
-}
+});
 
 function writeBundles(root, zh, en) {
     const i18nDir = path.join(root, APP_I18N);

@@ -146,6 +146,7 @@ class SqliteDatabasePluginTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("Windows 长路径快照支持既有模式 DDL、事务、WAL 和只读检查")
     void windowsLongPathPreservesAllConnectionModes() throws Exception {

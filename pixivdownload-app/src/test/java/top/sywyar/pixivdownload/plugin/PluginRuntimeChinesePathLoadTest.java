@@ -6,12 +6,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 import top.sywyar.pixivdownload.plugin.api.plugin.PixivFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.DiscoveredFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDirectoryState;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDiscoveryResult;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginInstallation;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginInventory;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus;
@@ -19,7 +21,6 @@ import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAsJar;
@@ -39,7 +40,7 @@ import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAs
  *
  * <p>这是对 {@link GalleryToolsExternalPluginIntegrationTest}（ASCII 临时目录）的补充——后者证明加载链路本身，本用例证明
  * 同一链路在中文 + 空格路径下不退化。构建产物目录经 surefire 系统属性 {@code gallery-tools.plugin.classes} 传入
- *（reactor 中先于 app 构建）；未就绪时整类 {@link Assumptions assume} 跳过。Windows 下 PF4J 加载 jar 会持有文件锁，
+ *（reactor 中先于 app 构建）；IDE 未指定该属性时整类 {@link Assumptions assume} 跳过。Windows 下 PF4J 加载 jar 会持有文件锁，
  * 故 {@link #unloadAndCleanup()} 先停止 / 卸载插件释放 classloader 再删除目录。
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -47,32 +48,30 @@ import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAs
 class PluginRuntimeChinesePathLoadTest {
 
     private static final String STATS_CLASSES_PROPERTY = "gallery-tools.plugin.classes";
-    /** 目录名刻意含中文字符与空格，复现真实安装路径（相对 app 模块工作目录，mvn clean 时随 target 清理）。 */
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/插件 加载 中文 test/plugins");
 
     private PluginRuntimeManager manager;
     private PluginRuntimeStatus status;
 
     @BeforeAll
-    void loadExternalStatsJarFromChineseSpacePath() throws IOException {
-        Path statsClasses = locateStatsClasses();
-        Assumptions.assumeTrue(statsClasses != null && Files.isDirectory(statsClasses),
+    void loadExternalStatsJarFromChineseSpacePath(@TempDir Path root) throws IOException {
+        Path plugins = root.resolve("插件 加载 中文 test/plugins");
+        Assumptions.assumeTrue(SpringTestRuntime.classesAvailable(STATS_CLASSES_PROPERTY),
                 "gallery-tools 插件构建产物未就绪，跳过中文路径加载验证");
+        Path statsClasses = Path.of(System.getProperty(STATS_CLASSES_PROPERTY));
 
         // 前提自检：测试路径必须真含空格与非 ASCII（中文），否则本回归形同虚设。
-        String absolutePath = PLUGINS_DIR.toAbsolutePath().toString();
+        String absolutePath = plugins.toAbsolutePath().toString();
         assertThat(absolutePath).contains(" ");
         assertThat(absolutePath.codePoints().anyMatch(codePoint -> codePoint > 127))
                 .as("插件目录绝对路径应含非 ASCII 字符：%s", absolutePath)
                 .isTrue();
 
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        Files.createDirectories(PLUGINS_DIR);
-        Path jar = PLUGINS_DIR.resolve("pixivdownload-plugin-gallery-tools.jar");
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("pixivdownload-plugin-gallery-tools.jar");
         zipDirectoryAsJar(statsClasses, jar);
-        PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
 
-        manager = new PluginRuntimeManager(PLUGINS_DIR, PluginTestProvenance.verifier());
+        manager = new PluginRuntimeManager(plugins, PluginTestProvenance.verifier());
         status = manager.start();
     }
 
@@ -82,8 +81,6 @@ class PluginRuntimeChinesePathLoadTest {
             // 先停止 / 卸载，释放 PF4J 插件 classloader 对 jar 的文件锁（Windows 下否则删不掉目录）。
             manager.shutdown();
         }
-        // 删整棵「中文 + 空格」目录（plugins 的父目录）。
-        deleteRecursivelyQuietly(PLUGINS_DIR.getParent());
     }
 
     @Test
@@ -124,29 +121,5 @@ class PluginRuntimeChinesePathLoadTest {
                 .filter(d -> d.featurePluginId().equals("gallery-tools"))
                 .findFirst().orElseThrow().plugin();
         assertThat(stats.id()).isEqualTo("gallery-tools");
-    }
-
-    // --- helpers ---
-
-    private static Path locateStatsClasses() {
-        String configured = System.getProperty(STATS_CLASSES_PROPERTY);
-        return (configured == null || configured.isBlank()) ? null : Path.of(configured);
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort：临时目录，残留由 OS 清理
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
-        }
     }
 }

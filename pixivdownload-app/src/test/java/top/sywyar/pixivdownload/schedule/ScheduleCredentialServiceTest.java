@@ -4,6 +4,7 @@ import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -20,7 +21,6 @@ import top.sywyar.pixivdownload.plugin.api.schedule.capability.ScheduleCapabilit
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialAccountActionPlan;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialAccountActionRequest;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialPolicy;
-import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialTaskSnapshot;
 import top.sywyar.pixivdownload.plugin.api.schedule.credential.ScheduledCredentialTaskStateUpdate;
 import top.sywyar.pixivdownload.schedule.execution.ScheduleExecutionEngine;
 
@@ -155,7 +155,7 @@ class ScheduleCredentialServiceTest {
     }
 
     @Test
-    @DisplayName("同账号键的其它 owner 或 policy 不进入策略快照也不被更新")
+    @DisplayName("仅传递匹配 owner 与策略的任务，第三方动作参数和策略状态原样交给提供者")
     void sameAccountAcrossOtherScopesIsNotTouched() {
         FakeScheduleCapabilityAccess capabilities = new FakeScheduleCapabilityAccess();
         FakeScheduleCapabilityAccess.Publication publication = publish(capabilities, policy, 1L);
@@ -166,15 +166,7 @@ class ScheduleCredentialServiceTest {
                 .thenReturn(
                         List.of(otherOwner, exact, otherPolicy),
                         List.of(otherPolicy, exact, otherOwner));
-        AtomicReference<List<Long>> observedTaskIds = new AtomicReference<>();
-        when(policy.prepareAccountAction(any())).thenAnswer(invocation -> {
-            var request = invocation.getArgument(
-                    0, ScheduledCredentialAccountActionRequest.class);
-            observedTaskIds.set(request.tasks().stream()
-                    .map(ScheduledCredentialTaskSnapshot::taskId)
-                    .toList());
-            return Optional.of(plan(7L));
-        });
+        when(policy.prepareAccountAction(any())).thenReturn(Optional.of(plan(7L)));
         when(store.updateCredentialPolicyState(
                 eq(11L), eq(7L), eq(OWNER), eq(POLICY),
                 eq(OLD_STATE), eq(NEW_STATE), anyLong()))
@@ -183,11 +175,21 @@ class ScheduleCredentialServiceTest {
                 11L, 8L, ScheduleSuspendReason.POLICY,
                 SUSPEND_CODE, 9_000L)).thenReturn(OptionalLong.of(9L));
 
+        Map<String, String> parameters = Map.of("accountId", "vendor-other", "ackWarningTime", "vendor-time");
         service(capabilities).applyAccountAction(
                 OWNER, POLICY, publication.publicationId(),
-                ACCOUNT, "resume", Map.of());
+                ACCOUNT, "vendor.resume", parameters);
 
-        assertThat(observedTaskIds).hasValue(List.of(11L));
+        var request = ArgumentCaptor.forClass(ScheduledCredentialAccountActionRequest.class);
+        verify(policy).prepareAccountAction(request.capture());
+        assertThat(request.getValue().accountKey()).isEqualTo(ACCOUNT);
+        assertThat(request.getValue().actionId()).isEqualTo("vendor.resume");
+        assertThat(request.getValue().parameters()).isEqualTo(parameters);
+        assertThat(request.getValue().tasks()).singleElement().satisfies(snapshot -> {
+            assertThat(snapshot.taskId()).isEqualTo(11L);
+            assertThat(snapshot.stateVersion()).isEqualTo(7L);
+            assertThat(snapshot.policyStateJson()).isEqualTo(OLD_STATE);
+        });
         verify(store).updateCredentialPolicyState(
                 eq(11L), eq(7L), eq(OWNER), eq(POLICY),
                 eq(OLD_STATE), eq(NEW_STATE), anyLong());

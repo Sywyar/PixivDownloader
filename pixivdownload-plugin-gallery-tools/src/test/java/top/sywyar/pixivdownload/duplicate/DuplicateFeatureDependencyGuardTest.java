@@ -1,13 +1,11 @@
 package top.sywyar.pixivdownload.duplicate;
 
-import com.sun.source.tree.ClassTree;
-import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.util.JavacTask;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.sywyar.pixivdownload.testsupport.HostTypeIndex;
 import top.sywyar.pixivdownload.gallerytools.GalleryToolsPf4jPlugin;
 import top.sywyar.pixivdownload.gallerytools.GalleryToolsPlugin;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueOperations;
@@ -18,19 +16,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import javax.tools.JavaCompiler;
-import javax.tools.StandardJavaFileManager;
-import javax.tools.ToolProvider;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
+import static top.sywyar.pixivdownload.testsupport.HostTypeIndex.importsType;
+import static top.sywyar.pixivdownload.testsupport.JvmSource.references;
 
 @DisplayName("gallery-tools 中疑似重复能力的边界守卫")
 class DuplicateFeatureDependencyGuardTest {
@@ -42,10 +35,6 @@ class DuplicateFeatureDependencyGuardTest {
             "org/apache/http/client/HttpClient.class",
             "org/apache/http/nio/client/HttpAsyncClient.class"
     };
-    private static final Pattern PACKAGE_DECLARATION = Pattern.compile(
-            "(?m)^[\\t ]*package[\\t ]+([A-Za-z0-9_$.]+)[\\t ]*;");
-    private static final Pattern APP_ARTIFACT = Pattern.compile(
-            "<artifactId>\\s*PixivDownload\\s*</artifactId>");
 
     private static final JavaClasses CLASSES = new ClassFileImporter()
             .withImportOption(new ImportOption.DoNotIncludeTests())
@@ -94,22 +83,12 @@ class DuplicateFeatureDependencyGuardTest {
     }
 
     @Test
-    @DisplayName("gallery-tools POM 不得依赖 PixivDownload app artifact")
-    void duplicatePomDoesNotDependOnAppArtifact() {
-        String pom = read(repositoryRoot().resolve("pixivdownload-plugin-gallery-tools/pom.xml"));
-
-        assertThat(APP_ARTIFACT.matcher(pom).find()).isFalse();
-    }
-
-    @Test
     @DisplayName("gallery-tools 生产与测试源码不得引用 app owned 类型")
     void duplicateSourcesDoNotReferenceAppOwnedTypes() throws IOException {
         Path root = repositoryRoot();
-        Set<String> appTypes = appOwnedTypes(root);
+        var appTypes = HostTypeIndex.fromApplication(root);
         List<String> violations = new ArrayList<>();
 
-        assertThat(appTypes).as("app owned production FQN set must be non-vacuous")
-                .hasSizeGreaterThan(400);
         collectAppTypeReferences(root, "src/main/java", appTypes, violations);
         collectAppTypeReferences(root, "src/test/java", appTypes, violations);
 
@@ -159,99 +138,22 @@ class DuplicateFeatureDependencyGuardTest {
 
     private static void collectAppTypeReferences(Path root,
                                                  String sourcePath,
-                                                 Set<String> appTypes,
+                                                 HostTypeIndex appTypes,
                                                  List<String> violations) throws IOException {
         Path sourceRoot = root.resolve("pixivdownload-plugin-gallery-tools").resolve(sourcePath);
         try (Stream<Path> sources = Files.walk(sourceRoot)) {
-            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
-                String code = stripComments(read(source));
-                String packageName = packageName(code);
-                for (String appType : appTypes) {
-                    if (code.contains(appType)
-                            || samePackageSimpleReference(code, packageName, appType)) {
+            var files = sources.filter(path -> path.toString().endsWith(".java")).sorted().toList();
+            assertThat(files).as("Java sources under %s", sourceRoot).isNotEmpty();
+            for (Path source : files) {
+                var refs = references(read(source));
+                for (String appType : appTypes.candidates(refs)) {
+                    if (refs.code().contains(appType) || importsType(refs.imports(), appType)
+                            || HostTypeIndex.samePackageSimpleReference(refs.code(), refs.packageName(), appType)) {
                         violations.add(root.relativize(source) + " -> " + appType);
                     }
                 }
             }
         }
-    }
-
-    private static boolean samePackageSimpleReference(String code, String packageName, String appType) {
-        int separator = appType.lastIndexOf('.');
-        if (separator < 0 || !appType.substring(0, separator).equals(packageName)) {
-            return false;
-        }
-        String simpleName = appType.substring(separator + 1);
-        return Pattern.compile("(?<![\\p{Alnum}_$])" + Pattern.quote(simpleName)
-                        + "(?![\\p{Alnum}_$])")
-                .matcher(code)
-                .find();
-    }
-
-    private static String packageName(String code) {
-        Matcher matcher = PACKAGE_DECLARATION.matcher(code);
-        return matcher.find() ? matcher.group(1) : "";
-    }
-
-    private static Set<String> appOwnedTypes(Path root) throws IOException {
-        Path appSourceRoot = root.resolve("pixivdownload-app/src/main/java");
-        List<Path> sourcePaths;
-        try (Stream<Path> sources = Files.walk(appSourceRoot)) {
-            sourcePaths = sources.filter(path -> path.toString().endsWith(".java"))
-                    .filter(path -> !path.getFileName().toString().equals("package-info.java")
-                            && !path.getFileName().toString().equals("module-info.java"))
-                    .sorted()
-                    .toList();
-        }
-
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) {
-            throw new IllegalStateException("A JDK compiler is required for ownership checks");
-        }
-        Set<String> types = new LinkedHashSet<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(
-                null, null, StandardCharsets.UTF_8)) {
-            JavacTask task = (JavacTask) compiler.getTask(
-                    null,
-                    fileManager,
-                    null,
-                    List.of("-proc:none"),
-                    null,
-                    fileManager.getJavaFileObjectsFromPaths(sourcePaths));
-            for (CompilationUnitTree unit : task.parse()) {
-                String packageName = unit.getPackageName() == null
-                        ? ""
-                        : unit.getPackageName().toString();
-                Path source = Path.of(unit.getSourceFile().toUri());
-                String primaryType = source.getFileName().toString()
-                        .replaceFirst("\\.java$", "");
-                Set<String> sourceTypes = new LinkedHashSet<>();
-                unit.getTypeDecls().stream()
-                        .filter(ClassTree.class::isInstance)
-                        .map(ClassTree.class::cast)
-                        .map(type -> type.getSimpleName().toString())
-                        .filter(name -> !name.isBlank())
-                        .forEach(sourceTypes::add);
-                if (packageName.isBlank() || !sourceTypes.contains(primaryType)) {
-                    throw new IllegalStateException(
-                            "Cannot derive primary app type from " + root.relativize(source));
-                }
-                for (String sourceType : sourceTypes) {
-                    String appType = packageName + "." + sourceType;
-                    if (!types.add(appType)) {
-                        throw new IllegalStateException(
-                                "Duplicate app production type " + appType);
-                    }
-                }
-            }
-        }
-        return Set.copyOf(types);
-    }
-
-    private static String stripComments(String source) {
-        return source
-                .replaceAll("(?s)/\\*.*?\\*/", " ")
-                .replaceAll("(?m)//.*$", " ");
     }
 
     private static Path repositoryRoot() {

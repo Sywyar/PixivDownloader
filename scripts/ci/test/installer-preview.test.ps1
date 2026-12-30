@@ -1,8 +1,10 @@
 ﻿param([string]$CompilerPath)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../installer-test-process.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-$fixture = Join-Path $repo ('target/installer-preview-' + [Guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$fixture = New-InstallerTestFixture
+$passed = $false
+try {
 $utf8 = New-Object Text.UTF8Encoding($false)
 foreach ($file in @('installer-plugin-plan.ps1', 'installer-plugin-install.ps1', 'installer-progress.ps1')) {
     Copy-Item -LiteralPath (Join-Path $repo "packaging/windows/inno/$file") -Destination $fixture
@@ -43,7 +45,6 @@ function New-PreviewPackage([string]$Directory, [string]$File, [string]$Id, [str
     return [pscustomobject]@{ id = $Id; version = $Version; requires = $Requires; file = $File; sha256 = $hash; required = $false; description = "Plugin $Id"; displayNames = @{en = "Display $Id"} }
 }
 
-try {
     $localized = New-PreviewPackage (Join-Path $fixture 'localized') 'localized.jar' 'localized' '1.0.0' '2.0'
     $zip = [IO.Compression.ZipFile]::Open((Join-Path $fixture 'localized/localized.jar'), [IO.Compression.ZipArchiveMode]::Update)
     try {
@@ -205,12 +206,12 @@ try {
         Assert-Preview ($LASTEXITCODE -eq 0) 'Production installer fixture did not compile.'
         $installer = Join-Path $native 'PixivDownload-1.0.0-win-x64-setup.exe'
         $log = Join-Path $fixture 'install.log'
-        $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ACCEPTSOLO=1', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
-        $null = $process.Handle
+        $isolation = Start-InstallerTestProcess -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ACCEPTSOLO=1', '/LANG=en', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+        $process = $isolation.Child
         try {
-            if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'Production fixture installation timed out.' }
+            if (-not $process.WaitForExit(60000)) { throw 'Production fixture installation timed out.' }
             if ($process.ExitCode -ne 0) { throw ("Installer exit=$($process.ExitCode)`n" + ((Get-Content -LiteralPath $log -Tail 25) -join "`n")) }
-        } finally { $process.Dispose() }
+        } finally { $isolation.Dispose() }
         Assert-Preview ((Get-FileHash -LiteralPath $legacySetup).Hash -eq $setupHash) 'Installer changed the legacy setup before the first launch.'
         foreach ($path in (Get-PlanCompanions (Join-Path $targetPlugins 'retain.jar'))) {
             Assert-Preview ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $retained[$path]) 'Real installer overwrote a retained companion.'
@@ -225,10 +226,8 @@ try {
         Write-Host 'Production installer copy and reconciliation passed.'
     }
     Write-Host 'Installer preview behavior passed.'
+    $passed = $true
 } finally {
-    # 此目录由本次测试创建，不含用户安装数据。
-    if ([IO.Path]::GetFullPath($fixture).StartsWith([IO.Path]::GetFullPath((Join-Path $repo 'target/installer-preview-')), [StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $fixture -Recurse -Force
-    }
+    Remove-InstallerTestFixture $fixture $passed
 }
 exit 0

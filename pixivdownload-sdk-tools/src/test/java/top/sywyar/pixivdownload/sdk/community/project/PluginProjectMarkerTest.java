@@ -54,6 +54,7 @@ class PluginProjectMarkerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows")
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("Windows 的目录联接不能充当工程标识")
     void rejectsJunctionMarker() throws Exception {

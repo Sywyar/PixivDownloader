@@ -159,12 +159,17 @@ class PluginPackageDownloaderTest {
         CatalogTestSupport.serveRedirect(server, "/redir.zip", CatalogTestSupport.loopbackUrl(server, "/final.zip"));
         PluginPackageDownloader downloader = downloader(CatalogTestSupport.policyFaithful());
 
-        Path temp = downloader.downloadToTemp(repo(RepositoryProxyPolicy.PROXY_TRUSTED, BIG), pkg(
-                CatalogTestSupport.loopbackUrl(server, "/redir.zip"), (long) body.length,
-                CatalogTestSupport.sha256Hex(body), null));
-
+        var artifact = pkg(CatalogTestSupport.loopbackUrl(server, "/redir.zip"), (long) body.length,
+                CatalogTestSupport.sha256Hex(body), null);
+        Path temp = downloader.downloadToTemp(repo(RepositoryProxyPolicy.PROXY_TRUSTED, BIG), artifact);
         assertThat(temp).exists();
         assertThat(Files.readAllBytes(temp)).isEqualTo(body);
+        Files.delete(temp);
+
+        // 同一仓库 id 切回直连时，前一个客户端的重定向策略不能沿用。
+        assertCode(downloader, repo(RepositoryProxyPolicy.DIRECT_STRICT, BIG), artifact,
+                PluginCatalogErrorCode.DOWNLOAD_FAILED);
+        assertThat(leftovers()).isEmpty();
     }
 
     @Test

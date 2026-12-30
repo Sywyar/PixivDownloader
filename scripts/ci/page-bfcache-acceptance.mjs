@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
+import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
@@ -10,7 +11,8 @@ const proofModule = new URL('pixivdownload-app/src/test/resources/page-component
 const protocol = {stateSchema: '{"type":"string"}', responseSchema: '{"type":"string"}'};
 let revision, documents, projections, preparations, submissions, accepted, challenge;
 const slowPaths = {auth: '/api/auth/check', 'page-i18n': '/fixture-i18n/1', 'login-i18n': '/fixture-i18n/2'};
-let timing, delayFinished, delayed;
+const timeout = 8000;
+let timing, serverError;
 const html = () => `<!doctype html>
 <html lang="en-US"><head><meta charset="utf-8">
 <meta name="pixiv-page-revision" content="${revision}"><title>Login fixture</title></head><body>
@@ -45,19 +47,18 @@ const server = createServer(async (request, response) => {
             response.end(request.method === 'HEAD' ? undefined : body);
         };
         const json = (status, value) => send(status, 'application/json', JSON.stringify(value));
-        if (!delayed && url.pathname === slowPaths[timing]) {
-            delayed = true;
-            delayFinished = new Promise(resolve => setTimeout(resolve, 2500));
-            await delayFinished;
-        }
         if (url.pathname === '/login') {
             documents.push(revision);
             return send(200, 'text/html; charset=utf-8', html());
         }
         if (url.pathname === '/away' || url.pathname === '/redirect') return send(200, 'text/html', '<!doctype html><title>Away</title><p>Away</p>');
         if (url.pathname === '/fixture.js') return send(200, 'text/javascript', fixture);
-        if (url.pathname.startsWith('/fixture-i18n/')) return json(200, {});
-        if (url.pathname === '/api/auth/check') return json(200, {valid: false});
+        if (url.pathname.startsWith('/fixture-i18n/') || url.pathname === '/api/auth/check') {
+            const reply = () => json(200, url.pathname === '/api/auth/check' ? {valid: false} : {});
+            // 只截住初次加载的请求，恢复时新文档的请求立即返回。
+            if (url.pathname === slowPaths[timing] && server.emit('paused', response, reply)) return;
+            return reply();
+        }
         if (url.pathname === '/api/operation-hooks/prepare') {
             let body = '';
             for await (const part of request) body += part;
@@ -108,12 +109,14 @@ const server = createServer(async (request, response) => {
         if (sources[url.pathname]) return send(200, 'text/javascript', await readFile(sources[url.pathname], 'utf8'));
         send(404, 'text/plain', 'Not found');
     } catch (error) {
-        console.error(error);
+        // 页面可能忽略失败的额外请求。保留首个服务端错误，不能让后续成功将其覆盖。
+        serverError ??= error;
         response.writeHead(500).end();
     }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = 'http://127.0.0.1:' + server.address().port;
+const results = [];
 let browser;
 try {
     // Playwright 默认禁用 BFCache，需开启后验证真实的历史页面恢复。
@@ -123,10 +126,9 @@ try {
     for (const responseBeforeReturn of timing === 'ready' ? [false] : [false, true])
     for (const direction of ['back', 'forward']) for (const changed of [false, true]) {
         revision = 'revision-a'; documents = []; projections = []; preparations = []; submissions = []; accepted = 0; challenge = '';
-        delayed = false; delayFinished = undefined;
         const context = await browser.newContext();
         const page = await context.newPage();
-        page.setDefaultTimeout(8000);
+        page.setDefaultTimeout(timeout);
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         const proof = page.locator('[data-page-component="proof"] button');
@@ -145,14 +147,14 @@ try {
         };
         try {
             if (direction === 'forward') await page.goto(origin + '/away');
-            const initializing = timing === 'ready' ? undefined : page.waitForRequest(origin + slowPaths[timing]);
-            await page.goto(origin + '/login');
+            const initializing = timing === 'ready' ? [] : once(server, 'paused', {signal: AbortSignal.timeout(timeout)});
+            const [[held, release]] = await Promise.all([initializing, page.goto(origin + '/login')]);
             let old;
             if (timing === 'ready') {
                 await ready();
                 old = await prepareProof();
             } else {
-                await initializing;
+                assert.equal(held.writableEnded, false);
                 assert.equal(await page.locator('#login-btn').isDisabled(), true, 'Leave before initialization completes');
                 assert.equal(await proof.count(), 0);
             }
@@ -160,10 +162,18 @@ try {
             if (direction === 'back') await page.goto(origin + '/away');
             else await page.goBack({waitUntil: 'commit'});
             if (changed) revision = 'revision-b';
-            if (responseBeforeReturn) await delayFinished;
+            if (responseBeforeReturn) {
+                const sent = once(held, 'finish', {signal: AbortSignal.timeout(timeout)});
+                release();
+                await sent;
+            }
             if (direction === 'back') await page.goBack({waitUntil: 'commit'});
             else await page.goForward({waitUntil: 'commit'});
             await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('shows') || '[]').some(event => event.persisted));
+            if (held) {
+                assert.equal(held.writableEnded, responseBeforeReturn);
+                if (!responseBeforeReturn) release();
+            }
             await ready();
             const shows = await page.evaluate(() => JSON.parse(sessionStorage.getItem('shows')));
             const restored = shows.filter(event => event.persisted);
@@ -181,8 +191,11 @@ try {
             await page.waitForURL(origin + '/redirect');
             assert.deepEqual(submissions, [fresh], 'Only the fresh proof may be submitted');
             assert.equal(accepted, 1, 'Restored login must complete challenge and response');
+            assert.ifError(serverError);
             assert.deepEqual(errors, []);
-            console.log(JSON.stringify({timing, responseBeforeReturn, direction, changed, persisted: true, documents, accepted, pageErrors: errors.length, result: 'PASS'}));
+            const result = {timing, responseBeforeReturn, direction, changed, persisted: true, documents, accepted, pageErrors: errors.length, result: 'PASS'};
+            results.push(result);
+            console.log(JSON.stringify(result));
         } catch (error) {
             console.error(JSON.stringify({timing, responseBeforeReturn, direction, changed, documents, projections, preparations, submissions, errors,
                 state: await page.evaluate(() => ({shows: JSON.parse(sessionStorage.getItem('shows') || '[]'),
@@ -190,10 +203,12 @@ try {
                     nativeHidden: document.querySelector('#native-page')?.hidden,
                     customChildren: document.querySelector('#custom-page')?.childElementCount,
                     notRestoredReasons: performance.getEntriesByType('navigation')[0]?.notRestoredReasons?.toJSON()}))}));
-            throw error;
-        } finally { await context.close(); await delayFinished; }
+            throw serverError ?? error;
+        } finally { await context.close(); }
     }
 } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
 }
+assert.ifError(serverError);
+if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(results), {encoding: 'utf8', flag: 'wx'});

@@ -19,6 +19,7 @@ import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.
 import static top.sywyar.pixivdownload.plugin.api.storage.relational.Expression.Operator.*;
 
 @DisplayName("完整译文与发布收据的同事务提交")
+@org.junit.jupiter.api.Tag("postgres")
 class TranslationPublicationsTest {
     Connection connection;
     DatabaseConnectionTarget target;

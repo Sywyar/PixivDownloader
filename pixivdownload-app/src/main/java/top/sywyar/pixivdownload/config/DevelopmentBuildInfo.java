@@ -65,6 +65,7 @@ public final class DevelopmentBuildInfo {
             builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
             builder.environment().put("GIT_TERMINAL_PROMPT", "0");
             process = builder.start();
+            process.getOutputStream().close();
             var input = process.getInputStream();
             var output = CompletableFuture.supplyAsync(() -> {
                 try (input) { return input.readNBytes(MAX_OUTPUT_BYTES + 1); }

@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -93,11 +94,16 @@ class ToolsConfigurationTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var preparation = new AtomicReference<Thread>();
-        var execution = new AtomicReference<Thread>();
+        var execution = new CompletableFuture<Thread>();
+        var released = new CompletableFuture<Boolean>();
+        var history = new AtomicReference<DesktopUiHost.ToolOutcome>();
+        var restarted = new CountDownLatch(1);
+        var closed = new CountDownLatch(1);
         var session = (DesktopUiHost.ToolLogSession) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{DesktopUiHost.ToolLogSession.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "latestPath", "sessionPath" -> Path.of("log/fixture.html");
-                    case "openLatestInBrowser", "close" -> null;
+                    case "openLatestInBrowser" -> null;
+                    case "close" -> { closed.countDown(); yield null; }
                     default -> throw new AssertionError(method.getName());
                 });
         var host = (DesktopUiHost) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -116,7 +122,8 @@ class ToolsConfigurationTest {
                     case "mediaTools", "coreConfigGroups", "coreConfigSections", "coreConfigFields", "fileImportTools" -> List.of();
                     case "backendSnapshot" -> new DesktopUiHost.BackendSnapshot(DesktopUiHost.BackendState.RUNNING, null);
                     case "subscribeBackend" -> (AutoCloseable) () -> {};
-                    case "stopBackend", "startBackend" -> {
+                    case "startBackend" -> { restarted.countDown(); yield true; }
+                    case "stopBackend" -> {
                         if (args[0] instanceof Runnable callback) callback.run();
                         yield true;
                     }
@@ -126,24 +133,25 @@ class ToolsConfigurationTest {
                         observed.set(new DesktopUiHost.BackfillTask(java.util.UUID.randomUUID(), 1,
                                 DesktopUiHost.BackfillState.RUNNING, DesktopUiHost.BackfillPhase.SCANNING,
                                 false, false, 1, 0, 0, null, 0, 0, 0, null, null, null, null));
-                        preparation.set(Thread.currentThread());
                         entered.countDown();
-                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                        released.complete(release.await(5, TimeUnit.SECONDS));
                         yield observed.get().executionId();
                     }
-                    case "countBackfillCandidates", "countMigrationCandidates" -> {
-                        if (args[0] instanceof DesktopUiHost.BackfillOptions options) assertTrue(options.alwaysNetwork());
+                    case "countMigrationCandidates" -> {
                         preparation.set(Thread.currentThread());
                         entered.countDown();
-                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                        released.complete(release.await(5, TimeUnit.SECONDS));
                         yield 0;
                     }
                     case "openToolLog" -> session;
-                    case "runBackfill", "runMigration" -> {
-                        execution.set(Thread.currentThread());
+                    case "runMigration" -> {
+                        execution.complete(Thread.currentThread());
+                        yield new DesktopUiHost.MigrationSummary(0, 0, 0, true, "");
+                    }
+                    case "recordToolHistory" -> {
+                        history.set((DesktopUiHost.ToolOutcome) args[1]);
                         yield null;
                     }
-                    case "recordToolHistory" -> null;
                     case "message" -> args[0];
                     default -> throw new AssertionError(method.getName());
                 });
@@ -179,9 +187,21 @@ class ToolsConfigurationTest {
                             .count(), language + ": " + operation));
         } finally {
             release.countDown();
-            if (preparation.get() != null) preparation.get().join(5000);
-            if (execution.get() != null) execution.get().join(5000);
-            SwingUtilities.invokeAndWait(() -> { if (panel.get() != null) panel.get().dispose(); });
+            try {
+                // 回填运行在 SwingWorker 共享线程池。迁移准备线程会启动另一条执行线程。
+                if (entered.getCount() == 0) {
+                    assertTrue(released.get(5, TimeUnit.SECONDS), "Preparation timed out");
+                    if (operation.equals("migration")) {
+                        assertTrue(preparation.get().join(java.time.Duration.ofSeconds(5)));
+                        assertTrue(execution.get(5, TimeUnit.SECONDS).join(java.time.Duration.ofSeconds(5)));
+                        assertEquals(DesktopUiHost.ToolOutcome.SUCCEEDED, history.get());
+                        assertTrue(restarted.await(5, TimeUnit.SECONDS), "Backend restart missing");
+                        assertEquals(0, closed.getCount(), "Migration log still open");
+                    }
+                }
+            } finally {
+                SwingUtilities.invokeAndWait(() -> { if (panel.get() != null) panel.get().dispose(); });
+            }
         }
     }
 
@@ -230,6 +250,7 @@ class ToolsConfigurationTest {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var opened = new CompletableFuture<Boolean>();
         var locale = new DesktopUiHost.UiLocale("en-US", "English", "_en");
         var host = (DesktopUiHost) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{DesktopUiHost.class}, (proxy, method, args) -> switch (method.getName()) {
@@ -252,7 +273,7 @@ class ToolsConfigurationTest {
                         assertEquals("backfill-fixture.html", Path.of((java.net.URI) args[0]).getFileName().toString());
                         calls.incrementAndGet();
                         entered.countDown();
-                        org.junit.jupiter.api.Assertions.assertTrue(release.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                        opened.complete(release.await(5, TimeUnit.SECONDS));
                         yield null;
                     }
                     default -> throw new AssertionError("Unexpected host operation: " + method.getName());
@@ -273,7 +294,11 @@ class ToolsConfigurationTest {
             SwingUtilities.invokeAndWait(() -> assertEquals(1, calls.get()));
         } finally {
             release.countDown();
-            SwingUtilities.invokeAndWait(() -> { if (panel.get() != null) panel.get().dispose(); });
+            try {
+                if (entered.getCount() == 0) assertTrue(opened.get(5, TimeUnit.SECONDS));
+            } finally {
+                SwingUtilities.invokeAndWait(() -> { if (panel.get() != null) panel.get().dispose(); });
+            }
         }
     }
 

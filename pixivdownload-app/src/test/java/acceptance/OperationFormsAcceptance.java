@@ -97,22 +97,12 @@ final class OperationFormsAcceptance {
         var entered = (CountDownLatch) form.getField("entered").get(null);
         var release = (CountDownLatch) form.getField("release").get(null);
         var providerContext = contexts.contextFor("operation-proof").orElseThrow();
-        try {
-            check(entered.await(5, TimeUnit.SECONDS), "business action entered after verification");
-            try { coordinator.stop("operation-proof"); }
-            catch (top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleException pending) { }
+        stopDuringCall(context, "operation-proof", entered, release, () -> {
             check(providerContext.isActive(), "provider context remains alive throughout owner action");
-            check(call(origin, cookie, "alpha", command("bound")).statusCode() == 503, "quiescing provider rejects new actions");
-        } finally { release.countDown(); }
+            check(uncheckedCall(origin, cookie, command("bound")) == 503, "quiescing provider rejects new actions");
+        });
         check(inFlight.get(15, TimeUnit.SECONDS) == 200, "accepted action completes without replay");
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (providerContext.isActive()) {
-            try { coordinator.stop("operation-proof"); }
-            catch (top.sywyar.pixivdownload.plugin.lifecycle.PluginLifecycleException pending) {
-                if (System.nanoTime() > deadline) throw pending;
-                Thread.sleep(10);
-            }
-        }
+        check(!providerContext.isActive(), "provider closes after operation exits");
         check(call(origin, cookie, "alpha", command("bound")).statusCode() == 503, "missing provider retains the mandatory requirement");
         coordinator.start("operation-proof");
         check(call(origin, cookie, "alpha", stale).statusCode() == 409, "replacement rejects old challenge");
@@ -141,8 +131,6 @@ final class OperationFormsAcceptance {
         check(logout.statusCode() == 200 && invites.resolveSession(token).isEmpty(), "logout revokes the server credential");
         var coordinator = context.getBean(ExternalPluginLifecycleCoordinator.class);
         coordinator.stop("operation-proof");
-        // 前面的真实浏览器提交共享登录限流窗口；缺席回归须实际到达 Hook 准入。
-        Thread.sleep(60_000 - System.currentTimeMillis() % 60_000);
         var missing = request(origin, "/api/auth/invite-redeem", JSON.createObjectNode().put("code", code).toString(), null);
         check(missing.statusCode() == 503 && missing.headers().allValues("Set-Cookie").stream().noneMatch(value -> value.startsWith("pixiv_invite_token=")), "provider absence preserves invite protection: " + missing.statusCode());
         coordinator.start("operation-proof");

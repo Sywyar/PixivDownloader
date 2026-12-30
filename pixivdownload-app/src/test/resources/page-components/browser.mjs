@@ -518,8 +518,9 @@ try {
         await page.locator('#preview-loading').waitFor({state: 'hidden'});
         assert.equal(await page.locator('#catalog').isVisible(), false);
         assert.equal(await page.locator('#inspector').isVisible(), false);
-        await page.frameLocator('#preview-root').locator('[data-tick] button:disabled').nth(1).waitFor();
-        assert.equal(await page.frameLocator('#preview-root').locator('[data-tick] button:disabled').count(), 3);
+        const previewButtons = page.frameLocator('#preview-root').locator('[data-tick] button:disabled');
+        await Promise.all(instances.map((_, index) => previewButtons.nth(index).waitFor()));
+        assert.equal(await previewButtons.count(), instances.length);
         await page.frameLocator('#preview-root').getByRole('link', {name: 'Registration information'}).waitFor();
         await page.frameLocator('#preview-root').locator('input[type=password]').waitFor();
         assert.equal(await page.frameLocator('#preview-root').getByText('Layout note', {exact: true})

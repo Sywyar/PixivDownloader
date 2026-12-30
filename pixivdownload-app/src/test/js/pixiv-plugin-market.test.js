@@ -132,19 +132,11 @@ for (const state of ['IO_ERROR', 'PROVENANCE_INVALID', 'FUTURE_STATE']) {
     })).disabled);
 }
 ok('未知安装状态禁用控件', PMK.installMeta('FUTURE_STATE').disabled);
-ok('PixivPluginMarket 已挂载（core+data）', PMK
-    && typeof PMK.iconClass === 'function'
-    && PMK.data
-    && typeof PMK.data.cardModel === 'function'
-    && typeof PMK.data.installResultStatus === 'function'
-    && typeof PMK.data.installFeedback === 'function'
-    && typeof PMK.api.installPlugin === 'function');
-
 PMK.state.i18n.client = {
     lang: 'zh-CN',
     t: (prefixedKey, fallback) => {
         if (prefixedKey === 'plugin-market:category.dependency.description') {
-            return '这是其他插件的依赖，会自动安装，一般无需手动安装。';
+            return 'localized-dependency';
         }
         return fallback != null ? fallback : prefixedKey;
     }
@@ -201,18 +193,20 @@ function entry(id, name, summary, iconToken, colorToken, category) {
 
 eq('未知图标 token → 默认 puzzle', PMK.iconClass('definitely-unknown'), 'fa-solid fa-puzzle-piece');
 eq('未知颜色 token → 默认 neutral', PMK.colorClass('pink'), 'pmk-accent--neutral');
-eq('分类顺序包含下载类型扩展与依赖', PMK.CATEGORY_ORDER.join(','),
-    'all,translate,download-type,download,convert,notify,backup,security,ui,database,utility,dependency');
-eq('下载类型扩展使用 plug 图标', PMK.iconClass(PMK.CATEGORY_ICON['download-type']), 'fa-solid fa-plug');
-eq('依赖分类使用 layer-group 图标', PMK.iconClass(PMK.CATEGORY_ICON.dependency), 'fa-solid fa-layer-group');
-eq('分类说明从 i18n 动态解析', PMK.categoryDescription('dependency'),
-    '这是其他插件的依赖，会自动安装，一般无需手动安装。');
+eq('分类说明从 i18n 动态解析', PMK.categoryDescription('dependency'), 'localized-dependency');
 const categoryList = PMK.data.categoryList({categories: [
     {category: 'download-type', count: 2},
     {category: 'dependency', count: 1}
 ]});
-eq('下载类型扩展分类使用后端派生计数', categoryList.find(cat => cat.id === 'download-type').count, 2);
-eq('依赖分类使用后端派生计数', categoryList.find(cat => cat.id === 'dependency').count, 1);
+const labels = require(path.join(STATIC_ROOT, 'i18n-static/plugin-market.en-US.json')).messages;
+eq('每个已本地化的分类都有唯一入口', Array.from(categoryList, cat => 'category.' + cat.id).sort().join(','),
+    Object.keys(labels).filter(key => /^category\.[^.]+$/.test(key)).sort().join(','));
+const downloadType = categoryList.find(cat => cat.id === 'download-type');
+const dependencyCategory = categoryList.find(cat => cat.id === 'dependency');
+eq('下载类型扩展分类使用后端派生计数', downloadType.count, 2);
+eq('依赖分类使用后端派生计数', dependencyCategory.count, 1);
+eq('下载类型扩展使用 plug 图标', downloadType.icon, 'fa-solid fa-plug');
+eq('依赖分类使用 layer-group 图标', dependencyCategory.icon, 'fa-solid fa-layer-group');
 
 const defaultInstalled = entry('bundled-tool', '默认内置工具', 'summary', 'puzzle-piece', 'green', 'utility');
 defaultInstalled.market.defaultInstalled = true;
@@ -222,37 +216,24 @@ manuallyInstalled.installedVersion = '1.0.0';
 const dependency = entry('shared-base', '共享依赖', 'summary', 'layer-group', 'teal', 'dependency');
 const legacyEntry = entry('legacy-tool', '旧清单工具', 'summary', 'puzzle-piece', 'amber', 'utility');
 delete legacyEntry.market.defaultInstalled;
-const filteredIds = PMK.data.filterAndSort(
-    [defaultInstalled, manuallyInstalled, dependency, legacyEntry],
-    {
-        category: 'all', search: '', sort: 'name', onlyOfficial: false, onlyCompatible: false,
-        hideDefaultInstalled: true, hideDependencies: true
-    }
-).map(item => item.pluginId).sort().join(',');
-eq('默认开启两个隐藏筛选时只排除 catalog 标记的默认内置项与依赖分类', filteredIds,
+function visibleIds(hideDefaultInstalled, hideDependencies) {
+    return PMK.data.filterAndSort([defaultInstalled, manuallyInstalled, dependency, legacyEntry],
+        {category: 'all', sort: 'name', hideDefaultInstalled, hideDependencies})
+        .map(item => item.pluginId).sort().join(',');
+}
+eq('隐藏内置项和依赖时保留手动安装项与无标记的旧清单', visibleIds(true, true),
     'legacy-tool,manual-tool');
-const hideDefaultOnlyIds = PMK.data.filterAndSort(
-    [defaultInstalled, manuallyInstalled, dependency, legacyEntry],
-    {category: 'all', search: '', sort: 'name', hideDefaultInstalled: true, hideDependencies: false}
-).map(item => item.pluginId).sort().join(',');
-eq('只隐藏默认安装插件时仍显示依赖插件', hideDefaultOnlyIds,
+eq('只隐藏默认安装插件时仍显示依赖插件', visibleIds(true, false),
     'legacy-tool,manual-tool,shared-base');
-const hideDependenciesOnlyIds = PMK.data.filterAndSort(
-    [defaultInstalled, manuallyInstalled, dependency, legacyEntry],
-    {category: 'all', search: '', sort: 'name', hideDefaultInstalled: false, hideDependencies: true}
-).map(item => item.pluginId).sort().join(',');
-eq('只隐藏依赖插件时仍显示默认安装插件', hideDependenciesOnlyIds,
+eq('只隐藏依赖插件时仍显示默认安装插件', visibleIds(false, true),
     'bundled-tool,legacy-tool,manual-tool');
-const showAllIds = PMK.data.filterAndSort(
-    [defaultInstalled, manuallyInstalled, dependency, legacyEntry],
-    {category: 'all', search: '', sort: 'name', hideDefaultInstalled: false, hideDependencies: false}
-).map(item => item.pluginId).sort().join(',');
-eq('关闭两个隐藏筛选后恢复全部条目', showAllIds,
+eq('关闭两个隐藏筛选后恢复全部条目', visibleIds(false, false),
     'bundled-tool,legacy-tool,manual-tool,shared-base');
-ok('手动安装状态不冒充默认安装事实', !PMK.data.entryDefaultInstalled(manuallyInstalled));
-ok('旧清单缺 defaultInstalled 字段时稳定视为非默认安装', !PMK.data.entryDefaultInstalled(legacyEntry));
-ok('依赖判定只消费中性 category', PMK.data.entryDependency(dependency));
-ok('默认安装判定不硬编码任何插件 id', DATA_SRC.includes('m.defaultInstalled') && !DATA_SRC.includes("'douyin'"));
+manuallyInstalled.pluginId = 'douyin';
+eq('插件 ID 不决定默认安装状态', visibleIds(true, true), 'douyin,legacy-tool');
+defaultInstalled.market.defaultInstalled = false;
+manuallyInstalled.market.defaultInstalled = true;
+eq('清单交换默认安装标志后重新筛选', visibleIds(true, true), 'bundled-tool,legacy-tool');
 
 PMK.state.i18n.client = null;
 const blockedMessage = '安装事务已阻断；请重启后完成恢复';

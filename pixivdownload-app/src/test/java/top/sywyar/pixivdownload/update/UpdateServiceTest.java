@@ -77,7 +77,7 @@ class UpdateServiceTest {
         UpdateHttpClientProvider provider = mock(UpdateHttpClientProvider.class);
         when(provider.clientFor(any())).thenReturn(client);
         UpdateService service = new UpdateService(config, APP_MESSAGES, signing.verifier(),
-                tempDir.resolve("trust.json"), provider);
+                tempDir.resolve("trust.json"), tempDir.resolve("cache"), provider);
         String oldOs = System.getProperty("os.name");
         String oldArch = System.getProperty("os.arch");
         try {
@@ -343,7 +343,7 @@ class UpdateServiceTest {
         String oldOsName = System.getProperty("os.name");
         String oldOsArch = System.getProperty("os.arch");
         String version = "999.0.3-size-mismatch-test";
-        Path part = Path.of("update-cache", "PixivDownload-" + version + "-win-x64-setup.exe.part");
+        Path part = tempDir.resolve("cache").resolve("PixivDownload-" + version + "-win-x64-setup.exe.part");
         try {
             System.setProperty("os.name", "Windows 11");
             System.setProperty("os.arch", "amd64");
@@ -355,6 +355,7 @@ class UpdateServiceTest {
             when(client.fetchBytes(MANIFEST_URL + ".sig", 16L * 1024L)).thenReturn(signing.signature(manifest));
             doAnswer(invocation -> {
                 Path target = invocation.getArgument(2);
+                assertThat(target).isEqualTo(part);
                 Files.write(target, new byte[]{1, 2});
                 invocation.<LongConsumer>getArgument(3).accept(2);
                 return 2L;
@@ -362,7 +363,7 @@ class UpdateServiceTest {
             UpdateHttpClientProvider provider = mock(UpdateHttpClientProvider.class);
             when(provider.clientFor(any())).thenReturn(client);
             UpdateService service = new UpdateService(
-                    config(), APP_MESSAGES, signing.verifier(), tempDir.resolve("trust.json"), provider);
+                    config(), APP_MESSAGES, signing.verifier(), tempDir.resolve("trust.json"), tempDir.resolve("cache"), provider);
 
             UpdateCheckResult selected = service.checkForUpdate(true);
             assertThat(selected.isUpdateAvailable()).isTrue();
@@ -375,7 +376,6 @@ class UpdateServiceTest {
         } finally {
             restoreProperty("os.name", oldOsName);
             restoreProperty("os.arch", oldOsArch);
-            Files.deleteIfExists(part);
         }
     }
 
@@ -456,7 +456,7 @@ class UpdateServiceTest {
         String hash = java.util.HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(payload));
         String version = "999.0.4-verified-installer-test";
-        Path target = Path.of("update-cache", "PixivDownload-" + version + "-win-x64-setup.exe");
+        Path target = tempDir.resolve("cache").resolve("PixivDownload-" + version + "-win-x64-setup.exe");
         try {
             System.setProperty("os.name", "Windows 11");
             System.setProperty("os.arch", "amd64");
@@ -469,7 +469,8 @@ class UpdateServiceTest {
             }).when(client).streamToFile(anyString(), anyLong(), any(Path.class), any(LongConsumer.class));
             UpdateHttpClientProvider provider = mock(UpdateHttpClientProvider.class);
             when(provider.clientFor(any())).thenReturn(client);
-            UpdateService service = spy(new UpdateService(config(), APP_MESSAGES, provider));
+            UpdateService service = spy(new UpdateService(config(), APP_MESSAGES, UpdateService.updateManifestVerifier(),
+                    tempDir.resolve("trust.json"), tempDir.resolve("cache"), provider));
             doNothing().when(service).scheduleExit();
             UpdateCheckResult selected = UpdateCheckResult.builder()
                     .updateAvailable(true)
@@ -519,7 +520,6 @@ class UpdateServiceTest {
         } finally {
             restoreProperty("os.name", oldOsName);
             restoreProperty("os.arch", oldOsArch);
-            Files.deleteIfExists(target);
         }
     }
 
@@ -545,7 +545,7 @@ class UpdateServiceTest {
         when(client.fetchBytes(MANIFEST_URL + ".sig", 16L * 1024L)).thenReturn(signature);
         UpdateHttpClientProvider provider = mock(UpdateHttpClientProvider.class);
         when(provider.clientFor(any())).thenReturn(client);
-        return new UpdateService(config(), APP_MESSAGES, signing.verifier(), state, provider);
+        return new UpdateService(config(), APP_MESSAGES, signing.verifier(), state, tempDir.resolve("cache"), provider);
     }
 
     @Test
@@ -573,7 +573,8 @@ class UpdateServiceTest {
         UpdateHttpClientProvider provider = mock(UpdateHttpClientProvider.class);
         when(provider.clientFor(any())).thenReturn(client);
         var signing = new SigningSupport();
-        var service = new UpdateService(config(), APP_MESSAGES, signing.verifier(), tempDir.resolve("trust.json"), provider);
+        var service = new UpdateService(config(), APP_MESSAGES, signing.verifier(),
+                tempDir.resolve("trust.json"), tempDir.resolve("cache"), provider);
         for (Failure failure : failures) {
             org.mockito.Mockito.reset(client);
             when(client.fetchBytes(anyString(), anyLong())).thenThrow(failure.exception());

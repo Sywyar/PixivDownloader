@@ -106,9 +106,15 @@ class PluginPreparationCacheTest {
                 Child.class.getName(), artifact.toString(), cacheRoot.toString()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
             assertThat(child.waitFor(60, TimeUnit.SECONDS)).isTrue();
-            assertThat(child.exitValue()).as(Files.readString(output)).isZero();
-            assertThat(Files.readString(output)).contains("PREPARATION_HITS=1");
-        } finally { if (child.isAlive()) child.destroyForcibly(); }
+            String log = Files.readString(output);
+            assertThat(child.exitValue()).as("%s", log).isZero();
+            assertThat(log.lines().toList()).contains("PREPARATION_HITS=1");
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                assertThat(child.waitFor(30, TimeUnit.SECONDS)).as("cache probe %s did not exit", child.pid()).isTrue();
+            }
+        }
     }
 
     public static class Child {

@@ -1,10 +1,12 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -12,7 +14,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import top.sywyar.pixivdownload.config.RuntimeFiles;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.core.download.queue.QueueOperationRegistry;
 import top.sywyar.pixivdownload.i18n.MessageResolver;
 import top.sywyar.pixivdownload.i18n.WebI18nBundleRegistry;
@@ -28,7 +30,6 @@ import top.sywyar.pixivdownload.plugin.registry.PluginSource;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.DiscoveredFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDirectoryState;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDiscoveryResult;
@@ -36,47 +37,33 @@ import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDiscoveryResult;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static top.sywyar.pixivdownload.plugin.PluginTestArtifacts.zipDirectoryAsHotReloadJar;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/config",
-        "pixivdownload.state-dir=target/test-runtime/state",
-        "pixivdownload.data-dir=target/test-runtime/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-gallery-tools-duplicate",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalPluginBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalDuplicateJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("外置 duplicate 插件经真实上下文接入：EXTERNAL 来源 + 下游注册中心 classloader-aware 可见")
 class GalleryToolsDuplicateBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            (root, resources) -> stageExternalDuplicateJar(root.resolve("plugins")));
 
     private static final String DUPLICATE_CLASSES_PROPERTY = "gallery-tools.plugin.classes";
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-external-gallery-tools-duplicate");
-    private static final boolean STAGED = stageExternalDuplicateJar();
-
-    static {
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @SuppressWarnings("unused")
-    static boolean externalDuplicateJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(DUPLICATE_CLASSES_PROPERTY);
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -103,18 +90,6 @@ class GalleryToolsDuplicateBootContextTest {
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
     @Autowired
     private WebApplicationContext applicationContext;
-
-    @AfterAll
-    void releasePluginsAndCleanup() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
 
     @Test
     @DisplayName("运行时状态 / 发现结果 Bean：POPULATED、started 含 duplicate、无失败、发现 duplicate")
@@ -252,42 +227,11 @@ class GalleryToolsDuplicateBootContextTest {
                 .filter(rp -> rp.id().equals("gallery-tools")).findFirst().orElseThrow().classLoader();
     }
 
-    private static boolean stageExternalDuplicateJar() {
-        try {
-            String configured = System.getProperty(DUPLICATE_CLASSES_PROPERTY);
-            if (configured == null || configured.isBlank()) {
-                return false;
-            }
-            Path duplicateClasses = Path.of(configured);
-            if (!Files.isDirectory(duplicateClasses)
-                    || !Files.exists(duplicateClasses.resolve("plugin.properties"))) {
-                return false;
-            }
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("gallery-tools-plugin.jar");
-            zipDirectoryAsHotReloadJar(duplicateClasses, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            return false;
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
-        }
+    private static void stageExternalDuplicateJar(Path plugins) throws IOException {
+        Path duplicateClasses = Path.of(System.getProperty(DUPLICATE_CLASSES_PROPERTY));
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("gallery-tools-plugin.jar");
+        zipDirectoryAsHotReloadJar(duplicateClasses, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
     }
 }

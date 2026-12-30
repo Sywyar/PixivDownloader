@@ -13,6 +13,7 @@ import top.sywyar.pixivdownload.plugin.runtime.descriptor.PluginDescriptor;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginInstallation;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginInventory;
 import top.sywyar.pixivdownload.plugin.runtime.lifecycle.PluginRuntimeOperationException;
+import top.sywyar.pixivdownload.plugin.runtime.process.OwnedProcessTree;
 import top.sywyar.pixivdownload.plugin.runtime.status.PluginStatus;
 import top.sywyar.pixivdownload.sdk.SdkVersion;
 
@@ -77,6 +78,7 @@ public final class IsolatedPluginSession {
     private final Settings settings;
     private final SdkWorkerDebug debug;
     private final Set<ProcessHandle> terminatingProcesses = new LinkedHashSet<>();
+    private Process terminatingWorker;
 
     private Process process;
     private DataInputStream input;
@@ -231,7 +233,7 @@ public final class IsolatedPluginSession {
     }
 
     private void ensureWorker() {
-        if (!terminatingProcesses.isEmpty() && !terminateWorker(true)) {
+        if (terminatingWorker != null && !terminateWorker(true)) {
             throw new PluginRuntimeOperationException(
                     "previous isolated plugin worker release is unconfirmed: " + descriptor.id());
         }
@@ -360,22 +362,25 @@ public final class IsolatedPluginSession {
     }
 
     private boolean terminateProcessTree(Process process) {
-        if (process != null) {
-            terminatingProcesses.add(process.toHandle());
-        }
+        if (process != null) terminatingWorker = process;
+        if (terminatingWorker == null) return true;
+        terminatingProcesses.add(terminatingWorker.toHandle());
         collectTerminatingDescendants();
         destroy(terminatingProcesses, false);
-        waitForExit(terminatingProcesses, settings.shutdownTimeout());
+        waitForExit();
         collectTerminatingDescendants();
         destroy(terminatingProcesses, true);
-        waitForExit(terminatingProcesses, settings.shutdownTimeout());
+        waitForExit();
         terminatingProcesses.removeIf(handle -> !handle.isAlive());
-        return terminatingProcesses.isEmpty();
+        if (terminatingWorker.isAlive() || !terminatingProcesses.isEmpty()) return false;
+        terminatingWorker = null;
+        return true;
     }
 
     private void collectTerminatingDescendants() {
         for (ProcessHandle handle : List.copyOf(terminatingProcesses)) {
-            handle.descendants().forEach(terminatingProcesses::add);
+            terminatingProcesses.addAll(handle.equals(terminatingWorker.toHandle())
+                    ? OwnedProcessTree.descendants(terminatingWorker) : OwnedProcessTree.descendants(handle));
         }
     }
 
@@ -392,9 +397,11 @@ public final class IsolatedPluginSession {
         }
     }
 
-    private static void waitForExit(Set<ProcessHandle> handles, Duration timeout) {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (handles.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
+    private void waitForExit() {
+        long deadline = System.nanoTime() + settings.shutdownTimeout().toNanos();
+        // Windows 上按 PID 查询的句柄可能先于原始 Process 报告退出。
+        while ((terminatingWorker.isAlive() || terminatingProcesses.stream().anyMatch(ProcessHandle::isAlive))
+                && System.nanoTime() < deadline) {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
     }

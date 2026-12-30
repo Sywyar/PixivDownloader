@@ -33,6 +33,7 @@ import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
 import javax.swing.UIDefaults;
 import javax.swing.UIManager;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -56,6 +57,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,8 +88,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code gallery-tools.plugin.classes} / {@code recovery-sentinel.plugin.classes} / {@code gui-swing.plugin.classes} 传入（指向各插件模块
  * {@code target/classes}，reactor 中先于 app 构建）；未就绪时（如 IDE 未触发 reactor 构建）对应用例
  * {@link Assumptions assume} 跳过。真实插件 jar（{@code target/<artifactId>-*.jar}，gui-swing 可由
- * {@code gui-swing.plugin.jar} 指定）仅在 {@code package} 阶段后存在——存在即追加更强的 artifact 不变量断言，
- * 缺失时不跳过、仅不追加，故 {@code test} 阶段照常运行。
+ * {@code gui-swing.plugin.jar} 指定）仅在 {@code package} 阶段后存在。先检查 classes，再核对实际 JAR。
+ * 缺少产物时显式报告跳过，发行验收中缺少任何必需产物均失败。
  */
 @DisplayName("插件分发打包边界：boot jar 不含外置插件类、外置插件独立产物形态")
 @org.junit.jupiter.api.Tag("process")
@@ -558,7 +560,6 @@ class DistributionPackagingBoundaryTest {
     void bootJarLoadsCommunityContracts() throws Exception {
         Path bootJar = locateBootJar();
         requireAvailable(bootJar != null, "需要本次构建的宿主 boot JAR");
-        Path classes = tempDir.resolve("BOOT-INF/classes");
         try (URLClassLoader loader = bootArtifactClassLoader(bootJar, tempDir)) {
             for (String databaseClass : List.of("org.sqlite.JDBC", "org.postgresql.Driver",
                     "top.sywyar.pixivdownload.databasesqlite.SqliteDatabasePlugin",
@@ -568,7 +569,10 @@ class DistributionPackagingBoundaryTest {
                 assertThatThrownBy(() -> loader.loadClass(databaseClass)).isInstanceOf(ClassNotFoundException.class);
             }
             String consoleClass = "top.sywyar.pixivdownload.common.Utf8ConsoleStreams";
-            assertThat(classes.resolve(consoleClass.replace('.', '/') + ".class")).isRegularFile();
+            try (JarFile archive = new JarFile(bootJar.toFile())) {
+                assertThat(archive.getJarEntry("BOOT-INF/classes/" + consoleClass.replace('.', '/') + ".class"))
+                        .isNotNull().matches(entry -> !entry.isDirectory());
+            }
             assertThat(loader.loadClass(consoleClass).getMethod("install")).isNotNull();
             assertThat(java.util.Collections.list(loader.getResources(consoleClass.replace('.', '/') + ".class")))
                     .hasSize(1);
@@ -757,17 +761,32 @@ class DistributionPackagingBoundaryTest {
 
     private static URLClassLoader bootArtifactClassLoader(Path bootJar, Path directory) throws IOException {
         List<URL> urls = new ArrayList<>();
-        Path classes = directory.resolve("BOOT-INF/classes");
-        Files.createDirectories(classes);
+        Files.createDirectories(directory);
+        // 每个用例独立还原宿主类路径，集中写入一份 JAR，避免逐类创建和删除数千个文件。
+        String prefix = "BOOT-INF/classes/";
+        Path classes = directory.resolve("classes.jar");
         urls.add(classes.toUri().toURL());
-        try (JarFile archive = new JarFile(bootJar.toFile())) {
+        Set<Path> paths = new java.util.HashSet<>();
+        try (JarFile archive = new JarFile(bootJar.toFile());
+             JarOutputStream host = new JarOutputStream(new BufferedOutputStream(Files.newOutputStream(classes)))) {
+            host.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
             for (JarEntry entry : archive.stream().filter(item -> !item.isDirectory()
-                    && (item.getName().startsWith("BOOT-INF/classes/") || item.getName().startsWith("BOOT-INF/lib/"))).toList()) {
+                    && (item.getName().startsWith(prefix) || item.getName().startsWith("BOOT-INF/lib/"))).toList()) {
                 Path output = directory.resolve(entry.getName()).normalize();
                 assertThat(output.startsWith(directory)).isTrue();
-                Files.createDirectories(output.getParent());
-                try (InputStream input = archive.getInputStream(entry)) { Files.copy(input, output); }
-                if (entry.getName().startsWith("BOOT-INF/lib/")) urls.add(output.toUri().toURL());
+                assertThat(directory.relativize(output).toString().replace('\\', '/')).isEqualTo(entry.getName());
+                assertThat(paths.add(output)).as("Duplicate boot entry %s", entry.getName()).isTrue();
+                try (InputStream input = archive.getInputStream(entry)) {
+                    if (entry.getName().startsWith(prefix)) {
+                        host.putNextEntry(new JarEntry(entry.getName().substring(prefix.length())));
+                        input.transferTo(host);
+                        host.closeEntry();
+                    } else {
+                        Files.createDirectories(output.getParent());
+                        Files.copy(input, output);
+                        urls.add(output.toUri().toURL());
+                    }
+                }
             }
         }
         return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
@@ -842,9 +861,7 @@ class DistributionPackagingBoundaryTest {
         Path classes = locateConfiguredDir(NOTIFICATION_CLASSES_PROPERTY);
         requireAvailable(classes != null && Files.isDirectory(classes), "notification 插件尚未编译");
         Path jar = locateModuleJar(classes, "pixivdownload-plugin-notification");
-        if (skipMissingPackagedArtifact(jar, "notification 插件的真实 JAR 未生成")) {
-            return;
-        }
+        requireAvailable(jar != null, "需要本次构建的 notification 插件 JAR");
         try (URLClassLoader loader = new URLClassLoader(new URL[]{jar.toUri().toURL()},
                 getClass().getClassLoader())) {
             String prefix = "top.sywyar.pixivdownload.notificationbase.";
@@ -1041,9 +1058,7 @@ class DistributionPackagingBoundaryTest {
 
         Path jar = locateConfiguredPluginJar(
                 GUI_THEME_JAR_PROPERTY, classesDir, "pixivdownload-plugin-gui-swing");
-        if (skipMissingPackagedArtifact(jar, "pixivdownload-plugin-gui-swing 的真实插件 JAR 未生成")) {
-            return;
-        }
+        requireAvailable(jar != null, "需要本次构建的 Swing 插件 JAR");
         List<String> entries = jarEntryNames(jar);
         assertProguardProcessedArtifact(jar);
         assertThat(entries).contains("plugin.properties");
@@ -1079,9 +1094,7 @@ class DistributionPackagingBoundaryTest {
 
         Path jar = locateConfiguredPluginJar(
                 GUI_COMPOSE_JAR_PROPERTY, classesDir, "pixivdownload-plugin-gui-compose");
-        if (skipMissingPackagedArtifact(jar, "pixivdownload-plugin-gui-compose 的真实 Gradle 插件 JAR 未生成")) {
-            return;
-        }
+        requireAvailable(jar != null, "需要本次构建的 Compose 插件 JAR");
         List<String> entries = jarEntryNames(jar);
         assertProguardProcessedArtifact(jar);
         assertThat(entries).contains(
@@ -1109,9 +1122,7 @@ class DistributionPackagingBoundaryTest {
 
         Path installerJar = jar.resolveSibling("windows-x64").resolve(
                 jar.getFileName().toString().replaceFirst("\\.jar$", "-windows-x64.jar"));
-        if (skipMissingPackagedArtifact(installerJar, "Windows 安装器的 Compose 插件 JAR 未生成")) {
-            return;
-        }
+        assertThat(installerJar).as("Windows 安装器的 Compose 插件 JAR").isRegularFile();
         assertProguardProcessedArtifact(installerJar);
         assertThat(jarEntryNames(installerJar)).containsExactlyInAnyOrderElementsOf(entries.stream()
                 .filter(name -> !name.startsWith("lib/skiko-awt-runtime-") || name.startsWith("lib/skiko-awt-runtime-windows-x64-"))
@@ -1166,9 +1177,7 @@ class DistributionPackagingBoundaryTest {
 
         // 真实插件 jar 仅在 package 阶段后存在：存在即追加 thin 不变量（根 plugin.properties、无 BOOT-INF、无打入框架类）。
         Path jar = locateModuleJar(classesDir, artifactId);
-        if (skipMissingPackagedArtifact(jar, artifactId + " 的真实插件 JAR 未生成")) {
-            return;
-        }
+        requireAvailable(jar != null, "需要本次构建的 " + artifactId + " 插件 JAR");
         List<String> entries = jarEntryNames(jar);
         assertThat(entries).as("thin 插件 jar 根部应含 plugin.properties").contains("plugin.properties");
         assertThat(entries).as("thin 插件 jar 应含外置主类").contains(mainClassEntry);
@@ -1206,9 +1215,7 @@ class DistributionPackagingBoundaryTest {
                 .as("JAR-with-lib 插件构建产物应携带 lib/ 私有依赖").isDirectory();
 
         Path jar = locateModuleJar(classesDir, artifactId);
-        if (skipMissingPackagedArtifact(jar, artifactId + " 的真实插件 JAR 未生成")) {
-            return;
-        }
+        requireAvailable(jar != null, "需要本次构建的 " + artifactId + " 插件 JAR");
         List<String> entries = jarEntryNames(jar);
         assertThat(entries).contains("plugin.properties");
         assertThat(entries).contains(mainClassEntry);
@@ -1231,18 +1238,8 @@ class DistributionPackagingBoundaryTest {
         if (REQUIRE_PACKAGED_ARTIFACTS) {
             assertThat(available).as(message).isTrue();
         } else {
-            Assumptions.assumeTrue(available, message);
+            Assumptions.assumeTrue(available, "requires:distribution " + message);
         }
-    }
-
-    private static boolean skipMissingPackagedArtifact(Path artifact, String message) {
-        if (artifact != null) {
-            return false;
-        }
-        if (REQUIRE_PACKAGED_ARTIFACTS) {
-            assertThat(artifact).as(message).isNotNull();
-        }
-        return true;
     }
 
     private static boolean canLoad(ClassLoader loader, String className) {
@@ -1403,10 +1400,9 @@ class DistributionPackagingBoundaryTest {
                     .filter(candidate -> isFreshBootJar(candidate, repoRoot))
                     .findFirst()
                     .orElse(null);
-        } catch (IOException ignored) {
-            // jar may not exist in test phase.
+        } catch (IOException e) {
+            throw new IllegalStateException("无法枚举宿主产物: " + targetDir, e);
         }
-        return null;
     }
 
     private static boolean isFreshBootJar(Path candidate, Path repoRoot) {
@@ -1426,7 +1422,7 @@ class DistributionPackagingBoundaryTest {
                     && !hasNewerFile(repoRoot.resolve("pixivdownload-app").resolve("src").resolve("main")
                     .resolve("resources"), jarTime);
         } catch (IOException e) {
-            return false;
+            throw new IllegalStateException("无法核对宿主产物: " + candidate, e);
         }
     }
 
@@ -1444,7 +1440,7 @@ class DistributionPackagingBoundaryTest {
         try {
             return Files.getLastModifiedTime(path);
         } catch (IOException e) {
-            return FileTime.fromMillis(0);
+            throw new IllegalStateException("无法读取修改时间: " + path, e);
         }
     }
 
@@ -1487,8 +1483,8 @@ class DistributionPackagingBoundaryTest {
                     return candidate;
                 }
             }
-        } catch (IOException ignored) {
-            // best-effort：定位失败按缺失处理（仅放弃更强的 jar 级断言，不致测试失败）
+        } catch (IOException e) {
+            throw new IllegalStateException("无法枚举插件产物: " + targetDir, e);
         }
         return null;
     }
@@ -1496,8 +1492,8 @@ class DistributionPackagingBoundaryTest {
     private static boolean isFreshArtifact(Path artifact, Path classesDir) {
         try {
             return Files.getLastModifiedTime(artifact).compareTo(Files.getLastModifiedTime(classesDir)) >= 0;
-        } catch (IOException ignored) {
-            return true;
+        } catch (IOException e) {
+            throw new IllegalStateException("无法核对插件产物: " + artifact + " / " + classesDir, e);
         }
     }
 

@@ -87,10 +87,17 @@ export function collectApiSurface(artifacts) {
         if (classes.length === 0) {
             throw new Error(`SDK artifact contains no classes: ${artifact.path}`);
         }
-        // Windows 的进程命令行有长度上限；分批读取仍保留全部公开成员。
-        for (let index = 0; index < classes.length; index += 64) {
-            const output = command('javap', ['-classpath', artifact.path, '-protected', '-s', '-constants', ...classes.slice(index, index + 64)]);
-            surface.push(...normalizeJavap(artifact.name, output));
+        // 按类名长度分批，为 Windows 命令行中的工具路径、选项和引号留出空间。
+        for (let start = 0; start < classes.length;) {
+            let end = start + 1;
+            let length = artifact.path.length + classes[start].length + 1;
+            while (end < classes.length && length + classes[end].length + 1 < 24000) {
+                length += classes[end].length + 1;
+                end++;
+            }
+            const output = command('javap', ['-classpath', artifact.path, '-protected', '-s', '-constants', ...classes.slice(start, end)]);
+            for (const entry of normalizeJavap(artifact.name, output)) surface.push(entry);
+            start = end;
         }
     }
     return `${surface.sort(compareText).join('\n')}\n`;

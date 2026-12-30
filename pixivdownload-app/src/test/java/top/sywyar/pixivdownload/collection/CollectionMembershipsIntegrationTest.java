@@ -36,6 +36,7 @@ class CollectionMembershipsIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("PostgreSQL 收藏归属保留作品和收藏夹身份")
     void postgresMemberships() throws Exception {
@@ -54,6 +55,7 @@ class CollectionMembershipsIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("PostgreSQL 收藏夹与图标变更失败保留原文件和关联，成功提交完整结果")
     void postgresMutations() throws Exception {

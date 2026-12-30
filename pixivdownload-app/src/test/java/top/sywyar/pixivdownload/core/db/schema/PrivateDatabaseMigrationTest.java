@@ -20,6 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("受限 owner 私库真实迁移")
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class PrivateDatabaseMigrationTest {
     @TempDir Path directory;

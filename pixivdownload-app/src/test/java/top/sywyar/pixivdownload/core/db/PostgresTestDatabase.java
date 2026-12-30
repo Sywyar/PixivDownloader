@@ -19,6 +19,7 @@ public final class PostgresTestDatabase implements AutoCloseable {
         String password = System.getenv("PIXIV_TEST_POSTGRES_PASSWORD");
         admin = DriverManager.getConnection(url, username, password);
         boolean created = false;
+        HikariDataSource opened = null;
         try {
             try (var statement = admin.createStatement()) {
                 statement.execute("CREATE SCHEMA " + schema);
@@ -30,17 +31,18 @@ public final class PostgresTestDatabase implements AutoCloseable {
             properties.setUsername(username);
             properties.setPassword(password);
             target = top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.resolve(properties, "unused");
-            pool = target.openPool(DatabasePoolProperties.MINIMUM_POOL_SIZE);
+            opened = target.openPool(DatabasePoolProperties.MINIMUM_POOL_SIZE);
+            // 每个用例单独建池。保留建池时的首条连接，借出后仅在有并发请求时扩容。
+            opened.setMinimumIdle(0);
+            pool = opened;
         } catch (Exception | Error failure) {
-            try (admin) {
-                if (created) try (var statement = admin.createStatement()) {
-                    statement.execute("DROP SCHEMA " + schema + " CASCADE");
-                }
+            try {
+                release(opened, created);
             } catch (VirtualMachineError | ThreadDeath fatal) {
                 if (fatal != failure) fatal.addSuppressed(failure);
                 throw fatal;
             } catch (Exception | Error cleanup) {
-                failure.addSuppressed(cleanup);
+                if (cleanup != failure) failure.addSuppressed(cleanup);
             }
             throw failure;
         }
@@ -55,8 +57,17 @@ public final class PostgresTestDatabase implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        pool.close();
-        try (admin; var statement = admin.createStatement()) {
+        release(pool, true);
+    }
+
+    private void release(HikariDataSource opened, boolean created) throws Exception {
+        try (admin; AutoCloseable cleanup = created ? this::dropSchema : null) {
+            if (opened != null) opened.close();
+        }
+    }
+
+    private void dropSchema() throws java.sql.SQLException {
+        try (var statement = admin.createStatement()) {
             statement.execute("DROP SCHEMA " + schema + " CASCADE");
         }
     }

@@ -91,29 +91,46 @@ class HomeOverviewTest {
     }
 
     @Test
+    @DisplayName("后端启动两分钟仍未就绪，打开窄版首页即显示延迟提示")
+    fun opensOnAnAlreadySlowStartup() = runComposeUiTest {
+        val snapshot = home(empty = true, startingAt = System.currentTimeMillis() - 120_000L)
+        setContent {
+            PixivDownloaderTheme("light") {
+                Box(Modifier.size(440.dp, 800.dp)) {
+                    ComposeDesktopUiNodeRenderer.Render(snapshot, ::resolve, {})
+                }
+            }
+        }
+        onNodeWithText(resolveKey("starting.slow")).assertIsDisplayed()
+    }
+
+    @Test
     @DisplayName("启动超过预期后显示按秒刷新的计时，提示与运行状态切换不移动首页内容")
     fun startupStatusTicksWithoutRebuildingTheHomeDocument() = runComposeUiTest {
         var snapshot by mutableStateOf(home(empty = true))
+        // 启动时间和每秒刷新使用同一个时钟，避免系统校时影响秒数。
+        val epoch = System.currentTimeMillis()
+        val nowMillis = { epoch + mainClock.currentTime }
         // 失焦暂停独立的提示轮换，避免虚拟时钟推进改变被比较的提示文字。
         val window = object : WindowInfo { override val isWindowFocused = false }
         setContent {
             CompositionLocalProvider(LocalWindowInfo provides window) {
                 PixivDownloaderTheme("light") {
                     Box(Modifier.size(1000.dp, 800.dp)) {
-                        HomeOverview(snapshot, ::resolve, {})
+                        HomeOverview(snapshot, ::resolve, {}, nowMillis = nowMillis)
                     }
                 }
             }
         }
-        fun status() = onNodeWithTag("home.backend.state").fetchSemanticsNode()
-            .config[SemanticsProperties.Text].single().text
         fun assertStatusAtRightEdge() {
             val bounds = onNodeWithTag("home.backend").fetchSemanticsNode().boundsInRoot
             val statusBounds = onNodeWithTag("home.backend.state").fetchSemanticsNode().boundsInRoot
             assertEquals(bounds.right, statusBounds.right)
         }
         assertStatusAtRightEdge()
-        runOnIdle { snapshot = home(empty = true, startingAt = System.currentTimeMillis() - 18_000L) }
+        mainClock.autoAdvance = false
+        runOnIdle { snapshot = home(empty = true, startingAt = nowMillis() - 18_000L) }
+        mainClock.advanceTimeBy(500)
         val hint = resolveKey("starting.slow")
         onNodeWithText(hint).assertDoesNotExist()
         onNodeWithTag("home.backend.state").assertTextEquals(resolve(snapshot.backend().text()))
@@ -121,11 +138,16 @@ class HomeOverviewTest {
         val positions = listOf("home.greeting", "home.tip", "shortcut.download").associateWith {
             onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
         }
-        waitUntil(timeoutMillis = 3_500) { onAllNodesWithText(hint).fetchSemanticsNodes().isNotEmpty() }
-        val first = status()
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithText(hint).assertDoesNotExist()
+        onNodeWithTag("home.backend.state").assertTextEquals(resolve(snapshot.backend().text()))
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithText(hint).assertIsDisplayed()
+        onNodeWithTag("home.backend.state").assertTextEquals(resolveKey("starting", "20"))
         assertStatusAtRightEdge()
-        assertNotEquals(resolve(snapshot.backend().text()), first)
-        waitUntil(timeoutMillis = 1_500) { status() != first }
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithTag("home.backend.state").assertTextEquals(resolveKey("starting", "21"))
+        mainClock.autoAdvance = true
         positions.forEach { (tag, bounds) -> assertEquals(bounds, onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot) }
         runOnIdle { snapshot = home(empty = true) }
         onNodeWithText(hint).assertDoesNotExist()

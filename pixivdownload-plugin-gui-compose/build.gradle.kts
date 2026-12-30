@@ -278,15 +278,23 @@ val verifyMavenClasspath = tasks.register<VerifyMavenClasspath>("verifyMavenClas
 tasks.named("compileKotlin") { dependsOn(verifyMavenClasspath) }
 tasks.named("compileJava") { dependsOn(verifyMavenClasspath) }
 
+val skipTests = providers.gradleProperty("mavenSkipTests").orNull.toBoolean()
+val skipTestCompilation = providers.gradleProperty("mavenTestSkip").orNull.toBoolean() ||
+        (skipTests && providers.gradleProperty("composeTestSkip").orNull.toBoolean())
+if (skipTestCompilation) {
+    // 禁用 test 仍会编译它的依赖。只排除本模块的 test，保留 check 中的发行产物检查。
+    gradle.startParameter.setExcludedTaskNames(gradle.startParameter.excludedTaskNames + ":test")
+}
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // 构建缓存可以复用编译输出，质量门禁仍须在本次 runner 实际执行测试。
     outputs.cacheIf { false }
+    if ("mavenTest" in gradle.startParameter.taskNames) outputs.upToDateWhen { false }
     testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     systemProperty("user.language", "en")
     systemProperty("user.country", "US")
-    enabled = providers.gradleProperty("mavenSkipTests").orNull != "true"
-            && providers.gradleProperty("mavenTestSkip").orNull != "true"
+    enabled = !skipTests && !skipTestCompilation
 }
 
 tasks.named<Jar>("jar") { enabled = false }
@@ -323,7 +331,8 @@ val proguardRuntimeOutputs = proguardRuntimeJars.map { files ->
     files.map { proguardRawLibraries.resolve(it.name) }
 }
 val proguardLibraries = files()
-mavenClasspath.files.sortedBy(File::getAbsolutePath).forEachIndexed { index, library ->
+// 保留 Maven 的类解析顺序，避免 checkout 与本地仓库的绝对路径决定 library pool 顺序。
+mavenClasspathFiles.distinct().forEachIndexed { index, library ->
     if (library.extension.equals("jar", ignoreCase = true)) {
         val normalized = tasks.register<Zip>("normalizeProguardLibrary$index") {
             // library pool 不读取 Maven 发布元数据；源码身份变化不应使相同类重新优化。
@@ -344,11 +353,12 @@ val proguardPlugin = tasks.register<ProGuardTask>("proguardPlugin") {
     description = "Shrinks and optimizes the Compose plugin artifact without obfuscation."
     dependsOn(proguardInputJar, verifyMavenClasspath)
     dependsOn(proguardLibraries)
-    // ProGuardTask 已按内容声明 JAR、JDK 库和规则；不要重复添加含绝对路径的输入。
+    // @Classpath 忽略文件名，但私有库按输入名称输出。每个产物已由 outjars 独立声明。
     inputs.property("operatingSystem", System.getProperty("os.name"))
     inputs.property("architecture", System.getProperty("os.arch"))
     inputs.property("javaRuntime", System.getProperty("java.runtime.version"))
-    outputs.dir(proguardRawDirectory)
+    val runtimeJars = proguardRuntimeJars.get()
+    inputs.property("runtimeJarNames", runtimeJars.map(File::getName))
     configuration(baseProguardRules.asFile)
     configuration(composeProguardRules.asFile)
     printconfiguration(proguardReportsDirectory.resolve("configuration.pro"))
@@ -357,7 +367,7 @@ val proguardPlugin = tasks.register<ProGuardTask>("proguardPlugin") {
     val input = proguardInputJar.get().archiveFile.get().asFile
     injars(input)
     outjars(proguardRawDirectory.resolve(input.name))
-    proguardRuntimeJars.get().forEach { runtimeJar ->
+    runtimeJars.forEach { runtimeJar ->
         injars(runtimeJar)
         outjars(proguardRawLibraries.resolve(runtimeJar.name))
     }
@@ -442,7 +452,7 @@ tasks.register("compilePlugin") {
 }
 tasks.register("mavenTest") {
     group = "verification"
-    dependsOn(tasks.named("test"))
+    dependsOn(verifyMavenClasspath, tasks.named("test"))
 }
 tasks.register("assemblePlugin") {
     group = "build"

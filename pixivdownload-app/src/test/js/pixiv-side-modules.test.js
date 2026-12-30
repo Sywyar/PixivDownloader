@@ -49,11 +49,12 @@ test('慢归档查询不并行重叠，同一就绪回执只下载和通知一�
 });
 
 test('画廊按实际删源结果提示、刷新，并在删源失败时仍下载完整 ZIP', async () => {
-    for (const [status, deletedWorks, level, message] of [
-        ['succeeded', 2, 'success', /已删除全部 2/],
-        ['partial', 1, 'error', /部分完成.*1\/2/],
-        ['failed', 0, 'error', /删源失败.*0\/2/],
-        ['not_requested', 0, 'success', /压缩包已就绪/]
+    const labels = require('../../main/resources/static/i18n-static/common.zh-CN.json').messages;
+    for (const [status, deletedWorks, level] of [
+        ['succeeded', 2, 'success'],
+        ['partial', 1, 'error'],
+        ['failed', 0, 'error'],
+        ['not_requested', 0, 'success']
     ]) {
         const page = trackingPage();
         const feedback = [];
@@ -62,7 +63,7 @@ test('画廊按实际删源结果提示、刷新，并在删源失败时仍下�
         vm.runInNewContext(fs.readFileSync(path.join(__dirname,
             '../../../../pixivdownload-plugin-gallery/src/main/resources/static/pixiv-gallery/gallery-batch.js'), 'utf8'), {
             window: page.window, toast: (text, type) => feedback.push({text, type}),
-            t: (_, fallback) => fallback, loadGallery() { reloads++; }
+            t: key => key, loadGallery() { reloads++; }
         });
         page.window.PixivGallery.batch.watchExportArchive('archive-token');
         page.poll();
@@ -72,8 +73,9 @@ test('画廊按实际删源结果提示、刷新，并在删源失败时仍下�
         }})});
         await flush();
         assert.equal(page.downloads.length, 1);
-        assert.equal(feedback[0].type, level);
-        assert.match(feedback[0].text, message);
+        const text = status === 'not_requested' ? 'manage.export-ready'
+            : labels['side-modules.deletion.' + status].replace('{done}', deletedWorks).replace('{total}', 2);
+        assert.deepEqual(feedback, [{text, type: level}]);
         assert.equal(reloads, deletedWorks > 0 ? 1 : 0);
     }
 });

@@ -539,6 +539,7 @@ class S3PublicationRecoveryTest {
     }
 }
 
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class S3PostgresPublicationRecoveryTest extends S3PublicationRecoveryTest {
     @Override boolean usePostgres() { return true; }

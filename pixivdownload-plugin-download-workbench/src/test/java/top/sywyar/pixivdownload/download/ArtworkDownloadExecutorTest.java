@@ -35,6 +35,7 @@ import top.sywyar.pixivdownload.config.DownloadSettings;
 import top.sywyar.pixivdownload.core.collection.CollectionDownloadRootResolver;
 import top.sywyar.pixivdownload.core.collection.WorkCollectionMembership;
 import top.sywyar.pixivdownload.core.download.InteractiveDownloadExecutionLane;
+import top.sywyar.pixivdownload.plugin.api.download.lifecycle.DownloadEvent;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueGenerationDrain;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueNotAcceptingException;
 import top.sywyar.pixivdownload.plugin.api.download.queue.QueueTaskTracker;
@@ -72,6 +73,8 @@ import java.util.Set;
 import top.sywyar.pixivdownload.core.artwork.download.PartialArtwork;
 import top.sywyar.pixivdownload.core.asset.ArtworkMediaManifest;
 import java.util.Locale;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -135,6 +138,8 @@ class ArtworkDownloadExecutorTest {
     @org.mockito.Spy private TestMediaTransactions fileTransactions = new TestMediaTransactions();
     private BatchPacing pacing;
     private ArtworkDownloadExecutor artworkDownloadExecutor;
+    private boolean realDelay;
+    private final ConcurrentLinkedQueue<Long> delays = new ConcurrentLinkedQueue<>();
     private final InteractiveDownloadExecutionLane downloadTaskExecutor = Runnable::run;
 
     @BeforeEach
@@ -167,7 +172,37 @@ class ArtworkDownloadExecutorTest {
                 collectionDownloadRootResolver, workCollectionMembership,
                 artworkSeriesObserver, artworkHashIndexMaintenance,
                 workMetadataCapture, MESSAGES, downloadLifecycle, databaseAvailable::get, paths, fileTransactions,
-                storage, pacing);
+                storage, pacing) {
+            @Override
+            void sleepCancellable(long millis, java.util.function.BooleanSupplier cancelled) {
+                delays.add(millis);
+                super.sleepCancellable(realDelay ? millis : 0L, cancelled);
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("重试退避期间再次检查取消请求")
+    void retryDelayChecksCancellationBetweenSlices() {
+        realDelay = true;
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> artworkDownloadExecutor.sleepCancellable(2_000, () -> checks.incrementAndGet() > 1))
+                .isInstanceOf(CancellationException.class);
+    }
+
+    @Test
+    @DisplayName("重试退避收到中断时取消下载并恢复中断标记")
+    void interruptedRetryKeepsInterruptStatus() {
+        realDelay = true;
+        try {
+            assertThatThrownBy(() -> artworkDownloadExecutor.sleepCancellable(2_000, () -> {
+                Thread.currentThread().interrupt();
+                return false;
+            })).isInstanceOf(CancellationException.class);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private ArtworkDownloadCompletion capturedDownloadCompletion() {
@@ -230,7 +265,9 @@ class ArtworkDownloadExecutorTest {
     }
 
     @Test
+    @DisplayName("手动下载包在下一张图片开始前应用更新后的等待间隔")
     void manualPacketUsesTheNewImageIntervalBeforeTheNextDownload() throws Exception {
+        realDelay = true;
         when(downloadSettings.directoryTemplate(nullable(String.class))).thenReturn(tempDir + "/{artwork_id}");
         var starts = new java.util.ArrayList<Long>();
         when(pixivImageDownloader.downloadImage(any(), any(), any(), nullable(String.class), any())).thenAnswer(call -> {
@@ -246,6 +283,7 @@ class ArtworkDownloadExecutorTest {
         ManualPacketExecution.call(() -> artworkDownloadExecutor.downloadImagesBlocking(
                 77L, "title", urls, "https://www.pixiv.net/artworks/77", other, null, "owner"));
         assertThat(starts).hasSize(3);
+        assertThat(delays).endsWith(90L);
         assertThat(starts.get(2) - starts.get(1)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(89));
     }
 
@@ -1602,6 +1640,7 @@ class ArtworkDownloadExecutorTest {
                         new DownloadRequest.Other(), null, null);
                 assertThat(succeeded).isTrue();
                 assertThat(attempts).hasValue(2);
+                assertThat(delays).containsExactly(2_000L);
                 var messages = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
                 assertThat(messages).anyMatch(message -> message.contains("artworkId=32345 page=1")
                         && message.contains("reason=TRANSFER_INCOMPLETE"));
@@ -1785,6 +1824,40 @@ class ArtworkDownloadExecutorTest {
                     .doesNotContain("history failed");
             verify(artworkDownloadStatistics, never()).recordCompleted(anyInt());
             verify(artworkDownloadStatistics).recordFailed();
+        }
+
+        @Test
+        @DisplayName("哈希索引失败会记录已脱敏的告警，仍完成本次下载和索引进度")
+        void hashIndexFailureWarnsWithoutFailingDownload() {
+            long artworkId = 62349L;
+            doThrow(new IllegalStateException("token=private-index-secret"))
+                    .when(artworkHashIndexMaintenance).rebuildArtwork(artworkId);
+            var logger = (Logger) LoggerFactory.getLogger(ArtworkDownloadExecutor.class);
+            var events = new ListAppender<ILoggingEvent>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                assertCompletedDownload(artworkId);
+                assertThat(artworkDownloadExecutor.getDownloadStatus(artworkId).indexing().percent()).isEqualTo(100);
+                var lifecycle = org.mockito.ArgumentCaptor.forClass(DownloadEvent.class);
+                verify(downloadLifecycle, atLeastOnce()).publish(lifecycle.capture());
+                var completed = lifecycle.getValue();
+                assertThat(completed.phase()).isEqualTo(DownloadEvent.Phase.COMPLETED);
+                assertThat(events.list).allSatisfy(event -> {
+                    assertThat(event.getFormattedMessage()).doesNotContain("private-index-secret");
+                    if (event.getThrowableProxy() != null) {
+                        assertThat(ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy()))
+                                .doesNotContain("private-index-secret");
+                    }
+                });
+                assertThat(events.list).filteredOn(event -> event.getLevel() == ch.qos.logback.classic.Level.WARN)
+                        .extracting(ILoggingEvent::getFormattedMessage)
+                        .anySatisfy(message -> assertThat(message).contains("artwork=" + artworkId,
+                                "attempt=" + completed.attempt().attemptId(), "reason=IllegalStateException"));
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
         }
 
         @Test
@@ -2783,6 +2856,7 @@ class ArtworkDownloadExecutorTest {
 
             assertThat(succeeded).isFalse();
             DownloadStatus status = artworkDownloadExecutor.getDownloadStatus(67890L);
+            assertThat(delays).containsExactly(2_000L, 4_000L);
             var retry = output.getAll().lines().filter(line -> line.contains("Artwork page retry:")).findFirst().orElseThrow();
             var attempt = java.util.UUID.fromString(retry.split("attempt=")[1].split(" ")[0]);
              assertThat(retry).contains("WARN", "page=2", "reason=TRANSFER_TIMEOUT");

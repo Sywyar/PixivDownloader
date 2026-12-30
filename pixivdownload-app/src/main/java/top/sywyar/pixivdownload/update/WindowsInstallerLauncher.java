@@ -63,7 +63,7 @@ final class WindowsInstallerLauncher {
     }
 
     static int awaitLaunch(Process helper) throws IOException {
-        try {
+        try (var stdin = helper.getOutputStream()) {
             if (!helper.waitFor(LAUNCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 return TIMED_OUT;
             }

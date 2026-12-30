@@ -28,6 +28,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 @DisplayName("持久翻译任务的检查点与恢复")
 @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+@org.junit.jupiter.api.Tag("postgres")
 class TranslationJobsTest {
     @TempDir Path directory;
     final ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();

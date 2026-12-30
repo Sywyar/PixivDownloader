@@ -13,6 +13,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("真实 PostgreSQL 到 SQLite 的源快照和序列验证")
+@org.junit.jupiter.api.Tag("postgres")
 @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
 class PostgresToSqliteMigrationTest {
     @TempDir Path directory;

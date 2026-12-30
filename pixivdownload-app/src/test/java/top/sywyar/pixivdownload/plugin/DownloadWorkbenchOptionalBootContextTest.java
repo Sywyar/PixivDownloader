@@ -1,16 +1,18 @@
 package top.sywyar.pixivdownload.plugin;
 
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import tools.jackson.databind.json.JsonMapper;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.env.MapPropertySource;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.plugin.api.web.AccessPolicy;
 import top.sywyar.pixivdownload.plugin.api.web.HttpMethod;
@@ -24,12 +26,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
         "database.provider=database-sqlite",
         "setup.browser.auto-open=false",
@@ -40,6 +42,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @DisplayName("下载工作台缺失时，宿主与已有作品入口仍可使用")
 class DownloadWorkbenchOptionalBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime();
+
     @Autowired private RecoveryModeService recovery;
     @Autowired private RequiredPluginPolicy required;
     @Autowired private RouteAccessRegistry routes;
@@ -95,7 +100,6 @@ class DownloadWorkbenchOptionalBootContextTest {
         }
     }
 
-
     @Test
     @DisplayName("不进入恢复模式，管理员首页由宿主提供")
     void hostRemainsAvailable() {
@@ -118,33 +122,12 @@ class DownloadWorkbenchOptionalBootContextTest {
                 .contains("core", "gallery", "novel").doesNotContain("download-workbench");
     }
 
-    @AfterAll
-    static void clearRuntimePaths() {
-        for (String key : List.of(RuntimeFiles.CONFIG_DIR_PROPERTY, RuntimeFiles.STATE_DIR_PROPERTY,
-                RuntimeFiles.DATA_DIR_PROPERTY, RuntimeFiles.PLUGINS_DIR_PROPERTY)) {
-            System.clearProperty(key);
-        }
-    }
-
     static class Initializer implements ApplicationContextInitializer<ConfigurableApplicationContext> {
         @Override
         public void initialize(ConfigurableApplicationContext context) {
             try {
                 boolean disabled = !context.getEnvironment()
                         .getProperty("plugins.download-workbench.enabled", Boolean.class, true);
-                Path parent = Files.createDirectories(Path.of("target/test-runtime"));
-                Path root = Files.createTempDirectory(parent, "optional-workbench-").toAbsolutePath();
-                var properties = new LinkedHashMap<String, Object>();
-                for (var entry : java.util.Map.of(
-                        RuntimeFiles.CONFIG_DIR_PROPERTY, "config",
-                        RuntimeFiles.STATE_DIR_PROPERTY, "state",
-                        RuntimeFiles.DATA_DIR_PROPERTY, "data",
-                        RuntimeFiles.PLUGINS_DIR_PROPERTY, "plugins").entrySet()) {
-                    String value = root.resolve(entry.getValue()).toString();
-                    System.setProperty(entry.getKey(), value);
-                    properties.put(entry.getKey(), value);
-                }
-                context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test-runtime", properties));
                 Path plugins = RuntimeFiles.pluginsDirectory();
                 PluginTestProvenance.stageSqliteProvider(plugins);
                 for (String id : disabled ? List.of("gallery", "novel-translation-contract", "novel", "pixiv-batch-downloader-import", "download-workbench") : List.of("gallery", "novel-translation-contract", "novel", "pixiv-batch-downloader-import")) {

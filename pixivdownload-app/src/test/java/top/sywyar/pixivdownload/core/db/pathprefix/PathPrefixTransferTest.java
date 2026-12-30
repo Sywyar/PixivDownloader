@@ -35,6 +35,7 @@ class PathPrefixTransferTest {
         assertThat(capture.snapshot().prefixes().get(7L)).isEqualTo(nested);
     }
 
+    @org.junit.jupiter.api.Tag("windows")
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"{0}/volume\\one.jpg", "{7}/volume\\one.jpg",

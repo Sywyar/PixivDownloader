@@ -1,11 +1,14 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -20,6 +23,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 import top.sywyar.pixivdownload.core.db.pathprefix.PathPrefixCodec;
 import top.sywyar.pixivdownload.core.schedule.capability.ScheduleCapabilityRegistry;
@@ -33,7 +37,6 @@ import top.sywyar.pixivdownload.plugin.registry.PluginRegistry;
 import top.sywyar.pixivdownload.plugin.registry.PluginSource;
 import top.sywyar.pixivdownload.plugin.registry.route.RouteAccessRegistry;
 import top.sywyar.pixivdownload.plugin.registry.web.StaticResourceRegistry;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.DiscoveredFeaturePlugin;
 import top.sywyar.pixivdownload.plugin.runtime.discovery.PluginDirectoryState;
@@ -49,7 +52,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.MessageFormat;
-import java.util.Comparator;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
@@ -63,44 +65,32 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/translation-boot/config",
-        "pixivdownload.state-dir=target/test-runtime/translation-boot/state",
-        "pixivdownload.data-dir=target/test-runtime/translation-boot/data",
-        "pixivdownload.plugins-dir=target/test-runtime/plugins-external-novel",
         "download.novel-max-concurrent=3",
-        "download.root-folder=target/test-runtime/translation-boot/downloads/{artwork_id}",
+        "download.root-folder=${pixivdownload.test.root}/downloads/{artwork_id}",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalSqliteBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("externalNovelJarStaged")
+@EnabledIf("classesAvailable")
 @DisplayName("外置 novel 插件经真实上下文接入：EXTERNAL 来源 + 小说下载 / 展示贡献 classloader-aware 可见")
 class NovelExternalPluginBootContextTest {
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime(
+            NovelExternalPluginBootContextTest::stageExternalNovelJar);
 
     private static final String NOVEL_CLASSES_PROPERTY = "novel.plugin.classes";
-    private static final Path PLUGINS_DIR = Path.of("target/test-runtime/plugins-external-novel");
-    private static HttpServer translationServer;
     private static final AtomicInteger translationRequests = new AtomicInteger();
-    private static final boolean STAGED = stageExternalNovelJar();
-
-    static {
-        if (STAGED) {
-            System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, "target/test-runtime/translation-boot/config");
-            System.setProperty(RuntimeFiles.STATE_DIR_PROPERTY, "target/test-runtime/translation-boot/state");
-            System.setProperty(RuntimeFiles.DATA_DIR_PROPERTY, "target/test-runtime/translation-boot/data");
-            System.setProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY, PLUGINS_DIR.toString());
-        }
-    }
 
     @SuppressWarnings("unused")
-    static boolean externalNovelJarStaged() {
-        return STAGED;
+    static boolean classesAvailable() {
+        return SpringTestRuntime.classesAvailable(NOVEL_CLASSES_PROPERTY)
+                && SpringTestRuntime.classesAvailable("novel-translation-contract.plugin.classes")
+                && SpringTestRuntime.classesAvailable("translation.plugin.classes");
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -125,19 +115,6 @@ class NovelExternalPluginBootContextTest {
     private WebApplicationContext applicationContext;
     @Autowired
     private ScheduleCapabilityRegistry scheduleCapabilityRegistry;
-
-    @AfterAll
-    void releasePluginsAndCleanup() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        deleteRecursivelyQuietly(PLUGINS_DIR);
-        if (translationServer != null) translationServer.stop(0);
-        System.clearProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.STATE_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.DATA_DIR_PROPERTY);
-        System.clearProperty(RuntimeFiles.PLUGINS_DIR_PROPERTY);
-    }
 
     @Test
     @DisplayName("运行时状态 / 发现结果 Bean：POPULATED、started 含 novel、无失败、发现 novel")
@@ -359,7 +336,7 @@ class NovelExternalPluginBootContextTest {
         var insert = Arrays.stream(database.getClass().getMethods())
                 .filter(method -> method.getName().equals("insertNovel") && method.getParameterCount() == 22)
                 .findFirst().orElseThrow();
-        Path folder = Files.createDirectories(Path.of("target/test-runtime/translation-boot/novel-732"));
+        Path folder = Files.createDirectories(RuntimeFiles.dataDirectory().resolveSibling("novel-732"));
         Files.writeString(folder.resolve("732.txt"), "private-original", StandardCharsets.UTF_8);
         insert.invoke(database, 732L, "Export title", folder.toString(), 1, "txt", 1L, 0, false,
                 null, "Export description", 732L, null, null, null, 1, 10, 1, 1, false, "ja", "private-original", null);
@@ -612,56 +589,44 @@ class NovelExternalPluginBootContextTest {
                 .filter(rp -> rp.id().equals("novel")).findFirst().orElseThrow().classLoader();
     }
 
-    private static boolean stageExternalNovelJar() {
-        try {
-            String configured = System.getProperty(NOVEL_CLASSES_PROPERTY);
-            if (configured == null || configured.isBlank()) {
-                return false;
-            }
-            Path classes = Path.of(configured);
-            if (!Files.isDirectory(classes) || !Files.exists(classes.resolve("plugin.properties"))) {
-                return false;
-            }
-            deleteRecursivelyQuietly(PLUGINS_DIR);
-            Files.createDirectories(PLUGINS_DIR);
-            Path jar = PLUGINS_DIR.resolve("novel-plugin.jar");
-            stagePluginArtifact("novel", classes, jar);
-            PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, jar);
-            for (String id : List.of("novel-translation-contract", "translation")) {
-                Path dependency = Path.of(System.getProperty(id + ".plugin.classes"));
-                Path artifact = PLUGINS_DIR.resolve(id + ".jar");
-                stagePluginArtifact(id, dependency, artifact);
-                PluginTestProvenance.writeVerifiedLocalUpload(PLUGINS_DIR, artifact);
-            }
-            translationServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            translationServer.createContext("/translate", exchange -> {
-                var mapper = JsonMapper.builderWithJackson2Defaults().build();
-                var query = mapper.readTree(exchange.getRequestBody()).path("q");
-                translationRequests.incrementAndGet();
-                Object translated;
-                if (query.isArray()) {
-                    var values = new java.util.ArrayList<String>();
-                    query.forEach(text -> values.add("translated:" + text.asString()));
-                    translated = values;
-                } else translated = "translated:" + query.asString();
-                byte[] response = mapper.writeValueAsBytes(Map.of("translatedText", translated));
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, response.length);
-                try (var output = exchange.getResponseBody()) { output.write(response); }
-                exchange.close();
-            });
-            translationServer.start();
-            Path config = Path.of("target/test-runtime/translation-boot/config/plugins/translation.properties");
-            Files.createDirectories(config.getParent());
-            Files.writeString(config, "translation.engine=libretranslate\ntranslation.libretranslate-url=http://127.0.0.1:"
-                    + translationServer.getAddress().getPort() + "\ntranslation.libretranslate.request-chars=2048\n"
-                    + "translation.libretranslate.batch-size=4\ntranslation.youdao.request-chars=4000\n"
-                    + "translation.youdao.request-interval-ms=900\ntranslation.ai-segment-size=1728\n", StandardCharsets.UTF_8);
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            if (translationServer != null) translationServer.stop(0);
-            throw new ExceptionInInitializerError(ex);
+    private static void stageExternalNovelJar(Path root, ExtensionContext.Store resources) throws IOException {
+        Path plugins = root.resolve("plugins");
+        Path classes = Path.of(System.getProperty(NOVEL_CLASSES_PROPERTY));
+        Files.createDirectories(plugins);
+        Path jar = plugins.resolve("novel-plugin.jar");
+        stagePluginArtifact("novel", classes, jar);
+        PluginTestProvenance.writeVerifiedLocalUpload(plugins, jar);
+        for (String id : List.of("novel-translation-contract", "translation")) {
+            Path dependency = Path.of(System.getProperty(id + ".plugin.classes"));
+            Path artifact = plugins.resolve(id + ".jar");
+            stagePluginArtifact(id, dependency, artifact);
+            PluginTestProvenance.writeVerifiedLocalUpload(plugins, artifact);
         }
+        var translationServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        resources.put("translation", (AutoCloseable) () -> translationServer.stop(0));
+        translationServer.createContext("/translate", exchange -> {
+            var mapper = JsonMapper.builderWithJackson2Defaults().build();
+            var query = mapper.readTree(exchange.getRequestBody()).path("q");
+            translationRequests.incrementAndGet();
+            Object translated;
+            if (query.isArray()) {
+                var values = new java.util.ArrayList<String>();
+                query.forEach(text -> values.add("translated:" + text.asString()));
+                translated = values;
+            } else translated = "translated:" + query.asString();
+            byte[] response = mapper.writeValueAsBytes(Map.of("translatedText", translated));
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            try (var output = exchange.getResponseBody()) { output.write(response); }
+            exchange.close();
+        });
+        translationServer.start();
+        Path config = root.resolve("config/plugins/translation.properties");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, "translation.engine=libretranslate\ntranslation.libretranslate-url=http://127.0.0.1:"
+                + translationServer.getAddress().getPort() + "\ntranslation.libretranslate.request-chars=2048\n"
+                + "translation.libretranslate.batch-size=4\ntranslation.youdao.request-chars=4000\n"
+                + "translation.youdao.request-interval-ms=900\ntranslation.ai-segment-size=1728\n", StandardCharsets.UTF_8);
     }
 
     private static void stagePluginArtifact(String id, Path classes, Path target) throws IOException {
@@ -670,23 +635,6 @@ class NovelExternalPluginBootContextTest {
             zipDirectoryAsJar(classes, target);
         } else {
             Files.copy(Path.of(packaged), target);
-        }
-    }
-
-    private static void deleteRecursivelyQuietly(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (var walk = Files.walk(root)) {
-            walk.sorted(Comparator.comparingInt(Path::getNameCount).reversed()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // best-effort
-                }
-            });
-        } catch (IOException ignored) {
-            // best-effort
         }
     }
 }

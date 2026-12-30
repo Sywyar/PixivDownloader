@@ -470,9 +470,9 @@ test('protected predecessor admits only its approved core, permits ordinary root
             assert.equal(result.status, 0, result.stderr || result.stdout);
             assert.match(result.stdout, /LOCAL MERGE CANDIDATE/u);
         }
-        assert.notEqual(tipContract(synchronizedHead, { ...localEnv, CI: 'true' }).status, 0);
+        assert.equal(tipContract(synchronizedHead, { ...localEnv, CI: 'true' }).status, 1);
         const unrelated = git(['commit-tree', repairTree, '-p', advancedBase], 'tree without sealed root ancestry\n');
-        assert.notEqual(tipContract(unrelated).status, 0, '相同内容树不能替代 sealed root 祖先关系');
+        assert.equal(tipContract(unrelated).status, 1, '相同内容树不能替代 sealed root 祖先关系');
         const repairMerge = git(['commit-tree', repairTree, '-p', advancedBase, '-p', repair], 'retested repaired root descendant\n');
         assert.equal(verifyCandidate({ repo, trusted: advancedBase, candidate: repairMerge }).gateEpoch, 8);
         git(['branch', '-M', 'master']);
@@ -675,7 +675,7 @@ test('protected predecessor admits only its approved core, permits ordinary root
         const rejected = spawnSync(process.execPath,
             [path.join(CORE_DIRECTORY, 'release-gate-trust.mjs'), '--advance', '--ref', unapproved],
             { cwd: repo, env, encoding: 'utf8' });
-        assert.notEqual(rejected.status, 0);
+        assert.equal(rejected.status, 1, rejected.stderr);
         assert.equal(git(['config', '--get', 'pixiv.release.trustedGateEpoch']), '8');
         assert.equal(git(['config', '--get', 'pixiv.release.trustedGateRef']), merge);
         fs.writeFileSync(path.join(repo, 'scripts/ci/release-gate-verifier.mjs'),
@@ -705,7 +705,9 @@ test('protected predecessor admits only its approved core, permits ordinary root
         ]) {
             const changed = structuredClone(extra); mutate(changed);
             fs.writeFileSync(extraPath, YAML.stringify(changed));
-            assert.throws(() => verifyCandidate({ repo, trusted: merge, candidate: commit('invalid privilege path') }));
+            const candidate = commit('invalid privilege path');
+            assert.throws(() => verifyCandidate({ repo, trusted: merge, candidate }),
+                /diagnostics\.yml job .*privileged capabilities/u);
         }
         fs.unlinkSync(extraPath);
         const publisherPath = path.join(repo, '.github/workflows/gate-checks.yml');

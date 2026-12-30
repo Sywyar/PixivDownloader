@@ -196,6 +196,7 @@ class ArtworksBackFillDatabaseTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     @DisplayName("PostgreSQL 回填致命失败撤回本作品写入并保留外层事务")
     void postgresRollsBackPartialWritesOnFatalFailure(boolean nested) throws Exception {
@@ -215,6 +216,7 @@ class ArtworksBackFillDatabaseTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("postgres")
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void postgresStartupOnlyRunsForActionableRecords() throws Exception {
         try (var database = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {

@@ -25,7 +25,7 @@ class DatabaseSettingsPanelTest {
     @Test
     @DisplayName("迁移预检在后台完成，弹窗列出主私库，确认后才提交计划")
     void confirmsMigrationFromVisibleDialog() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+        org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires:desktop");
         var started = new CountDownLatch(1);
         var panel = new AtomicReference<DatabaseSettingsPanel>();
         var dialog = new AtomicReference<JDialog>();

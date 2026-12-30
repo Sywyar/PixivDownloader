@@ -76,8 +76,6 @@ public class UpdateService {
     static final String CHANNEL_STABLE = "stable";
     static final String CHANNEL_NIGHTLY = "nightly";
 
-    /** installer 临时存放目录（运行目录下）。 */
-    private static final Path INSTALLER_CACHE_DIR = Path.of("update-cache");
     private static final String DOWNLOAD_FAILED_CODE = "update.download.failed";
     private static final long MAX_MANIFEST_BYTES = 1024L * 1024L;
     private static final long MAX_SIGNATURE_BYTES = 16L * 1024L;
@@ -96,6 +94,7 @@ public class UpdateService {
     private final AppMessages messages;
     private final PluginSupplyChainVerifier manifestVerifier;
     private final Path trustStatePath;
+    private final Path installerCacheDir;
     private final UpdateHttpClientProvider httpClientProvider;
 
     /**
@@ -119,7 +118,7 @@ public class UpdateService {
                          AppMessages messages,
                          UpdateHttpClientProvider httpClientProvider) {
         this(updateConfig, messages,
-                updateManifestVerifier(), RuntimeFiles.resolveUpdateTrustStatePath(), httpClientProvider);
+                updateManifestVerifier(), RuntimeFiles.resolveUpdateTrustStatePath(), Path.of("update-cache"), httpClientProvider);
     }
 
     static PluginSupplyChainVerifier updateManifestVerifier() {
@@ -130,11 +129,13 @@ public class UpdateService {
                   AppMessages messages,
                   PluginSupplyChainVerifier manifestVerifier,
                   Path trustStatePath,
+                  Path installerCacheDir,
                   UpdateHttpClientProvider httpClientProvider) {
         this.updateConfig = updateConfig;
         this.messages = messages;
         this.manifestVerifier = manifestVerifier;
         this.trustStatePath = trustStatePath;
+        this.installerCacheDir = installerCacheDir;
         this.httpClientProvider = httpClientProvider;
     }
 
@@ -471,10 +472,10 @@ public class UpdateService {
         if (downloadInProgress || verifiedInstaller != null) {
             return;
         }
-        if (!Files.exists(INSTALLER_CACHE_DIR)) {
+        if (!Files.exists(installerCacheDir)) {
             return;
         }
-        try (Stream<Path> stream = Files.walk(INSTALLER_CACHE_DIR)) {
+        try (Stream<Path> stream = Files.walk(installerCacheDir)) {
             stream.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try {
                     Files.deleteIfExists(p);
@@ -482,9 +483,9 @@ public class UpdateService {
                     log.warn(forLog("update.log.cache.cleanup-failed", p, e.getMessage()));
                 }
             });
-            log.info(forLog("update.log.cache.cleanup-done", INSTALLER_CACHE_DIR));
+            log.info(forLog("update.log.cache.cleanup-done", installerCacheDir));
         } catch (IOException e) {
-            log.warn(forLog("update.log.cache.cleanup-failed", INSTALLER_CACHE_DIR, e.getMessage()));
+            log.warn(forLog("update.log.cache.cleanup-failed", installerCacheDir, e.getMessage()));
         }
     }
 
@@ -550,9 +551,9 @@ public class UpdateService {
                     declaredSize, MAX_INSTALLER_BYTES));
         }
 
-        Files.createDirectories(INSTALLER_CACHE_DIR);
-        Path target = INSTALLER_CACHE_DIR.resolve(buildInstallerFileName(url, check.getLatestVersion()));
-        Path tmp = INSTALLER_CACHE_DIR.resolve(target.getFileName() + ".part");
+        Files.createDirectories(installerCacheDir);
+        Path target = installerCacheDir.resolve(buildInstallerFileName(url, check.getLatestVersion()));
+        Path tmp = installerCacheDir.resolve(target.getFileName() + ".part");
         PlainFilePathGuard.requirePlainParent(target, true);
 
         log.info(forLog("update.log.download.starting", url));
@@ -669,9 +670,9 @@ public class UpdateService {
     Path verifiedInstallerForLaunch() throws IOException {
         VerifiedInstaller verified = verifiedInstaller;
         if (verified == null) {
-            throw new IOException(forLog("update.error.installer.not-found", INSTALLER_CACHE_DIR));
+            throw new IOException(forLog("update.error.installer.not-found", installerCacheDir));
         }
-        Path cacheRoot = INSTALLER_CACHE_DIR.toAbsolutePath().normalize();
+        Path cacheRoot = installerCacheDir.toAbsolutePath().normalize();
         Path installer = verified.path();
         if (!cacheRoot.equals(installer.getParent()) || !PlainFilePathGuard.isPlainRegularFile(installer)
                 || Files.size(installer) != verified.sizeBytes()

@@ -989,7 +989,7 @@ public class ArtworkDownloadExecutor implements ArtworkDownloader, DesktopDashbo
         }
     }
 
-    private void sleepCancellable(long millis, BooleanSupplier cancellationRequested) {
+    void sleepCancellable(long millis, BooleanSupplier cancellationRequested) {
         long deadline = System.currentTimeMillis() + Math.max(0L, millis);
         while (true) {
             ensureNotCancelled(cancellationRequested);

@@ -41,8 +41,7 @@ final class ApiReferenceSecurity {
         HttpBindingDocumentation.fixedError(components, "ProgramKeyInvalid", "auth.program.invalid");
         HttpBindingDocumentation.fixedError(components, "ProgramKeyRequired", "auth.program.required");
         HttpBindingDocumentation.fixedError(components, "ProgramKeyUnsupported", "auth.program.unsupported");
-        components.addSecuritySchemes("programKey", new SecurityScheme().type(SecurityScheme.Type.HTTP)
-                .scheme("bearer").description(text.get("key")));
+        components.getSecuritySchemes().get("programKey").description(text.get("key"));
         components.addSecuritySchemes("adminSessionHeader", apiKey(SecurityScheme.In.HEADER,
                 SessionUtils.HEADER_NAME, text.get("credential.adminHeader")));
         components.addSecuritySchemes("adminSessionCookie", apiKey(SecurityScheme.In.COOKIE,

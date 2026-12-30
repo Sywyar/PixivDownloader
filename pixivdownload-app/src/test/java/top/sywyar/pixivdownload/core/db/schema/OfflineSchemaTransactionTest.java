@@ -51,6 +51,7 @@ class OfflineSchemaTransactionTest {
     }
 
     @Test @DisplayName("PostgreSQL 初始化不会提交外层数据或 DDL")
+    @org.junit.jupiter.api.Tag("postgres")
     @EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
     void postgres() throws Exception {
         try (var database = new PostgresTestDatabase()) {

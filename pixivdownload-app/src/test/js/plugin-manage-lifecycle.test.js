@@ -65,7 +65,12 @@ async function page(initialReport = report('initial'), createClient = options =>
     return { context, PM, nodes, events, requests, mounts, render, refresh: () => node('refreshBtn').click(), node };
 }
 
-if (process.env.PLUGIN_MANAGE_TEST_PORT) test('live management HTTP renders restart hints and restores a disabled hot plugin', async () => {
+if (process.argv[2] === '--live') {
+    test('真实管理接口渲染重启提示并恢复已禁用的热插件', liveManagement);
+    return;
+}
+
+async function liveManagement() {
     const origin = 'http://127.0.0.1:' + process.env.PLUGIN_MANAGE_TEST_PORT;
     const responses = [];
     const p = await page(undefined, options => ({
@@ -82,9 +87,10 @@ if (process.env.PLUGIN_MANAGE_TEST_PORT) test('live management HTTP renders rest
     const model = id => p.PM.allViewModels().find(plugin => plugin.id === id);
     const html = id => p.PM.renderCardHtml(model(id));
     assert.doesNotMatch(html('standalone-ui'), /pm-card-pending/);
-    if (process.env.PLUGIN_MANAGE_TEST_PHASE === 'toggles') {
+    const phase = process.env.PLUGIN_MANAGE_TEST_PHASE;
+    if (phase === 'toggles') {
         assert.match(html('provider'), /state\.pending-restart 1\.0\.0/);
-    } else if (process.env.PLUGIN_MANAGE_TEST_PHASE === 'toggles-restart') {
+    } else if (phase === 'toggles-restart') {
         assert.match(html('healthy'), /data-pm-toggle="healthy"/);
         for (const id of ['provider', 'waiting-middle', 'waiting-leaf']) {
             assert.match(html(id), /state\.pending-enable/);
@@ -116,10 +122,12 @@ if (process.env.PLUGIN_MANAGE_TEST_PORT) test('live management HTTP renders rest
             assert.ok(responses.some(([url, status]) => url === '/api/plugins/' + id + '/actions/enable-start' && status >= 400));
         }
     } else {
+        assert.equal(phase, 'toggles-again-restart');
         assert.equal(model('healthy').running, true);
         assert.doesNotMatch(html('provider'), /pm-card-pending/);
     }
-});
+    fs.writeFileSync(phase + '.page-ok', phase, { encoding: 'utf8', flag: 'wx' });
+}
 
 test('更新横幅只显示可用更新、SDK 限制或检查失败，零更新与未查询不占位', async () => {
     const p = await page();

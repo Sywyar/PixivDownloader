@@ -97,6 +97,78 @@ class ApiReferenceCacheTest {
         }
     }
 
+    @Test
+    @org.junit.jupiter.api.DisplayName("关闭目录时在下一条路由前停止，即使渲染器已消费中断信号")
+    void closeStopsAnInFlightCatalogBetweenHandlers() throws Exception {
+        var docs = new ApiOperationDocumentation(new top.sywyar.pixivdownload.i18n.CatalogLocaleBundlePolicy(
+                new top.sywyar.pixivdownload.i18n.LocaleCatalogLoader(null).load()));
+        var handler = new org.springframework.web.method.HandlerMethod(new ApiOperationDocumentationTest.Reports(), "list");
+        var started = new CountDownLatch(1);
+        var stopped = new AtomicReference<Throwable>();
+        try (var cache = new ApiReferenceCache(List.of(Locale.ENGLISH), () -> inputs(false), (locale, access) -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException closing) {
+                try {
+                    docs.customize(new io.swagger.v3.oas.models.Operation(), handler);
+                } catch (java.util.concurrent.CancellationException expected) {
+                    stopped.set(expected);
+                }
+            }
+            return new ApiReferenceDocument(new byte[]{1});
+        })) {
+            cache.start();
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(stopped.get()).isInstanceOf(java.util.concurrent.CancellationException.class);
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("读者发现权限变化时中止过期渲染，即使权限随即恢复也不能发布旧文档")
+    void readerCancelsAnObsoleteGenerationEvenWhenAccessChangesBack() throws Exception {
+        var original = inputs(false);
+        var access = new AtomicReference<>(original);
+        var started = new CountDownLatch(1);
+        var readerObservedChange = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var staleRoute = new AtomicInteger();
+        var expected = new ApiReferenceDocument(new byte[] {1});
+        try (var cache = new ApiReferenceCache(List.of(Locale.ENGLISH), () -> {
+            var observed = access.get();
+            if (observed != original) readerObservedChange.countDown();
+            return observed;
+        }, (locale, current) -> {
+            if (calls.incrementAndGet() == 1) {
+                started.countDown();
+                resume.await();
+                ApiReferenceCache.checkRendering();
+                staleRoute.incrementAndGet();
+                return new ApiReferenceDocument(new byte[] {0});
+            }
+            return expected;
+        })) {
+            cache.start();
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            access.set(inputs(true));
+            var read = new java.util.concurrent.FutureTask<>(() -> cache.read(Locale.ENGLISH));
+            var reader = Thread.startVirtualThread(read);
+            try {
+                assertThat(readerObservedChange.await(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                reader.interrupt();
+                reader.join();
+            }
+            assertThatThrownBy(read::get).hasCauseInstanceOf(InterruptedException.class);
+            access.set(original);
+            resume.countDown();
+            assertThat(cache.read(Locale.ENGLISH).forRequest(new org.springframework.mock.web.MockHttpServletRequest()))
+                    .containsExactly(1);
+            assertThat(staleRoute.get()).isZero();
+        }
+    }
+
     private static ApiReferenceCache.Inputs inputs(boolean setupComplete) {
         return new ApiReferenceCache.Inputs(1, List.of(), Map.of(), 1,
                 new ApiReferenceSecurity.InstanceAccess(setupComplete));

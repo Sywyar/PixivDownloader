@@ -1,10 +1,12 @@
 package top.sywyar.pixivdownload.plugin;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
@@ -16,6 +18,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import top.sywyar.pixivdownload.SpringTestRuntime;
 import top.sywyar.pixivdownload.ai.model.AiChatMessage;
 import top.sywyar.pixivdownload.ai.model.AiChatOptions;
 import top.sywyar.pixivdownload.core.ai.AiService;
@@ -25,7 +28,6 @@ import top.sywyar.pixivdownload.config.credential.PluginCredentialStore;
 import top.sywyar.pixivdownload.gui.config.ConfigFileEditor;
 import top.sywyar.pixivdownload.gui.config.PropertiesConfigFileEditor;
 import top.sywyar.pixivdownload.plugin.lifecycle.ExternalPluginContextManager;
-import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeManager;
 import top.sywyar.pixivdownload.plugin.runtime.PluginRuntimeStatus;
 import top.sywyar.pixivdownload.plugin.api.service.ServiceAccessException;
 import top.sywyar.pixivdownload.plugin.api.gui.DesktopUiHost;
@@ -55,30 +57,34 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @SpringBootTest(properties = {
-        "pixivdownload.config-dir=target/test-runtime/multimodal-with-ai/config",
-        "pixivdownload.state-dir=target/test-runtime/multimodal-with-ai/state",
-        "pixivdownload.data-dir=target/test-runtime/multimodal-with-ai/data",
-        "pixivdownload.plugins-dir=target/test-runtime/multimodal-with-ai/plugins",
-        "download.root-folder=target/test-runtime/multimodal-with-ai/downloads/{artwork_id}",
+        "download.root-folder=${pixivdownload.test.root}/downloads/{artwork_id}",
         "setup.browser.auto-open=false"
 })
 @ContextConfiguration(initializers = PluginTestProvenance.VerifiedLocalSqliteBootstrapInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledIf("staged")
+@EnabledIf("classesAvailable")
 @DisplayName("宿主未知的使用方经契约包调用 AI 插件的多模态能力")
 class MultimodalInferencePluginContractTest {
+    private static MultimodalInferenceFixture fixture;
 
-    private static final MultimodalInferenceFixture FIXTURE = MultimodalInferenceFixture.stage("multimodal-with-ai", true);
+    @RegisterExtension
+    static final SpringTestRuntime RUNTIME = new SpringTestRuntime((root, resources) -> {
+        fixture = new MultimodalInferenceFixture(root);
+        resources.put("model", (AutoCloseable) () -> {
+            fixture.close();
+            fixture = null;
+        });
+        fixture.prepare(true);
+    });
 
     @SuppressWarnings("unused")
-    static boolean staged() {
-        return FIXTURE != null;
+    static boolean classesAvailable() {
+        return MultimodalInferenceFixture.classesAvailable(true);
     }
 
-    @Autowired
-    private PluginRuntimeManager pluginRuntimeManager;
     @Autowired
     private PluginRuntimeStatus pluginRuntimeStatus;
     @Autowired
@@ -92,14 +98,6 @@ class MultimodalInferencePluginContractTest {
     @Autowired
     private AiService aiService;
 
-    @AfterAll
-    void release() {
-        if (pluginRuntimeManager != null) {
-            pluginRuntimeManager.shutdown();
-        }
-        FIXTURE.close();
-    }
-
     @Test
     @DisplayName("契约、AI 与使用方均启动，超过单次复制预算的图片分片送达模型服务")
     void unknownConsumerSendsLargeImage() throws Exception {
@@ -112,18 +110,18 @@ class MultimodalInferencePluginContractTest {
 
         assertThat(call(reader(), "available")).isEqualTo(true);
         assertThat(call(reader(), "read", "image/png", image)).isEqualTo("OK:a picture");
-        assertThat(FIXTURE.requestText.get()).isEqualTo("describe");
-        assertThat(FIXTURE.requestUrl.get()).isEqualTo("data:image/png;base64,"
+        assertThat(fixture.requestText.get()).isEqualTo("describe");
+        assertThat(fixture.requestUrl.get()).isEqualTo("data:image/png;base64,"
                 + Base64.getEncoder().encodeToString(image));
     }
 
     @Test
     @DisplayName("与声明类型不符的内容跨插件返回稳定结果码，不到达模型服务")
     void reportsStableStatusAcrossPlugins() throws Exception {
-        FIXTURE.requestUrl.set(null);
+        fixture.requestUrl.set(null);
         assertThat(call(reader(), "read", "image/jpeg", new byte[]{1, 2, 3})).isEqualTo("INVALID_REQUEST");
         assertThat(call(reader(), "read", "image/gif", new byte[]{1, 2, 3})).isEqualTo("INVALID_REQUEST");
-        assertThat(FIXTURE.requestUrl.get()).isNull();
+        assertThat(fixture.requestUrl.get()).isNull();
     }
 
     @Test
@@ -135,22 +133,22 @@ class MultimodalInferencePluginContractTest {
         int parts = (Integer) limits.get(1);
         int chars = (Integer) limits.get(2);
         String fullReply = "答".repeat((Integer) limits.get(3));
-        int requestsBefore = FIXTURE.requests.get();
+        int requestsBefore = fixture.requests.get();
 
-        FIXTURE.reply.set(fullReply);
+        fixture.reply.set(fullReply);
         try {
             assertThat(call(consumer, "inferText", messages, parts, chars))
                     .isEqualTo(List.of("OK", fullReply, ""));
-            assertThat(FIXTURE.requests).hasValue(requestsBefore + 1);
+            assertThat(fixture.requests).hasValue(requestsBefore + 1);
 
             var tooManyParts = (List<?>) call(consumer, "inferText", 1, 3_000, 126_000);
             assertThat(tooManyParts.get(0)).isEqualTo("LIMIT_EXCEEDED");
             assertThat(tooManyParts.get(2).toString()).isNotBlank();
             var tooManyMessages = (List<?>) call(consumer, "inferText", messages + 1, messages + 1, 1_000);
             assertThat(tooManyMessages.get(0)).isEqualTo("LIMIT_EXCEEDED");
-            assertThat(FIXTURE.requests).hasValue(requestsBefore + 1);
+            assertThat(fixture.requests).hasValue(requestsBefore + 1);
         } finally {
-            FIXTURE.reply.set("a picture");
+            fixture.reply.set("a picture");
         }
     }
 
@@ -158,7 +156,7 @@ class MultimodalInferencePluginContractTest {
     @DisplayName("提供者限制与宿主复制限制分别返回稳定结果与宿主异常，均不触网")
     void distinguishesProviderAndHostLimits() throws Exception {
         Object consumer = reader();
-        int requestsBefore = FIXTURE.requests.get();
+        int requestsBefore = fixture.requests.get();
         var limits = (List<?>) call(consumer, "textLimits");
         int textLimit = (Integer) limits.get(2);
         var providerLimit = (List<?>) call(consumer, "inferText", 1, 1, textLimit + 1);
@@ -167,7 +165,7 @@ class MultimodalInferencePluginContractTest {
                 .hasCauseInstanceOf(ServiceAccessException.class)
                 .cause().isInstanceOfSatisfying(ServiceAccessException.class, failure ->
                         assertThat(failure.reason()).isEqualTo(ServiceAccessException.Reason.INVALID_VALUE));
-        assertThat(FIXTURE.requests).hasValue(requestsBefore);
+        assertThat(fixture.requests).hasValue(requestsBefore);
     }
 
     @Test
@@ -178,7 +176,7 @@ class MultimodalInferencePluginContractTest {
         var reloadKeys = List.of("ai.base-url", "ai.model", "ai.api-key");
         var previous = ordinary.readAll(reloadKeys);
         String previousKey = credentialStore.readAll("ai").getOrDefault("ai.api-key", "");
-        var next = FIXTURE.startUpstream();
+        var next = fixture.startUpstream();
         var nextUrl = MultimodalInferenceFixture.baseUrl(next);
         var reloadTask = new FutureTask<>(() -> reloadService.reloadHotConfig(reloadKeys));
         var receivedFirstRequest = new CountDownLatch(1);
@@ -196,13 +194,13 @@ class MultimodalInferencePluginContractTest {
                             frame.getClassName().startsWith(ConfigFileEditor.class.getName() + "$")
                                     && frame.getMethodName().equals("withWriteLock"));
                 });
-                FIXTURE.beforeChatReply.set(() -> {
+                fixture.beforeChatReply.set(() -> {
                     receivedFirstRequest.countDown();
                     await(replyToFirstRequest);
                 });
                 Thread.ofPlatform().daemon().start(firstInference);
                 await(receivedFirstRequest);
-                assertChatTarget("fixture-model", "Bearer fixture-first-key", FIXTURE.baseUrl());
+                assertChatTarget("fixture-model", "Bearer fixture-first-key", fixture.baseUrl());
                 credentialStore.update("ai", Map.of("ai.api-key", "fixture-next-key"));
             });
             assertThat(reloadTask.get(10, TimeUnit.SECONDS).appliedKeys()).containsAll(reloadKeys);
@@ -220,7 +218,7 @@ class MultimodalInferencePluginContractTest {
             assertChatTarget("fixture-next-model", null, nextUrl);
         } finally {
             replyToFirstRequest.countDown();
-            FIXTURE.beforeChatReply.set(null);
+            fixture.beforeChatReply.set(null);
             application.withWriteLock(() -> {
                 ordinary.writeAll(previous);
                 credentialStore.update("ai", Map.of("ai.api-key", previousKey));
@@ -231,7 +229,7 @@ class MultimodalInferencePluginContractTest {
     }
 
     private void assertChatTarget(String model, String authorization, String baseUrl) {
-        assertThat(FIXTURE.chatTarget).hasValue(new MultimodalInferenceFixture.ChatTarget(
+        assertThat(fixture.chatTarget).hasValue(new MultimodalInferenceFixture.ChatTarget(
                 java.net.URI.create(baseUrl).getPort(), model, authorization));
     }
 
@@ -247,13 +245,13 @@ class MultimodalInferencePluginContractTest {
     @Test
     @DisplayName("图片测试接口向模型发送随机图并按答案判定")
     void imageTestEndpointChecksTheAnswer() throws Exception {
-        FIXTURE.requestUrl.set(null);
+        fixture.requestUrl.set(null);
         var body = imageTest();
         assertThat(body.path("success").asBoolean()).isFalse();
         assertThat(body.path("code").asString()).isEqualTo("not-recognized");
         assertThat(body.path("reply").asString()).isEqualTo("a picture");
 
-        String url = FIXTURE.requestUrl.get();
+        String url = fixture.requestUrl.get();
         assertThat(url).startsWith("data:image/png;base64,");
         var image = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(url.substring(url.indexOf(',') + 1))));
         assertThat(image.getRGB(0, 0)).isNotEqualTo(image.getRGB(image.getWidth() - 1, 0));
@@ -266,7 +264,7 @@ class MultimodalInferencePluginContractTest {
         var plugin = contexts.contextFor("ai").orElseThrow().getBean("aiPlugin", PixivFeaturePlugin.class);
         var actions = plugin.guiConfigContributions().stream().flatMap(item -> item.sections().stream())
                 .flatMap(section -> section.actions().stream()).toList();
-        String saved = FIXTURE.baseUrl();
+        String saved = fixture.baseUrl();
         var host = mock(DesktopUiHost.class);
         var pluginConfig = mock(DesktopUiHost.ConfigFile.class);
         when(host.pluginConfig("ai")).thenReturn(pluginConfig);
@@ -285,7 +283,7 @@ class MultimodalInferencePluginContractTest {
             return null;
         }).when(host).withCredentialLocks(eq(java.util.Set.of("ai")), any());
 
-        var switched = FIXTURE.startUpstream();
+        var switched = fixture.startUpstream();
         String changed = MultimodalInferenceFixture.baseUrl(switched);
         try {
             credentialStore.update("ai", Map.of("ai.api-key", "fixture-old"));
@@ -306,9 +304,9 @@ class MultimodalInferencePluginContractTest {
                     var mapping = action.payloadFields().stream().filter(field -> "apiKey".equals(field.payloadPath()))
                             .findFirst().orElseThrow();
                     String credential = mapping.readSavedCredential(host, "ai", addressOnDisk.get());
-                    FIXTURE.authorization.set("sentinel");
+                    fixture.authorization.set("sentinel");
                     desktopAction(action.endpoint(), address, credential);
-                    assertThat(FIXTURE.authorization.get()).as(action.endpoint())
+                    assertThat(fixture.authorization.get()).as(action.endpoint())
                             .isEqualTo(row.get(2).isEmpty() ? null : "Bearer " + row.get(2));
                 }
             }
@@ -325,15 +323,15 @@ class MultimodalInferencePluginContractTest {
         String raw = "  fixture-padded-key  ";
         var json = JsonMapper.shared();
         try {
-            FIXTURE.rawReply.set(json.writeValueAsString(Map.of("choices", List.of(Map.of("finish_reason", "stop",
+            fixture.rawReply.set(json.writeValueAsString(Map.of("choices", List.of(Map.of("finish_reason", "stop",
                     "message", Map.of("content", "normal " + raw + " / " + raw.trim()))))));
             for (String endpoint : List.of("ai-test", "ai-image-test")) {
-                var result = desktopAction(endpoint, FIXTURE.baseUrl(), raw);
-                assertThat(FIXTURE.authorization.get()).isEqualTo("Bearer " + raw.trim());
+                var result = desktopAction(endpoint, fixture.baseUrl(), raw);
+                assertThat(fixture.authorization.get()).isEqualTo("Bearer " + raw.trim());
                 assertThat(result.path("reply").asString()).isEqualTo("normal [redacted] / [redacted]");
             }
         } finally {
-            FIXTURE.rawReply.set(null);
+            fixture.rawReply.set(null);
         }
     }
 
@@ -349,9 +347,9 @@ class MultimodalInferencePluginContractTest {
                             + "\"},\"finish_reason\":\"stop\"}]}", "rejected", "refused"),
                     List.of("403", "{\"error\":\"" + echoed + "\"}", "rejected", "HTTP 403"),
                     List.of("408", "{\"error\":\"" + echoed + "\"}", "failed", "HTTP 408"))) {
-                FIXTURE.status.set(Integer.parseInt(row.get(0)));
-                FIXTURE.rawReply.set(row.get(1));
-                var body = desktopAction("ai-image-test", FIXTURE.baseUrl(), "fixture-only");
+                fixture.status.set(Integer.parseInt(row.get(0)));
+                fixture.rawReply.set(row.get(1));
+                var body = desktopAction("ai-image-test", fixture.baseUrl(), "fixture-only");
                 assertThat(body.path("code").asString()).isEqualTo(row.get(2));
                 assertThat(body.path("notice").asString()).contains(row.get(3));
                 assertThat(body.has("error")).isFalse();
@@ -361,8 +359,8 @@ class MultimodalInferencePluginContractTest {
                 assertThat(admin.has("notice")).isFalse();
             }
         } finally {
-            FIXTURE.rawReply.set(null);
-            FIXTURE.status.set(200);
+            fixture.rawReply.set(null);
+            fixture.status.set(200);
         }
     }
 
@@ -428,7 +426,7 @@ class MultimodalInferencePluginContractTest {
     private JsonNode imageTest() throws Exception {
         return JsonMapper.shared().readTree(mvc().perform(post("/api/admin/ai/image-test")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(JsonMapper.shared().writeValueAsString(Map.of("baseUrl", FIXTURE.baseUrl(),
+                        .content(JsonMapper.shared().writeValueAsString(Map.of("baseUrl", fixture.baseUrl(),
                                 "apiKey", "", "model", "fixture-model", "useProxy", false))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
     }

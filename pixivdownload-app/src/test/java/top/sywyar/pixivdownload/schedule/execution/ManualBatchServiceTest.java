@@ -1,6 +1,7 @@
 package top.sywyar.pixivdownload.schedule.execution;
 
 import top.sywyar.pixivdownload.core.appconfig.DownloadConfig;
+import top.sywyar.pixivdownload.core.db.DatabaseEngine;
 import top.sywyar.pixivdownload.core.db.MainDatabase;
 import top.sywyar.pixivdownload.schedule.batch.PacketStore;
 import org.junit.jupiter.api.DisplayName;
@@ -61,8 +62,28 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     private final DownloadConfig downloadConfig = new DownloadConfig();
     private javax.sql.DataSource queueTestSource;
     private boolean spyDatabase;
+    private boolean migrateExistingDatabase;
+    private com.zaxxer.hikari.HikariDataSource sqlite;
+
     javax.sql.DataSource dataSource() {
-        return new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + directory.resolve("queue.db") + "?foreign_keys=on");
+        String url = "jdbc:sqlite:" + directory.resolve("queue.db") + "?foreign_keys=on";
+        // 迁移前后必须重新打开文件，普通用例只在本次测试内共享连接池。
+        if (migrateExistingDatabase) return new org.springframework.jdbc.datasource.DriverManagerDataSource(url);
+        if (sqlite == null) {
+            var source = new org.sqlite.SQLiteDataSource();
+            source.setUrl(url);
+            var config = new com.zaxxer.hikari.HikariConfig();
+            config.setDataSource(source);
+            config.setMinimumIdle(1);
+            config.setMaximumPoolSize(top.sywyar.pixivdownload.core.db.DatabasePoolProperties.MINIMUM_POOL_SIZE);
+            sqlite = top.sywyar.pixivdownload.core.db.provider.DatabaseConnectionPool.create(config);
+        }
+        return sqlite;
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void closeSqlite() {
+        if (sqlite != null) sqlite.close();
     }
 
     private record Fixture(ManualBatchService service, String token, AtomicInteger probes, ScheduledCredentialPolicy policy,
@@ -137,9 +158,11 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
-    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "packet.capacity.sample", matches = "[0-9]+")
+    @DisplayName("满容量队列重启后保留总数与分组，只有未完成的下载包参与成员查询")
     void measureInactiveQueue() throws Exception {
-        int size = Integer.getInteger("packet.capacity.sample");
+        String sample = System.getProperty("packet.capacity.sample");
+        int size = sample == null ? PacketStore.MAX_PACKETS : Integer.parseInt(sample);
+        assertThat(size).isBetween(1, PacketStore.MAX_PACKETS);
         var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
                 workExecutor(context -> ScheduledWorkResult.completed()));
         var service = fixture.service();
@@ -168,19 +191,25 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                         jdbc.batchUpdate("INSERT INTO download_packet_selection(packet_id,work_type,work_id,signature,ordinal) VALUES(?,?,?,?,0)", keys);
                     });
             rows.clear(); keys.clear();
-            long before = liveHeap();
+            // 只有显式采样才在加载前后测量堆占用，常规回归不请求 GC。
+            long before = sample == null ? 0 : liveHeap();
             long start = System.nanoTime();
             service.start();
             long loaded = System.nanoTime();
             assertThat(service.queue(0, 100, null).capacityUsed()).isEqualTo(size);
             long firstPage = System.nanoTime();
-            long after = liveHeap();
+            long after = sample == null ? 0 : liveHeap();
             long page = System.nanoTime();
-            for (int i = 0; i < 10; i++) assertThat(service.groups(0, 100, false, null).total()).isEqualTo(size);
+            int queries = 10;
+            for (int i = 0; i < queries; i++) assertThat(service.groups(0, 100, false, null).total()).isEqualTo(size);
             long queried = System.nanoTime();
-            for (int i = 0; i < 10; i++) assertThat(service.membership(List.of(new ScheduledWorkKey(WORK, "shared")), null)).hasSize((size + 15) / 16);
-            System.out.printf(java.util.Locale.ROOT, "PACKET_SAMPLE size=%d retainedBytes=%d loadMs=%.2f firstPageMs=%.2f groupMeanMs=%.2f membershipMeanMs=%.2f%n",
-                    size, after - before, (loaded-start)/1e6, (firstPage-loaded)/1e6, (queried-page)/1e7, (System.nanoTime()-queried)/1e7);
+            var selection = List.of(new ScheduledWorkKey(WORK, "shared"));
+            for (int i = 0; i < queries; i++) assertThat(service.membership(selection, null)).hasSize((size + 15) / 16);
+            if (sample != null) {
+                System.out.printf(java.util.Locale.ROOT, "PACKET_SAMPLE size=%d retainedBytes=%d loadMs=%.2f firstPageMs=%.2f groupMeanMs=%.2f membershipMeanMs=%.2f%n",
+                        size, after - before, (loaded - start) / 1e6, (firstPage - loaded) / 1e6,
+                        (queried - page) / 1e6 / queries, (System.nanoTime() - queried) / 1e6 / queries);
+            }
         } finally { service.stop(); }
     }
 
@@ -190,23 +219,15 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
-    void queueGroupsAndCapacityOnSqlite() throws Exception {
+    @DisplayName("批量入队后按组分页，核验容量限制和程序间可见范围")
+    void queueGroupsAndCapacity() throws Exception {
         exerciseQueueGroups(300);
     }
 
-    @Test
-    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PIXIV_TEST_POSTGRES_URL", matches = ".+")
-    void queueGroupsAndCapacityOnPostgres() throws Exception {
-        try (var database = new top.sywyar.pixivdownload.core.db.PostgresTestDatabase()) {
-            queueTestSource = database.pool();
-            exerciseQueueGroups(6);
-        }
-    }
-
-    private void exerciseQueueGroups(int count) throws Exception {
+    final void exerciseQueueGroups(int count) throws Exception {
         var reader = Thread.currentThread();
         var borrows = new AtomicInteger();
-        queueTestSource = new org.springframework.jdbc.datasource.DelegatingDataSource(queueTestSource == null ? dataSource() : queueTestSource) {
+        queueTestSource = new org.springframework.jdbc.datasource.DelegatingDataSource(dataSource()) {
             @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
                 if (Thread.currentThread() == reader) borrows.incrementAndGet();
                 return super.getConnection();
@@ -225,8 +246,8 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
         var candidate = new ManualBatchService.EnqueuePolicy(false, false, null);
         try {
             var initial = service.queue(0, 1, null);
-            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(256);
-            assertThat(downloadConfig.isPacketAutoReclaim()).isFalse();
+            assertThat(downloadConfig.getPacketCapacity()).isEqualTo(DownloadConfig.DEFAULT_PACKET_RETENTION.capacity());
+            assertThat(downloadConfig.isPacketAutoReclaim()).isEqualTo(DownloadConfig.DEFAULT_PACKET_RETENTION.autoReclaim());
             downloadConfig.applyPacketRetention(new DownloadConfig.PacketRetention(512, true));
             service.settings(new PacketStore.Settings(1, 0));
             assertThatThrownBy(() -> downloadConfig.setPacketCapacity(initial.maxCapacity() + 1))
@@ -731,10 +752,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                 case "submit" -> "state_json NOT LIKE '%\"state\":\"QUEUED\"%'";
                 default -> "concurrency=1";
             };
-            boolean sqlite;
-            try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-                sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
-            }
+            boolean sqlite = isSqlite(fixture);
             fixture.jdbc().execute(sqlite ? "CREATE TRIGGER fixture_save BEFORE " + (action.equals("enqueue") ? "INSERT" : "UPDATE")
                     + " ON " + table + " WHEN NOT (NEW." + check + ") BEGIN SELECT RAISE(ABORT,'fixture_save'); END"
                     : "ALTER TABLE " + table + " ADD CONSTRAINT fixture_save CHECK (" + check + ")");
@@ -800,11 +818,7 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     private static void rejectRunning(Fixture fixture, java.util.UUID packet) throws Exception {
         String id = packet == null ? "" : "packet_id='" + packet + "' AND ";
-        boolean sqlite;
-        try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-            sqlite = connection.getMetaData().getDatabaseProductName().equals("SQLite");
-        }
-        fixture.jdbc().execute(sqlite
+        fixture.jdbc().execute(isSqlite(fixture)
                 ? "CREATE TRIGGER fixture_dispatch BEFORE UPDATE ON download_packets WHEN "
                 + (packet == null ? "" : "NEW." + id) + "NEW.state_json LIKE '%\"state\":\"RUNNING\"%' BEGIN SELECT RAISE(ABORT,'fixture_dispatch'); END"
                 : "ALTER TABLE download_packets ADD CONSTRAINT fixture_dispatch CHECK (NOT ("
@@ -812,9 +826,13 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     private static void allowRunning(Fixture fixture) throws Exception {
+        fixture.jdbc().execute(isSqlite(fixture)
+                ? "DROP TRIGGER fixture_dispatch" : "ALTER TABLE download_packets DROP CONSTRAINT fixture_dispatch");
+    }
+
+    private static boolean isSqlite(Fixture fixture) throws java.sql.SQLException {
         try (var connection = fixture.jdbc().getDataSource().getConnection()) {
-            fixture.jdbc().execute(connection.getMetaData().getDatabaseProductName().equals("SQLite")
-                    ? "DROP TRIGGER fixture_dispatch" : "ALTER TABLE download_packets DROP CONSTRAINT fixture_dispatch");
+            return DatabaseEngine.detect(connection) == DatabaseEngine.SQLITE;
         }
     }
 
@@ -1586,7 +1604,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("迁移旧批次后按作品身份接纳任务并在发现前响应取消")
     void explicitAdmissionUsesWorkIdentityAndHonoursCancellationBeforeDiscovery() throws Exception {
+        migrateExistingDatabase = true;
         var previous = new org.springframework.jdbc.core.JdbcTemplate(dataSource());
         var schema = top.sywyar.pixivdownload.plugin.registry.schema.DatabaseSchemaRegistry.forBuiltInPlugins();
         top.sywyar.pixivdownload.core.db.DatabaseProviderTestFixtures.initializer(previous, schema.contributions(),
@@ -1771,7 +1791,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("旧下载包升级后恢复提交顺序并持久保留删除结果")
     void restoresSubmittedOrderForExistingPacketsOnStartup() {
+        migrateExistingDatabase = true;
         var fixture = service(sourceExecutor(1, context -> ScheduledDiscoveryResult.withoutCheckpoint()),
                 workExecutor(context -> ScheduledWorkResult.completed()));
         var service = fixture.service();
@@ -2193,40 +2215,56 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {
-            "\"$defs\":{\"list limit\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/list%%20limit\"}}",
-            "\"$defs\":{\"selected\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/s%%65lected\"}}",
-            "\"$defs\":{\"list\":{\"$anchor\":\"selected\",\"allOf\":[%s]}},\"properties\":{\"works\":{\"$ref\":\"#selected\"}}",
-            "\"patternProperties\":{\"^works$\":%s}",
-            "\"if\":{\"required\":[\"works\"]},\"then\":{\"properties\":{\"works\":%s}}",
-            "\"dependentSchemas\":{\"works\":{\"properties\":{\"works\":%s}}}",
-            "\"properties\":{\"works\":{\"anyOf\":[%s,{\"type\":\"null\"}]}}",
-            "\"properties\":{\"works\":{\"oneOf\":[%s,{\"type\":\"null\"}]}}",
-            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]",
-            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"const\":null}]",
-            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":[\"null\",\"string\"]}]",
-            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},false]",
-            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"allOf\":[{\"type\":\"null\"}]}]",
-            "\"allOf\":[{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}]",
-            "\"$defs\":{\"input\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}},\"$ref\":\"#/$defs/input\""
+    @DisplayName("不同来源的作品列表约束同时控制输入校验和去重后的分包边界")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "\"$defs\":{\"list limit\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/list%%20limit\"}}|minItems|maxItems",
+            "\"$defs\":{\"selected\":%s},\"properties\":{\"works\":{\"$ref\":\"#/$defs/s%%65lected\"}}|minItems|maxItems",
+            "\"$defs\":{\"list\":{\"$anchor\":\"selected\",\"allOf\":[%s]}},\"properties\":{\"works\":{\"$ref\":\"#selected\"}}|minItems|maxItems",
+            "\"patternProperties\":{\"^works$\":%s}|minItems|maxItems",
+            "\"if\":{\"required\":[\"works\"]},\"then\":{\"properties\":{\"works\":%s}}|minItems|maxItems",
+            "\"dependentSchemas\":{\"works\":{\"properties\":{\"works\":%s}}}|minItems|maxItems",
+            "\"properties\":{\"works\":{\"anyOf\":[%s,{\"type\":\"null\"}]}}|minItems|maxItems",
+            "\"properties\":{\"works\":{\"oneOf\":[%s,{\"type\":\"null\"}]}}|oneOf|oneOf",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]|minItems|maxItems",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"const\":null}]|minItems|maxItems",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":[\"null\",\"string\"]}]|minItems|maxItems",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},false]|minItems|maxItems",
+            "\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"allOf\":[{\"type\":\"null\"}]}]|minItems|maxItems",
+            "\"allOf\":[{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}]|minItems|maxItems",
+            "\"$defs\":{\"input\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"works\":%s}},{\"type\":\"null\"}]}},\"$ref\":\"#/$defs/input\"|minItems|maxItems"
     })
-    void explicitListLimitsFollowLocalReferencesAndMatchingProperties(String fields) throws Exception {
-        var limits = """
-                {"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}}},"minItems":2,"maxItems":3}
-                """;
-        var fixture = service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
-                workExecutor(ctx -> ScheduledWorkResult.completed()), false, false, ctx -> ScheduledGuardDecision.proceed(),
-                """
-                {"type":"object","examples":[{"works":[{"id":"101"},{"id":"102"}]}],%s,
-                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
-                """.formatted(fields.formatted(limits)));
+    void explicitListLimitsFollowLocalReferencesAndMatchingProperties(String fields, String tooFew, String tooMany) throws Exception {
+        var fixture = explicitListFixture(fields);
+        var mvc = http(fixture);
+        try {
+            for (var ids : List.of(new String[]{"101"}, new String[]{"101", "102", "103", "104", "105"})) {
+                mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), ids).param("expectedItems", Integer.toString(ids.length)))
+                        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/definition/works"))
+                        .andExpect(jsonPath("$.reason").value(ids.length == 1 ? tooFew : tooMany));
+            }
+            for (var ids : List.of(new String[]{"101", "102", "103"}, new String[]{"104", "105"})) {
+                mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), ids).param("expectedItems", Integer.toString(ids.length)))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(ids.length));
+            }
+            // 只有一个新作品时能补满已有包，但不能另开一个小于下限的包。
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101", "106").param("expectedItems", "2"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.added").value(1)).andExpect(jsonPath("$.itemCount").value(2));
+            mvc.perform(enqueueRequest(fixture, java.util.UUID.randomUUID(), "101", "107").param("expectedItems", "2"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/definition/works"));
+            assertThat(fixture.service().queue(0, 1, null).candidates()).extracting(ManualBatchService.View::total).containsExactly(3, 3);
+        } finally { fixture.service().stop(); }
+    }
+
+    @Test
+    @DisplayName("提交回执按原始数量记录，跨包去重与重试不会再次入队，拒绝时不写回执")
+    void explicitListReceiptsSurviveDeduplicationAndReplay() throws Exception {
+        var fixture = explicitListFixture("\"properties\":{\"works\":%s}");
         var mvc = http(fixture);
         try {
             for (var ids : List.of(new String[]{"101"}, new String[]{"101", "102", "103", "104", "105"})) {
                 var id = java.util.UUID.randomUUID();
                 mvc.perform(enqueueRequest(fixture, id, ids).param("expectedItems", Integer.toString(ids.length)))
-                        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("/definition/works"))
-                        .andExpect(jsonPath("$.reason").value(fields.contains("\"works\":{\"oneOf\"") ? "oneOf" : ids.length == 1 ? "minItems" : "maxItems"));
+                        .andExpect(status().isBadRequest());
                 mvc.perform(get("/api/download/batches/queue/receipts/" + id)).andExpect(status().isNoContent());
             }
             for (var ids : List.of(new String[]{"101", "102", "103"}, new String[]{"104", "105"})) {
@@ -2250,6 +2288,18 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
             mvc.perform(get("/api/download/batches/queue/receipts/" + invalid)).andExpect(status().isNoContent());
             assertThat(fixture.service().queue(0, 1, null).candidates()).extracting(ManualBatchService.View::total).containsExactly(3, 3);
         } finally { fixture.service().stop(); }
+    }
+
+    private Fixture explicitListFixture(String fields) throws Exception {
+        var limits = """
+                {"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}}},"minItems":2,"maxItems":3}
+                """;
+        return service(sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint()),
+                workExecutor(ctx -> ScheduledWorkResult.completed()), false, false, ctx -> ScheduledGuardDecision.proceed(),
+                """
+                {"type":"object","examples":[{"works":[{"id":"101"},{"id":"102"}]}],%s,
+                 "x-packet-items":{"array":"/works","workType":"fixture-work","id":"/id"}}
+                """.formatted(fields.formatted(limits)));
     }
 
     @Test
@@ -2328,7 +2378,9 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
     }
 
     @Test
+    @DisplayName("旧回执不能确认迁移后的候选项，删除无效候选项后可以重试")
     void oldUnverifiedReceiptCannotAcknowledgeAMigrationAndDeletingTheInvalidCandidateAllowsRetry() throws Exception {
+        migrateExistingDatabase = true;
         var source = sourceExecutor(1, ctx -> ScheduledDiscoveryResult.withoutCheckpoint());
         var work = workExecutor(ctx -> ScheduledWorkResult.completed());
         var before = service(source, work);
@@ -4426,19 +4478,24 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 100})
+    @DisplayName("恢复时读取明细失败应保留原批次，修复后只重试失败项")
     void failedLedgerHydrationLeavesIdlePacketIntact(int ordinal) throws Exception {
+        // 缺列在首次查询就失败；坏 JSON 位于第二页首行，必须保留完整第一页。
+        int failureIndex = ordinal == 0 ? 1 : ordinal;
+        String failedId = "item-" + failureIndex;
+        var items = java.util.stream.IntStream.rangeClosed(0, failureIndex).mapToObj(i -> "item-" + i).toList();
         var fail = new java.util.concurrent.atomic.AtomicBoolean(true);
         var executed = new CopyOnWriteArrayList<String>();
         var worker = spy(workExecutor(context -> ScheduledWorkResult.completed()));
         doAnswer(call -> {
             ScheduledWork item = call.getArgument(0);
             executed.add(item.key().id());
-            if ("item-100".equals(item.key().id()) && fail.get())
+            if (failedId.equals(item.key().id()) && fail.get())
                 throw new ScheduledExecutionException(ScheduledFailure.Category.RETRYABLE_NETWORK, "fixture.retry");
             return ScheduledWorkResult.completed();
         }).when(worker).execute(any(), any());
         var fixture = service(sourceExecutor(1, context -> {
-            for (int i = 0; i <= 100; i++) context.workSink().submit(work("item-" + i));
+            for (String id : items) context.workSink().submit(work(id));
             return ScheduledDiscoveryResult.withoutCheckpoint();
         }), worker);
         var service = fixture.service();
@@ -4464,13 +4521,15 @@ class ManualBatchServiceTest extends ScheduleExecutionEngineTestSupport {
                             original, id.toString(), ordinal);
                 }
             }
-            assertThat(service.get(id).failed()).isOne();
-            assertThat(service.items(id, 0, 50).total()).isEqualTo(101);
-            assertThat(executed).hasSize(101);
+            var unchanged = service.get(id);
+            assertThat(unchanged.failed()).isOne();
+            assertThat(unchanged.completed()).isEqualTo(failureIndex);
+            assertThat(service.items(id, 0, 50).total()).isEqualTo(items.size());
+            assertThat(executed).containsExactlyInAnyOrderElementsOf(items);
             fail.set(false);
             service.resume(id, true);
-            assertThat(awaitIdle(service).completed()).isEqualTo(101);
-            assertThat(executed).hasSize(102).endsWith("item-100");
+            assertThat(awaitIdle(service).completed()).isEqualTo(items.size());
+            assertThat(executed).hasSize(items.size() + 1).endsWith(failedId);
         } finally { service.stop(); }
     }
 
