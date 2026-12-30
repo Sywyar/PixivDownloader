@@ -73,7 +73,12 @@ jobs:
 
   quality-gate:
     needs: trusted-base
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.trusted-base.outputs.sha }}
       export_release_candidates: true

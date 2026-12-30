@@ -60,7 +60,12 @@ jobs:
   quality-gate:
     needs: release-plan
     if: ${{ needs.release-plan.outputs.publish == 'true' }}
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.release-plan.outputs.trusted_base_sha }}
       export_sdk_candidates: ${{ needs.release-plan.outputs.mode == 'publish' }}

@@ -66,7 +66,12 @@ jobs:
   draft-quality-gate:
     needs: trusted-base
     if: github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.trusted-base.outputs.sha }}
 
@@ -98,7 +103,12 @@ jobs:
     name: Quality Gate
     needs: [validate-release-tag, sdk-release-plan]
     if: github.event_name == 'push'
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.sdk-release-plan.outputs.trusted_base_sha }}
       export_release_candidates: true
@@ -460,7 +470,7 @@ jobs:
           update_signing_private_key_pem_base64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_BASE64 }}
 
       - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           prerelease: ${{ contains(github.ref_name, '-beta') }}
           files: |
@@ -502,7 +512,7 @@ jobs:
           fi
 
       - name: Create draft release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ inputs.tag_name }}
           target_commitish: ${{ github.sha }}

@@ -109,7 +109,12 @@ jobs:
     name: Quality Gate
     needs: resolve-version
     if: needs.resolve-version.outputs.has_changes == 'true'
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.resolve-version.outputs.trusted_base_sha }}
       export_release_candidates: true
@@ -486,7 +491,7 @@ jobs:
           fi
 
       - name: Create/Update Nightly Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: nightly
           name: "Nightly Build ${{ needs.resolve-version.outputs.version }}"

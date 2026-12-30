@@ -908,7 +908,7 @@ test('发布链：所有凭据与写权限只在 release Environment 的门禁�
     const pluginInputs = load('.github/actions/stage-release-plugins/action.yml');
     const windowsAction = load('.github/actions/package-windows-installer/action.yml');
     const updateSigningAction = load('.github/actions/sign-update-manifest/action.yml');
-    assert.equal(publish.jobs['quality-gate'].uses, './.github/workflows/quality-gate.yml');
+    assert.equal(publish.jobs['quality-gate'].uses, './.github/workflows/source-gate.yml');
     assert.equal(publish.jobs.publish.environment, 'release');
     assert.deepEqual(publish.jobs.publish.needs, 'quality-gate');
     assert.equal(publish.on.workflow_call.inputs.publish_in_caller.required, true);
@@ -951,8 +951,8 @@ test('发布链：所有凭据与写权限只在 release Environment 的门禁�
     const sharedProvider = load(POLICY.gateEpoch >= 8
         ? '.github/workflows/quality-gate.yml' : '.github/workflows/shared-snippets-check.yml');
     assert.deepEqual(sharedProvider.permissions, { contents: 'read' });
-    assert.equal(release.jobs['publish-plugins'].uses, './.github/workflows/quality-gate.yml');
-    assert.equal(nightly.jobs['publish-plugins'].uses, './.github/workflows/quality-gate.yml');
+    assert.equal(release.jobs['publish-plugins'].uses, './.github/workflows/source-gate.yml');
+    assert.equal(nightly.jobs['publish-plugins'].uses, './.github/workflows/source-gate.yml');
     assert.equal(release.jobs['publish-plugins'].with.export_release_candidates, true);
     assert.equal(nightly.jobs['publish-plugins'].with.export_release_candidates, true);
     for (const [doc, ids] of [[release, ['publish-plugin-artifacts', 'build-jar', 'build-windows-installer',
@@ -1065,7 +1065,7 @@ test('SDK 发布链仅由发行流程或手动请求进入同 SHA 门禁和不�
     assert.equal(sdk.jobs['release-plan'].if,
         "inputs.publish_requested == true || github.event_name == 'workflow_dispatch'");
     const release = load('.github/workflows/release.yml');
-    assert.equal(release.jobs['publish-plugins'].uses, './.github/workflows/quality-gate.yml');
+    assert.equal(release.jobs['publish-plugins'].uses, './.github/workflows/source-gate.yml');
     assert.ok(release.jobs['publish-sdk'].needs.includes('publish-plugins'));
     const publish = release.jobs['publish-sdk'].steps.find(step => step.uses === './.github/actions/publish-sdk');
     assert.equal(publish.if, "needs.sdk-release-plan.outputs.publish == 'true'");
@@ -1074,7 +1074,7 @@ test('SDK 发布链仅由发行流程或手动请求进入同 SHA 门禁和不�
     assert.equal(release.jobs['publish-plugin-artifacts'].steps
         .find(step => step.uses === './.github/actions/publish-official-plugins').with.publish_args, undefined);
     assert.deepEqual(sdk.on.workflow_dispatch.inputs.mode.options, ['publish', 'recover-release']);
-    assert.equal(sdk.jobs['quality-gate'].uses, './.github/workflows/quality-gate.yml');
+    assert.equal(sdk.jobs['quality-gate'].uses, './.github/workflows/source-gate.yml');
     assert.equal(sdk.jobs['quality-gate'].with.trusted_base_sha,
         '${{ needs.release-plan.outputs.trusted_base_sha }}');
     assert.deepEqual(sdk.jobs.publish.needs, ['release-plan', 'quality-gate']);
@@ -1161,7 +1161,7 @@ test('发行构建与插件发布并行，分发产物依赖完整且全部 E2E 
         assert.equal(ancestors(jobs, 'windows-installer-e2e').has('package-java'), false);
         assert.equal(jobs['windows-installer-e2e'].strategy['fail-fast'], false);
         assert.deepEqual(Object.entries(jobs).filter(([id, job]) =>
-            id !== 'draft-quality-gate' && job.uses?.endsWith('/quality-gate.yml')).map(([id]) => id), ['publish-plugins']);
+            id !== 'draft-quality-gate' && job.uses?.endsWith('/source-gate.yml')).map(([id]) => id), ['publish-plugins']);
         for (const id of ['build-jar', 'publish-plugin-artifacts']) {
             const consume = jobs[id].steps.find(step => step.with?.release_candidate_id);
             assert.equal(consume.with.release_candidate_id, '${{ needs.publish-plugins.outputs.release_candidate_id }}');
@@ -1328,6 +1328,71 @@ test('发行候选只来自同次完整 QG，生产应用继续重建并执行�
     }
     const boundary = app.find(step => step.uses === './.github/actions/verify-release-boundaries');
     assert.equal(boundary.with.require_production_credential_key, 'true');
+});
+
+test('发布入口统一经过 Source Gate，复用证据时仍重建候选并核对已公开的 SDK', () => {
+    const readOnly = { contents: 'read', actions: 'read', checks: 'read', 'pull-requests': 'read' };
+    for (const [file, ids] of Object.entries({ release: ['draft-quality-gate', 'publish-plugins'], nightly: ['publish-plugins'],
+        'publish-plugins': ['quality-gate'], 'publish-sdk': ['quality-gate'], 'build-stable-ffmpeg': ['quality-gate'] })) {
+        const { jobs } = load(`.github/workflows/${file}.yml`);
+        assert.deepEqual(Object.keys(jobs).filter(id => jobs[id].uses === './.github/workflows/source-gate.yml'), ids);
+        for (const id of ids) assert.deepEqual(jobs[id].permissions, readOnly, `${file}/${id}`);
+        assert.ok(Object.values(jobs).every(job => !job.uses?.endsWith('/quality-gate.yml')), file);
+    }
+
+    const source = load('.github/workflows/source-gate.yml');
+    const full = load('.github/workflows/quality-gate.yml');
+    const { 'release-candidates': release, 'sdk-contract': sdk, 'quality-gate': gate } = source.jobs;
+    assert.deepEqual(source.permissions, readOnly);
+    const inputs = ['export_release_candidates', 'export_sdk_candidates', 'sdk_publication_mode', 'trusted_base_sha'];
+    assert.deepEqual(gate.with, Object.fromEntries(inputs.map(name => [name, `\${{ inputs.${name} }}`])));
+    for (const name of inputs) {
+        assert.equal(source.on.workflow_call.inputs[name].default, full.on.workflow_call.inputs[name].default);
+        assert.equal(source.on.workflow_call.inputs[name].type, full.on.workflow_call.inputs[name].type);
+    }
+
+    // 完整门禁被跳过时，依赖它的作业也会被跳过，候选只能依赖证据作业。
+    const runs = (job, reusable, values) => {
+        assert.equal(job.needs, 'evidence');
+        return Boolean(vm.runInNewContext(job.if, { needs: { evidence: { outputs: { reusable } } }, inputs: {
+            export_release_candidates: false, export_sdk_candidates: false, sdk_publication_mode: 'none', ...values } }));
+    };
+    for (const reusable of ['true', 'false', '']) {
+        const reused = reusable === 'true';
+        assert.equal(runs(gate, reusable, {}), !reused);
+        assert.equal(runs(release, reusable, {}), false);
+        assert.equal(runs(release, reusable, { export_release_candidates: true }), reused);
+        assert.equal(runs(sdk, reusable, {}), false);
+        for (const mode of ['current', 'latest']) assert.equal(runs(sdk, reusable, { sdk_publication_mode: mode }), reused);
+    }
+    const { outputs } = source.on.workflow_call;
+    assert.equal(outputs.release_candidate_id.value,
+        '${{ jobs.release-candidates.outputs.candidate_id || jobs.quality-gate.outputs.release_candidate_id }}');
+    assert.equal(outputs.sdk_candidate_id.value,
+        '${{ jobs.sdk-contract.outputs.candidate_id || jobs.quality-gate.outputs.sdk_candidate_id }}');
+
+    const step = (job, match) => job.steps[requiredIndex(job.steps, match)];
+    const built = step(release, ({ run }) => run?.includes('parallel-release-checks.mjs'));
+    const verified = step(full.jobs['release-artifacts'], ({ run }) => run?.includes('parallel-release-checks.mjs'));
+    assert.equal(built.run, verified.run);
+    const { ADDITIONAL_TESTS, ...environment } = verified.env;
+    assert.ok(ADDITIONAL_TESTS);
+    assert.deepEqual(built.env, environment);
+    assert.equal(release['runs-on'], full.jobs['release-artifacts']['runs-on']);
+    assert.equal(step(sdk, ({ run }) => run?.includes('sdk-contract.mjs')).run,
+        step(full.jobs['sdk-build'], ({ run }) => run?.includes('sdk-contract.mjs')).run);
+    assert.equal(step(sdk, ({ run }) => run?.includes('sdk-contract.mjs')).env.SDK_RELEASE_IDENTITY_REQUIRED, 'true');
+    for (const [job, original, id] of [[release, 'release-artifacts', 'release-candidate'], [sdk, 'sdk-build', 'sdk-candidate']]) {
+        const upload = step(job, entry => entry.id === id), expected = step(full.jobs[original], entry => entry.id === id);
+        assert.equal(upload.uses, expected.uses);
+        assert.deepEqual(upload.with, expected.with);
+        assert.equal(job.outputs.candidate_id, `\${{ steps.${id}.outputs.artifact-id }}`);
+        assert.ok(job.steps.every(entry => entry['continue-on-error'] === undefined));
+    }
+    const builds = inputs => sdk.steps.filter(({ name, if: condition }) => /^Build SDK/u.test(name)
+        && vm.runInNewContext(condition.replace(/^\$\{\{\s*|\s*\}\}$/gu, ''), { inputs })).map(({ name }) => name);
+    assert.deepEqual(builds({ export_sdk_candidates: true }), ['Build SDK publication inputs']);
+    assert.deepEqual(builds({ export_sdk_candidates: false }), ['Build SDK contract inputs']);
 });
 
 test('SDK 接收仓库 workflow 由主仓库只读编排且不持有跨仓库凭据', () => {
