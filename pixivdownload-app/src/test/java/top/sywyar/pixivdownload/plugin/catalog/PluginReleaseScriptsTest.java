@@ -867,12 +867,15 @@ class PluginReleaseScriptsTest {
                 "build/plugin-distributions/PixivDownload-*-full-offline.zip",
                 "if-no-files-found: error",
                 "name: plugin-inputs");
+        assertThat(workflowJob(workflow("source-gate.yml"), "quality-gate")).contains(
+                "if: needs.evidence.outputs.reusable != 'true'",
+                "uses: ./.github/workflows/quality-gate.yml");
         for (String name : List.of("release.yml", "nightly.yml")) {
             String workflow = workflow(name);
 
             assertThat(workflow).as(name).contains(
                     "publish-plugins:",
-                    "uses: ./.github/workflows/quality-gate.yml",
+                    "uses: ./.github/workflows/source-gate.yml",
                     "uses: ./.github/actions/publish-official-plugins",
                     "uses: ./.github/actions/package-release-java",
                     "uses: ./.github/actions/package-windows-installer",
