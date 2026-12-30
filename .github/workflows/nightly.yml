@@ -109,7 +109,12 @@ jobs:
     name: Quality Gate
     needs: resolve-version
     if: needs.resolve-version.outputs.has_changes == 'true'
-    uses: ./.github/workflows/quality-gate.yml
+    uses: ./.github/workflows/source-gate.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     with:
       trusted_base_sha: ${{ needs.resolve-version.outputs.trusted_base_sha }}
       export_release_candidates: true
