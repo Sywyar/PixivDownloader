@@ -1,0 +1,10 @@
+contact_links:
+  - name: 提问与交流 / Questions and discussion
+    url: https://github.com/Sywyar/PixivDownloader/discussions
+    about: 使用中的疑问、想法和经验分享 / Questions about use, ideas and experience
+  - name: 常见问题 / FAQ
+    url: https://sywyar.github.io/PixivDownloader/#/zh-cn/faq
+    about: 先看看这里有没有答案，页面可以切换语言 / Your answer may already be here, in several languages
+  - name: 报告安全漏洞 / Report a vulnerability
+    url: https://github.com/Sywyar/PixivDownloader/security/advisories/new
+    about: 私下报告，请不要公开发布 / Report it privately, not in a public issue

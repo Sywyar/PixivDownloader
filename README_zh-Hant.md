@@ -47,6 +47,12 @@ PixivDownloader 是本地執行的 Pixiv 插畫、漫畫、動圖（Ugoira）與
 - **管理與排障**：[作品畫廊](https://sywyar.github.io/PixivDownloader/#/zh-hant/gallery) · [設定參考](https://sywyar.github.io/PixivDownloader/#/zh-hant/configuration) · [儲存與備份](https://sywyar.github.io/PixivDownloader/#/zh-hant/storage) · [CLI 與進階參考](https://sywyar.github.io/PixivDownloader/#/zh-hant/usage-guide) · [網路存取與第三方服務](https://sywyar.github.io/PixivDownloader/#/zh-hant/network-access) · [常見問題](https://sywyar.github.io/PixivDownloader/#/zh-hant/faq)
 - **外掛與開發**：[外掛管理](https://sywyar.github.io/PixivDownloader/#/zh-hant/plugin-management) · [頁面編輯器](https://sywyar.github.io/PixivDownloader/#/zh-hant/page-editor) · [操作驗證碼](https://sywyar.github.io/PixivDownloader/#/zh-hant/captcha) · [第三方外掛 SDK](https://sywyar.github.io/PixivDownloader/#/zh-hant/plugin-development) · [主儲存庫開發](https://sywyar.github.io/PixivDownloader/#/zh-hant/development) · [SDK Releases](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases)
 
+## 參與和交流
+
+- **提問與回饋**：使用上的疑問和經驗可以發到 [Discussions](../../discussions)，回報錯誤或提出建議請[新增 Issue](../../issues/new/choose)。
+- **參與貢獻**：歡迎提供程式碼、翻譯和文件，開始前請看[貢獻指南](CONTRIBUTING.md)和[行為準則](CODE_OF_CONDUCT.md)（簡體中文）。
+- **安全漏洞**：請依[安全政策](SECURITY.md)私下回報。
+
 ## 授權條款、相關工具與免責聲明
 
 - **授權條款**：本專案及官方外掛採用 [AGPL-3.0](LICENSE)；符合[外掛連結例外](PLUGIN-LINKING-EXCEPTION.txt)條件的獨立第三方外掛可選用 MIT 等開放原始碼授權條款。
