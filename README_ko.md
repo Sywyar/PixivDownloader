@@ -47,6 +47,12 @@ PixivDownloader는 Pixiv 일러스트, 만화, 우고이라(Ugoira), 소설을 �
 - **관리 및 참조**: [작품 갤러리](https://sywyar.github.io/PixivDownloader/#/ko/gallery) · [설정](https://sywyar.github.io/PixivDownloader/#/ko/configuration) · [저장 원칙](https://sywyar.github.io/PixivDownloader/#/ko/storage) · [고급 사용 안내](https://sywyar.github.io/PixivDownloader/#/ko/usage-guide) · [네트워크 액세스 및 타사 서비스](https://sywyar.github.io/PixivDownloader/#/ko/network-access) · [FAQ](https://sywyar.github.io/PixivDownloader/#/ko/faq)
 - **플러그인 및 개발**: [플러그인 관리](https://sywyar.github.io/PixivDownloader/#/ko/plugin-management) · [페이지 편집기](https://sywyar.github.io/PixivDownloader/#/ko/page-editor) · [작업 인증](https://sywyar.github.io/PixivDownloader/#/ko/captcha) · [타사 플러그인 SDK](https://sywyar.github.io/PixivDownloader/#/ko/plugin-development) · [주 저장소 개발](https://sywyar.github.io/PixivDownloader/#/ko/development) · [SDK Releases](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases)
 
+## 커뮤니티
+
+- **질문과 의견**: 사용 중 궁금한 점과 경험은 [Discussions](../../discussions)에 남겨 주세요. 오류 신고나 기능 제안은 [새 Issue](../../issues/new/choose)로 등록해 주세요.
+- **기여**: 코드, 번역, 문서 기여를 모두 환영합니다. 시작하기 전에 [기여 안내](CONTRIBUTING_en.md)와 [행동 강령](CODE_OF_CONDUCT_en.md)(영어)을 읽어 주세요.
+- **보안 취약점**: [보안 정책](SECURITY.md#english)(영어)에 따라 비공개로 신고해 주세요.
+
 ## 라이선스, 관련 도구 및 면책 조항
 
 - **라이선스**: 이 프로젝트와 공식 플러그인은 [AGPL-3.0](LICENSE)을 따르며, [플러그인 링크 예외](PLUGIN-LINKING-EXCEPTION.txt) 조건을 충족하는 독립 타사 플러그인은 MIT License 등을 선택할 수 있습니다.

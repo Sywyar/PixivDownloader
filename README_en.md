@@ -47,6 +47,12 @@ For complete configuration, migration, troubleshooting, and development guides, 
 - **Manage and Troubleshoot**: [Artwork Gallery](https://sywyar.github.io/PixivDownloader/#/en/gallery) · [Configuration](https://sywyar.github.io/PixivDownloader/#/en/configuration) · [Storage and Backup](https://sywyar.github.io/PixivDownloader/#/en/storage) · [CLI and Advanced Reference](https://sywyar.github.io/PixivDownloader/#/en/usage-guide) · [Network Access](https://sywyar.github.io/PixivDownloader/#/en/network-access) · [FAQ](https://sywyar.github.io/PixivDownloader/#/en/faq)
 - **Plugins and Development**: [Plugin Management](https://sywyar.github.io/PixivDownloader/#/en/plugin-management) · [Page Editor](https://sywyar.github.io/PixivDownloader/#/en/page-editor) · [Operation CAPTCHA](https://sywyar.github.io/PixivDownloader/#/en/captcha) · [Third-party Plugin SDK](https://sywyar.github.io/PixivDownloader/#/en/plugin-development) · [Main Repository Development](https://sywyar.github.io/PixivDownloader/#/en/development) · [SDK Releases](https://github.com/Sywyar/PixivDownloader-Plugin-SDK/releases)
 
+## Community
+
+- **Questions and feedback**: Ask questions and share your experience in [Discussions](../../discussions). To report a bug or suggest a feature, open a [new issue](../../issues/new/choose).
+- **Contributing**: Code, translations, and documentation are all welcome. Read the [contributing guide](CONTRIBUTING_en.md) and the [Code of Conduct](CODE_OF_CONDUCT_en.md) before you start.
+- **Vulnerabilities**: Report them privately as described in the [security policy](SECURITY.md#english).
+
 ## License, Related Tools, and Disclaimer
 
 - **License**: This project and its official plugins are licensed under [AGPL-3.0](LICENSE). Independent third-party plugins meeting the [Plugin Linking Exception](PLUGIN-LINKING-EXCEPTION.txt) may choose the MIT License.
