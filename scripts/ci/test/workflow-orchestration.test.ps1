@@ -332,9 +332,10 @@ process.exitCode = Number(process.argv[2]);
         $stageRoot = Join-Path $fixture 'catalog-stage'
         [IO.Directory]::CreateDirectory((Join-Path $stageRoot 'scripts')) | Out-Null
         [IO.File]::WriteAllText((Join-Path $stageRoot 'scripts/stage-official-plugin-inputs-from-catalog.ps1'), @'
-param($OutputDir, $SignatureToolJar, $IncludeOptional, $RequireProguard, $IncludeInstallerArtifacts, $ManifestUrl)
+param($OutputDir, $SignatureToolJar, $IncludeOptional, $RequireProguard, [string[]]$InstallerPlatforms, $ManifestUrl)
 [IO.File]::WriteAllText((Join-Path (Get-Location) 'observed-url.txt'), $ManifestUrl)
-if (-not $IncludeOptional -or -not $RequireProguard -or -not $IncludeInstallerArtifacts) { throw 'Missing signature/packaging validation.' }
+if (-not $IncludeOptional -or -not $RequireProguard -or
+    ($InstallerPlatforms -join ',') -cne 'windows-x64,linux-x64,linux-arm64,macos-x64,macos-arm64') { throw 'Missing signature/packaging validation.' }
 '@, [Text.UTF8Encoding]::new($false))
         function Get-ChildItem { return [pscustomobject]@{ Name='signature.jar'; FullName='fixture-signature.jar'; LastWriteTime=[DateTime]::UtcNow } }
         $originalCommit = $env:PLUGIN_MANIFEST_COMMIT
@@ -379,8 +380,8 @@ if (-not $IncludeOptional -or -not $RequireProguard -or -not $IncludeInstallerAr
             $script:probes.Add($ApplicationJar)
             return @{ Agent = 'fixture'; Fixture = 'fixture' }
         }
-        function Assert-DistributionPluginVariants($Root, $ForSetup) {
-            Assert-Equal $ForSetup ((Split-Path -Leaf $Root) -eq 'installed')
+        function Assert-DistributionPluginVariants($Root, $Platform) {
+            Assert-Equal $Platform $(if ((Split-Path -Leaf $Root) -eq 'installed') { 'windows-x64' } else { '' })
         }
         function Get-ReleaseHeadlessSkippedPluginIds($Root) {
             Assert-Equal (Test-Path -LiteralPath $Root -PathType Container) $true
@@ -483,6 +484,13 @@ Write-Output 'Certificate probe diagnostic output'
         }
         Assert-Rejected { & $program.Main -Version 1.2.3 -JavaZipPath $inputFile -FullOfflineZipPath $inputFile } 'packaged JVM'
         Assert-Rejected { & $program.Main -Version 1.2.3 -Distribution unknown } 'ValidateSet'
+        Assert-Rejected { & $program.Main -Version 1.2.3 -Distribution native-archive -WorkRoot $fixture } 'not found'
+        function Get-NativePackagePlatform { return 'linux-x64' }
+        $Version = '1.2.3'
+        # The file name must name the system that runs the acceptance.
+        $foreign = Join-Path $fixture 'PixivDownload-1.2.3-macos-arm64.tar.gz'
+        [IO.File]::WriteAllText($foreign, 'fixture')
+        Assert-Rejected { Test-NativeArchive $foreign $fixture } 'Expected PixivDownload-1.2.3-linux-x64.tar.gz'
     }
 
     & {
@@ -640,7 +648,7 @@ Write-Output 'Certificate probe diagnostic output'
             }
             Assert-Equal $script:builds.Count 0
         }
-        $plugins = @([pscustomobject]@{Id='first'; Module='first'; Format='jar'; InstallerClassifier='windows-x64'; NativeTargets=@('windows-x64','linux-x64')})
+        $plugins = @([pscustomobject]@{Id='first'; Module='first'; Format='jar'; InstallerClassifiers=@('windows-x64','linux-x64'); NativeTargets=@('windows-x64','linux-x64')})
         $script:existing = $false
         foreach ($nightly in @($false, $true)) {
             $script:writes.Clear()
@@ -652,7 +660,7 @@ Write-Output 'Certificate probe diagnostic output'
             }
             & $program.Main @variantParameters
             $publishedFiles = $script:writes -join ' '
-            foreach ($name in @("first-$expectedVersion.jar", "first-$expectedVersion-windows-x64.jar")) {
+            foreach ($name in @("first-$expectedVersion.jar", "first-$expectedVersion-windows-x64.jar", "first-$expectedVersion-linux-x64.jar")) {
                 foreach ($suffix in @('', '.sha256', '.sig')) {
                     if (-not $publishedFiles.Contains("$name$suffix ")) { throw "Missing published asset: $name$suffix" }
                 }
@@ -682,7 +690,7 @@ Write-Output 'Certificate probe diagnostic output'
         $marketPlugin | Add-Member -Force -NotePropertyName PrivateLibs -NotePropertyValue $true
         $marketPlugin | Add-Member -Force -NotePropertyName ClassPrefix -NotePropertyValue 'fixture/'
         $marketPlugin | Add-Member -Force -NotePropertyName RequiredLibPatterns -NotePropertyValue @('^common\.jar$')
-        $marketPlugin | Add-Member -NotePropertyName InstallerClassifier -NotePropertyValue 'windows-x64'
+        $marketPlugin | Add-Member -NotePropertyName InstallerClassifiers -NotePropertyValue @('windows-x64', 'linux-x64')
         $marketPlugin | Add-Member -NotePropertyName NativeTargets -NotePropertyValue @('windows-x64', 'linux-x64')
         $sourceDescriptor = Read-PropertiesFile (Join-Path $repo "$($marketPlugin.Module)/src/main/resources/plugin.properties")
         $currentSdk = Get-PixivDownloadSdkVersion -ProjectRoot $repo
@@ -713,7 +721,7 @@ Write-Output 'Certificate probe diagnostic output'
             if ($Arguments[0] -eq 'verify-manifest') { return }
             if ($Arguments[0] -eq 'verify-artifact') {
                 $file = $Arguments[[Array]::IndexOf($Arguments, '--artifact') + 1]
-                Assert-Equal ($file -like '*-windows-x64.jar') $true
+                Assert-Equal ($file -match '-(windows|linux)-x64\.jar$') $true
                 Assert-Equal $Arguments[[Array]::IndexOf($Arguments, '--sha256') + 1] (Get-Sha256Hex $file)
                 Assert-Equal $Arguments[[Array]::IndexOf($Arguments, '--expected-size') + 1] (Get-Item -LiteralPath $file).Length
                 return
@@ -747,16 +755,17 @@ Write-Output 'Certificate probe diagnostic output'
             if ($args[0] -eq 'release' -and $args[1] -eq 'download') {
                 $directory = $args[[Array]::IndexOf($args, '--dir') + 1]
                 $name = $args[[Array]::IndexOf($args, '--pattern') + 1]
-                if ($name -like '*-windows-x64.jar.sig') {
+                if ($name -match '-(windows|linux)-x64\.jar\.sig$') {
                     [IO.File]::WriteAllText((Join-Path $directory $name), '{"algorithm":"Ed25519","keyId":"fixture","value":"variant","formatVersion":1}')
                     return
                 }
                 $archive = [IO.Compression.ZipFile]::Open((Join-Path $directory $name), [IO.Compression.ZipArchiveMode]::Create)
                 try {
-                    foreach ($entry in @('fixture/Plugin.class', 'lib/common.jar', 'lib/skiko-awt-runtime-windows-x64-1.jar')) {
-                        [void]$archive.CreateEntry($entry)
+                    foreach ($entry in @('fixture/Plugin.class', 'lib/common.jar')) { [void]$archive.CreateEntry($entry) }
+                    $own = if ($name -match '-((?:windows|linux)-x64)\.jar$') { $Matches[1] } else { '' }
+                    foreach ($target in @('windows-x64', 'linux-x64')) {
+                        if ((-not $own -or $target -eq $own) -ne $swapTargets) { [void]$archive.CreateEntry("lib/skiko-awt-runtime-$target-1.jar") }
                     }
-                    if (($name -notlike '*-windows-x64.jar') -ne $swapTargets) { [void]$archive.CreateEntry('lib/skiko-awt-runtime-linux-x64-1.jar') }
                     $stream = New-Object IO.StreamWriter($archive.CreateEntry('plugin.properties').Open(), $fixtureUtf8)
                     try { $stream.Write("plugin.id=$($marketPlugin.Id)`nplugin.version=$fixtureVersion`nplugin.requires=$($case.Expected)`nplugin.dependencies=fixture-dependency@2.0`n") }
                     finally { $stream.Dispose() }
@@ -805,11 +814,14 @@ Write-Output 'Certificate probe diagnostic output'
                 Assert-Equal $signature.value 'fixture'
             }
             Assert-Equal $package.signatureUrl "$($package.packageUrl).sig"
-            $attachment = $package.installerArtifacts.'windows-x64'
-            Assert-Equal $attachment.packageUrl ($package.packageUrl -replace '\.jar$', '-windows-x64.jar')
-            Assert-Equal $attachment.signatureUrl "$($attachment.packageUrl).sig"
-            Assert-Equal $attachment.signature.value 'variant'
-            Assert-Equal ($attachment.sha256 -ne $package.sha256) $true
+            Assert-Equal @($package.installerArtifacts.PSObject.Properties.Name) @('windows-x64', 'linux-x64')
+            foreach ($platform in @('windows-x64', 'linux-x64')) {
+                $attachment = $package.installerArtifacts.$platform
+                Assert-Equal $attachment.packageUrl ($package.packageUrl -replace '\.jar$', "-$platform.jar")
+                Assert-Equal $attachment.signatureUrl "$($attachment.packageUrl).sig"
+                Assert-Equal $attachment.signature.value 'variant'
+                Assert-Equal ($attachment.sha256 -ne $package.sha256) $true
+            }
             Assert-Equal $package.requiredSdk $case.Expected
             Assert-Equal $package.requiredCoreApi $case.Expected
             Assert-Equal $package.channel $(if ($case.ContainsKey('Nightly')) { 'nightly' } else { 'stable' })
@@ -996,7 +1008,7 @@ Write-Output 'Certificate probe diagnostic output'
             $requests = [Collections.Generic.List[string]]::new()
             $failure = $null
             try {
-                & (Join-Path $scripts 'stage-official-plugin-inputs-from-catalog.ps1') -OutputDir $output -SignatureToolJar $tool -ManifestUrl 'https://example.test/manifest.json' -IncludeInstallerArtifacts:($case -eq 'missing-variant')
+                & (Join-Path $scripts 'stage-official-plugin-inputs-from-catalog.ps1') -OutputDir $output -SignatureToolJar $tool -ManifestUrl 'https://example.test/manifest.json' -InstallerPlatforms $(if ($case -eq 'missing-variant') { 'windows-x64' } else { @() })
             } catch { $failure = $_ }
             Assert-Equal ([IO.File]::ReadAllText($tool, $fixtureEncoding)) 'signature fixture'
             Assert-Equal (Test-Path -LiteralPath $marker) ($case -ne 'separate-input')
@@ -1047,9 +1059,13 @@ Write-Output 'Certificate probe diagnostic output'
         [IO.Directory]::CreateDirectory((Join-Path $source "$module/target/classes")) | Out-Null
         [IO.File]::WriteAllText((Join-Path $source "$module/target/classes/Example.class"), 'classes')
         [IO.File]::WriteAllText((Join-Path $source "$module/target/$module-1.0.jar"), 'verified jar')
-        $variant = "$module/target/windows-x64/$module-1.0-windows-x64.jar"
-        [IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $source $variant))) | Out-Null
-        [IO.File]::WriteAllText((Join-Path $source $variant), 'installer artifact')
+        $variants = @(foreach ($platform in @('windows-x64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64')) {
+            "$module/target/$platform/$module-1.0-$platform.jar"
+        })
+        foreach ($variant in $variants) {
+            [IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $source $variant))) | Out-Null
+            [IO.File]::WriteAllText((Join-Path $source $variant), $variant)
+        }
         $parameters = @{Directory=$candidates; SourceSha=$sha; RunId='12'; Attempt='2'}
         & $program.Main @parameters -Mode Export -ProjectRoot $source
         $manifestPath = Join-Path $candidates 'manifest.json'
@@ -1061,10 +1077,12 @@ Write-Output 'Certificate probe diagnostic output'
             Assert-Rejected { & $program.Main @parameters -Mode Import -ProjectRoot $destination } 'provenance mismatch'
         }
         [IO.File]::WriteAllText($manifestPath, $original)
-        $manifest = $original | ConvertFrom-Json
-        $manifest.files = @($manifest.files | Where-Object path -cne $variant)
-        [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5))
-        Assert-Rejected { & $program.Main @parameters -Mode Import -ProjectRoot $destination } 'Missing Windows installer plugin'
+        foreach ($variant in $variants) {
+            $manifest = $original | ConvertFrom-Json
+            $manifest.files = @($manifest.files | Where-Object path -cne $variant)
+            [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5))
+            Assert-Rejected { & $program.Main @parameters -Mode Import -ProjectRoot $destination } "Missing packaged plugin candidate: $variant"
+        }
         $manifest = $original | ConvertFrom-Json
         $manifest.attempt = '3'
         [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5))
@@ -1078,7 +1096,7 @@ Write-Output 'Certificate probe diagnostic output'
         [IO.File]::WriteAllText($payload, 'verified jar')
         & $program.Main @parameters -Mode Import -ProjectRoot $destination
         Assert-Equal ([IO.File]::ReadAllText((Join-Path $destination "$module/target/$module-1.0.jar"))) 'verified jar'
-        Assert-Equal ([IO.File]::ReadAllText((Join-Path $destination $variant))) 'installer artifact'
+        foreach ($variant in $variants) { Assert-Equal ([IO.File]::ReadAllText((Join-Path $destination $variant))) $variant }
         Assert-Rejected { & $program.Main @parameters -Mode Import -ProjectRoot $destination } 'must be absent'
     }
     & {
@@ -1157,7 +1175,8 @@ if ($case -eq 'patch-failure') { throw 'Fixture manifest patch failed.' }
             $scripts = Join-Path $root 'scripts'
             [IO.Directory]::CreateDirectory($scripts) | Out-Null
             foreach ($name in @('package-local.ps1', 'plugin-distribution-common.ps1', 'ffmpeg-release-integrity.ps1',
-                    'package-local-plugin-staging.ps1', 'package-local-installer-catalog.ps1', 'distribution-aot.ps1')) {
+                    'package-local-plugin-staging.ps1', 'package-local-installer-catalog.ps1', 'distribution-aot.ps1',
+                    'packaged-runtime.ps1')) {
                 Copy-Item -LiteralPath (Join-Path $repo "scripts/$name") -Destination $scripts
             }
             $metadata = 'pixivdownload-sdk-info/src/main/resources/META-INF/pixivdownload-sdk.properties'

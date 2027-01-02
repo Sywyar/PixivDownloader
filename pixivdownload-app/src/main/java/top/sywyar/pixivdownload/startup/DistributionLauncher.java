@@ -99,7 +99,8 @@ public final class DistributionLauncher {
 
     private static void prepare(Path jar, Path cache, Path training) throws Exception {
         Files.createDirectory(training);
-        List<String> options = List.of("-Dfile.encoding=UTF-8", "-Djava.awt.headless=true", "-Dpixivdownload.instance-dir=instance");
+        List<String> options = List.of("-Dfile.encoding=UTF-8", "-Djava.awt.headless=true", "-Dpixivdownload.instance-dir=instance",
+                "-Dpixivdownload.credential-protection=file");
         if (execute(command(jar, options, "--setup", "--username=aot-training", "--password=" + UUID.randomUUID(),
                 "--mode=solo", "--proxy-enabled=false"), training, true) != 0) throw new IOException("AOT setup failed");
         var recording = new ArrayList<>(options);

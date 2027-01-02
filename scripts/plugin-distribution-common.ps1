@@ -90,8 +90,8 @@ function Get-OfficialDefaultInstalledPlugins {
         [pscustomobject]@{
             Id = "gui-compose"; Module = "pixivdownload-plugin-gui-compose"; Format = "jar"; PrivateLibs = $true;
             ClassPrefix = "top/sywyar/pixivdownload/guicompose/";
-            InstallerClassifier = 'windows-x64'
-            NativeTargets = @('windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos-arm64')
+            InstallerClassifiers = @('windows-x64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64')
+            NativeTargets = @('windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64')
             RequiredLibPatterns = @(
                 "^ui-desktop-[0-9].*\.jar$",
                 "^material-icons-extended-desktop-[0-9].*\.jar$",
@@ -194,13 +194,48 @@ function Get-OfficialPluginArtifactExtension {
     throw "Unsupported official plugin artifact format '$format' for $($Plugin.Id)."
 }
 
-function Get-InstallerPluginVariant($Plugin) {
-    if ($Plugin.PSObject.Properties['InstallerClassifier']) {
+# A plugin with native libraries has one separately signed artifact per packaged system,
+# without the libraries of the other systems. Other plugins have no variant.
+function Get-InstallerPluginVariants($Plugin, [string[]]$Platforms) {
+    if (-not $Plugin.PSObject.Properties['InstallerClassifiers']) { return }
+    if (-not $Platforms) { $Platforms = $Plugin.InstallerClassifiers }
+    foreach ($platform in $Platforms) {
+        if ($Plugin.InstallerClassifiers -cnotcontains $platform) { throw "No $platform artifact is defined for $($Plugin.Id)." }
         $variant = $Plugin.PSObject.Copy()
-        $variant | Add-Member -NotePropertyName Classifier -NotePropertyValue $Plugin.InstallerClassifier
-        $variant.NativeTargets = @($Plugin.InstallerClassifier)
-        return $variant
+        $variant | Add-Member -NotePropertyName Classifier -NotePropertyValue $platform
+        $variant.NativeTargets = @($platform)
+        $variant
     }
+}
+
+function Select-InstallerPlugins($Plugins, [string]$Platform) {
+    foreach ($plugin in $Plugins) {
+        $variant = Get-InstallerPluginVariants $plugin $Platform
+        if ($variant) { $variant } else { $plugin }
+    }
+}
+
+function Write-DistributionShellLauncher([string]$Directory, [string]$JarName) {
+    $script = @'
+#!/usr/bin/env sh
+set -eu
+
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$APP_HOME"
+
+# The Linux and macOS packages carry their own Java in runtime/.
+JAVA="$APP_HOME/runtime/bin/java"
+[ -x "$JAVA" ] || JAVA=java
+
+exec "$JAVA" \
+  -Dfile.encoding=UTF-8 \
+  "-Dpixivdownload.plugins-dir=$APP_HOME/plugins" \
+  -cp "$APP_HOME/app/PixivDownload-VERSION.jar" \
+  top.sywyar.pixivdownload.startup.DistributionLauncher run \
+  "$@"
+'@
+    $script = $script.Replace('PixivDownload-VERSION.jar', $JarName) -replace "`r?`n", "`n"
+    [IO.File]::WriteAllText((Join-Path $Directory 'run.sh'), $script, [Text.UTF8Encoding]::new($false))
 }
 
 function Get-OfficialPluginArtifactName {
@@ -234,7 +269,7 @@ function Find-PrebuiltOfficialPluginArtifact {
                 $_.Name -notlike "*-sources.jar" -and
                 $_.Name -notlike "*-javadoc.jar"
         } | Sort-Object LastWriteTime -Descending)
-    if ($Plugin.PSObject.Properties['InstallerClassifier'] -and $candidates.Count -gt 1) {
+    if ($Plugin.PSObject.Properties['InstallerClassifiers'] -and $candidates.Count -gt 1) {
         throw "Ambiguous plugin artifacts for $($Plugin.Module) under $Directory."
     }
     $candidate = $candidates | Select-Object -First 1

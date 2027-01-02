@@ -1,4 +1,6 @@
 # Test-only helpers. All control files live in the owned E2E session.
+# Set for packages that must never fall back to a Java installed on the machine.
+$script:BundledJava = ''
 
 function Initialize-ReleaseProbe {
     param([string]$ApplicationJar, [string]$Destination)
@@ -14,24 +16,33 @@ function Initialize-ReleaseProbe {
     & jar --create --file $agent --manifest $manifest -C $agentClasses .
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package release observer.' }
 
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipFile]::OpenRead($ApplicationJar)
     $classpath = New-Object 'System.Collections.Generic.List[string]'
-    $apiRoot = Join-Path $Destination 'api'
-    $classpath.Add($apiRoot)
-    try {
-        foreach ($entry in $archive.Entries) {
-            if ($entry.FullName -match '^BOOT-INF/classes/(top/sywyar/pixivdownload/plugin/api/.+\.class)$') {
-                $target = Join-Path $apiRoot $Matches[1]
-                [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target)
-            } elseif ($entry.FullName -match '^BOOT-INF/lib/(pf4j-[^/]+\.jar|pixivdownload-plugin-api-[^/]+\.jar)$') {
-                $target = Join-Path $Destination $Matches[1]
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target)
-                $classpath.Add($target)
+    $libraries = Join-Path (Split-Path -Parent $ApplicationJar) 'lib'
+    if (Test-Path -LiteralPath $libraries -PathType Container) {
+        # An extracted application keeps its own classes at the root of the JAR and its dependencies beside it.
+        $classpath.Add($ApplicationJar)
+        Get-ChildItem -LiteralPath $libraries -File |
+            Where-Object { $_.Name -match '^(pf4j|pixivdownload-plugin-api)-.+\.jar$' } |
+            ForEach-Object { $classpath.Add($_.FullName) }
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($ApplicationJar)
+        $apiRoot = Join-Path $Destination 'api'
+        $classpath.Add($apiRoot)
+        try {
+            foreach ($entry in $archive.Entries) {
+                if ($entry.FullName -match '^BOOT-INF/classes/(top/sywyar/pixivdownload/plugin/api/.+\.class)$') {
+                    $target = Join-Path $apiRoot $Matches[1]
+                    [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target)
+                } elseif ($entry.FullName -match '^BOOT-INF/lib/(pf4j-[^/]+\.jar|pixivdownload-plugin-api-[^/]+\.jar)$') {
+                    $target = Join-Path $Destination $Matches[1]
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target)
+                    $classpath.Add($target)
+                }
             }
-        }
-    } finally { $archive.Dispose() }
+        } finally { $archive.Dispose() }
+    }
     & javac --release 25 -encoding UTF-8 -cp ($classpath -join [IO.Path]::PathSeparator) `
         -d $fixtureClasses (Join-Path $PSScriptRoot 'FailingGuiPlugin.java')
     if ($LASTEXITCODE -ne 0) { throw 'Cannot compile failure fixture against the final application API.' }
@@ -115,6 +126,18 @@ function Invoke-ReleaseProbe {
     throw "Release observer did not answer $Command before its deadline (up to $TimeoutSeconds seconds)"
 }
 
+function Get-ReleaseParentProcessId {
+    param([int]$Id)
+    if (Test-WindowsHost) {
+        $entry = Get-CimInstance Win32_Process -Filter "ProcessId = $Id"
+        $parent = if ($null -ne $entry) { $entry.ParentProcessId }
+    } else {
+        $parent = & ps -o ppid= -p $Id
+    }
+    if (-not $parent) { throw 'Cannot establish ownership of the observed JVM.' }
+    return [int]$parent
+}
+
 function Connect-ReleaseProbe {
     param($Process, [string]$ProbeRoot)
     $response = Invoke-ReleaseProbe $Process $ProbeRoot 'ping'
@@ -124,11 +147,12 @@ function Connect-ReleaseProbe {
         $null = $engine.Handle
         $ancestor = [int]$response.pid
         for ($depth = 0; $depth -lt 8 -and $ancestor -ne $Process.Id; $depth++) {
-            $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $ancestor"
-            if ($null -eq $parent) { throw 'Cannot establish ownership of the observed JVM.' }
-            $ancestor = [int]$parent.ParentProcessId
+            $ancestor = Get-ReleaseParentProcessId $ancestor
         }
         if ($ancestor -ne $Process.Id) { throw 'Observer belongs to an unrelated process.' }
+        if ($script:BundledJava -and $engine.Path -cne $script:BundledJava) {
+            throw "The package did not start its bundled Java: $($engine.Path)"
+        }
         $Process | Add-Member -NotePropertyName EngineProcess -NotePropertyValue $engine -Force
     } catch {
         $engine.Dispose()

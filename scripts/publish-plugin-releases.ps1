@@ -288,7 +288,7 @@ function Write-StagedCompanionFiles {
 }
 
 function New-ReleasePluginFiles($Plugin, [string]$SourceVersion, [string]$Version) {
-    foreach ($artifact in @($Plugin) + @(Get-InstallerPluginVariant $Plugin)) {
+    foreach ($artifact in @($Plugin) + @(Get-InstallerPluginVariants $Plugin)) {
         $assetName = Get-OfficialPluginArtifactName $artifact $Version
         if ($SourceVersion -ceq $Version) {
             $file = Build-StagedPluginArtifact -Plugin $artifact -Version $Version -AssetName $assetName
@@ -386,7 +386,7 @@ if (-not [string]::IsNullOrWhiteSpace($NightlyBuildVersion)) {
 foreach ($plugin in $plugins) {
     $version = Read-SourceVersion $plugin.Module
     $tag = "$($plugin.Id)-v$version"
-    $artifacts = @($plugin) + @(Get-InstallerPluginVariant $plugin)
+    $artifacts = @($plugin) + @(Get-InstallerPluginVariants $plugin)
     $expectedAssets = @(foreach ($artifact in $artifacts) {
         $name = Get-OfficialPluginArtifactName $artifact $version
         $name; "$name.sha256"; "$name.sig"

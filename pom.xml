@@ -139,6 +139,8 @@
         <!-- jacoco prepare-agent 会覆写该属性注入 agent；无 jacoco 的模块则解析为空串 -->
         <argLine></argLine>
         <regression.reports>surefire-reports</regression.reports>
+        <!-- 固定顺序。进程中首个套件若整组跳过，报告会缺少系统属性，无法核对跳过原因。 -->
+        <surefire.runOrder>alphabetical</surefire.runOrder>
     </properties>
 
     <!--

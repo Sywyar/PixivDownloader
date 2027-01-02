@@ -76,8 +76,13 @@ try {
         . (Join-Path $repo 'scripts/plugin-distribution-common.ps1')
         $plugin = [pscustomobject]@{ Id='fixture'; Module='fixture'; Format='jar'; PrivateLibs=$true;
             ClassPrefix='fixture/'; RequiredLibPatterns=@('^common\.jar$');
-            InstallerClassifier='windows-x64'; NativeTargets=@('windows-x64','linux-x64') }
-        $variant = Get-InstallerPluginVariant $plugin
+            InstallerClassifiers=@('windows-x64','linux-x64'); NativeTargets=@('windows-x64','linux-x64') }
+        Assert-Equal @((Get-InstallerPluginVariants $plugin).Classifier) @('windows-x64','linux-x64')
+        Assert-Equal (Select-InstallerPlugins @($plugin) 'linux-x64').NativeTargets @('linux-x64')
+        $rejected = $null
+        try { Get-InstallerPluginVariants $plugin 'macos-x64' } catch { $rejected = "$_" }
+        Assert-Equal $rejected 'No macos-x64 artifact is defined for fixture.'
+        $variant = Get-InstallerPluginVariants $plugin 'windows-x64'
         $universal = Join-Path $fixture (Get-OfficialPluginArtifactName $plugin '1.0')
         $windows = Join-Path $fixture ('windows-x64/' + (Get-OfficialPluginArtifactName $variant '1.0'))
         [IO.Directory]::CreateDirectory((Split-Path -Parent $windows)) | Out-Null
@@ -190,7 +195,7 @@ Write-FixtureFile (Join-Path $OutputDir 'plugins-manifest.json') (ConvertTo-Json
             $root = Join-Path $fixture "portable-$suffix"
             $scripts = Join-Path $root 'scripts'
             [IO.Directory]::CreateDirectory($scripts) | Out-Null
-            foreach ($name in @('package-local.ps1', 'plugin-distribution-common.ps1', 'ffmpeg-release-integrity.ps1', 'package-local-plugin-staging.ps1', 'package-local-installer-catalog.ps1')) {
+            foreach ($name in @('package-local.ps1', 'plugin-distribution-common.ps1', 'ffmpeg-release-integrity.ps1', 'package-local-plugin-staging.ps1', 'package-local-installer-catalog.ps1', 'packaged-runtime.ps1')) {
                 Copy-Item -LiteralPath (Join-Path $repo "scripts/$name") -Destination $scripts
             }
             $metadata = 'pixivdownload-sdk-info/src/main/resources/META-INF/pixivdownload-sdk.properties'

@@ -35,6 +35,20 @@ function executionSteps(job) {
         : [step]);
 }
 
+function assertPlatformAcceptance(job, platforms) {
+    const { distribution, scenario_group: groups, include } = job.strategy.matrix;
+    assert.deepEqual(distribution, platforms);
+    assert.deepEqual(groups, ['startup', 'failures', 'recovery']);
+    // 每个平台都要有对应架构的 runner，否则矩阵会多出没有 runs-on 的行。
+    const runners = { 'windows-installer': 'windows-latest', 'linux-x64': 'ubuntu-24.04', 'linux-arm64': 'ubuntu-24.04-arm',
+        'macos-x64': 'macos-15-intel', 'macos-arm64': 'macos-15' };
+    assert.deepEqual(include, platforms.map(platform => ({ distribution: platform, runner: runners[platform] })));
+    assert.equal(job.strategy['fail-fast'], false);
+    const acceptance = job.steps.find(step => step.uses === './.github/actions/test-release-artifacts');
+    assert.equal(acceptance.with.distribution, '${{ matrix.distribution }}');
+    assert.equal(acceptance.with.scenario_group, '${{ matrix.scenario_group }}');
+}
+
 function ancestors(jobs, id, visited = new Set()) {
     assert.ok(jobs[id], `dependency ${id} exists`);
     if (visited.has(id)) return visited;
@@ -1143,14 +1157,31 @@ test('发行构建与插件发布并行，分发产物依赖完整且全部 E2E 
             'windows-installer/recovery', 'windows-installer/startup'
         ]);
         assert.equal(e2e.strategy['fail-fast'], false);
+        const native = jobs['native-archives'];
+        // 各平台从同一份产物并行打包，不等待 Java 分发包和 Windows 安装器。
+        assert.deepEqual(['build-jar', 'publish-plugin-artifacts', 'package-java', 'build-windows-installer']
+            .filter(id => ancestors(jobs, 'native-archives').has(id)), ['build-jar', 'publish-plugin-artifacts']);
+        assert.equal(native.environment, undefined);
+        assert.equal(native.strategy['fail-fast'], false);
+        assert.deepEqual(native.strategy.matrix.runner,
+            ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15']);
+        assert.ok(native.steps.some(step => step.uses === './.github/actions/package-native-archive'));
+        const nativeE2e = jobs['native-archive-e2e'];
+        assertPlatformAcceptance(nativeE2e, ['linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64']);
+        assert.ok(ancestors(jobs, 'native-archive-e2e').has('native-archives'));
+        assert.equal(nativeE2e.environment, undefined);
         const acceptance = e2e.steps.find(step => step.uses === './.github/actions/test-release-artifacts');
         assert.equal(acceptance.with.distribution, '${{ matrix.distribution }}');
         assert.equal(acceptance.with.scenario_group, '${{ matrix.scenario_group }}');
         const publication = file === 'nightly' ? 'release-nightly' : 'release';
         const required = ancestors(jobs, publication);
+        const nativeDownload = jobs[publication].steps.find(step => step.with?.pattern === 'native-archive-*');
+        assert.equal(nativeDownload.with['merge-multiple'], true);
+        assert.match(jobs[publication].steps.find(step => step.uses?.startsWith('softprops/action-gh-release@')).with.files,
+            /artifacts\/native-archives\/\*\.tar\.gz/u);
         for (const id of ['publish-plugins', 'publish-plugin-artifacts', 'build-jar', 'package-java',
-            'build-windows-installer', 'release-artifact-e2e', 'windows-installer-e2e',
-            ...(file === 'release' ? ['publish-sdk'] : [])]) {
+            'build-windows-installer', 'release-artifact-e2e', 'windows-installer-e2e', 'native-archives',
+            'native-archive-e2e', ...(file === 'release' ? ['publish-sdk'] : [])]) {
             assert.ok(required.has(id));
             assert.ok(jobs[id]['continue-on-error'] === undefined || jobs[id]['continue-on-error'] === false);
             assert.doesNotMatch(jobs[id].if || '', /always\(|failure\(|cancelled\(/u);
@@ -1167,11 +1198,37 @@ test('发行构建与插件发布并行，分发产物依赖完整且全部 E2E 
             assert.equal(consume.with.release_candidate_id, '${{ needs.publish-plugins.outputs.release_candidate_id }}');
         }
     }
-    const evidence = load('.github/actions/test-release-artifacts/action.yml').runs.steps
-        .find(step => step.uses?.startsWith('actions/upload-artifact@'));
+    const nativeSteps = load('.github/actions/package-native-archive/action.yml').runs.steps;
+    for (const artifact of ['app-shell-jar', 'plugin-inputs', 'release-signature-tool']) {
+        assert.ok(nativeSteps.some(step => step.uses?.startsWith('actions/download-artifact@') && step.with.name === artifact));
+    }
+    const packaging = nativeSteps.find(step => step.run?.includes('package-native-archive.ps1')).run;
+    assert.match(packaging, /-PrebuiltPluginsDir artifacts\/plugin-inputs/u);
+    assert.match(packaging, /-SignatureToolJar \$signatureTools\[0\]\.FullName/u);
+    const stage = load('.github/actions/stage-release-plugins/action.yml').runs.steps.find(step => step.run?.includes('InstallerPlatforms')).run;
+    for (const platform of ['windows-x64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64']) assert.ok(stage.includes(platform));
+    const acceptanceSteps = load('.github/actions/test-release-artifacts/action.yml').runs.steps;
+    assert.ok(acceptanceSteps.some(step => step.with?.name === 'native-archive-${{ inputs.distribution }}'));
+    const evidence = acceptanceSteps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
     assert.equal(evidence.if, 'always()');
     assert.equal(evidence.with.name, 'release-e2e-evidence-${{ inputs.distribution }}-${{ inputs.scenario_group }}');
     assert.equal(evidence.with['if-no-files-found'], 'error');
+});
+
+test('系统平台验收：一次构建的产物在三个系统并行打包并分组启动', () => {
+    const workflow = load('.github/workflows/system-platforms.yml');
+    assert.deepEqual(workflow.permissions, { contents: 'read' });
+    const { build, package: packaging, e2e } = workflow.jobs;
+    assert.ok(build.steps.some(step => /\bmvn\b.*\binstall\b/su.test(step.run || '')));
+    assert.equal(packaging.needs, 'build');
+    assert.equal(e2e.needs, 'package');
+    const platforms = ['windows-installer', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64'];
+    assert.deepEqual(packaging.strategy.matrix.include.map(item => item.distribution), platforms);
+    assertPlatformAcceptance(e2e, platforms);
+    for (const job of [packaging, e2e]) {
+        assert.equal(job.strategy['fail-fast'], false);
+        assert.ok(job.steps.every(step => !/\bmvnw?\b|gradlew/u.test(step.run || '')), '打包与验收只消费已有产物');
+    }
 });
 
 test('每日清单刷新经过完整门禁并与插件发布共用互斥队列', () => {
@@ -1560,6 +1617,7 @@ test('发布链：仅接受 Base64 私钥且不存在失败绕过', () => {
         '.github/actions/build-release-java/action.yml',
         '.github/actions/stage-release-plugins/action.yml',
         '.github/actions/package-windows-installer/action.yml',
+        '.github/actions/package-native-archive/action.yml',
         '.github/actions/sign-update-manifest/action.yml']) {
         const text = fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
         assert.doesNotMatch(text, /always\(\)|!cancelled\(\)|continue-on-error/);

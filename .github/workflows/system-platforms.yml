@@ -1,0 +1,234 @@
+name: System Platforms
+
+# 系统密钥存储和安装产物只能在真实系统中验收，相关改动才运行。
+# 程序与插件只构建一次，各平台从同一份产物并行打包，再分组安装并启动。
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/system-platforms.yml'
+      - '.github/actions/package-native-archive/**'
+      - '.github/actions/test-release-artifacts/**'
+      - 'packaging/windows/**'
+      - 'pixivdownload-app/src/main/java/top/sywyar/pixivdownload/config/credential/**'
+      - 'pixivdownload-app/src/main/java/top/sywyar/pixivdownload/startup/**'
+      - 'pixivdownload-app/src/test/java/top/sywyar/pixivdownload/config/credential/**'
+      - 'pixivdownload-plugin-gui-compose/build.gradle.kts'
+      - 'scripts/distribution-aot.ps1'
+      - 'scripts/native-platform.ps1'
+      - 'scripts/package-local*.ps1'
+      - 'scripts/package-native-archive.ps1'
+      - 'scripts/packaged-runtime.ps1'
+      - 'scripts/plugin-distribution-common.ps1'
+      - 'scripts/release-e2e/**'
+      - 'scripts/runtime-security/**'
+      - 'scripts/test-release-artifacts.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: system-platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  key-store:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          distribution: temurin
+          cache: maven
+      - name: Install a desktop keyring
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-1-0 dbus-x11
+      - name: Compile the key store check
+        shell: bash
+        run: |
+          ./mvnw -B -ntp -pl pixivdownload-app -am test-compile dependency:build-classpath -Dexec.skip=true \
+            -Dmdep.includeScope=test -Dmdep.outputFile="$RUNNER_TEMP/classpath"
+      - name: Verify the system key store from two processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/key-store"
+          check=(java --enable-native-access=ALL-UNNAMED
+            -cp "pixivdownload-app/target/test-classes:pixivdownload-app/target/classes:$(cat "$RUNNER_TEMP/classpath")"
+            top.sywyar.pixivdownload.config.credential.SystemKeyStoreCheck)
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            dbus-run-session -- bash -euo pipefail -c '
+              printf test-only | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+              "$@" write "$RUNNER_TEMP/key-store"; "$@" read "$RUNNER_TEMP/key-store"' _ "${check[@]}"
+          else
+            "${check[@]}" write "$RUNNER_TEMP/key-store"
+            "${check[@]}" read "$RUNNER_TEMP/key-store"
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      candidate_id: ${{ steps.candidates.outputs.artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          java-package: jdk+jmods
+          distribution: temurin
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/setup-build-cache
+      - name: Build the application and every plugin once
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          mvn -B -ntp -T 2 install -Pofficial-surveys -DskipTests -Dcompose.test.skip=true
+          -Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dapp.release.version=0.0.1-local
+      - name: Stage unsigned plugins
+        shell: pwsh
+        run: ./scripts/ci/release-build-candidates.ps1 -Mode Export -Directory build/release-candidates
+      - name: Upload unsigned plugins
+        id: candidates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-candidates
+          path: build/release-candidates/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the application
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-shell-jar
+          path: pixivdownload-app/target/PixivDownload-*-boot.jar
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the signature tool used by the Windows installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-signature-tool
+          path: pixivdownload-plugin-signature/target/pixivdownload-plugin-signature-*.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distribution: windows-installer, runner: windows-latest }
+          - { distribution: linux-x64, runner: ubuntu-24.04 }
+          - { distribution: linux-arm64, runner: ubuntu-24.04-arm }
+          - { distribution: macos-x64, runner: macos-15-intel }
+          - { distribution: macos-arm64, runner: macos-15 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          java-package: jdk+jmods
+          distribution: temurin
+      - name: Set up Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Restore the plugins built in this run
+        uses: ./.github/actions/restore-release-candidates
+        with:
+          candidate_id: ${{ needs.build.outputs.candidate_id }}
+      - name: Download the application
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-shell-jar
+          path: artifacts/app-shell-jar
+      - name: Download the signature tool
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signature-tool
+          path: artifacts/signature-tool
+      - name: Package with the runtime and native libraries of this system
+        shell: pwsh
+        run: |
+          $jar = @(Get-ChildItem artifacts/app-shell-jar/*.jar -File)
+          if ($jar.Count -ne 1) { throw "Expected one application JAR, found $($jar.Count)." }
+          $package = @{ Version = '0.0.1-local'; PrebuiltJar = $jar[0].FullName; AllowUnsignedLocalPlugins = $true }
+          if ($IsWindows) {
+            $tool = @(Get-ChildItem artifacts/signature-tool/*.jar -File)
+            if ($tool.Count -ne 1) { throw "Expected one signature tool, found $($tool.Count)." }
+            ./scripts/package-local.ps1 @package -SignatureToolJar $tool[0].FullName -SkipPortable -SkipOfflinePortable
+          } else {
+            ./scripts/package-native-archive.ps1 @package
+          }
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.distribution == 'windows-installer' && 'windows-installer' || format('native-archive-{0}', matrix.distribution) }}
+          path: ${{ runner.os == 'Windows' && 'build/out-local-unsigned/*-setup.exe' || 'build/native-archive/*.tar.gz' }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  e2e:
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [windows-installer, linux-x64, linux-arm64, macos-x64, macos-arm64]
+        scenario_group: [startup, failures, recovery]
+        include:
+          - { distribution: windows-installer, runner: windows-latest }
+          - { distribution: linux-x64, runner: ubuntu-24.04 }
+          - { distribution: linux-arm64, runner: ubuntu-24.04-arm }
+          - { distribution: macos-x64, runner: macos-15-intel }
+          - { distribution: macos-arm64, runner: macos-15 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install and start the package
+        uses: ./.github/actions/test-release-artifacts
+        with:
+          distribution: ${{ matrix.distribution }}
+          scenario_group: ${{ matrix.scenario_group }}
+          release_version: 0.0.1-local

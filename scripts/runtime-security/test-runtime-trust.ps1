@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$runtimeJava = Join-Path $RuntimeHome 'bin/java.exe'
+$runtimeJava = Join-Path $RuntimeHome $(if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'bin/java.exe' } else { 'bin/java' })
 if (-not (Test-Path -LiteralPath $runtimeJava -PathType Leaf)) { throw "Missing bundled Java: $runtimeJava" }
 $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')
 $work = Join-Path $tempBase ('pixiv-runtime-trust-' + [Guid]::NewGuid().ToString('N'))

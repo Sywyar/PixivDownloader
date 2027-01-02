@@ -63,7 +63,9 @@ public final class StartupCacheTraining {
                     "-D" + TRAINING_PROPERTY + "=true",
                     "-Dpixivdownload.config-dir=config", "-Dpixivdownload.state-dir=state",
                     "-Dpixivdownload.data-dir=data", "-Dpixivdownload.plugins-dir=plugins",
-                    "-Dpixivdownload.instance-dir=instance"));
+                    "-Dpixivdownload.instance-dir=instance",
+                    // 训练用的临时安装不得在用户的钥匙串或密钥环中留下条目。
+                    "-Dpixivdownload.credential-protection=file"));
             execute(DistributionLauncher.command(jar, isolated, "--setup", "--username=aot-training",
                     "--password=" + UUID.randomUUID(), "--mode=solo", "--proxy-enabled=false"), directory, Phase.PREPARING);
             Files.createDirectories(directory.resolve("state/gui"));
