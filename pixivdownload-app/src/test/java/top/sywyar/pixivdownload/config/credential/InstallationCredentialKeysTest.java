@@ -1,21 +1,28 @@
 package top.sywyar.pixivdownload.config.credential;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 import top.sywyar.pixivdownload.config.RuntimeFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -28,11 +35,13 @@ class InstallationCredentialKeysTest {
     @TempDir Path temporary;
     private String originalConfig;
     private String originalSecret;
+    private String originalProtection;
 
     @BeforeEach
     void configure() throws Exception {
         originalConfig = System.getProperty(RuntimeFiles.CONFIG_DIR_PROPERTY);
         originalSecret = System.getProperty(CredentialKeyProtection.KEY_FILE_PROPERTY);
+        originalProtection = System.getProperty(CredentialKeyProtection.PROTECTION_PROPERTY);
         System.setProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, temporary.resolve("config").toString());
         Path secret = temporary.resolve("external-secret");
         byte[] bytes = new byte[32];
@@ -46,6 +55,7 @@ class InstallationCredentialKeysTest {
     void restore() {
         restoreProperty(RuntimeFiles.CONFIG_DIR_PROPERTY, originalConfig);
         restoreProperty(CredentialKeyProtection.KEY_FILE_PROPERTY, originalSecret);
+        restoreProperty(CredentialKeyProtection.PROTECTION_PROPERTY, originalProtection);
     }
 
     @Test
@@ -182,6 +192,66 @@ class InstallationCredentialKeysTest {
         Files.write(keyPath, key);
         assertThatThrownBy(() -> new PluginCredentialStore().readAll("fixture")).isInstanceOf(IOException.class);
         assertThat(Files.readAllBytes(keyPath)).isEqualTo(key);
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @DisplayName("系统密钥存储不可用时自动生成仅当前用户可读的密钥文件，丢失后拒绝重建并只记录一次原因")
+    void localKeyFileWorksWithoutDeploymentSetup() throws Exception {
+        System.setProperty(CredentialKeyProtection.KEY_FILE_PROPERTY, "");
+        System.setProperty(CredentialKeyProtection.PROTECTION_PROPERTY, "file");
+        new PluginCredentialStore().update("fixture", Map.of("fixture.token", "local-secret"));
+        Path secret = RuntimeFiles.pluginCredentialLocalSecretPath();
+        byte[] key = Files.readAllBytes(RuntimeFiles.pluginCredentialKeyPath());
+        byte[] saved = Files.readAllBytes(secret);
+        assertThat(CredentialKeyProtection.storedMode(key)).isEqualTo(CredentialKeyProtection.LOCAL_FILE);
+        for (Path file : List.of(secret, RuntimeFiles.pluginCredentialKeyPath()))
+            assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file))).isEqualTo("rw-------");
+
+        // 保护方式随密钥保存：之后提供外部密钥不会改变已有安装的读取方式。
+        System.setProperty(CredentialKeyProtection.KEY_FILE_PROPERTY, temporary.resolve("external-secret").toString());
+        assertThat(new PluginCredentialStore().readAll("fixture")).containsEntry("fixture.token", "local-secret");
+
+        Files.delete(secret);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CredentialKeyProtection.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            for (int attempt = 0; attempt < 3; attempt++)
+                assertThatThrownBy(() -> new PluginCredentialStore().readAll("fixture"))
+                        .isInstanceOf(IOException.class).hasMessageContaining("missing");
+        } finally { logger.detachAppender(events); }
+        assertThat(events.list).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+            assertThat(event.getFormattedMessage()).contains("local-key-file", "credentials.secret")
+                    .doesNotContain(new String(saved, StandardCharsets.US_ASCII), temporary.toString());
+        });
+        assertThat(secret).doesNotExist();
+        assertThat(Files.readAllBytes(RuntimeFiles.pluginCredentialKeyPath())).isEqualTo(key);
+        Files.write(secret, saved);
+        assertThat(new PluginCredentialStore().readAll("fixture")).containsEntry("fixture.token", "local-secret");
+    }
+
+    @Test
+    @DisplayName("已发布版本用外部密钥保存的安装密钥继续可读")
+    void readsKeysProtectedByPublishedReleases() throws Exception {
+        byte[] secret = Base64.getDecoder().decode(
+                Files.readString(Path.of(System.getProperty(CredentialKeyProtection.KEY_FILE_PROPERTY)), StandardCharsets.US_ASCII));
+        byte[] payload = new byte[33];
+        new SecureRandom().nextBytes(payload);
+        byte[] nonce = new byte[12];
+        new SecureRandom().nextBytes(nonce);
+        byte[] magic = "PDCRED01".getBytes(StandardCharsets.US_ASCII);
+        var cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(secret, "AES"),
+                new javax.crypto.spec.GCMParameterSpec(128, nonce));
+        cipher.updateAAD(magic);
+        cipher.updateAAD(new byte[]{2});
+        byte[] encrypted = cipher.doFinal(payload);
+        byte[] published = java.nio.ByteBuffer.allocate(magic.length + 1 + nonce.length + encrypted.length)
+                .put(magic).put((byte) 2).put(nonce).put(encrypted).array();
+        assertThat(CredentialKeyProtection.unprotect(published)).isEqualTo(payload);
     }
 
     @Test

@@ -725,8 +725,10 @@ class DistributionPackagingBoundaryTest {
         }
         String configProperty = "pixivdownload.config-dir";
         String secretProperty = "pixivdownload.credential-key-file";
+        String protectionProperty = "pixivdownload.credential-protection";
         String previousConfig = System.getProperty(configProperty);
         String previousSecret = System.getProperty(secretProperty);
+        String previousProtection = System.getProperty(protectionProperty);
         Path secret = tempDir.resolve("external-secret");
         byte[] bytes = new byte[32];
         new java.security.SecureRandom().nextBytes(bytes);
@@ -734,7 +736,9 @@ class DistributionPackagingBoundaryTest {
         java.util.Arrays.fill(bytes, (byte) 0);
         try (URLClassLoader extracted = bootArtifactClassLoader(bootJar, tempDir.resolve("artifact"))) {
             var modes = new ArrayList<>(List.of("external"));
-            if (System.getProperty("os.name", "").startsWith("Windows")) modes.add("dpapi");
+            modes.add(System.getProperty("os.name", "").startsWith("Windows") ? "dpapi" : "local");
+            // 不向开发者或 runner 的系统密钥存储写入条目。
+            System.setProperty(protectionProperty, "file");
             for (String mode : modes) {
                 Path config = tempDir.resolve(mode);
                 System.setProperty(configProperty, config.toString());
@@ -756,6 +760,7 @@ class DistributionPackagingBoundaryTest {
         } finally {
             if (previousConfig == null) System.clearProperty(configProperty); else System.setProperty(configProperty, previousConfig);
             if (previousSecret == null) System.clearProperty(secretProperty); else System.setProperty(secretProperty, previousSecret);
+            if (previousProtection == null) System.clearProperty(protectionProperty); else System.setProperty(protectionProperty, previousProtection);
         }
     }
 
@@ -1110,7 +1115,7 @@ class DistributionPackagingBoundaryTest {
         assertThat(entries).anyMatch(name -> name.matches("lib/jna-[0-9][^/]*\\.jar"));
         assertThat(entries).anyMatch(name -> name.matches("lib/jna-platform-[0-9][^/]*\\.jar"));
         for (String target : List.of(
-                "windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64")) {
+                "windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64")) {
             assertThat(entries).as("Compose 插件应包含 Skiko " + target + " 运行库")
                     .anyMatch(name -> name.matches("lib/skiko-awt-runtime-" + target + "-[0-9][^/]*\\.jar"));
         }

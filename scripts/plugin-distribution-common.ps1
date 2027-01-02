@@ -91,7 +91,7 @@ function Get-OfficialDefaultInstalledPlugins {
             Id = "gui-compose"; Module = "pixivdownload-plugin-gui-compose"; Format = "jar"; PrivateLibs = $true;
             ClassPrefix = "top/sywyar/pixivdownload/guicompose/";
             InstallerClassifier = 'windows-x64'
-            NativeTargets = @('windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos-arm64')
+            NativeTargets = @('windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64')
             RequiredLibPatterns = @(
                 "^ui-desktop-[0-9].*\.jar$",
                 "^material-icons-extended-desktop-[0-9].*\.jar$",

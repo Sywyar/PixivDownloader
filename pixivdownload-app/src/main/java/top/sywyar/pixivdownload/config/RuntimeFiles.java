@@ -119,6 +119,11 @@ public final class RuntimeFiles {
         return configDirectory().resolve("credentials.key");
     }
 
+    /** 系统密钥存储不可用时使用的保护密钥，仅当前用户可读；必须与安装密钥一起保留，不随环境归档迁移。 */
+    public static Path pluginCredentialLocalSecretPath() {
+        return configDirectory().resolve("credentials.secret");
+    }
+
     /** 密钥初始化与旧信封迁移共用的跨进程锁。 */
     public static Path pluginCredentialKeyLockPath() {
         return configDirectory().resolve("credentials.key.lock");

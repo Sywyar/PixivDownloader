@@ -1,0 +1,67 @@
+name: System Platforms
+
+# 系统密钥存储只能在真实的 macOS 与 Linux 会话中验收，相关改动才运行。
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/system-platforms.yml'
+      - 'pixivdownload-app/src/main/java/top/sywyar/pixivdownload/config/credential/**'
+      - 'pixivdownload-app/src/test/java/top/sywyar/pixivdownload/config/credential/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: system-platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  key-store:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          verify-signature: true
+          java-version: '25'
+          check-latest: true
+          distribution: temurin
+          cache: maven
+      - name: Install a desktop keyring
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-1-0 dbus-x11
+      - name: Compile the key store check
+        shell: bash
+        run: |
+          ./mvnw -B -ntp -pl pixivdownload-app -am test-compile dependency:build-classpath -Dexec.skip=true \
+            -Dmdep.includeScope=test -Dmdep.outputFile="$RUNNER_TEMP/classpath"
+      - name: Verify the system key store from two processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/key-store"
+          check=(java --enable-native-access=ALL-UNNAMED
+            -cp "pixivdownload-app/target/test-classes:pixivdownload-app/target/classes:$(cat "$RUNNER_TEMP/classpath")"
+            top.sywyar.pixivdownload.config.credential.SystemKeyStoreCheck)
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            dbus-run-session -- bash -euo pipefail -c '
+              printf test-only | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+              "$@" write "$RUNNER_TEMP/key-store"; "$@" read "$RUNNER_TEMP/key-store"' _ "${check[@]}"
+          else
+            "${check[@]}" write "$RUNNER_TEMP/key-store"
+            "${check[@]}" read "$RUNNER_TEMP/key-store"
+          fi

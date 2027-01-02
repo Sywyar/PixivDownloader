@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 - 本地作品文件由随包安装的文件系统插件读写。升级后沿用原有目录和画廊链接。
 - AI 插件向其它插件提供图文识别服务，沿用当前的服务商、模型与代理设置；所选模型需支持图片输入。
 - AI 设置可测试图片输入：发送一张随机测试图并核对回答，确认所选模型是否真的能识别图片。
+- Compose 桌面界面支持 Intel 芯片的 Mac。
 
 ### Changed
 
@@ -36,6 +37,7 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 
 ### Bug Fixes
 
+- Linux 和 macOS 不再需要手动设置 `PIXIVDOWNLOAD_CREDENTIAL_KEY_FILE`。此前未设置时，验证码、翻译和批量导入插件无法启动。现在 macOS 使用登录钥匙串，Linux 桌面使用系统密钥环，没有桌面会话的服务器和容器使用 `config/credentials.secret`，该文件仅当前用户可读，须与 `config` 目录一起保留。已设置该变量的安装继续使用原密钥文件。
 - 修复桌面端取消媒体处理后，任务已经停止却仍无法重新预览的问题。
 - 修复 Windows 复用进程 ID 后，清理插件、媒体工具、启动缓存训练或 SDK 调试进程时可能误关其他程序的问题。
 - 在 Windows 上取消媒体处理或遇到进度通知异常时，程序会等 FFmpeg 退出后再释放处理名额。
