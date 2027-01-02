@@ -421,7 +421,9 @@ fun registerPluginJar(taskName: String, target: String? = null) = tasks.register
 }
 
 val pluginJar = registerPluginJar("pluginJar")
-val windowsPluginJar = registerPluginJar("windowsPluginJar", "windows-x64")
+// 随安装包分发的变体复用同一份 ProGuard 产物，只保留目标平台的原生库。
+val installerPluginJars = listOf("windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64")
+    .associateWith { target -> registerPluginJar("pluginJar-$target", target) }
 
 val stagePluginDevelopment = tasks.register<Sync>("stagePluginDevelopment") {
     group = "build"
@@ -441,9 +443,11 @@ val verifyPluginArtifact = tasks.register<VerifyPluginArtifact>("verifyPluginArt
     pluginArtifact.set(pluginJar.flatMap(Jar::getArchiveFile))
     nativeTargets.set(universalTargets)
 }
-val verifyWindowsPluginArtifact = tasks.register<VerifyPluginArtifact>("verifyWindowsPluginArtifact") {
-    pluginArtifact.set(windowsPluginJar.flatMap(Jar::getArchiveFile))
-    nativeTargets.set(listOf("windows-x64"))
+val verifyInstallerPluginArtifacts = installerPluginJars.map { (target, jar) ->
+    tasks.register<VerifyPluginArtifact>("verifyPluginArtifact-$target") {
+        pluginArtifact.set(jar.flatMap(Jar::getArchiveFile))
+        nativeTargets.set(listOf(target))
+    }
 }
 
 tasks.register("compilePlugin") {
@@ -456,7 +460,7 @@ tasks.register("mavenTest") {
 }
 tasks.register("assemblePlugin") {
     group = "build"
-    dependsOn(pluginJar, windowsPluginJar)
+    dependsOn(pluginJar, installerPluginJars.values)
 }
 tasks.register("checkPlugin") {
     group = "verification"
@@ -466,5 +470,5 @@ tasks.register<Delete>("cleanPlugin") {
     delete(layout.buildDirectory, mavenBuildDirectory)
 }
 
-tasks.named("assemble") { dependsOn(pluginJar, windowsPluginJar) }
-tasks.named("check") { dependsOn(verifyPluginArtifact, verifyWindowsPluginArtifact) }
+tasks.named("assemble") { dependsOn(pluginJar, installerPluginJars.values) }
+tasks.named("check") { dependsOn(verifyPluginArtifact, verifyInstallerPluginArtifacts) }

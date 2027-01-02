@@ -15,7 +15,7 @@ param(
     [string]$OutputDir,
     [Parameter(Mandatory = $true)][string]$SignatureToolJar,
     [switch]$IncludeOptional,
-    [switch]$IncludeInstallerArtifacts,
+    [string[]]$InstallerPlatforms,
     [switch]$RequireProguard
 )
 
@@ -211,9 +211,8 @@ try {
             Package = $package
             Artifact = $package
         }
-        if ($IncludeInstallerArtifacts) {
-            $variant = Get-InstallerPluginVariant $plugin
-            if ($variant) {
+        if ($InstallerPlatforms) {
+            foreach ($variant in Get-InstallerPluginVariants $plugin $InstallerPlatforms) {
                 $attachment = Get-Prop (Get-Prop $package 'installerArtifacts') $variant.Classifier
                 if ($null -eq $attachment) { throw "Missing signed $($variant.Classifier) installer artifact for $($plugin.Id)." }
                 Assert-CatalogPackage $variant $package $attachment

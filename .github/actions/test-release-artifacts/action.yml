@@ -1,12 +1,12 @@
 name: Test release artifacts
-description: Install and start every Windows release distribution before publication
+description: Install and start one release distribution on its system before publication
 
 inputs:
   release_version:
     description: Version embedded in the release artifacts
     required: true
   distribution:
-    description: Distribution to exercise on this runner
+    description: Distribution to exercise on this runner; a Linux or macOS archive is named by its platform
     required: true
   scenario_group:
     description: Installer scenarios to exercise; all preserves the complete local acceptance
@@ -41,6 +41,20 @@ runs:
         name: java-distributions
         path: artifacts/java-distributions
 
+    - name: Download the Linux or macOS archive
+      if: runner.os != 'Windows'
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: native-archive-${{ inputs.distribution }}
+        path: artifacts/native-archive
+
+    - name: Install a virtual display and a desktop keyring
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends xvfb dbus-x11 gnome-keyring libsecret-1-0
+
     - name: Install and start final release artifacts
       shell: pwsh
       env:
@@ -59,12 +73,27 @@ runs:
           'windows-installer' { $pattern = 'artifacts/windows-installer/*-setup.exe'; $parameter = 'InstallerPath' }
           'java-standard' { $pattern = 'artifacts/java-distributions/PixivDownload-*-java.zip'; $parameter = 'JavaZipPath' }
           'full-offline' { $pattern = 'artifacts/java-distributions/PixivDownload-*-full-offline.zip'; $parameter = 'FullOfflineZipPath' }
+          { $_ -match '^(linux|macos)-(x64|arm64)$' } {
+            $pattern = "artifacts/native-archive/PixivDownload-*-$env:DISTRIBUTION.tar.gz"; $parameter = 'NativeArchivePath'
+            $acceptanceArgs.Distribution = 'native-archive'
+            # The default macOS temporary directory is below a symbolic link, which the application rejects.
+            $acceptanceArgs.WorkRoot = $env:RUNNER_TEMP
+          }
           default { throw "Unsupported release distribution: $env:DISTRIBUTION" }
         }
         $artifacts = @(Get-ChildItem $pattern -File)
         if ($artifacts.Count -ne 1) { throw "Expected exactly one $env:DISTRIBUTION artifact." }
         $acceptanceArgs[$parameter] = $artifacts[0].FullName
-        ./scripts/test-release-artifacts.ps1 @acceptanceArgs
+        if (-not $IsLinux) {
+          ./scripts/test-release-artifacts.ps1 @acceptanceArgs
+          return
+        }
+        $command = @('pwsh', '-NoProfile', '-File', './scripts/test-release-artifacts.ps1')
+        foreach ($entry in $acceptanceArgs.GetEnumerator()) { $command += "-$($entry.Key)", $entry.Value }
+        # Without -noreset the display restarts between two windows and can leave the next one waiting.
+        & xvfb-run -a '--server-args=-screen 0 1440x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -euo pipefail -c `
+          'printf test-only | gnome-keyring-daemon --unlock --components=secrets > /dev/null; exec "$@"' _ @command
+        if ($LASTEXITCODE -ne 0) { throw "Release acceptance failed (exit $LASTEXITCODE)." }
 
     - name: Upload release runtime evidence
       if: always()

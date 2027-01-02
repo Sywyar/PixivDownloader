@@ -1,0 +1,64 @@
+name: Package native archive
+description: Package the shared release artifacts with a Java runtime for the Linux or macOS system of this runner
+
+inputs:
+  distribution_version:
+    description: Version used in the distribution file names
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Set up JDK 25
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        verify-signature: true
+        java-version: '25'
+        check-latest: true
+        java-package: jdk+jmods
+        distribution: temurin
+
+    - name: Download internal app-shell JAR
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: app-shell-jar
+        path: artifacts/app-shell-jar
+
+    - name: Download plugin inputs artifact
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: plugin-inputs
+        path: artifacts/plugin-inputs
+
+    - name: Download release signature tool
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-signature-tool
+        path: artifacts/signature-tool
+
+    - name: Package the archive with its own Java runtime
+      id: package
+      shell: pwsh
+      env:
+        DISTRIBUTION_VERSION: ${{ inputs.distribution_version }}
+      run: |
+        $jars = @(Get-ChildItem artifacts/app-shell-jar/PixivDownload-*.jar -File)
+        if ($jars.Count -ne 1) { throw "Expected exactly one application JAR, found $($jars.Count)." }
+        $signatureTools = @(Get-ChildItem artifacts/signature-tool/pixivdownload-plugin-signature-*.jar -File |
+          Where-Object { $_.Name -notlike "*-sources.jar" -and $_.Name -notlike "*-javadoc.jar" })
+        if ($signatureTools.Count -ne 1) { throw "Expected exactly one plugin signature tool, found $($signatureTools.Count)." }
+        ./scripts/package-native-archive.ps1 `
+          -Version $env:DISTRIBUTION_VERSION `
+          -PrebuiltJar $jars[0].FullName `
+          -PrebuiltPluginsDir artifacts/plugin-inputs `
+          -SignatureToolJar $signatureTools[0].FullName
+        . ./scripts/native-platform.ps1
+        "platform=$(Get-NativePackagePlatform)" >> $env:GITHUB_OUTPUT
+
+    - name: Upload the packaged archive
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: native-archive-${{ steps.package.outputs.platform }}
+        path: build/native-archive/*.tar.gz
+        if-no-files-found: error
+        compression-level: 0

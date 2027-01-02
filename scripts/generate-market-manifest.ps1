@@ -218,8 +218,8 @@ try {
             ForEach-Object { Write-Host $_ }
         if ($LASTEXITCODE -ne 0) { throw "Failed to download $assetName from release $tag." }
         $artifactPath = Join-Path $tmp $assetName
-        $variant = Get-InstallerPluginVariant $plugin
-        $artifactDescriptor = if ($variant) { Assert-OfficialPluginArtifact $artifactPath $plugin } else { Read-PluginDescriptor $artifactPath }
+        $variants = @(Get-InstallerPluginVariants $plugin)
+        $artifactDescriptor = if ($variants) { Assert-OfficialPluginArtifact $artifactPath $plugin } else { Read-PluginDescriptor $artifactPath }
         if ($null -eq $artifactDescriptor -or $artifactDescriptor['plugin.id'] -ne $id -or $artifactDescriptor['plugin.version'] -ne $version) {
             throw "Published artifact descriptor does not match $id $version."
         }
@@ -290,7 +290,8 @@ try {
             channel           = if ($isNightly) { 'nightly' } elseif ($version -match '-([a-z]+)') { $Matches[1] } else { 'stable' }
             deprecated        = $false
         }
-        if ($variant) {
+        $installerArtifacts = [ordered]@{}
+        foreach ($variant in $variants) {
             $name = Get-OfficialPluginArtifactName $variant $version
             foreach ($asset in @($name, "$name.sig")) {
                 & gh release download $tag --repo $Repo --pattern $asset --dir $tmp --clobber | ForEach-Object { Write-Host $_ }
@@ -305,10 +306,11 @@ try {
             $digest = Get-Sha256Hex $file
             $verified = Assert-PluginArtifactSignature $SignatureToolJar $file "$file.sig" $id $version $length $digest
             $url = "https://github.com/$Repo/releases/download/$tag/$name"
-            $package['installerArtifacts'] = @{ $variant.Classifier = [ordered]@{
+            $installerArtifacts[$variant.Classifier] = [ordered]@{
                 packageUrl=$url; expectedSizeBytes=$length; sha256=$digest; signature=$verified; signatureUrl="$url.sig"
-            } }
+            }
         }
+        if ($installerArtifacts.Count) { $package['installerArtifacts'] = $installerArtifacts }
         if (Has-Property $publication 'content') { $package['content'] = $publication.content }
 
         $entry = [ordered]@{

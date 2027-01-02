@@ -5,9 +5,10 @@ param(
     [string]$FullOfflineZipPath,
     [string]$InstallerPath,
     [string]$AppImagePath,
+    [string]$NativeArchivePath,
     [string]$WorkRoot,
     [string]$ReportRoot,
-    [ValidateSet('all', 'java-standard', 'full-offline', 'windows-installer')]
+    [ValidateSet('all', 'java-standard', 'full-offline', 'windows-installer', 'native-archive')]
     [string]$Distribution = 'all',
     [ValidateSet('all', 'startup', 'failures', 'recovery')]
     [string]$ScenarioGroup = 'all'
@@ -15,8 +16,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
-if ($ScenarioGroup -ne 'all' -and $Distribution -ne 'windows-installer') {
-    throw 'ScenarioGroup requires the windows-installer distribution.'
+if ($ScenarioGroup -ne 'all' -and $Distribution -notin @('windows-installer', 'native-archive')) {
+    throw 'ScenarioGroup requires the windows-installer or native-archive distribution.'
 }
 
 $Username = "release-e2e"
@@ -47,6 +48,8 @@ function Resolve-OptionalDirectory {
     return (Resolve-Path -LiteralPath $Path).Path
 }
 
+function Test-WindowsHost { [IO.Path]::DirectorySeparatorChar -eq '\' }
+
 function New-TestSessionRoot {
     $base = $WorkRoot
     if ([string]::IsNullOrWhiteSpace($base)) {
@@ -72,6 +75,13 @@ function Remove-TestSessionRoot {
     if ((Split-Path -Parent $candidate).TrimEnd('\', '/') -ne [System.IO.Path]::GetFullPath($Context.Base).TrimEnd('\', '/') -or
         (Split-Path -Leaf $candidate) -notlike "pixiv-release-e2e-*") {
         throw "Refusing to remove unsafe test session root: $candidate"
+    }
+    if (-not (Test-WindowsHost)) {
+        # Forced process termination leaves plugin snapshots sealed read-only. Neither command follows links.
+        & chmod -R u+w $candidate
+        if ($LASTEXITCODE -ne 0) { throw "Failed to restore test session permissions: $candidate" }
+        Remove-Item -LiteralPath $candidate -Recurse -Force
+        return
     }
     $entries = @((Get-Item -LiteralPath $candidate -Force)) +
         @(Get-ChildItem -LiteralPath $candidate -Force -Recurse)
@@ -164,8 +174,9 @@ function Start-ArtifactProcess {
         $executable = $env:ComSpec
         $Arguments = @("/d /s /c `"`"$Launcher`" $($Arguments -join ' ')`"")
     }
+    $window = if (Test-WindowsHost) { @{ WindowStyle = 'Hidden' } } else { @{} }
     $process = Start-Process -FilePath $executable -ArgumentList $Arguments `
-        -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru `
+        -WorkingDirectory $WorkingDirectory @window -PassThru `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $null = $process.Handle
     if ($Wait) {
@@ -192,8 +203,13 @@ function Stop-ArtifactProcess {
     foreach ($target in $targets) {
         $target.Refresh()
         if (-not $target.HasExited) {
-            & taskkill.exe /PID $target.Id /T /F | Out-Null
-            $code = $LASTEXITCODE
+            if (Test-WindowsHost) {
+                & taskkill.exe /PID $target.Id /T /F | Out-Null
+                $code = $LASTEXITCODE
+            } else {
+                $target.Kill($true)
+                $code = 0
+            }
             if (-not $target.WaitForExit(30000)) {
                 $remaining += "PID $($target.Id) (taskkill exit $code)"
             } elseif ($code -ne 0) {
@@ -248,19 +264,19 @@ function Wait-ForHealthyApplication {
     throw "$Label did not become healthy within three minutes"
 }
 
-function Assert-DistributionPluginVariants([string]$Root, [bool]$ForSetup) {
+function Assert-DistributionPluginVariants([string]$Root, [string]$Platform) {
+    # A package for one system carries only its own native libraries; the Java distributions carry all of them.
     $manifest = Get-Content -LiteralPath (Get-ManifestPath $Root) -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($plugin in Get-OfficialDefaultInstalledPlugins) {
-        $variant = Get-InstallerPluginVariant $plugin
-        if (-not $variant) { continue }
+        if (-not $plugin.PSObject.Properties['InstallerClassifiers']) { continue }
         $entry = @($manifest | Where-Object id -ceq $plugin.Id)
         if ($entry.Count -ne 1) { throw "Missing bundled plugin: $($plugin.Id)" }
-        $file = if ($ForSetup) { "$($plugin.Module).jar" } else { Get-OfficialPluginArtifactName $plugin $entry[0].version }
-        $relative = if ($ForSetup) { $file } else { "plugins/$file" }
+        $file = if ($Platform) { "$($plugin.Module).jar" } else { Get-OfficialPluginArtifactName $plugin $entry[0].version }
+        $relative = if ($Platform) { $file } else { "plugins/$file" }
         if ($file -match '[/\\:]' -or $entry[0].file -cne $relative) { throw "Unexpected bundled plugin path: $relative" }
         $jar = Join-Path $Root "plugins/$file"
         if ((Get-Sha256Hex $jar) -cne $entry[0].sha256) { throw "Installed digest mismatch: $file" }
-        $expected = if ($ForSetup) { $variant } else { $plugin }
+        $expected = if ($Platform) { Get-InstallerPluginVariants $plugin $Platform } else { $plugin }
         [void](Assert-OfficialPluginArtifact $jar $expected)
     }
 }
@@ -268,8 +284,9 @@ function Assert-DistributionPluginVariants([string]$Root, [bool]$ForSetup) {
 function Test-ApplicationLayout {
     param([string]$Label, [string]$Root, [string]$Launcher, [string]$RuntimeRoot, [string]$LogRoot,
         [switch]$AdverseScenarios)
-    if ($Label -in @('windows-installer', 'java-standard', 'full-offline')) {
-        Assert-DistributionPluginVariants $Root ($Label -eq 'windows-installer')
+    if ($Label -in @('windows-installer', 'java-standard', 'full-offline') -or $Label -match '^(linux|macos)-') {
+        $platform = switch -Regex ($Label) { '^windows-installer$' { 'windows-x64' } '^(linux|macos)-' { $Label } default { '' } }
+        Assert-DistributionPluginVariants $Root $platform
     }
     if ($null -eq $script:ReleaseTools) {
         $jar = if (Test-Path -LiteralPath (Join-Path $Root "PixivDownload-$Version.jar") -PathType Leaf) {
@@ -321,7 +338,34 @@ function Assert-PackagedRuntime {
     return $launcher
 }
 
+function Test-NativeArchive {
+    param([string]$Archive, [string]$Destination)
+    $platform = Get-NativePackagePlatform
+    $name = "PixivDownload-$Version-$platform"
+    if ((Split-Path -Leaf $Archive) -cne "$name.tar.gz") { throw "Expected $name.tar.gz on this machine: $Archive" }
+    & tar -xzf $Archive -C $Destination
+    if ($LASTEXITCODE -ne 0) { throw "Cannot extract $Archive (exit $LASTEXITCODE)." }
+    $root = Join-Path $Destination $name
+    if (@(Get-ChildItem -LiteralPath $Destination -Force).Count -ne 1 -or
+        -not (Test-Path -LiteralPath $root -PathType Container)) {
+        throw "The archive must contain exactly one $name directory."
+    }
+    $launcher = Resolve-RequiredFile (Join-Path $root 'run.sh') "$platform launcher"
+    & (Join-Path $PSScriptRoot 'runtime-security/test-runtime-trust.ps1') -RuntimeHome (Join-Path $root 'runtime') | Out-Host
+    $script:BundledJava = Resolve-RequiredFile (Join-Path $root 'runtime/bin/java') "$platform bundled Java"
+    Test-ApplicationLayout -Label $platform -Root $root -Launcher $launcher `
+        -RuntimeRoot (Join-Path $Destination 'runtime-data') -LogRoot (Join-Path $Destination 'native') -AdverseScenarios
+    if ($ScenarioGroup -in @('all', 'startup')) {
+        # Byte 8 records how the installation key is protected: 3 is the macOS keychain, 4 the Linux keyring.
+        $mode = [IO.File]::ReadAllBytes((Join-Path $Destination 'runtime-data-headless/config/credentials.key'))[8]
+        if ($mode -ne $(if ($IsMacOS) { 3 } else { 4 })) {
+            throw "The packaged application did not use the system key store (mode $mode)."
+        }
+    }
+}
+
 . (Join-Path $PSScriptRoot 'plugin-distribution-common.ps1')
+. (Join-Path $PSScriptRoot 'native-platform.ps1')
 . (Join-Path $PSScriptRoot 'release-e2e/runtime.ps1')
 . (Join-Path $PSScriptRoot 'installer-test-process.ps1')
 . (Join-Path $PSScriptRoot 'release-e2e/scenarios.ps1')
@@ -339,6 +383,9 @@ $resolvedInstaller = if ($Distribution -eq 'windows-installer') {
 } else {
     Resolve-RequiredFile $InstallerPath "Windows installer"
 }
+$resolvedNativeArchive = if ($Distribution -eq 'native-archive') {
+    Resolve-RequiredFile $NativeArchivePath "Native archive"
+} else { '' }
 $resolvedAppImage = if ($Distribution -eq 'all') {
     Resolve-OptionalDirectory $AppImagePath "Windows app image"
 } else { '' }
@@ -364,6 +411,12 @@ try {
     if ($resolvedFullOfflineZip) {
         Test-JavaArchive -Label "full-offline" -Archive $resolvedFullOfflineZip `
             -Destination (Join-Path $context.Session "full-offline")
+    }
+
+    if ($resolvedNativeArchive) {
+        $extracted = Join-Path $context.Session 'native-archive'
+        New-Item -ItemType Directory -Path $extracted | Out-Null
+        Test-NativeArchive -Archive $resolvedNativeArchive -Destination $extracted
     }
 
     if (-not [string]::IsNullOrWhiteSpace($resolvedAppImage)) {

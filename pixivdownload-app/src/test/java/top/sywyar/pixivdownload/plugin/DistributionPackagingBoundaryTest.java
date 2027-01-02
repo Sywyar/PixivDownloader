@@ -1125,13 +1125,18 @@ class DistributionPackagingBoundaryTest {
 
         assertGuiComposeJarLoadsAndInitializesSkiko(jar, tempDir);
 
+        for (String target : List.of("windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64")) {
+            Path packagedJar = jar.resolveSibling(target).resolve(
+                    jar.getFileName().toString().replaceFirst("\\.jar$", "-" + target + ".jar"));
+            assertThat(packagedJar).as(target + " 安装包的 Compose 插件 JAR").isRegularFile();
+            assertProguardProcessedArtifact(packagedJar);
+            assertThat(jarEntryNames(packagedJar)).containsExactlyInAnyOrderElementsOf(entries.stream()
+                    .filter(name -> !name.startsWith("lib/skiko-awt-runtime-")
+                            || name.startsWith("lib/skiko-awt-runtime-" + target + "-"))
+                    .toList());
+        }
         Path installerJar = jar.resolveSibling("windows-x64").resolve(
                 jar.getFileName().toString().replaceFirst("\\.jar$", "-windows-x64.jar"));
-        assertThat(installerJar).as("Windows 安装器的 Compose 插件 JAR").isRegularFile();
-        assertProguardProcessedArtifact(installerJar);
-        assertThat(jarEntryNames(installerJar)).containsExactlyInAnyOrderElementsOf(entries.stream()
-                .filter(name -> !name.startsWith("lib/skiko-awt-runtime-") || name.startsWith("lib/skiko-awt-runtime-windows-x64-"))
-                .toList());
         if (System.getProperty("os.name").startsWith("Windows") &&
                 List.of("amd64", "x86_64").contains(System.getProperty("os.arch"))) {
             // The separate JVM gives Skiko and JNA their own native library namespace.

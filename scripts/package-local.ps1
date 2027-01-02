@@ -29,6 +29,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
 . (Join-Path $PSScriptRoot "package-local-plugin-staging.ps1")
 . (Join-Path $PSScriptRoot "package-local-installer-catalog.ps1")
 . (Join-Path $PSScriptRoot "distribution-aot.ps1")
+. (Join-Path $PSScriptRoot "packaged-runtime.ps1")
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $BuildRoot = Join-Path $ProjectRoot "build"
@@ -55,7 +56,6 @@ $FfmpegLicenseDir = Join-Path $FfmpegDir "licenses"
 $AppName = "PixivDownload"
 $AppVendor = "sywyar"
 $MainClass = "top.sywyar.pixivdownload.startup.DistributionLauncher"
-$JreModules = "java.base,java.compiler,java.datatransfer,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.xml,jdk.charsets,jdk.crypto.cryptoki,jdk.crypto.ec,jdk.httpserver,jdk.jartool,jdk.localedata,jdk.management,jdk.net,jdk.unsupported,jdk.zipfs"
 $FfmpegReleaseBaseUrl = "https://github.com/Sywyar/PixivDownloader-Remote-Content/releases/download/ffmpeg-stable/"
 $FfmpegAssetName = "ffmpeg-windows-x64.zip"
 $OfficialPluginCatalogUrl = "https://raw.githubusercontent.com/Sywyar/PixivDownloader-plugins/master/manifest.json"
@@ -350,26 +350,10 @@ try {
 
     Assert-ProguardProcessedArtifact $stagedJar
 
-    Write-Step "Building trimmed runtime image"
-    Invoke-External "jlink" @(
-        "--add-modules", $JreModules,
-        "--strip-debug",
-        "--no-man-pages",
-        "--no-header-files",
-        "--compress=2",
-        "--output", $RuntimeDir
-    )
-
-    Write-Step "Applying bundled runtime certificate restrictions"
-    Invoke-External "java" @(
-        "-Dfile.encoding=UTF-8", "--source", "17",
-        (Join-Path $PSScriptRoot "runtime-security/RemoveDistrustedCa.java"),
-        (Join-Path $RuntimeDir "lib/security/cacerts")
-    )
-    & (Join-Path $PSScriptRoot "runtime-security/test-runtime-trust.ps1") -RuntimeHome $RuntimeDir
+    New-PackagedRuntime -Destination $RuntimeDir
 
     Write-Step "Preparing distribution AOT cache with bundled runtime"
-    $runtimeJava = Join-Path $RuntimeDir 'bin/java.exe'
+    $runtimeJava = Get-PackagedRuntimeJava $RuntimeDir
     $extracted = Expand-DistributionApplication -Java $runtimeJava -Jar $stagedJar -Destination (Join-Path $InputDir 'application')
     if ($SkipPlugins -or $AllowUnsignedLocalPlugins) {
         New-DistributionAotCache -Java $runtimeJava -Jar $extracted `
@@ -432,10 +416,7 @@ try {
         }
         foreach ($image in $images) {
             $forSetup = -not $SkipInstaller -and $image -eq $SetupAppDir
-            $plugins = @(foreach ($plugin in $defaultInstalledPlugins) {
-                $variant = if ($forSetup) { Get-InstallerPluginVariant $plugin }
-                if ($variant) { $variant } else { $plugin }
-            })
+            $plugins = if ($forSetup) { @(Select-InstallerPlugins $defaultInstalledPlugins 'windows-x64') } else { $defaultInstalledPlugins }
             $defaultInstalledCount = Stage-OfficialPlugins -AppDir $image -Plugins $plugins `
                 -PrebuiltPluginsDir $resolvedPrebuiltPluginsDir `
                 -ProjectRoot $ProjectRoot -OfficialKeyId $OfficialKeyId -PrivateKeyFile $PrivateKeyFile `

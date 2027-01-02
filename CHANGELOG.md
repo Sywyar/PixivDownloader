@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog EN-us](https://keepachangelog.com/en/1.
 - AI 插件向其它插件提供图文识别服务，沿用当前的服务商、模型与代理设置；所选模型需支持图片输入。
 - AI 设置可测试图片输入：发送一张随机测试图并核对回答，确认所选模型是否真的能识别图片。
 - Compose 桌面界面支持 Intel 芯片的 Mac。
+- 新增 Linux 与 macOS 免安装包，各提供 x64 与 arm64 版本。包内自带 Java，预装与离线全量包相同的官方插件，解压后执行 `./run.sh` 即可启动。
 
 ### Changed
 

@@ -634,7 +634,8 @@ class PluginReleaseScriptsTest {
         for (String name : List.of("release.yml", "nightly.yml", "publish-plugins.yml")) {
             assertThat(workflow(name)).as(name).doesNotContain("AllowUnsignedLocalPlugins");
         }
-        for (String name : List.of("package-release-java", "package-windows-installer", "sign-update-manifest")) {
+        for (String name : List.of("package-release-java", "package-windows-installer", "package-native-archive",
+                "sign-update-manifest")) {
             assertThat(action(name)).as(name).doesNotContain("AllowUnsignedLocalPlugins");
         }
     }
@@ -1104,11 +1105,9 @@ class PluginReleaseScriptsTest {
                 "Preparing extracted application and launch scripts",
                 "$coreJarName = \"PixivDownload-$Version.jar\"",
                 "$runBat = $runBat.Replace(\"PixivDownload-VERSION.jar\", $coreJarName)",
-                "$runSh = $runSh.Replace(\"PixivDownload-VERSION.jar\", $coreJarName)",
                 "[System.IO.File]::WriteAllText((Join-Path $OutputDir \"run.bat\")",
-                "[System.IO.File]::WriteAllText((Join-Path $OutputDir \"run.sh\")",
+                "Write-DistributionShellLauncher $OutputDir $coreJarName",
                 "$runBat = ($runBat -replace \"`r?`n\", \"`r`n\")",
-                "$runSh = ($runSh -replace \"`r?`n\", \"`n\")",
                 "$Utf8NoBom");
         // run.bat 契约：%~dp0 / 切目录 / plugins-dir / 精确 JAR 名 / %* 透传 / ERRORLEVEL。
         Matcher runBat = Pattern.compile("@echo off(?<body>.*?)exit /b %ERRORLEVEL%", Pattern.DOTALL)
@@ -1121,14 +1120,20 @@ class PluginReleaseScriptsTest {
                 "\"-Dpixivdownload.plugins-dir=%APP_HOME%plugins\"",
                 "\"%APP_HOME%app\\PixivDownload-VERSION.jar\" top.sywyar.pixivdownload.startup.DistributionLauncher run %*")
                 .doesNotContain("*.jar", "Get-ChildItem", "head");
-        // run.sh 契约：#!/usr/bin/env sh / 自解析目录 / plugins-dir / 精确 JAR 名 / "$@" / exec。
+        // run.sh 契约：#!/usr/bin/env sh / 自解析目录 / 优先自带 Java / plugins-dir / 精确 JAR 名 / "$@" / exec。
+        String launchers = script("plugin-distribution-common.ps1");
+        assertThat(launchers).contains(
+                "$script.Replace('PixivDownload-VERSION.jar', $JarName) -replace \"`r?`n\", \"`n\"",
+                "(Join-Path $Directory 'run.sh')");
         Matcher runSh = Pattern.compile("#!/usr/bin/env sh(?<body>.*?\"\\$@\")", Pattern.DOTALL)
-                .matcher(distribution);
+                .matcher(launchers);
         assertThat(runSh.find()).isTrue();
         assertThat(runSh.group("body")).contains(
                 "set -eu",
                 "APP_HOME=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)",
                 "cd \"$APP_HOME\"",
+                "JAVA=\"$APP_HOME/runtime/bin/java\"",
+                "[ -x \"$JAVA\" ] || JAVA=java",
                 "\"-Dpixivdownload.plugins-dir=$APP_HOME/plugins\"",
                 "\"$APP_HOME/app/PixivDownload-VERSION.jar\" \\",
                 "top.sywyar.pixivdownload.startup.DistributionLauncher run \\",

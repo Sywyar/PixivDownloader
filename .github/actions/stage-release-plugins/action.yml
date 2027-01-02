@@ -1,5 +1,5 @@
 name: Stage release plugin inputs
-description: Verify the published catalog and upload signed plugins for both distribution formats
+description: Verify the published catalog and upload signed plugins for every distribution format and packaged system
 
 inputs:
   plugin_manifest_commit:
@@ -29,7 +29,7 @@ runs:
           SignatureToolJar = $signatureTools[0].FullName
           IncludeOptional = $true
           RequireProguard = $true
-          IncludeInstallerArtifacts = $true
+          InstallerPlatforms = @('windows-x64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64')
         }
         if ($env:PLUGIN_MANIFEST_COMMIT -notmatch '^[0-9a-f]{40}$') {
           throw "Invalid plugin manifest commit: $env:PLUGIN_MANIFEST_COMMIT"

@@ -270,6 +270,55 @@ jobs:
           distribution_version: ${{ matrix.distribution == 'windows-installer' && needs.build-jar.outputs.version || github.ref_name }}
           release_version: ${{ needs.build-jar.outputs.version }}
 
+  native-archives:
+    needs: [build-jar, publish-plugin-artifacts]
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Package the Linux or macOS archive
+        uses: ./.github/actions/package-native-archive
+        with:
+          distribution_version: ${{ github.ref_name }}
+
+  native-archive-e2e:
+    needs: [build-jar, native-archives]
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [linux-x64, linux-arm64, macos-x64, macos-arm64]
+        scenario_group: [startup, failures, recovery]
+        include:
+          - { distribution: linux-x64, runner: ubuntu-24.04 }
+          - { distribution: linux-arm64, runner: ubuntu-24.04-arm }
+          - { distribution: macos-x64, runner: macos-15-intel }
+          - { distribution: macos-arm64, runner: macos-15 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Test final release artifacts
+        uses: ./.github/actions/test-release-artifacts
+        with:
+          distribution: ${{ matrix.distribution }}
+          scenario_group: ${{ matrix.scenario_group }}
+          distribution_version: ${{ github.ref_name }}
+          release_version: ${{ needs.build-jar.outputs.version }}
+
   windows-installer-e2e:
     needs: [ build-jar, build-windows-installer ]
     if: github.event_name == 'push'
@@ -306,6 +355,8 @@ jobs:
         build-windows-installer,
         release-artifact-e2e,
         windows-installer-e2e,
+        native-archives,
+        native-archive-e2e,
         publish-sdk,
         sdk-release-plan
       ]
@@ -333,6 +384,13 @@ jobs:
         with:
           name: java-distributions
           path: artifacts/java-distributions
+
+      - name: Download Linux and macOS archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-archive-*
+          path: artifacts/native-archives
+          merge-multiple: true
 
       - name: Build release notes
         shell: bash
@@ -380,6 +438,8 @@ jobs:
           | 发行包 | 运行要求与预置内容 |
           | --- | --- |
           | `PixivDownload-*-win-x64-setup.exe` | Windows x64 安装包（内置 JRE，可选自动下载 FFmpeg，预置默认官方插件集合，不含 Douyin） |
+          | `PixivDownload-*-linux-x64.tar.gz`、`PixivDownload-*-linux-arm64.tar.gz` | Linux 免安装包（内置 JRE，预置与离线全量包相同的官方插件，不含 Douyin） |
+          | `PixivDownload-*-macos-arm64.tar.gz`、`PixivDownload-*-macos-x64.tar.gz` | macOS 免安装包，分别用于 Apple 芯片和 Intel 芯片（内置 JRE，预置与离线全量包相同的官方插件，不含 Douyin） |
           | `PixivDownload-*-java.zip` | 跨平台 Java 标准包（需 Java 25+，与 Windows 安装包预置相同的默认官方插件集合，不含 Douyin） |
           | `PixivDownload-*-full-offline.zip` | 跨平台离线全量包（需 Java 25+，在标准包基础上额外预置 PostgreSQL 数据库、PixivBatchDownloader 导入等官方可选插件，不含 Douyin） |
 
@@ -389,6 +449,9 @@ jobs:
           下载并运行 `PixivDownload-*-win-x64-setup.exe`。安装时可以选择界面语言；「附加功能」页还提供「下载并安装 FFmpeg」选项。安装包已预置默认安装的签名官方插件。Douyin 不再由官方仓库或安装包分发，需要从自定义仓库或本地包安装并确认第三方信任。
 
           FFmpeg 不包含在安装包内。勾选该选项后，安装器会在主程序安装完成后下载 Windows x64 版 FFmpeg，该文件由项目基于官方稳定源码构建。安装器会单独显示下载和解压进度。跳过该选项或下载失败不会影响普通图片下载，之后仍可在 GUI 的「状态」页点击「下载 FFmpeg」重试。安装器中的插件选择页当前不显示。
+
+          ### Linux 与 macOS 免安装包
+          按系统和处理器下载对应的 `.tar.gz`，完整解压后在目录中执行 `./run.sh`，无需另外安装 Java。macOS 包未经 Apple 签名和公证；如果系统阻止运行，请先执行 `xattr -dr com.apple.quarantine 解压后的目录`。包内不含 FFmpeg。
 
           ### Java 标准包（跨平台）
           下载 `PixivDownload-*-java.zip` 并完整解压到任意目录，不要只提取其中的 JAR。运行前需要安装 Java 25。Windows 使用 `run.bat`，Linux 和 macOS 在解压目录中执行 `sh run.sh`。
@@ -477,6 +540,7 @@ jobs:
             artifacts/*-setup.exe
             artifacts/java-distributions/*-java.zip
             artifacts/java-distributions/*-full-offline.zip
+            artifacts/native-archives/*.tar.gz
             artifacts/update.json
             artifacts/update.json.sig
           body_path: RELEASE_BODY.md

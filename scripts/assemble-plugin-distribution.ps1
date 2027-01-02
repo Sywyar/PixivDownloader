@@ -321,23 +321,7 @@ exit /b %ERRORLEVEL%
         $runBat = ($runBat -replace "`r?`n", "`r`n")
         [System.IO.File]::WriteAllText((Join-Path $OutputDir "run.bat"), $runBat, $Utf8NoBom)
 
-        $runSh = @'
-#!/usr/bin/env sh
-set -eu
-
-APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-cd "$APP_HOME"
-
-exec java \
-  -Dfile.encoding=UTF-8 \
-  "-Dpixivdownload.plugins-dir=$APP_HOME/plugins" \
-  -cp "$APP_HOME/app/PixivDownload-VERSION.jar" \
-  top.sywyar.pixivdownload.startup.DistributionLauncher run \
-  "$@"
-'@
-        $runSh = $runSh.Replace("PixivDownload-VERSION.jar", $coreJarName)
-        $runSh = ($runSh -replace "`r?`n", "`n")
-        [System.IO.File]::WriteAllText((Join-Path $OutputDir "run.sh"), $runSh, $Utf8NoBom)
+        Write-DistributionShellLauncher $OutputDir $coreJarName
         Write-Host "    OK: run.bat (CRLF) and run.sh (LF) reference the exact $coreJarName." -ForegroundColor Green
     }
 
