@@ -148,23 +148,13 @@ final class InstallationCredentialKeys {
     private static void writeKey(Path path, KeyState state, boolean pending) throws IOException {
         byte[] payload = ByteBuffer.allocate(33).put((byte) (pending ? 1 : 0)).put(state.root()).array();
         byte[] protectedBytes = null;
-        Path temporary = null;
         try {
             protectedBytes = CredentialKeyProtection.protect(payload, state.mode());
             byte[] verified = CredentialKeyProtection.unprotect(protectedBytes);
             try {
                 if (!Arrays.equals(payload, verified)) throw new IOException("Installation credential key verification failed");
             } finally { Arrays.fill(verified, (byte) 0); }
-            MigrationFiles.requirePlain(path, false);
-            temporary = Files.createTempFile(path.getParent(), ".credentials-key-", ".tmp");
-            MigrationFiles.makePrivate(temporary);
-            try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-                ByteBuffer buffer = ByteBuffer.wrap(protectedBytes);
-                while (buffer.hasRemaining()) output.write(buffer);
-                output.force(true);
-            }
-            // 密钥发布必须原子化；不支持时保留原密钥与凭据并明确失败。
-            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            publish(path, protectedBytes);
             try (KeyState saved = readKey(path)) {
                 if (saved == null || saved.pending() != pending || !Arrays.equals(state.root(), saved.root()))
                     throw new IOException("Installation credential key verification failed");
@@ -172,8 +162,22 @@ final class InstallationCredentialKeys {
         } finally {
             Arrays.fill(payload, (byte) 0);
             if (protectedBytes != null) Arrays.fill(protectedBytes, (byte) 0);
-            if (temporary != null) Files.deleteIfExists(temporary);
         }
+    }
+
+    /** 密钥发布必须原子化；不支持时保留原密钥与凭据并明确失败。 */
+    static void publish(Path path, byte[] content) throws IOException {
+        MigrationFiles.requirePlain(path, false);
+        Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), ".credentials-key-", ".tmp");
+        try {
+            MigrationFiles.makePrivate(temporary);
+            try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content);
+                while (buffer.hasRemaining()) output.write(buffer);
+                output.force(true);
+            }
+            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temporary); }
     }
 
     private static int visitCredentials(CredentialVisitor visitor, boolean isolateFailures) throws IOException {

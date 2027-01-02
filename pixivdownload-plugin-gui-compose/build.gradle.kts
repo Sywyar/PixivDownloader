@@ -243,7 +243,7 @@ configurations.configureEach {
     exclude(group = "org.slf4j", module = "slf4j-api")
 }
 
-val universalTargets = listOf("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64")
+val universalTargets = listOf("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64")
 
 dependencies {
     compileOnly(sdkClasspath)
